@@ -2168,26 +2168,32 @@ Format per entry:
   detail, and docs/notes/2026-11-06-where-a-unit-shoots-from.md what the
   original's walker does instead of letting go.
 
-## D-026: A flyer holds its fire while it climbs
+## D-026: A flyer holds its fire for its first 8 px of climb
 
 - Change: a flyer that has taken off to attack or to move does not fire
-  until it reaches its cruise height. A flyer on the ground does not
-  fire at all, as in the original, whose standby turns a flyer's
-  weapons off (legacy:24543). One that takes a target takes off for it.
+  until it is 8 px off the ground, or at the height it makes for when
+  that is less. A flyer on the ground does not fire at all, as in the
+  original, whose standby turns a flyer's weapons off (legacy:24543).
+  One that takes a target takes off for it.
 - Why: some flyers fire from a piece at or under their feet. The Zhon
   hunter's lightning leaves a point 5 px under her. Fired in the first
   ticks of her climb, the shot started under the ground and burst
   beside her, which reads as a fault. The original turns a flyer's
   weapons off at BeginFlight and on again at a later stage of its air
-  attack. We could not tie that stage to its height, so the engine
-  ties it to reaching cruise.
+  attack. The engine once tied that stage to reaching cruise height.
+  That was seen to be wrong in the original: a landed Iron Beak ordered
+  to attack fires, and hits, as soon as it has a little height. The
+  hunter's script waits before it lets her shot go, so it leaves
+  well up. The bar matters only for a flyer whose shot leaves at the
+  draw, and 8 px keeps one 5 px under its feet over level ground.
+  Timed by eye on an Iron Beak, its first shot of a take off comes when
+  the original's does. At the original's frame rate the 8 px cannot be
+  told apart from a few px either way.
 - Citation: BeginFlight turns off all three weapons (legacy:24120) and
   the air attack turns them on again (legacy:25797), the hover attack at
-  its second stage (legacy:30223-30253). A hover attacker climbs to its
-  `hoverattackaltitude` while it holds a point and holds its fire until
-  it is there. A shot at or under
+  its second stage (legacy:30223-30253). A shot at or under
   the floor of its cell bursts there (legacy:245470-245476). The manual
-  is silent.
+  is silent. docs/notes/2026-10-10-hover-attack.md has the observation.
 
 ## D-027: A factory still being built can take a queue
 

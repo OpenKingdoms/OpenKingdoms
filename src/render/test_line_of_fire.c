@@ -4414,6 +4414,43 @@ TEST(a_flyer_on_the_ground_takes_off_before_it_shoots) {
     ASSERT_EQ_INT(1, flew);
 }
 
+/* D-026: a landed flyer ordered to attack fires from 8 px of height, as
+ * the original's was seen to, and not from its cruise height. Plain and
+ * hover attacker, the Iron Beak's kind, alike. */
+TEST(a_flyer_ordered_to_attack_fires_low_in_its_climb) {
+    float at[2] = { -1.0f, -1.0f };
+    for (int hover = 0; hover < 2; hover++) {
+        ASSERT_NOT_NULL(lf_world(0, 0));
+        UnitDef *fd = (UnitDef *)Units_GetDef(LF_HAWK);
+        fd->weapons[0] = Units_GetDef(LF_ARCHER)->weapons[0];
+        fd->num_weapons = 1;
+        fd->hover_attack = (uint8_t)hover;
+        fd->hover_attack_dist = 200;
+        fd->hover_attack_alt = 100;
+        int h = lf_spawn(LF_HAWK, 1, LF_SX, LF_ROW);
+        int foe = lf_spawn(LF_STURDY, 2, LF_SX + 300, LF_ROW);
+        ASSERT(h >= 0 && foe >= 0);
+        for (int i = 0; i < 4; i++) Units_TickEngines();
+        ASSERT_EQ_INT(0, lf_unit(h)->flying);
+        ASSERT(Units_OrderAttack(h, foe));
+        int prev = lf_unit(h)->weapon_state[0].cooldown_ticks;
+        for (int i = 0; i < 900 && at[hover] < 0.0f; i++) {
+            Units_TickEngines();
+            const Unit *u = lf_unit(h);
+            int cd = u->weapon_state[0].cooldown_ticks;
+            if (cd > prev) at[hover] = u->flying ? u->flight_alt : 0.0f;
+            prev = cd;
+        }
+        lf_end();
+    }
+    printf("(first shot at height %.1f, hover attacker %.1f) ",
+           (double)at[0], (double)at[1]);
+    for (int k = 0; k < 2; k++) {
+        ASSERT(at[k] >= 8.0f);
+        ASSERT(at[k] < 100.0f);
+    }
+}
+
 /* A swordsman boarding a flying transport keeps walking to it once it
  * lifts: the board order names a friend, which carries no weapon test
  * (legacy:10505-10580). */
@@ -4956,6 +4993,7 @@ int main(int argc, char **argv) {
     RUN(a_patrolling_builder_mends_what_it_passes_and_goes_on);
     RUN(a_blade_never_strikes_a_flyer_in_the_air);
     RUN(a_flyer_on_the_ground_takes_off_before_it_shoots);
+    RUN(a_flyer_ordered_to_attack_fires_low_in_its_climb);
     RUN(a_blade_boards_a_flying_transport);
     TEST_SUITE("An attack out of reach");
     RUN(an_attack_on_a_target_out_of_reach_is_kept);

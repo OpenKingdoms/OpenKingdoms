@@ -15085,13 +15085,10 @@ TEST(a_harpy_takes_a_swordsman_standing_or_walking_across) {
     corpse_shutdown(&platform);
     ASSERT(ok);
     ASSERT(set);
-    /* Pinned. Every target is taken. A still one is taken by the first
-     * of two or three shots, as the Harpy aims again while it reloads
-     * and the next is in the air before the first lands. A walking one
-     * is taken by the first shot, fired from the hover attack's 200 px
-     * once the Harpy faces it. */
+    /* Pinned. Every target is taken by the first shot, one still target by
+     * its second. A still one is shot as the Harpy climbs (D-026). */
     ASSERT_EQ_INT(4, still);
-    ASSERT_EQ_INT(9, still_shots);
+    ASSERT_EQ_INT(6, still_shots);
     ASSERT_EQ_INT(4, walking);
     ASSERT_EQ_INT(4, walking_shots);
 }
@@ -16195,11 +16192,9 @@ TEST(noair_weapon_drops_a_flyer_that_takes_off) {
     corpse_shutdown(&platform);
 }
 
-/* D-026: the Zhon hunter's QueryWeapon piece sits 5 px under her feet,
- * so a shot fired as she lifts off starts under the ground and bursts
- * beside her. She holds fire until she cruises, and the first shot of
- * each weapon ends by her target. */
-TEST(a_climbing_flyer_holds_fire_until_it_cruises) {
+/* D-026: the Zhon hunter's lightning leaves 5 px under her. Her script's
+ * wait keeps it clear. The 8 px bar guards a shot that leaves at the draw. */
+TEST(a_hunters_shot_from_her_climb_leaves_over_the_ground) {
     TAK_Platform platform;
     int boot_rc = corpse_boot(&platform);
     if (boot_rc == 1) return;
@@ -16218,8 +16213,8 @@ TEST(a_climbing_flyer_holds_fire_until_it_cruises) {
                                     units[0].world_y, 200, &px, &py));
     int h[2], k[2], first[2] = { -1, -1 }, drawn[2] = { 0, 0 };
     for (int i = 0; i < 2; i++) {
-        h[i] = Units_Spawn(hdef, 1, 0, px - 80 + i * 160, py + 100);
-        k[i] = Units_Spawn(kdef, 2, 1, px - 80 + i * 160, py - 100);
+        h[i] = Units_Spawn(hdef, 1, 0, px - 80 + i * 160, py - 100);
+        k[i] = Units_Spawn(kdef, 2, 1, px - 80 + i * 160, py + 100);
         ASSERT(h[i] >= 0 && k[i] >= 0);
         Units_DebugSetAggro(k[i], UNIT_AGGRO_PASSIVE);
     }
@@ -16251,14 +16246,20 @@ TEST(a_climbing_flyer_holds_fire_until_it_cruises) {
             ASSERT_EQ_INT(i, u->weapon_slot);
             int32_t cd = u->weapon_state[i].cooldown_ticks;
             if (first[i] < 0 && cd > prev[i]) {
-                ASSERT(!u->flying || u->flight_alt >= (float)hd->cruise_alt);
+                printf("(weapon %d drawn at height %.1f) ", i, (double)u->flight_alt);
                 drawn[i] = 1;
             }
             prev[i] = cd;
             /* The shot leaves when the attack script releases it. */
             if (drawn[i] && first[i] < 0)
                 for (int j = 0; j < pc; j++)
-                    if (ps[j].shooter == h[i] && ps[j].age_ticks <= 1) first[i] = j;
+                    if (ps[j].shooter == h[i] && ps[j].age_ticks <= 1) {
+                        first[i] = j;
+                        int fl = 0;
+                        ASSERT(ShotPath_CellFloor(world, ps[j].src_x, ps[j].src_y,
+                                                  &fl));
+                        ASSERT(ps[j].muzzle_height > (float)fl);
+                    }
             /* The first shot ends nearer its target than its shooter. */
             if (first[i] >= 0 && !ended[i] &&
                 (ps[first[i]].is_beam || !ps[first[i]].alive)) {
@@ -32153,7 +32154,7 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(a_corpse_waits_for_a_raiser);
     RUN_UI_TEST(the_revive_cursor_covers_the_drawn_body_on_a_hill);
     RUN_UI_TEST(noair_weapon_drops_a_flyer_that_takes_off);
-    RUN_UI_TEST(a_climbing_flyer_holds_fire_until_it_cruises);
+    RUN_UI_TEST(a_hunters_shot_from_her_climb_leaves_over_the_ground);
     RUN_UI_TEST(a_refused_step_banks_no_distance);
     RUN_UI_TEST(a_column_gets_past_a_stuck_unit_in_its_way);
     RUN_UI_TEST(ai_long_run_no_entity_leak);

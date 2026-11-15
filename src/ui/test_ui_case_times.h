@@ -185,7 +185,7 @@ static const UiCaseTime g_ui_case_times[] = {
     { "an_ai_player_orders_a_raise_for_itself", 585 },
     { "an_allied_unit_is_not_an_attack_target", 584 },
     { "the_revive_cursor_covers_the_drawn_body_on_a_hill", 584 },
-    { "a_climbing_flyer_holds_fire_until_it_cruises", 582 },
+    { "a_hunters_shot_from_her_climb_leaves_over_the_ground", 582 },
     { "group_selection_and_control_groups", 580 },
     { "a_unit_with_zero_healtime_never_heals", 579 },
     { "a_dragons_breath_starts_at_its_firing_piece", 577 },

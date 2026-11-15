@@ -125,8 +125,8 @@ attacked this way at once. Since 2026-10-16 they take off like the rest.
   up. While the flyer is still beyond the hover distance plus 160 px the
   other missions' step out applies as before.
 - The flyer climbs to its `hoverattackaltitude` while it holds points.
-  D-026 still holds its fire until it reaches the height it is making
-  for.
+  D-026 holds its fire only for its first 8 px of height (2026-11-15,
+  below).
 
 The stage, the frames to the next look, the step outs, the events and the
 point are in the state hash and the unit record (version 12).
@@ -176,3 +176,34 @@ px, 16 of 20 and 11 times in 29 shots.
 - A flyer near the map's edge is sent 800 px back in by every VTOL
   mission (legacy:30054-30117). The engine keeps flyers on the map by
   clamping their points, as it does for the other air legs.
+
+## A flyer fires low in its climb (2026-11-15)
+
+Seen in the original: a landed Iron Beak ordered to attack fires as soon
+as it has a little height, and its shots hit. It does not wait for its
+cruise height or its `hoverattackaltitude`. Timed by eye on an Iron Beak,
+in the original and in the engine, the first shot of a take off comes at
+the same time. At the original's frame rate 8 px of height cannot be told
+from a few px either way.
+
+The engine held a flyer's fire until it reached the height it was making
+for (D-026). It now holds it for the first 8 px, or up to that height
+when it is less. The bar matters only for a flyer whose shot leaves at the
+draw. Over level ground 8 px keeps a shot from a piece 5 px under the
+flyer, as the Zhon hunter's lightning is, out of the ground. The hunter's
+own script waits before it lets the shot go, so hers leaves well up.
+
+- `a_flyer_ordered_to_attack_fires_low_in_its_climb` in
+  `test_line_of_fire` sends a synthetic flyer that climbs 1 px a tick at
+  a target, plain and as a hover attacker. Its first shot came at the
+  100 px it was making for, 100 ticks up. It now comes at 8 px and 9 px.
+- `a_hunters_shot_from_her_climb_leaves_over_the_ground` in
+  `test_ui_screens` starts two hunters facing their targets. They draw
+  10 px up, and the shot leaves when her attack script lets it go, by
+  then 85 px up and 80 px over the floor of its cell. It ends by her
+  target.
+- The Harpy duel in `test_ui_screens` fires its first shot at 183.8 px,
+  16 px short of its 200 px cruise height, at tick 103 where it fired at
+  tick 115. A still swordsman is now taken by the first shot in three
+  runs of four and by the second in the fourth, so the still shots
+  counted go from 9 to 6.

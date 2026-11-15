@@ -14719,10 +14719,10 @@ static int unit_def_has_flight(const UnitDef *def) {
     return def && def->can_fly;
 }
 
-/* D-026: a flyer that took off holds its weapons until it reaches its
- * cruise height. The original turns them off at BeginFlight
- * (legacy:24120) and on again at a later stage of its air attack
- * (legacy:25797). */
+/* D-026: a flyer that took off holds its weapons for its first 8 px of
+ * climb. The original turns them off at BeginFlight (legacy:24120) and
+ * on again at a later stage of its air attack (legacy:25797). */
+#define FLYER_FIRE_ALT 8.0f
 static int hover_attack_alt(const Unit *u, const UnitDef *def);
 
 /* The height a flyer in the air makes for: its cruise height, or its
@@ -14732,12 +14732,13 @@ static float flyer_height(const Unit *u, const UnitDef *def) {
          ? (float)hover_attack_alt(u, def) : (float)def->cruise_alt;
 }
 
-/* A flyer holds its fire on the ground and while it climbs. Standby
- * turns its weapons off (legacy:24543) and only an air attack turns them
- * on (legacy:25797), which D-026 ties to reaching cruise height. */
+/* Standby turns a flyer's weapons off (legacy:24543) and an air attack turns
+ * them on (legacy:25797), here from D-026's bar or the height it makes for. */
 static int flyer_holds_fire(const Unit *u, const UnitDef *def) {
-    return def && def->can_fly &&
-           (!u->flying || u->flight_alt < flyer_height(u, def));
+    if (!def || !def->can_fly) return 0;
+    float bar = flyer_height(u, def);
+    if (bar > FLYER_FIRE_ALT) bar = FLYER_FIRE_ALT;
+    return !u->flying || u->flight_alt < bar;
 }
 
 static void flight_tick(Unit *u, const UnitDef *def, const GameWorld *w) {
