@@ -2507,36 +2507,49 @@ Format per entry:
 
 ## D-039: Where a hover attack stops closing in by the common rule
 
-- Change: a flyer with `hoverattack` closes on its target and then holds
-  its own bearing at its `hoverattackdistance` as the original's does
+- Change: a flyer with `hoverattack` closes on its target to its
+  `hoverattackdistance` and holds there
   (docs/notes/2026-10-10-hover-attack.md). While it is still further
   than that distance plus 160 px it steps out of a crowd by the other
   missions' rule, and from there on by the hover attack's own. It
-  counts a point reached within 8 px. Turned onto its target, it moves
-  off its heading at one fixed creep a frame, (2 brakerate +
-  acceleration) / (2 - acceleration / maxvelocity), and along it at the
-  walk's speed. On a point on the ground it turns onto that point while
-  it is in range and flies straight at its own point at full speed.
+  counts a point reached within 8 px. It faces the way it flies, on a
+  unit and on a point on the ground alike. Holding its point it turns
+  in place onto its target and then moves only along its heading, in
+  and out along the line to the target, with its speed kept from tick
+  to tick. Backwards it moves no faster than (2 brakerate +
+  acceleration) / (2 - acceleration / maxvelocity) a frame, 0.05 px a
+  tick for the Iron Beak and 0.27 for the Wisp. A point off that line,
+  a step out or a flight round the target, it turns and flies to. On a
+  hover attack it counts toward its crowd score only the flyers sharing
+  its cells that move under 0.5 px a tick.
 - Why: the original sends a target that fails a reach test on the
   unit's path to a formation move, which steps out by the common rule,
   and flies the rest with a plain move that does not. That test was not
   traced, so the engine draws the line where the attack turns its
   weapons on. The original's move to a point stops within 4 px. Ours
   stops within 8, and a point it stopped short of would never wake the
-  attack, so the attack takes the walk's radius. The original's flyer
-  keeps a velocity of its own, drags it, turns all but brakerate of it
-  onto the heading each frame and thrusts at its point. Our walk keeps a
-  speed and a heading and no velocity, so it takes the speed off the
-  heading that this settles at, the original's when the flyer backs
-  away. Sideways the original's is about 40% faster and drifts forward
-  as fast again. Against a point on the ground the original builds a
-  plain move with nothing to face (legacy:30328-30338,
-  legacy:190557-190562), so it faces its way, and how it then aims its
-  weapons there was not traced. Ours keeps what it did before.
+  attack, so the attack takes the walk's radius. The trace reads the
+  flight as holding a flyer turned onto its target near its point
+  (legacy:241346-241351) and moving it off its heading at the rate
+  above, read from the original's flight (legacy:183961-184057). Seen
+  in the original: no flyer ever moves across its heading, and on a
+  move order none flies backwards. Holding a hover attack, Wisps and
+  Sky Knights glide in and out along the line to their target with
+  momentum, the only time a flyer moves backwards. So the engine keeps
+  the trace's rate for that one way and none across. An Iron Beak, at 0.05 px a tick, all but
+  holds, which is what was seen of it. On 2026-11-14 the engine had
+  taken that for a rule that a hover attacker never backs out, and
+  stage 3 picked no point further out than the flyer stood. That cap is
+  gone and stage 3 picks as the trace reads it (legacy:30254-30315). In
+  the original a flyer passing through a holding Wisp does not reliably
+  push it out, and one that settles on its spot does, so passers are
+  left out of the count.
 - Citation: the far test and the formation move (legacy:30139,
   legacy:30467-30502, legacy:235678-235762), the hover attack's step out
   (legacy:30636-30705), the move to its point (legacy:30362-30364) and
-  the flight (legacy:183961-184057). The manual is silent.
+  the plain move against a ground point (legacy:30328-30338). The crowd
+  count is in the Crowded section of
+  docs/notes/2026-10-10-hover-attack.md. The manual is silent.
 
 ## D-040: A unit at its leash still fights what it reaches
 
@@ -2773,9 +2786,10 @@ Format per entry:
   reaching its point without waiting out the move's hold of rand(10) +
   5 frames. It banks into a turn by 40 degrees times its `bankscale`
   times its speed over top, peaking at the middle of the turn and coming
-  back level after it, capped at 68 degrees and none for a turn under 5. The bank is drawn
-  only and is not part of the simulation. A hover attacker turned onto
-  its target near its point keeps the walk's rule (D-039).
+  back level after it, capped at 68 degrees and none for a turn under 5.
+  The bank is drawn only and is not part of the simulation. A hover
+  attacker holding its point glides along its heading with the same
+  thrust and brake, and backs no faster than D-039 allows.
 - Why: the trace's flyer mover turns all but brakerate of the speed
   onto the heading, which reads as keeping speed round a turn.
   Recordings of the original at 1:1, tracked frame by frame, show every

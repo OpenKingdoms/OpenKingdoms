@@ -13257,24 +13257,9 @@ static void unit_avoid_offset(const GameWorld *w, const Unit *u,
 double g_walk_prof_ms[4];
 double g_walk_calls;
 #define WALK_MARK(k) do { if (g_cmb_prof_on) { double t_ = eng_now_ms(); g_walk_prof_ms[k] += t_ - walk_t; walk_t = t_; } } while (0)
-/* A heading the walk holds while it moves, set by a hover attacker
- * turned onto its target. */
-static int   g_walk_face_on;
-static float g_walk_face;
-static int   g_walk_creep;   /* turned onto a unit, off the heading at a creep */
-
-/* A flyer's speed off its heading in px a tick. Each frame the original
- * turns all but brakerate of it onto the heading, then thrusts by
- * acceleration against a drag of acceleration over maxvelocity
- * (legacy:183961-184004, legacy:184045-184057), which settles here. */
-static float flyer_creep_ppt(const UnitDef *def) {
-    float top = def->max_velocity;
-    if (top <= 0.0f) return 0.0f;
-    /* No acceleration is instant, as the walk takes it. */
-    float a = def->acceleration > 0.0f && def->acceleration < top ? def->acceleration : top;
-    float b = def->brake_rate > 0.0f ? def->brake_rate : 0.0f;
-    return (2.0f * b + a) / (2.0f - a / top) * 0.5f;
-}
+/* Set for a hover attacker that holds its point this tick: the attack
+ * state glides it rather than stopping it. Cleared every tick. */
+static uint8_t g_hover_glide[TAK_MAX_UNITS];
 
 /* Turn toward a heading by a rate in 65536ths of a turn per 30 Hz frame,
  * at once when the rate is 0. */
@@ -13578,9 +13563,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     {
         float dx = (float)(ax - u->world_x);
         float dy = (float)(ay - u->world_y);
-        if (g_walk_face_on) {
-            unit_turn_at(u, turn_rate, g_walk_face);
-        } else if (dx != 0.0f || dy != 0.0f) {
+        if (dx != 0.0f || dy != 0.0f) {
             float delta = tak_atan2f(dx, -dy) - u->heading;
             while (delta >  3.14159265f) delta -= 6.2831853f;
             while (delta < -3.14159265f) delta += 6.2831853f;
@@ -13627,7 +13610,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
         float accel_ppt = def->acceleration > 0.0f
                         ? def->acceleration * ground * 0.25f : max_ppt;
         float brake_ppt = brake_pf * 0.25f;
-        int he = g_walk_face_on ? 0 : unit_heading_err_units(u, sx, sy);
+        int he = unit_heading_err_units(u, sx, sy);
         float turn_dist = turn_rate > 0.0f ? v_pf * (float)he / turn_rate : 0.0f;
         float stop_dist = brake_pf > 0.0f
                         ? (v_pf * v_pf) / (2.0f * brake_pf) : 0.0f;
@@ -13635,7 +13618,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
         float d_aim = sqrtf(adx * adx + ady * ady);
         float ndx = (float)(p[4] - u->world_x), ndy = (float)(p[5] - u->world_y);
         float d_next = sqrtf(ndx * ndx + ndy * ndy);
-        if (u->flying && def->can_fly && !g_walk_face_on) {
+        if (u->flying && def->can_fly) {
             /* Thrust against a drag of acceleration over maxvelocity
              * (legacy:183961-184004, legacy:184045-184057), D-051. */
             if (v < 0.0f) v = 0.0f;
@@ -13682,35 +13665,11 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
         if (v < 0.0f) v = 0.0f;
     }
 
-    /* Move along the heading (legacy:183366-183372). A flyer holding a
-     * heading moves at its point, turned onto a unit at full speed only
-     * along that heading and at its creep any other way
-     * (legacy:183992-184004). */
+    /* Move along the heading (legacy:183366-183372). */
     float dir_x = tak_sinf(u->heading);
     float dir_y = -tak_cosf(u->heading);
-    float step_x = dir_x * v, step_y = dir_y * v;
-    if (g_walk_face_on) {
-        float sx = (float)(ax - u->world_x), sy = (float)(ay - u->world_y);
-        float len = sqrtf(sx * sx + sy * sy);
-        step_x = len > 0.0f ? sx / len * v : 0.0f;
-        step_y = len > 0.0f ? sy / len * v : 0.0f;
-    }
-    if (g_walk_face_on && g_walk_creep) {
-        float fwd = step_x * dir_x + step_y * dir_y;
-        if (fwd < 0.0f) fwd = 0.0f;
-        float ox = step_x - dir_x * fwd, oy = step_y - dir_y * fwd;
-        float off = sqrtf(ox * ox + oy * oy);
-        float creep = flyer_creep_ppt(def);
-        if (off > creep) {
-            ox *= creep / off;
-            oy *= creep / off;
-        }
-        step_x = dir_x * fwd + ox;
-        step_y = dir_y * fwd + oy;
-        v = sqrtf(step_x * step_x + step_y * step_y);
-    }
-    float fx = u->subpixel_x + step_x;
-    float fy = u->subpixel_y + step_y;
+    float fx = u->subpixel_x + dir_x * v;
+    float fy = u->subpixel_y + dir_y * v;
     int32_t mx = (int32_t)floorf(fx);
     int32_t my = (int32_t)floorf(fy);
     int32_t nx = u->world_x + mx;
@@ -14829,11 +14788,12 @@ static int air_flyers_on(int self, int tx, int ty, int fx, int fz,
 
 typedef struct AirFlyer {
     int16_t h, tx, ty;
-    uint8_t fx, fz, count;
+    uint8_t fx, fz, count, still, moving;
 } AirFlyer;
 
 static AirFlyer g_air[TAK_MAX_UNITS];
 static uint8_t  g_air_count[TAK_MAX_UNITS];
+static uint8_t  g_air_still[TAK_MAX_UNITS];
 
 static int air_flyer_cmp(const void *a, const void *b) {
     const AirFlyer *p = (const AirFlyer *)a, *q = (const AirFlyer *)b;
@@ -14857,6 +14817,8 @@ static void air_traffic_pass(void) {
         g_air[n].fx = (uint8_t)fx;
         g_air[n].fz = (uint8_t)fz;
         g_air[n].count = 0;
+        g_air[n].still = 0;
+        g_air[n].moving = fabsf(u->cur_speed_ppt) >= 0.5f;
         n++;
     }
     if (n > 1) qsort(g_air, (size_t)n, sizeof g_air[0], air_flyer_cmp);
@@ -14868,15 +14830,25 @@ static void air_traffic_pass(void) {
                             q->tx, q->ty, q->fx, q->fz)) continue;
             if (p->count <= AIR_NEAR_MAX) p->count++;
             if (q->count <= AIR_NEAR_MAX) q->count++;
+            if (!q->moving && p->still <= AIR_NEAR_MAX) p->still++;
+            if (!p->moving && q->still <= AIR_NEAR_MAX) q->still++;
         }
     }
     memset(g_air_count, 0, (size_t)g_unit_count);
-    for (int a = 0; a < n; a++) g_air_count[g_air[a].h] = g_air[a].count;
+    memset(g_air_still, 0, (size_t)g_unit_count);
+    for (int a = 0; a < n; a++) {
+        g_air_count[g_air[a].h] = g_air[a].count;
+        g_air_still[g_air[a].h] = g_air[a].still;
+    }
     for (int i = 0; i < g_unit_count; i++) {
         Unit *u = &g_units[i];
         if (u->alive != UNIT_ALIVE_ACTIVE || u->under_construction) continue;
         if (!unit_def_has_flight(Units_GetDef(u->def_idx))) continue;
-        int c = g_air_count[i];
+        /* A hover attacker is crowded only by flyers that settle on it,
+         * under 1 px a frame. One flying through a holder does not move
+         * it, seen in the original. An attack run counts them all. */
+        int hover = u->hover_state != UNIT_HOVER_NONE && u->hover_state < UNIT_RUN_IN;
+        int c = hover ? g_air_still[i] : g_air_count[i];
         int score = u->air_crowd > 10 ? 10 : u->air_crowd;
         score += c > AIR_NEAR_MAX ? 14 : c == 0 ? -2 : c;
         u->air_crowd = (int8_t)(score < 0 ? 0 : score);
@@ -15221,18 +15193,16 @@ static void patrol_next_leg(Unit *u) {
  *
  * A flyer with hoverattack closes only to its hoverattackdistance plus
  * 160 px. It then sets its weapons on the target and holds its own
- * bearing from it at that distance, picking its point again whenever it
- * fires, a shot of its lands without hurting the other side, it reaches
- * the point or 15 to 29 frames go by, and fires as it flies
- * (legacy:30139-30449). Crowded, it steps out further than other flyers
+ * bearing from it at that distance, gliding in and out along the line
+ * to it (D-039), picking its point again whenever it fires, a shot of
+ * its lands without hurting the other side, it reaches the point or 15
+ * to 29 frames go by, and fires as it flies (legacy:30139-30449). Crowded, it steps out further than other flyers
  * and gives the attack up after a few step outs (legacy:30616-30705). */
 
 /* A point is reached where the walk stops for it, within 8 px. The
  * original's move stops within 4 (legacy:30362-30364), but a point the walk
  * calls reached and this did not would hold the flyer there for good. */
 #define HOVER_REACH_PX 8
-/* How near its point a hover attacker flies turned onto its target. */
-#define HOVER_FACE_PX 320
 
 static int hover_slot(const Unit *u, const UnitDef *def) {
     int slot = u->weapon_slot;
@@ -15413,7 +15383,7 @@ static void hover_frame(Unit *u, int h, const UnitDef *def, const Unit *t,
         if (u->air_crowd >= 5) {
             hover_crowded(u, h, def);
         } else if ((ev & UNIT_HOVER_EV_LANDED) && World_Rand(2) == 0u &&
-                   t && t->cur_speed_ppt <= 0.0f) {
+                   t && t->cur_speed_ppt == 0.0f) {   /* one backing is moving */
             u->hover_state = UNIT_HOVER_RANDOM;
             u->hover_wait = 1;
         } else {
@@ -15442,6 +15412,106 @@ static void hover_frame(Unit *u, int h, const UnitDef *def, const Unit *t,
     default:
         break;
     }
+}
+
+/* A point a holding flyer reaches by gliding: on the line from its
+ * target through it, the hover attack's own picks (legacy:30254-30315),
+ * as against a step out or a flight round, which it turns and flies to. */
+#define HOVER_LINE_PX 24
+static int hover_point_on_line(const Unit *u, int32_t tx, int32_t ty,
+                               int32_t px, int32_t py) {
+    if (u->hover_state != UNIT_HOVER_PICK && u->hover_state != UNIT_HOVER_WAIT)
+        return 0;
+    if (!(u->hover_events & UNIT_HOVER_ARMED)) return 0;
+    float fx = (float)(tx - u->world_x), fy = (float)(ty - u->world_y);
+    float len = sqrtf(fx * fx + fy * fy);
+    if (len < 1.0f) return 0;
+    float ex = (float)(px - u->world_x), ey = (float)(py - u->world_y);
+    float lat = (ex * fy - ey * fx) / len;
+    return lat <= (float)HOVER_LINE_PX && lat >= -(float)HOVER_LINE_PX;
+}
+
+/* Turned onto (tx, ty) to within 0x400 of a turn. */
+static int unit_body_on_line(const Unit *u, int32_t tx, int32_t ty) {
+    int32_t dx = tx - u->world_x, dy = ty - u->world_y;
+    if (dx == 0 && dy == 0) return 1;
+    int32_t want = (int32_t)(tak_atan2f((float)dx, -(float)dy) * 65536.0f / 6.2831853f);
+    int32_t hdg = (int32_t)(u->heading * 65536.0f / 6.2831853f);
+    int32_t err = (int16_t)(uint16_t)((hdg - want) & 0xffff);
+    return (err < 0 ? -err : err) <= 0x400;
+}
+
+/* How fast a flyer moves against its heading, px a tick. Each frame the
+ * original turns all but brakerate of its speed onto its heading and
+ * thrusts by acceleration against a drag of acceleration over
+ * maxvelocity (legacy:183961-184004, legacy:184045-184057), which
+ * settles here: 0.05 for the Iron Beak, 0.27 for the Wisp. */
+static float flyer_back_ppt(const UnitDef *def) {
+    float top = def->max_velocity;
+    if (top <= 0.0f) return 0.0f;
+    float a = def->acceleration > 0.0f && def->acceleration < top ? def->acceleration : top;
+    float b = def->brake_rate > 0.0f ? def->brake_rate : 0.0f;
+    float v = (2.0f * b + a) / (2.0f - a / top) * 0.5f;
+    return v < top * 0.5f ? v : top * 0.5f;
+}
+
+/* One tick of a holding hover attacker: along its heading only, never
+ * across it, its speed kept from tick to tick. It thrusts at its point
+ * against drag, brakes for it at brakerate, and backs at no more than
+ * flyer_back_ppt. Still turning onto its target, it only coasts down. Seen in the original: Wisps and Sky Knights glide in
+ * and out along the line to their target, the only time a flyer moves
+ * backwards, and never sideways (D-039). */
+static void hover_glide(Unit *u, const UnitDef *def, int turning) {
+    float top = def->max_velocity * 0.5f;
+    if (top <= 0.0f) return;
+    int32_t px, py;
+    hover_point(u, &px, &py);
+    float hx = tak_sinf(u->heading), hy = -tak_cosf(u->heading);
+    float along = ((float)(px - u->world_x) - u->subpixel_x) * hx +
+                  ((float)(py - u->world_y) - u->subpixel_y) * hy;
+    float acc = def->acceleration > 0.0f ? def->acceleration * 0.25f : top;
+    float brk = def->brake_rate > 0.0f ? def->brake_rate * 0.25f : top;
+    float back = flyer_back_ppt(def);
+    float v = u->cur_speed_ppt;
+    if (v > top) v = top;
+    if (v < -top) v = -top;
+    float stop = v * v / (2.0f * brk);
+    if (turning) along = 0.0f;   /* still turning onto it: it coasts down */
+    if (along > 0.5f) {
+        if (v < 0.0f) { v += brk; if (v > 0.0f) v = 0.0f; }
+        else if (stop >= along) { v -= brk; if (v < 0.0f) v = 0.0f; }
+        else v += acc * (1.0f - v / top);
+    } else if (along < -0.5f) {
+        if (v > 0.0f) { v -= brk; if (v < 0.0f) v = 0.0f; }
+        else if (stop >= -along) { v += brk; if (v > 0.0f) v = 0.0f; }
+        else { v -= acc; if (v < -back) v = -back; }
+    } else if (v > brk) {
+        v -= brk;
+    } else if (v < -brk) {
+        v += brk;
+    } else {
+        v = 0.0f;
+    }
+    float fx = u->subpixel_x + hx * v, fy = u->subpixel_y + hy * v;
+    int32_t mx = (int32_t)floorf(fx), my = (int32_t)floorf(fy);
+    int32_t nx = u->world_x + mx, ny = u->world_y + my;
+    const GameWorld *w = World_Get();
+    if (w && w->map_pixels_w > 64 && w->map_pixels_h > 64 &&
+        (nx < 32 || ny < 32 || nx > w->map_pixels_w - 32 || ny > w->map_pixels_h - 32)) {
+        /* The map's edge stops it, as its points stay 32 px inside. */
+        v = 0.0f;
+        mx = my = 0;
+        nx = u->world_x;
+        ny = u->world_y;
+        fx = u->subpixel_x;
+        fy = u->subpixel_y;
+    }
+    u->world_x = nx;
+    u->world_y = ny;
+    u->subpixel_x = fx - (float)mx;
+    u->subpixel_y = fy - (float)my;
+    u->cur_speed_ppt = v;
+    u->velocity = (int32_t)(v * 60.0f);
 }
 
 /* The hover attack on unit t, or on the ground at (tx, ty) when t is
@@ -15484,15 +15554,18 @@ static void hover_attack_tick(Unit *u, int h, const UnitDef *def,
     int32_t px, py;
     hover_point(u, &px, &py);
     int64_t ex = (int64_t)px - u->world_x, ey = (int64_t)py - u->world_y;
-    if (ex * ex + ey * ey >= HOVER_REACH_PX * HOVER_REACH_PX) {
+    if (ex * ex + ey * ey >= HOVER_REACH_PX * HOVER_REACH_PX &&
+        !hover_point_on_line(u, tx, ty, px, py)) {
         *desired = UNIT_ANIM_MOVING;
         *goal_x = px;
         *goal_y = py;
         return;
     }
-    /* At its point it turns onto the target and holds there. */
+    /* Holding: it turns onto the target, in place, then glides in and
+     * out along that line to its point (D-039). */
     *desired = UNIT_ANIM_ATTACKING;
     unit_face_toward(u, def, dx, dy);
+    g_hover_glide[h] = unit_body_on_line(u, tx, ty) ? 1 : 2;
 }
 
 /* ── Attack run ───────────────────────────────────────────────────────
@@ -16874,6 +16947,7 @@ static void Units_TickCombat(void) {
         int      hovering = 0;
         int64_t  target_d2 = 0;
         float    heading_at_entry = u->heading;
+        g_hover_glide[i] = 0;
         int      relocating = 0;
         int      passing = 0;
         g_turn_left = 0.0f;
@@ -17229,36 +17303,10 @@ static void Units_TickCombat(void) {
                 /* Keep walk thread alive — many scripts loop once and
                  * RETURN; restart while still moving. */
                 ensure_thread(u, "walk", &u->walk_thread_slot, NULL, 0);
-                /* A hover attacker's weapons stay on its target as it
-                 * flies (legacy:30223-30253). Within 320 px of its point
-                 * it holds itself turned onto a target unit, and further
-                 * out or on an air leg it faces its way
-                 * (legacy:241346-241351). On a point on the ground it turns
-                 * onto the point while in range and flies straight, ours
-                 * (D-039). */
-                int64_t gox = (int64_t)goal_x - u->world_x;
-                int64_t goy = (int64_t)goal_y - u->world_y;
-                int on_unit = u->target >= 0 && u->target < g_unit_count;
-                if (hovering && unit_faces_target(def) &&
-                    (on_unit ? (u->hover_events & UNIT_HOVER_ARMED) && !air_leg_on &&
-                               gox * gox + goy * goy <=
-                                   (int64_t)HOVER_FACE_PX * HOVER_FACE_PX
-                             : target_in_range)) {
-                    int32_t fx = u->cmd_x, fy = u->cmd_y;
-                    if (u->target >= 0 && u->target < g_unit_count) {
-                        fx = g_units[u->target].world_x;
-                        fy = g_units[u->target].world_y;
-                    }
-                    if (fx != u->world_x || fy != u->world_y) {
-                        g_walk_face_on = 1;
-                        g_walk_creep = on_unit;
-                        g_walk_face = tak_atan2f((float)(fx - u->world_x),
-                                                 -(float)(fy - u->world_y));
-                    }
-                }
+                /* Its weapons stay on the target as it flies (legacy:30223-30253).
+                 * It faces its way, seen in the original against the reading of
+                 * legacy:241346-241351 (D-039). */
                 int arrived = walk_tick(u, def, goal_x, goal_y);
-                g_walk_face_on = 0;
-                g_walk_creep = 0;
                 /* A flyer's patrol leg ends within 128 px of its point and
                  * the next starts at speed, as the original's flyer patrol
                  * legs end within 128 px (legacy:26275, D-049). */
@@ -17607,7 +17655,8 @@ static void Units_TickCombat(void) {
             } break;
 
             case UNIT_ANIM_ATTACKING: {
-                u->velocity = 0; u->cur_speed_ppt = 0.0f;
+                if (g_hover_glide[i]) hover_glide(u, def, g_hover_glide[i] == 2);
+                else { u->velocity = 0; u->cur_speed_ppt = 0.0f; }
                 /* The weapon in hand. The others fire after the switch. */
                 if (target_in_range) unit_fire_tick(u, i, def);
             } break;

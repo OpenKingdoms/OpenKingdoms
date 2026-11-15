@@ -15085,12 +15085,13 @@ TEST(a_harpy_takes_a_swordsman_standing_or_walking_across) {
     corpse_shutdown(&platform);
     ASSERT(ok);
     ASSERT(set);
-    /* Pinned. Every target is taken by the first shot, one still target by
-     * its second. A still one is shot as the Harpy climbs (D-026). */
+    /* Pinned. Every target is taken, fired on low in the Harpy's climb
+     * (D-026) as it flies in facing its way (D-039). Two still ones, seeds
+     * 1000 and 16838, outlast its first shot and are taken at tick 284. */
     ASSERT_EQ_INT(4, still);
-    ASSERT_EQ_INT(6, still_shots);
+    ASSERT_EQ_INT(8, still_shots);
     ASSERT_EQ_INT(4, walking);
-    ASSERT_EQ_INT(4, walking_shots);
+    ASSERT_EQ_INT(8, walking_shots);
 }
 
 /* Use Crusades Units loads the Crusades balance set, unitscb/ in place
