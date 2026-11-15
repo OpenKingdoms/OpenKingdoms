@@ -943,6 +943,10 @@ typedef struct UnitMoveLeg {
  * under it straight away, with no glide (legacy:24296-24382). */
 #define UNIT_AIR_LOOK    5
 
+/* Set in Unit.air_band once a flyer's move has given its point up for
+ * its ring, which the low bits give in 16 px (M-017). */
+#define UNIT_AIR_BAND_RING 0x80u
+
 /* Unit.hover_state, the hover attack's stages (legacy:30164-30449):
  * closing to within its distance plus 160 px, a point to pick next
  * frame, holding it until a look, a random bearing to pick next frame,
@@ -1079,10 +1083,12 @@ typedef struct Unit {
      * legacy:24297-24399). air_crowd is the crowd score, air_mode a
      * UNIT_AIR_* leg flown to (air_x, air_y) until within air_reach px,
      * and air_circles counts the circles flown round (air_ox, air_oy) at
-     * bearing air_bearing while no landing spot is clear. air_band is
-     * how near its point a move ends, in 16 px, 0 before it is drawn,
-     * and air_hold the frames before the move may end or, once it has,
-     * before the flyer may land. */
+     * bearing air_bearing while no landing spot is clear. air_band's
+     * low bits are the ring a move falls back to, in 16 px: rand(5) + 5,
+     * or 1 for a product off its factory, which draws none. 0 is not yet
+     * drawn, and UNIT_AIR_BAND_RING is set once the move has given its
+     * point up for the ring (M-017). air_hold is the frames before the
+     * move may end or, once it has, before the flyer may land. */
     int8_t     air_crowd;
     uint8_t    air_mode;
     uint8_t    air_band;

@@ -1657,6 +1657,43 @@ TEST(flyers_sent_to_one_place_do_not_stack) {
     mv_end();
 }
 
+/* The tick by which n Harpies sent to one point are all down, -1 when
+ * they are not by tick 9000. */
+static int mv_flock_down_at(int n) {
+    if (!mv_world()) return -1;
+    int harpy = mv_add_harpy();
+    if (harpy < 0) return -1;
+    int h[30];
+    if (n > 30) n = 30;
+    for (int i = 0; i < n; i++) {
+        h[i] = Units_Spawn(harpy, 1, 0, 1000 + (i % 5) * 48, 1500 + (i / 5) * 48);
+        if (h[i] < 0) return -1;
+        Units_DebugSetAggro(h[i], UNIT_AGGRO_PASSIVE);
+    }
+    for (int i = 0; i < n; i++) Units_OrderMove(h[i], 2000, 1600);
+    int down = -1;
+    for (int t = 0; t < 9000 && down < 0; t++) {
+        Units_TickEngines();
+        int up = 0;
+        for (int i = 0; i < n; i++) {
+            const Unit *u = mv_unit(h[i]);
+            up += u->flying || u->flight_alt > 0.0f;
+        }
+        if (!up && t > 60) down = t;
+    }
+    mv_end();
+    return down;
+}
+
+/* M-017: a flock gives its point up for the ring once the crowd steps it
+ * out there. Making for the point alone, ten took 2134 ticks, twenty 4218. */
+TEST(a_flock_sent_to_one_point_settles_quickly) {
+    int ten = mv_flock_down_at(10), twenty = mv_flock_down_at(20);
+    printf("(ten down at tick %d, twenty at %d) ", ten, twenty);
+    ASSERT(ten > 0 && ten <= 1700);
+    ASSERT(twenty > 0 && twenty <= 2200);
+}
+
 /* The Veruna dirigible has canfly and no BeginFlight in its script. It
  * flies and lands like any flyer (legacy:162986-162987,
  * legacy:24120-24131), so six sent to one point part in the air and come
@@ -2190,6 +2227,144 @@ TEST(a_landing_flyer_is_in_the_air_until_it_is_down) {
     /* Down on dry ground it is told 1. */
     ASSERT_EQ_INT(1, (int)u->sfx_occupy);
     ASSERT_EQ_INT(1, Units_DebugScriptEventCount(h, UNIT_SCRIPT_EV_BEGIN_LANDING));
+    mv_end();
+}
+
+/* The tick a flyer that has flown comes down, -1 when not by tick 4000. */
+static int mv_flyer_down_at(int h) {
+    int flew = 0;
+    for (int t = 0; t < 4000; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (u->flying) flew = 1;
+        if (flew && !u->flying && u->flight_alt <= 0.0f) return t;
+    }
+    return -1;
+}
+
+/* A lone flyer sent to a point over clear ground comes down on the point,
+ * as the original's was seen to (docs/notes/2026-10-04-air-traffic.md). */
+TEST(a_flyer_sent_to_a_point_comes_down_on_it) {
+    ASSERT_NOT_NULL(mv_island());
+    int h = Units_Spawn(MV_FLY_DRAG, 1, 0, 2300, 1500);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    int32_t gx = 2800, gy = 1500;
+    Units_OrderMove(h, gx, gy);
+    int landed_at = mv_flyer_down_at(h);
+    const Unit *u = mv_unit(h);
+    printf("(down at tick %d, %.0f px from the point) ", landed_at,
+           sqrt((double)mv_dist2(u, gx, gy)));
+    ASSERT(landed_at >= 0);
+    ASSERT_EQ_INT(UNIT_CMD_NONE, u->cmd_kind);
+    ASSERT(mv_dist2(u, gx, gy) <= (int64_t)32 * 32);
+    mv_end();
+}
+
+/* M-017: one try at the point per order. A flyer that gave its point up
+ * and is sent on by the computer's own move tries the new point. */
+TEST(a_flyer_sent_on_after_giving_its_point_up_tries_the_new_one) {
+    ASSERT_NOT_NULL(mv_island());
+    int h = Units_Spawn(MV_FLY_DRAG, 1, 0, 2300, 1500);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    Units_OrderMove(h, 2500, 1500);
+    for (int t = 0; t < 60 && !mv_unit(h)->air_band; t++) Units_TickEngines();
+    ASSERT(mv_unit(h)->air_band != 0);
+    /* As the crowd would have it. */
+    ((Unit *)mv_unit(h))->air_band |= UNIT_AIR_BAND_RING;
+    int32_t gx = 2900, gy = 1500;
+    Units_CommandMoveUnit(h, gx, gy);
+    int landed_at = mv_flyer_down_at(h);
+    const Unit *u = mv_unit(h);
+    printf("(down at tick %d, %.0f px from the new point) ", landed_at,
+           sqrt((double)mv_dist2(u, gx, gy)));
+    ASSERT(landed_at >= 0);
+    ASSERT(mv_dist2(u, gx, gy) <= (int64_t)32 * 32);
+    mv_end();
+}
+
+/* A flyer on queued points goes over each and slows there, as the
+ * original's was seen to (docs/notes/2026-10-04-air-traffic.md). */
+TEST(a_flyer_on_queued_points_slows_at_each) {
+    ASSERT_NOT_NULL(mv_island());
+    int h = Units_Spawn(MV_FLY_DRAG, 1, 0, 2300, 1500);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    static const int32_t wx[3] = { 2550, 2550, 2800 }, wy[3] = { 1500, 1800, 1800 };
+    for (int k = 0; k < 3; k++) {
+        UnitMoveLeg leg;
+        memset(&leg, 0, sizeof leg);
+        leg.x = wx[k];
+        leg.y = wy[k];
+        leg.kind = UNIT_LEG_MOVE;
+        ASSERT_EQ_INT(1, Units_OrderMoveLeg(h, &leg, k > 0));
+    }
+    int64_t best[3] = { INT64_MAX, INT64_MAX, INT64_MAX };
+    float slowest[3] = { 1e9f, 1e9f, 1e9f }, top = 0.0f;
+    for (int t = 0; t < 3000; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (u->cur_speed_ppt > top) top = u->cur_speed_ppt;
+        for (int k = 0; k < 3; k++) {
+            int64_t d2 = mv_dist2(u, wx[k], wy[k]);
+            if (d2 < best[k]) best[k] = d2;
+            if (u->flying && d2 <= 24 * 24 && u->cur_speed_ppt < slowest[k])
+                slowest[k] = u->cur_speed_ppt;
+        }
+    }
+    printf("(nearest %.0f, %.0f and %.0f px, slowest there %.2f, %.2f and "
+           "%.2f of %.2f) ", sqrt((double)best[0]), sqrt((double)best[1]),
+           sqrt((double)best[2]), (double)slowest[0], (double)slowest[1],
+           (double)slowest[2], (double)top);
+    for (int k = 0; k < 3; k++) {
+        ASSERT(best[k] <= 12 * 12);
+        /* Well under its cruise, whether or not it comes to a stop. */
+        ASSERT(slowest[k] <= top * 0.5f);
+    }
+    mv_end();
+}
+
+/* Sent again to where it gave its point up, by the computer's same move
+ * or once it is down, a flyer keeps to its ring and does not fly back. */
+TEST(a_flyer_sent_again_where_it_gave_up_keeps_its_ring) {
+    ASSERT_NOT_NULL(mv_island());
+    int h = Units_Spawn(MV_FLY_DRAG, 1, 0, 2300, 1500);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    int32_t gx = 2800, gy = 1500;
+    Units_CommandMoveUnit(h, gx, gy);
+    for (int t = 0; t < 60 && !mv_unit(h)->air_band; t++) Units_TickEngines();
+    ASSERT(mv_unit(h)->air_band != 0);
+    /* As the crowd would have it. */
+    ((Unit *)mv_unit(h))->air_band |= UNIT_AIR_BAND_RING;
+    int flew = 0, down = -1;
+    for (int t = 0; t < 4000 && down < 0; t++) {
+        if (t % 30 == 0 && mv_unit(h)->cmd_kind == UNIT_CMD_MOVE)
+            Units_CommandMoveUnit(h, gx, gy);
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (u->flying) flew = 1;
+        if (flew && !u->flying && u->flight_alt <= 0.0f) down = t;
+    }
+    ASSERT(down >= 0);
+    int32_t lx = mv_unit(h)->world_x, ly = mv_unit(h)->world_y;
+    int64_t short2 = mv_dist2(mv_unit(h), gx, gy);
+    int64_t strayed2 = 0;
+    for (int t = 0; t < 1200; t++) {
+        if (t % 120 == 0 && mv_unit(h)->cmd_kind == UNIT_CMD_NONE)
+            Units_CommandMoveUnit(h, gx, gy);
+        Units_TickEngines();
+        int64_t d2 = mv_dist2(mv_unit(h), lx, ly);
+        if (d2 > strayed2) strayed2 = d2;
+    }
+    mv_run(600);
+    printf("(down %.0f px short, strayed %.0f px from where it landed) ",
+           sqrt((double)short2), sqrt((double)strayed2));
+    ASSERT(short2 >= (int64_t)64 * 64);
+    /* A hop where it is, as before M-017, and no flight back to the point. */
+    ASSERT(strayed2 <= (int64_t)48 * 48);
+    ASSERT_EQ_INT(0, (int)mv_unit(h)->flying);
     mv_end();
 }
 
@@ -3003,6 +3178,7 @@ int main(int argc, char **argv) {
     RUN(a_ground_crowd_packs_as_it_did);
     TEST_SUITE("Flyers");
     RUN(flyers_sent_to_one_place_do_not_stack);
+    RUN(a_flock_sent_to_one_point_settles_quickly);
     RUN(flyers_without_flight_scripts_part_and_land);
     RUN(a_flyer_taken_over_in_the_air_is_still_up);
     RUN(a_patrolling_flock_spreads_out);
@@ -3013,6 +3189,10 @@ int main(int argc, char **argv) {
     RUN(a_flyer_stopped_off_the_shore_lands_on_the_island);
     RUN(a_flyer_stopped_over_land_lands_where_it_is);
     RUN(a_landing_flyer_is_in_the_air_until_it_is_down);
+    RUN(a_flyer_sent_to_a_point_comes_down_on_it);
+    RUN(a_flyer_sent_on_after_giving_its_point_up_tries_the_new_one);
+    RUN(a_flyer_on_queued_points_slows_at_each);
+    RUN(a_flyer_sent_again_where_it_gave_up_keeps_its_ring);
     RUN(the_landing_search_repeats_exactly);
     RUN(a_flyer_cruises_over_the_sea_not_the_sea_floor);
     RUN(a_ship_is_drawn_at_its_waterline_not_on_the_sea_floor);

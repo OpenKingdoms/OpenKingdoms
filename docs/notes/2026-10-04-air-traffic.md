@@ -100,11 +100,16 @@ the flyer is within its reach, and a new order ends it. The leg, the
 score and the circle are in the state hash and the unit record (version
 11).
 
-A flyer's move now ends at a ring (rand(5) + 5) * 16 px from its point,
-once rand(10) + 5 frames have gone by since it set out. The flyer makes
-for the nearest point of the ring, brakes onto it and hovers there until
-the frames are up. It then stands by two frames before it looks for
-ground. A formation move keeps its exact points.
+A flyer's move draws its ring of (rand(5) + 5) * 16 px and its
+rand(10) + 5 frames as it sets out. The flyer flies to the point itself,
+brakes onto it and hovers there until the frames are up. One that the
+crowd score steps out within its ring of the point gives the point up,
+and its move ends on the ring instead (M-017). Each new order gives it
+one try at its point again, but not a computer player's move to the
+point it was last sent to while it is idle, which makes for the ring
+and ends there as before. Either way it then stands by two frames
+before it looks for ground. A formation move keeps its exact points. Until 2026-11-14 every flyer made for the nearest point
+of the ring and stopped there (see below).
 
 A landed flyer with the flight pair is a mobile occupant, stamped when
 it lands and lifted when it takes off.
@@ -123,9 +128,63 @@ it lands and lifted when it takes off.
 - A saturated air cell, 0xffff, passes the landing test in the original.
   The engine has no air cells, so it never comes up.
 - The original snaps a move's point to its footprint's cell lattice
-  before the ring is drawn. The engine keeps the point as clicked, which
-  is at most 8 px off and inside the ring (M-014).
+  before the ring is drawn. The engine keeps the point as clicked, up to
+  8 px off on each axis (M-014).
 - The five units with `canfly` and no BeginFlight in their scripts kept
   out of the air traffic. Since 2026-10-16 they fly, step out and land
   like the rest, as the original's missions follow the canfly bit alone
   (legacy:162986-162987, legacy:24120-24131).
+
+## Seen in the original on 2026-11-14
+
+A flyer was sent to a point in the original and in the engine, and a
+picture was taken of each.
+
+- The original's flyer flies directly over the point it was sent to and
+  then comes down. A little braking carries it onto the point, and it
+  stops quickly. The engine's flyer stopped more than 96 px short.
+- The original's flyer does not look for ground until it has flown one
+  whole turn of its flight animation, rising all the while. So a short
+  hop takes longer there than it does here.
+
+The move's ring of (rand(5) + 5) * 16 px, above, is where the mission
+ends, and the engine had taken it for where the flight ends: it flew to
+the nearest point of the ring and stopped there. It now flies to the
+point itself unless a crowd turns it back to the ring (2026-11-15,
+below). The ring and the frames the mission waits are still drawn, and
+the frames are still waited. The wait of one turn of the flight
+animation is not done yet.
+
+Also seen that day: flyers sent to one point in the original take no
+ground of their own beforehand, so they contend for the same landing
+spot. The ring had hidden that in the
+engine, since each flyer stopped on its own part of it.
+
+## Seen in the original on 2026-11-15
+
+- The original's contention is slow. Four Gryphons sent to one point
+  took over 30 seconds to all land at the default game speed.
+- A flyer given queued waypoints slows down and turns at each point. It
+  does not cut the corner.
+
+The engine now goes over each queued point too, and stops there:
+arriving ends the walk at no speed. In
+`a_flyer_on_queued_points_slows_at_each` a flyer passes within 1, 2 and
+7 px of three points and comes to a stop by each. On the ring it had
+passed 72 to 101 px wide of every one. Whether the original's flyer
+comes to a full stop at a point was not seen.
+
+The slow contention is not copied. The engine proposes a departure for
+it (M-017): a flyer tries the point once, and once the crowd score
+steps it out within its ring it ends its move on the ring as before. A
+lone flyer still lands on its point, and a flock settles nearly as fast
+as it did on the ring. Harpies sent to one point were all down by these
+ticks:
+
+| Harpies | On the ring | At the point alone | Now |
+|---|---|---|---|
+| 10 | 1312 | 2134 | 1490 |
+| 20 | 1532 | 4218 | 1778 |
+| 30 | 1712 | 6042 | 1924 |
+
+A flyer counts as down here once it has landed and its height is 0.

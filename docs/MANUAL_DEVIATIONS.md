@@ -1617,13 +1617,15 @@ Format per entry:
   holder's list and the holder on its, and the cell passes to one of
   them at random, so a third sees the holder and those on its list that
   cover the cell (legacy:218336-218512). One smaller difference goes
-  with it. A move ends on its ring round the point as
-  clicked, where the original first moves the point onto its
-  footprint's cell lattice, at most 8 px away (legacy:25075-25083).
+  with it. A flyer's move keeps its point as clicked, where the original
+  first moves the point onto its footprint's cell lattice, up to 8 px
+  on each axis (legacy:25075-25083).
 - Why: the pairs give the original's count for a pair and for a flock
   without an air layer in the world or a draw from the generator for
-  every shared cell. The lattice step moves a point by less than the
-  ring's smallest size.
+  every shared cell. The landing test takes the footprint's corner to
+  the nearest cell (legacy:220088-220089), the same rounding as the
+  snap, so a flyer that comes down on the point as clicked tests the
+  cells the snapped point would give.
 - Citation: the manual describes no rule for it. The original's rules
   are in docs/notes/2026-10-04-air-traffic.md.
 
@@ -1661,6 +1663,35 @@ Format per entry:
   up the next unit for good.
 - Citation: the manual describes no rule for this. The getbuilt mission
   that sends the unit off is at legacy:9694-9711.
+
+## M-017: A crowded flyer gives its point up for its ring
+
+- Change: a flyer on a move that the crowd score steps out of a crowd
+  while it is within its ring of the point, (rand(5) + 5) * 16 px
+  (legacy:25066-25110), gives the point up. Its move then ends on the
+  ring and the landing search runs from where it stops. Each new order
+  gives it one try at its point again. A computer player's move to the
+  point the flyer was last sent to, given while it is idle, is no new
+  try and ends on the ring, at once when the flyer is inside it, so an
+  air group the computer keeps sending at its target stays down. In
+  the original every flyer sent to one point flies on to that point
+  after its mission ends on the ring, so a flock contends for one spot,
+  and slowly: four Gryphons sent to one point were seen to take over 30
+  seconds to all land at the default game speed.
+- Why: it is proposed as a deliberate improvement on that slow
+  contention. A lone flyer still lands on its point, and a flock
+  settles nearly as fast as it did when every move ended on the ring.
+  The step out is the sign that the point is contended. It comes only
+  where airborne flyers share cells, and the score, the ring and the
+  choice are in the state hash and the unit record, so the choice is
+  deterministic. A landing refused at the point was not taken as the
+  sign, as a lone flyer sent over the sea would then give its point up.
+- Measured: Harpies sent to one point in `test_movement` were all down
+  by tick 1490 for ten, 1778 for twenty and 1924 for thirty. Ending on
+  the ring alone it was 1312, 1532 and 1712. Making for the point alone
+  it was 2134, 4218 and 6042.
+- Citation: the manual describes no rule for it. What was seen in the
+  original is in docs/notes/2026-10-04-air-traffic.md.
 
 ## D-006: Chat messages expire on the wall clock
 

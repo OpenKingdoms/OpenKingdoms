@@ -4718,6 +4718,13 @@ static Unit *order_target(int handle) {
  * still behind it. */
 static int g_leg_taking;
 
+/* An order given past order_fresh: a flyer's next move draws its ring
+ * and frames again and has its one try at the point (M-017). */
+static void order_air_fresh(Unit *u) {
+    u->air_band = 0;
+    u->air_hold = 0;
+}
+
 /* A new order that is not queued: the legs behind the old one, its
  * formation and the heading it was to take or hold all go. */
 static void order_fresh(Unit *u) {
@@ -5633,6 +5640,16 @@ void Units_CommandMoveUnit(int handle, int32_t world_x, int32_t world_y) {
     if (handle < 0 || handle >= g_unit_count) return;
     Unit *u = &g_units[handle];
     if (u->alive != 1) return;
+    /* The computer sends the same move again and again: that is one. Sent
+     * idle to the point it was last sent to, a flyer has had its try there. */
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    int same = u->cmd_x == world_x && u->cmd_y == world_y;
+    if (same && u->cmd_kind == UNIT_CMD_NONE && d && d->can_fly) {
+        u->air_band = UNIT_AIR_BAND_RING;
+        u->air_hold = 0;
+    } else if (!same || u->cmd_kind != UNIT_CMD_MOVE) {
+        order_air_fresh(u);
+    }
     u->cmd_kind = UNIT_CMD_MOVE;
     u->cmd_x = world_x;
     u->cmd_y = world_y;
@@ -5648,6 +5665,7 @@ void Units_CommandPatrolUnit(int handle, int32_t world_x, int32_t world_y) {
     if (handle < 0 || handle >= g_unit_count) return;
     Unit *u = &g_units[handle];
     if (u->alive != 1) return;
+    order_air_fresh(u);
     u->cmd_kind = UNIT_CMD_PATROL;
     u->cmd_x = world_x;
     u->cmd_y = world_y;
@@ -5691,6 +5709,7 @@ static void command_attack_unit_ex(int handle, int target_handle, int respect_fo
     if (handle == target_handle) return;
     if (!unit_players_are_enemies(u->player_id, t->player_id)) return;
     if (respect_fog && !unit_can_see_target(u, t)) return;
+    order_air_fresh(u);
     u->cmd_kind = UNIT_CMD_ATTACK;
     u->attack_explicit = UNIT_ATTACK_ORDER;
     u->target = (int16_t)target_handle;
@@ -5750,6 +5769,7 @@ int Units_CommandFightUnit(int handle, int target_handle) {
         u->post_y = u->world_y;
         u->post_leash = (uint16_t)d->leash_length;
     }
+    order_air_fresh(u);
     u->cmd_kind = UNIT_CMD_ATTACK;
     u->attack_explicit = UNIT_ATTACK_FIGHT;
     u->target = (int16_t)target_handle;
@@ -14837,20 +14857,24 @@ static int flyer_crowd_limit(const Unit *u) {
     }
 }
 
-/* VTOL_Move ends once the flyer is within (rand(5) + 5) * 16 px of its
- * point, and no sooner than rand(10) + 5 frames after it set out
- * (legacy:25066-25110). It makes for the nearest point of that ring and
- * brakes onto it, and the walk's arrival there ends the move. */
-static void flyer_move_band(Unit *u, const UnitDef *def,
+/* The ring a flyer's move falls back to, in px. */
+static int64_t flyer_band_px(const Unit *u) {
+    return (int64_t)(u->air_band & ~UNIT_AIR_BAND_RING) * 16;
+}
+
+/* A move makes for its point, and for the nearest point of its ring
+ * (legacy:25066-25110) once the crowd has stepped it out there (M-017). */
+static void flyer_move_goal(Unit *u, const UnitDef *def,
                             int32_t *goal_x, int32_t *goal_y) {
     if (!unit_def_has_flight(def) || u->move_group) return;
-    if (u->air_band == 0) {
-        u->air_band = (uint8_t)(World_Rand(5) + 5);
+    if (flyer_band_px(u) == 0) {
+        u->air_band = (uint8_t)((u->air_band & UNIT_AIR_BAND_RING) | (World_Rand(5) + 5));
         u->air_hold = (uint8_t)(World_Rand(10) + 5);
     }
+    if (!(u->air_band & UNIT_AIR_BAND_RING)) return;
     int64_t dx = (int64_t)u->world_x - u->cmd_x;
     int64_t dy = (int64_t)u->world_y - u->cmd_y;
-    int64_t band = (int64_t)u->air_band * 16;
+    int64_t band = flyer_band_px(u);
     int64_t d2 = dx * dx + dy * dy;
     if (d2 <= band * band) {
         *goal_x = u->world_x;
@@ -14860,6 +14884,16 @@ static void flyer_move_band(Unit *u, const UnitDef *def,
     float s = (float)band / sqrtf((float)d2);
     *goal_x = u->cmd_x + (int32_t)((float)dx * s);
     *goal_y = u->cmd_y + (int32_t)((float)dy * s);
+}
+
+/* A flyer on a move stepped out of a crowd within its ring of the point
+ * gives the point up for the ring (M-017). */
+static void flyer_move_crowded(Unit *u) {
+    if (u->cmd_kind != UNIT_CMD_MOVE || u->move_group || !u->air_band) return;
+    int64_t dx = (int64_t)u->world_x - u->cmd_x;
+    int64_t dy = (int64_t)u->world_y - u->cmd_y;
+    int64_t band = flyer_band_px(u);
+    if (dx * dx + dy * dy <= band * band) u->air_band |= UNIT_AIR_BAND_RING;
 }
 
 /* Whether a flyer holds more than a tenth of its top speed
@@ -14911,6 +14945,7 @@ static int flyer_air_tick(Unit *u, int h, const UnitDef *def,
              (u->hover_state < UNIT_RUN_IN && (u->hover_events & UNIT_HOVER_FAR)))) {
             int fx, fz;
             unit_occ_fp(u, &fx, &fz);
+            flyer_move_crowded(u);
             flyer_step_out(u, h, ((int)World_Rand(15) + fx) * 16);
         } else if (idle && !u->air_hold && u->air_mode == UNIT_AIR_NONE &&
                    flyer_fast(u, def)) {
@@ -16832,7 +16867,7 @@ static void Units_TickCombat(void) {
             desired = UNIT_ANIM_MOVING;
             goal_x = u->cmd_x;
             goal_y = u->cmd_y;
-            if (def->can_fly) flyer_move_band(u, def, &goal_x, &goal_y);
+            if (def->can_fly) flyer_move_goal(u, def, &goal_x, &goal_y);
             int pt = unit_pass_target(u);
             passing = pt >= 0 &&
                       unit_weapon_reaches(u, def, unit_pass_slot(u, def), &g_units[pt]);

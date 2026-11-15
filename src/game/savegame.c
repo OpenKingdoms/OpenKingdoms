@@ -369,10 +369,10 @@ _Static_assert(DEFS_HASH + 8u == TAK_DEFS_RECORD_BYTES,
 #define U_BUILD_WAIT    (U_BUILD_ENDLESS + 2u)
 #define U_BUILD_DEF     (U_BUILD_ENDLESS + 3u)
 #define U_LEG_ENDLESS   (U_BUILD_ENDLESS + 5u)
-/* Version 11 on: a flyer's crowd score, the air leg it flies, how near
- * its point its move ends and the frames it holds. An older record
- * reads back uncrowded, on no leg, with the ring still to draw and
- * nothing held. */
+/* Version 11 on: a flyer's crowd score, the air leg it flies, the ring
+ * its move falls back to with the bit that says it has, and the frames
+ * it holds. An older record reads back uncrowded, on no leg, with the
+ * ring still to draw and nothing held. */
 #define U_AIR_CROWD     (U_LEG_ENDLESS + 2u)
 #define U_AIR_MODE      (U_AIR_CROWD + 1u)
 #define U_AIR_REACH     (U_AIR_CROWD + 2u)
