@@ -11584,7 +11584,7 @@ static void enter_state(Unit *u, UnitAnimState new_state) {
 static float g_turn_left;
 
 /* A flyer's roll into a turn, by bankscale and its speed as the turn
- * starts (docs/notes/2026-11-15-flyers-bank-into-a-turn.md, D-050). */
+ * starts (docs/notes/2026-11-15-flyers-bank-into-a-turn.md, D-051). */
 #define BANK_TOP      0.6981317f   /* 40 degrees at top speed, bankscale 1 */
 #define BANK_LEAST    0.0872665f   /* a turn under 5 degrees, a twitch, is none */
 #define BANK_IN       0.07f        /* a tick, 8 degrees a frame */
@@ -13356,6 +13356,16 @@ static int unit_closing_to_strike(const Unit *u, const UnitDef *def) {
     return weapon_is_melee(&def->weapons[slot]);
 }
 
+/* A flyer's step ending in the map's 32 px rim further out than it began.
+ * One back in from the rim is let be. */
+static int air_step_out(int32_t x0, int32_t y0, int32_t nx, int32_t ny) {
+    const GameWorld *w = World_Get();
+    if (!w || w->map_pixels_w <= 64 || w->map_pixels_h <= 64) return 0;
+    int32_t mw = w->map_pixels_w - 32, mh = w->map_pixels_h - 32;
+    return (nx < 32 && nx < x0) || (ny < 32 && ny < y0) ||
+           (nx > mw && nx > x0) || (ny > mh && ny > y0);
+}
+
 /* A flyer carried on along its heading at its speed for a tick in which
  * its walk did not move it. */
 static void flyer_coast(Unit *u) {
@@ -13365,10 +13375,7 @@ static void flyer_coast(Unit *u) {
     float fy = u->subpixel_y - tak_cosf(u->heading) * v;
     int32_t mx = (int32_t)floorf(fx), my = (int32_t)floorf(fy);
     int32_t nx = u->world_x + mx, ny = u->world_y + my;
-    const GameWorld *w = World_Get();
-    if (w && w->map_pixels_w > 64 && w->map_pixels_h > 64 &&
-        (nx < 32 || ny < 32 || nx > w->map_pixels_w - 32 || ny > w->map_pixels_h - 32))
-        return;
+    if (air_step_out(u->world_x, u->world_y, nx, ny)) return;
     u->world_x = nx;
     u->world_y = ny;
     u->subpixel_x = fx - (float)mx;
@@ -13412,7 +13419,7 @@ static float flyer_corner(const Unit *u, int32_t px, int32_t py, float *reach) {
 }
 
 /* Its speed for a turn: top times 1 - turn / the turn it stops for
- * (docs/notes/2026-11-15-flyers-slow-for-a-corner.md, D-050). */
+ * (docs/notes/2026-11-15-flyers-slow-for-a-corner.md, D-051). */
 static float flyer_corner_ppt(float corner, float top, float turn_rate) {
     float tr = turn_rate < 100.0f ? 100.0f : turn_rate > 1000.0f ? 1000.0f : turn_rate;
     float stop = 1.6580628f + 0.6108652f * (1000.0f - tr) / 900.0f;
@@ -13627,7 +13634,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
         float d_next = sqrtf(ndx * ndx + ndy * ndy);
         if (u->flying && def->can_fly && !g_walk_face_on) {
             /* Thrust against a drag of acceleration over maxvelocity
-             * (legacy:183961-184004, legacy:184045-184057), D-050. */
+             * (legacy:183961-184004, legacy:184045-184057), D-051. */
             if (v < 0.0f) v = 0.0f;
             int brake = stop_dist >= d_next;
             float v_cap = flyer_corner_ppt((float)he * (6.2831853f / 65536.0f), max_ppt,

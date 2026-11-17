@@ -1689,7 +1689,7 @@ Format per entry:
 - Measured: Harpies sent to one point in `test_movement` were all down
   by tick 1490 for ten, 1778 for twenty and 1924 for thirty. Ending on
   the ring alone it was 1312, 1532 and 1712. Making for the point alone
-  it was 2134, 4218 and 6042. Since the flyer's own mover (D-050) ten,
+  it was 2134, 4218 and 6042. Since the flyer's own mover (D-051) ten,
   twenty and thirty are down by 1282, 1612 and 1826.
 - Citation: the manual describes no rule for it. What was seen in the
   original is in docs/notes/2026-10-04-air-traffic.md.
@@ -2737,11 +2737,11 @@ Format per entry:
   the approach. A patrol leg walked to within 8 px braked every flyer to
   a stop on each point, which the playtest saw on Parrots. Since
   2026-11-15 a patroller slows for the turn onto its next leg by how
-  sharp it is, as on queued moves (D-050). In a reversal it now all but
+  sharp it is, as on queued moves (D-051). In a reversal it now all but
   stops: the Parrot's values come down to 0.04 of 2.46 px a tick, where
   the 128 px rule alone kept about 0.6. No Parrot was measured in the
   original. Its reversal rests on the Wisp's 136 degree reversals, which
-  came down to 0 to 0.25 of its speed, and on D-050's line for the turn
+  came down to 0 to 0.25 of its speed, and on D-051's line for the turn
   a flyer stops for. The Dirigible's patrol turns were judged by eye to
   match its queued ones.
 - Citation: the run (legacy:28491-29118), the reach test and formation
@@ -2752,7 +2752,7 @@ Format per entry:
   160 px, a shape the engine does not copy. The manual is silent.
   docs/notes/2026-11-14-air-attacks-and-dropped-shots.md has the detail.
 
-## D-050: A flyer's turns and bank follow recordings, not a traced rule
+## D-051: A flyer's turns and bank follow recordings, not a traced rule
 
 - Change: a flyer in the air slows for each turn by how sharp it is,
   to top times 1 - turn / the turn it stops for, and never below 0.03
