@@ -2519,7 +2519,7 @@ Format per entry:
   to tick. Backwards it moves no faster than (2 brakerate +
   acceleration) / (2 - acceleration / maxvelocity) a frame, and never
   faster than its top speed, 0.05 px a tick for the Iron Beak and 0.27
-  for the Wisp. The top speed bound is the engine's own, for a flyer
+  for the Wisp. The top speed is the engine's own bound for a flyer
   whose rates would give more. A point off that line,
   a step out or a flight round the target, it turns and flies to. Past
   stage 1, holding its point or flying round its target, it counts
