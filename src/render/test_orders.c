@@ -2307,10 +2307,9 @@ static int oq_add_harpy(void) {
 }
 
 /* Harpies summoned without end. One done flies off the spot to its
- * short step's point (docs/notes/2026-10-04-air-traffic.md). In the air
- * it holds no ground cell, so the next frame goes up under it at once
- * and the order goes on (legacy:12088-12124, 12272-12315, 25066-25110,
- * 219134-219147). */
+ * short step's point. In the air it holds no ground cell, so the next
+ * frame goes up under it at once and the order goes on
+ * (legacy:12088-12124, 12272-12315, 25066-25110, 219134-219147). */
 TEST(a_summons_of_flyers_goes_on_without_end) {
     ASSERT_NOT_NULL(oq_world());
     int harpy = oq_add_harpy();

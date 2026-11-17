@@ -1686,13 +1686,12 @@ Format per entry:
   choice are in the state hash and the unit record, so the choice is
   deterministic. A landing refused at the point was not taken as the
   sign, as a lone flyer sent over the sea would then give its point up.
-- Measured: Harpies sent to one point in `test_movement` were all down
-  by tick 1490 for ten, 1778 for twenty and 1924 for thirty. Ending on
-  the ring alone it was 1312, 1532 and 1712. Making for the point alone
-  it was 2134, 4218 and 6042. Since the flyer's own mover (D-051) ten,
-  twenty and thirty are down by 1282, 1612 and 1826.
-- Citation: the manual describes no rule for it. What was seen in the
-  original is in docs/notes/2026-10-04-air-traffic.md.
+- Measured: Harpies sent to one point, with the flyer's own mover
+  (D-051), were all down by tick 1282 for ten, 1612 for twenty and 1826
+  for thirty. Ending on the ring alone it was 1312, 1532 and 1712, and
+  making for the point alone, before that mover, 2134, 4218 and 6042.
+- Citation: the manual describes no rule for it. The original was seen
+  in play on 2026-11-14 and 2026-11-15.
 
 ## D-006: Chat messages expire on the wall clock
 
@@ -2766,15 +2765,14 @@ Format per entry:
   ends, 128 px short of the point (D-049), or for the point itself
   while the next point is as near. A move with a queued corner ends on
   reaching its point without waiting out the move's hold of rand(10) +
-  5 frames. It banks into
-  a turn by 40 degrees times its `bankscale` times its speed over top,
-  peaking at the middle of the turn and coming back level after it,
-  capped at 68 degrees and none for a turn under 5. The bank is drawn
+  5 frames. It banks into a turn by 40 degrees times its `bankscale`
+  times its speed over top, peaking at the middle of the turn and coming
+  back level after it, capped at 68 degrees and none for a turn under 5. The bank is drawn
   only and is not part of the simulation. A hover attacker turned onto
   its target near its point keeps the walk's rule (D-039).
 - Why: the trace's flyer mover turns all but brakerate of the speed
   onto the heading, which reads as keeping speed round a turn.
-  Recordings of the original made for the notes cited below show every
+  Recordings of the original at 1:1, tracked frame by frame, show every
   flyer slowing for its turns, on moves, attack runs and hover attack
   flights, and banking. Patrol turns were judged by eye to match. The
   rules above are fitted to those recordings. The circle and the start
@@ -2782,11 +2780,9 @@ Format per entry:
   it cannot reach. Waiting out the hold at a queued corner held a fast
   flyer still in mid air at full speed, and the original flies on
   through its corners.
-- Citation: the mover (legacy:183869-184070). The figures and the
-  recordings they come from are in
-  docs/notes/2026-11-15-flyers-slow-for-a-corner.md,
-  docs/notes/2026-11-15-flyers-bank-into-a-turn.md and
-  docs/notes/2026-11-15-a-flyers-own-mover.md. The manual is silent.
+- Citation: the mover (legacy:183869-184070). The recordings' figures
+  are in the pull request that brought this entry in. The manual is
+  silent.
 
 ## R-008: A reel's soundtrack goes through the game's mixer
 

@@ -11584,7 +11584,7 @@ static void enter_state(Unit *u, UnitAnimState new_state) {
 static float g_turn_left;
 
 /* A flyer's roll into a turn, by bankscale and its speed as the turn
- * starts (docs/notes/2026-11-15-flyers-bank-into-a-turn.md, D-051). */
+ * starts (D-051). */
 #define BANK_TOP      0.6981317f   /* 40 degrees at top speed, bankscale 1 */
 #define BANK_LEAST    0.0872665f   /* a turn under 5 degrees, a twitch, is none */
 #define BANK_IN       0.07f        /* a tick, 8 degrees a frame */
@@ -13422,7 +13422,7 @@ static float flyer_corner(const Unit *u, int32_t px, int32_t py, float *reach) {
 }
 
 /* Its speed for a turn: top times 1 - turn / the turn it stops for
- * (docs/notes/2026-11-15-flyers-slow-for-a-corner.md, D-051). */
+ * (D-051). */
 static float flyer_corner_ppt(float corner, float top, float turn_rate) {
     float tr = turn_rate < 100.0f ? 100.0f : turn_rate > 1000.0f ? 1000.0f : turn_rate;
     float stop = 1.6580628f + 0.6108652f * (1000.0f - tr) / 900.0f;
@@ -13586,7 +13586,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             while (delta < -3.14159265f) delta += 6.2831853f;
             g_turn_left = delta;
             /* A slowed flyer turns faster, up to its turninplacerate
-             * (docs/notes/2026-11-15-flyers-slow-for-a-corner.md). */
+             * (D-051). */
             float turn_now = turn_rate;
             float spot = def->turn_in_place_rate * ground;
             if (u->flying && def->can_fly && spot > turn_rate && max_ppt > 0.0f) {
