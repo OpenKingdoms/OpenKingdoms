@@ -10703,7 +10703,7 @@ static int32_t cob_host_get_unit_value(void *user, int param) {
         case 2:  return u->world_y;
         case 3:  return u->world_y;            /* world_z = map-Y in our 2D world */
         case 4:  return (int32_t)(u->heading * 65536.0f / 6.2831853f);
-        case 5:  return u->velocity;
+        case 5:  return u->velocity >= 0 ? u->velocity : -u->velocity;  /* a backing glide too */
         case 6: {
             float max_pps = def ? def->max_velocity * 30.0f : 0.0f;
             return (int32_t)(max_pps + 0.5f);
@@ -11183,7 +11183,8 @@ static int32_t cob_host_call_function(void *user, int fn_id,
             /* Wheel/track movement scalar (TA:K-specific). */
             if (def && def->max_velocity > 0.0f) {
                 int max_pps = (int)(def->max_velocity * 30.0f + 0.5f);
-                if (max_pps > 0) return (u->velocity * 40) / max_pps;
+                int v = u->velocity >= 0 ? u->velocity : -u->velocity;
+                if (max_pps > 0) return (v * 40) / max_pps;
             }
             return 0;
         case 34: /* ON_ROAD: a mover on a road (legacy:223322-223325) */
@@ -11657,6 +11658,9 @@ static void update_move_rate(Unit *u, const UnitDef *def, int turning) {
         (u->cur_speed_ppt > 0.0f || turning)) {
         tier = 1;
     }
+    /* A holding hover attacker's glide is graded by its speed too. */
+    if (u->anim_state == UNIT_ANIM_ATTACKING && u->flying && u->cur_speed_ppt != 0.0f)
+        tier = 1;
     if (tier == u->move_rate_tier) return;
     u->move_rate_tier = (int8_t)tier;
     int32_t args[1] = { tier };
@@ -13573,7 +13577,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             float turn_now = turn_rate;
             float spot = def->turn_in_place_rate * ground;
             if (u->flying && def->can_fly && spot > turn_rate && max_ppt > 0.0f) {
-                float slow = 1.0f - u->cur_speed_ppt / max_ppt;
+                float slow = 1.0f - fabsf(u->cur_speed_ppt) / max_ppt;
                 if (slow > 0.0f) turn_now += (spot - turn_rate) * slow;
             }
             if (turn_rate > 0.0f) {
@@ -14844,10 +14848,9 @@ static void air_traffic_pass(void) {
         Unit *u = &g_units[i];
         if (u->alive != UNIT_ALIVE_ACTIVE || u->under_construction) continue;
         if (!unit_def_has_flight(Units_GetDef(u->def_idx))) continue;
-        /* A hover attacker is crowded only by flyers that settle on it,
-         * under 1 px a frame. One flying through a holder does not move
-         * it, seen in the original. An attack run counts them all. */
-        int hover = u->hover_state != UNIT_HOVER_NONE && u->hover_state < UNIT_RUN_IN;
+        /* Holding its point, a hover attacker counts only sharers under
+         * 1 px a frame (D-039). Closing in, on a run or not attacking, all. */
+        int hover = u->hover_state > UNIT_HOVER_CLOSE && u->hover_state < UNIT_RUN_IN;
         int c = hover ? g_air_still[i] : g_air_count[i];
         int score = u->air_crowd > 10 ? 10 : u->air_crowd;
         score += c > AIR_NEAR_MAX ? 14 : c == 0 ? -2 : c;

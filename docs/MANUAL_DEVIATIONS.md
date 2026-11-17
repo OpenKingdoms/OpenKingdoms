@@ -2519,10 +2519,12 @@ Format per entry:
   to tick. Backwards it moves no faster than (2 brakerate +
   acceleration) / (2 - acceleration / maxvelocity) a frame, and never
   faster than its top speed, 0.05 px a tick for the Iron Beak and 0.27
-  for the Wisp. A point off that line,
-  a step out or a flight round the target, it turns and flies to. On a
-  hover attack it counts toward its crowd score only the flyers sharing
-  its cells that move under 0.5 px a tick.
+  for the Wisp. The top speed bound is the engine's own, for a flyer
+  whose rates would give more. A point off that line,
+  a step out or a flight round the target, it turns and flies to. Past
+  stage 1, holding its point or flying round its target, it counts
+  toward its crowd score only the flyers sharing its cells that move
+  under 0.5 px a tick. Closing in, it counts every sharer.
 - Why: the original sends a target that fails a reach test on the
   unit's path to a formation move, which steps out by the common rule,
   and flies the rest with a plain move that does not. That test was not

@@ -74,7 +74,7 @@ is under the count, else it goes back to stage 1 a frame later
 (legacy:30636-30705). The first step out never ends it, and the chance
 grows to 15 in 25 by the sixth.
 
-Since 2026-11-15 a flyer on a hover attack counts toward its crowd
+Since 2026-11-15 a hover attacker past stage 1 counts toward its crowd
 score only flyers sharing its cells that are all but still, under 1 px
 a frame. Recordings of the original made for these notes show a Wisp
 flown straight through a holder, its footprint over the holder's for 16
@@ -87,7 +87,15 @@ places.
 in `test_movement` pins it. Other flyers still count every sharer, a
 flyer on an attack run among them, though the run shares the hover
 attack's state field. `flyers_on_one_attack_run_crowd_each_other` in
-`test_movement` covers that.
+`test_movement` covers that. A hover attacker still closing in, in
+stage 1, counts every sharer too and steps out by the common rule
+(D-039), so two flying in side by side part.
+`hover_attackers_flying_in_together_step_apart` covers it.
+
+A glide moves the flyer while it is in its attack state, so its
+MoveRate is graded by its speed there too, as the original grades it,
+and scripts and readers of its velocity see the speed's size, never a
+negative one.
 
 A hover attacker backing out has a speed under 0. Stage 4's test that
 its target stands still takes a speed of exactly 0, so a backing hover
@@ -282,10 +290,10 @@ The data free numbers, before and after:
 | a Sky Knight's ground given to a walker that comes at it | 48.2 px | 40.7 px |
 | how near that walker comes | 73 px | 71 px |
 | a Harpy that takes off 100 px from a post backs out to | 194 px | 195 px |
-| twelve Harpies on a still enemy: others within 50 px, on average | 0.07 | 0.07 |
+| twelve Harpies on a still enemy: others within 50 px, on average | 0.07 | 0.23 |
 | their samples 170 to 240 px out | 96% | 93% |
-| their nearest sample | 136 px | 103 px |
-| octants they cover | 6 of 8 | 7 of 8 |
+| their nearest sample | 136 px | 95 px |
+| octants they cover | 6 of 8 | 8 of 8 |
 | a Harpy on a ground point holds | 202 to 205 px | 182 to 193 px |
 | a Harpy following a walker, shots on the move | 15 of 19 | 16 of 19 |
 | a Harpy on a post its shots do not hurt, flights round it in a minute | 2 in 29 shots | 6 in 13 shots |

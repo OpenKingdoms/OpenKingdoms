@@ -2525,6 +2525,44 @@ TEST(a_hover_flock_spreads_round_a_still_target) {
     mv_end();
 }
 
+/* Two Harpies 10 px apart sent at a post 2200 px off step apart on the
+ * way, by the common rule a hover attack keeps until it nears its point
+ * (D-039). Neither is ever still, so a count of still sharers alone
+ * would leave them flying as one. */
+TEST(hover_attackers_flying_in_together_step_apart) {
+    ASSERT_NOT_NULL(mv_world());
+    int harpy = mv_add_hover_harpy();
+    ASSERT(harpy >= 0);
+    int post = Units_Spawn(MV_HOVER_POST, 0, 0, 2800, 1500);
+    int a = Units_Spawn(harpy, 1, 0, 600, 1500);
+    int b = Units_Spawn(harpy, 1, 0, 610, 1500);
+    ASSERT(post >= 0 && a >= 0 && b >= 0);
+    Units_DebugSetAggro(post, UNIT_AGGRO_PASSIVE);
+    Units_DebugSetAggro(a, UNIT_AGGRO_PASSIVE);
+    Units_DebugSetAggro(b, UNIT_AGGRO_PASSIVE);
+    ASSERT(Units_OrderAttack(a, post));
+    ASSERT(Units_OrderAttack(b, post));
+    int far = 0, close = 0, steps = 0;
+    for (int t = 0; t < 2400; t++) {
+        Units_TickEngines();
+        const Unit *ua = mv_unit(a), *ub = mv_unit(b);
+        if (!ua->flying || !ub->flying) continue;
+        if (ua->hover_state != UNIT_HOVER_CLOSE || ub->hover_state != UNIT_HOVER_CLOSE)
+            continue;
+        far++;
+        int64_t dx = (int64_t)ua->world_x - ub->world_x;
+        int64_t dy = (int64_t)ua->world_y - ub->world_y;
+        if (dx * dx + dy * dy <= 24 * 24) close++;
+        if (ua->air_mode == UNIT_AIR_STEP || ub->air_mode == UNIT_AIR_STEP) steps++;
+    }
+    printf("(%d ticks of both flying in, %d of them within 24 px, %d stepping out) ",
+           far, close, steps);
+    ASSERT(far > 300);
+    ASSERT(steps > 0);
+    ASSERT(close * 4 < far);
+    mv_end();
+}
+
 /* A Harpy sent to attack a point on the ground from 600 px east holds
  * its bearing at its hoverattackdistance, 200 px plus rand(8) - 3, not
  * at its weapon's 300 px reach, and fires from there
@@ -3351,6 +3389,7 @@ int main(int argc, char **argv) {
     RUN(a_crowded_flying_builder_steps_out_and_builds_on);
     TEST_SUITE("Hover attack");
     RUN(a_hover_flock_spreads_round_a_still_target);
+    RUN(hover_attackers_flying_in_together_step_apart);
     RUN(a_hover_attacker_holds_its_bearing_off_a_ground_point);
     RUN(a_hover_attacker_fires_as_it_flies);
     RUN(a_crowded_hover_attacker_steps_out_far_and_gives_up);
