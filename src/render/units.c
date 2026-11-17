@@ -15196,8 +15196,9 @@ static void patrol_next_leg(Unit *u) {
  * bearing from it at that distance, gliding in and out along the line
  * to it (D-039), picking its point again whenever it fires, a shot of
  * its lands without hurting the other side, it reaches the point or 15
- * to 29 frames go by, and fires as it flies (legacy:30139-30449). Crowded, it steps out further than other flyers
- * and gives the attack up after a few step outs (legacy:30616-30705). */
+ * to 29 frames go by, and fires as it flies (legacy:30139-30449).
+ * Crowded, it steps out further than other flyers and gives the attack
+ * up after a few step outs (legacy:30616-30705). */
 
 /* A point is reached where the walk stops for it, within 8 px. The
  * original's move stops within 4 (legacy:30362-30364), but a point the walk
@@ -15441,11 +15442,8 @@ static int unit_body_on_line(const Unit *u, int32_t tx, int32_t ty) {
     return (err < 0 ? -err : err) <= 0x400;
 }
 
-/* How fast a flyer moves against its heading, px a tick. Each frame the
- * original turns all but brakerate of its speed onto its heading and
- * thrusts by acceleration against a drag of acceleration over
- * maxvelocity (legacy:183961-184004, legacy:184045-184057), which
- * settles here: 0.05 for the Iron Beak, 0.27 for the Wisp. */
+/* A flyer's speed against its heading, px a tick, where the original's
+ * flight settles (legacy:183961-184004, legacy:184045-184057), D-039. */
 static float flyer_back_ppt(const UnitDef *def) {
     float top = def->max_velocity;
     if (top <= 0.0f) return 0.0f;
@@ -15455,12 +15453,8 @@ static float flyer_back_ppt(const UnitDef *def) {
     return v < top * 0.5f ? v : top * 0.5f;
 }
 
-/* One tick of a holding hover attacker: along its heading only, never
- * across it, its speed kept from tick to tick. It thrusts at its point
- * against drag, brakes for it at brakerate, and backs at no more than
- * flyer_back_ppt. Still turning onto its target, it only coasts down. Seen in the original: Wisps and Sky Knights glide in
- * and out along the line to their target, the only time a flyer moves
- * backwards, and never sideways (D-039). */
+/* A holding hover attacker's tick: along its heading only, its speed
+ * kept, coasting down while it still turns onto its target (D-039). */
 static void hover_glide(Unit *u, const UnitDef *def, int turning) {
     float top = def->max_velocity * 0.5f;
     if (top <= 0.0f) return;

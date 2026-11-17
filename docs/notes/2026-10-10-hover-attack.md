@@ -129,11 +129,10 @@ attacked this way at once. Since 2026-10-16 they take off like the rest.
   It is reached within 8 px, where the walk
   stops for it, not the original's 4 (D-039). Between points the flyer
   is moving, and at its point it holds and attacks.
-- The flyer faces the way it flies and turns onto its target at its
-  turnrate once it holds its point. Stage 3 never picks a point further
-  out than the flyer stands, so a walker that comes at it passes
-  beneath it rather than pushing it back. Both go against the trace
-  and follow what was seen in the original, since 2026-11-15, below.
+- The flyer faces the way it flies. Once it holds its point it turns
+  in place onto its target at its turnrate and then glides in and out
+  along the line to it. The facing goes against the trace and follows
+  what was seen in the original, since 2026-11-15, below.
 - The weapon in hand fires whenever it is ready, its aim is done, the
   target is in reach and the flyer faces it within the weapon's
   AimTolerance, never more than 0x200 off (legacy:249365-249377), on
@@ -229,122 +228,85 @@ own script waits before it lets the shot go, so hers leaves well up.
   runs of four and by the second in the fourth, so the still shots
   counted go from 9 to 6.
 
-## It neither backs out nor slides (2026-11-15)
+## It faces its way and glides along the line (2026-11-15)
 
-Seen in the original, on Iron Beaks: a hover attacker does not move
-back to a best range, and it never moves in a direction it has not
-turned to. Set beside the original's on 2026-11-15, the engine's Iron
-Beaks with the change below square with them.
+Seen in the original, on Harpies and Sky Knights: they must face their
+target to fire. In reach, they turn in place to face it. Out of reach,
+they fly forward along the way they face to close. To move a way they
+do not face, they turn and fly as on any move.
 
-Seen in the original the same day, on Harpies and Sky Knights: they
-must face their target to fire. In reach, they turn in place to face
-it. Out of reach, they fly forward along the way they face to close.
-To move a way they do not face, they turn and fly as on any move.
+Seen in the original, on Wisps and Sky Knights: a hover attacker
+glides back and forth along the line from its target, with momentum,
+and that is the only time a flyer moves backwards. No flyer moves
+across its heading, and on a move order none flies backwards, at most
+turning slowly in place. An Iron Beak all but holds where it is.
 
-The engine did both. Stage 3 gave a flyer nearer than its hover
-distance a point at that distance, on its own bearing, which is a move
-straight back. And within 320 px of its point the flyer was held turned
-onto a target unit while it flew. It made for its point at full speed
-along its heading and at its creep any other way, (2 brakerate +
+The engine did otherwise. Within 320 px of its point a flyer was held
+turned onto a target unit while it flew. It made for its point at full
+speed along its heading and at its creep any other way, (2 brakerate +
 acceleration) / (2 - acceleration / maxvelocity) px a frame, read from
 the original's flight (legacy:183961-184057, legacy:183992-184004). So
 it slid sideways and backwards. On a point on the ground it was held
 turned onto the point while in range and flew at its own point at full
-speed, sideways or backwards as the point fell.
+speed, sideways or backwards as the point fell. At its point it stopped
+dead.
 
-Now stage 3 takes the smaller of its pick and the flyer's own distance,
-and the walk turns the flyer onto the way it flies. Stage 5's flight
-round the target still goes out to the hover distance plus rand(8) - 3,
-however near the flyer stands.
+Now the walk turns the flyer onto the way it flies. Holding its point,
+it turns in place onto its target and then moves only along its
+heading. It thrusts at its point against drag, brakes for it at
+brakerate, and backs at no more than the rate above, and never faster
+than its top speed. That is 0.05 px a tick for the Iron Beak, which all
+but holds as was seen of it, 0.19 for the Harpy, 0.21 for the Sky
+Knight and 0.27 for the Wisp. Stage 3 picks the standoff whenever the
+flyer is more than 16 px off it, nearer as well as further
+(legacy:30254-30315), so a flyer nearer than its distance backs out to
+it at that rate. A point off the line, a step out or a flight round the
+target, it turns and flies to.
 
-Both halves go against what the trace read. It read stage 3 as picking
-the standoff whenever the flyer is more than 16 px off it, nearer as
-well as further (legacy:30254-30315). It read the flight as turning a
-flyer onto a target unit within 320 px of its point
+The facing goes against what the trace read. It read the flight as
+turning a flyer onto a target unit within 320 px of its point
 (legacy:241346-241351), and the move as naming that unit for the flyer
 to face (legacy:190458-190478). The original is the specification and
 these readings were never set against it in play, so what was seen in
-it wins. The cap rests on that firmly: a flyer sent back out is plain
-to see. On a point on the ground the facing fits the trace too, as the
-original's move there has nothing to face (legacy:30328-30338). On a
-target unit the Harpies and Sky Knights settle it. By their unit files
-their creep under the old rule was 0.19 and 0.21 px a tick, about four
-times the Iron Beak's 0.05 and among the largest of the hover
-attackers', and in the original neither moves a way it has not turned
-to.
+it wins. On a point on the ground the facing fits the trace too, as the
+original's move there has nothing to face (legacy:30328-30338). The
+creep rate is kept, but only for backing along the heading.
 
-The data free numbers move. Twelve Harpies on a still enemy: 0.31
-others within 50 px on average, where it was 0.30, over seven of the
-eight octants, where it was five. Every attacking sample is within 240
-px of the target, but half now sit 170 to 240 px out, where 90% did,
-and the nearest is 83 px, where it was 97. A flyer that overshoots its
-point, or steps out of a crowd and closes again, ends nearer than its
-distance, and the cap never sends it back out. The Harpy on a ground
-point holds 194 to 203 px east of it, where it held 202 to 205.
+The data free numbers, before and after:
 
-The Harpy fires a little less, as the original's rule that it must
-face to fire implies. On a still post its shots hurt it fires
-28 shots a minute, where it fired 29, and following a walker 18, where
-it fired 19, 15 of them on the move as before. On a still post its shots
-do no harm it flies round it 7 times in 13 shots, where it was 4 in 28:
-turned its way as it flies round, it faces the post less. The loss is
-wholly the facing on a target unit. With the cap alone that Harpy fires
-28 shots, and with the facing alone 14. In the Harpy duels of
-`test_ui_screens` a real Harpy turns onto a walking swordsman later, so
-its first shot leaves at tick 235, where it left at 224. Three of the
-four walkers are still taken by that first shot and one by its third,
-so the walkers take 6 shots where they took 4. The still swordsmen's
-shots do not change with this.
+| | before | after |
+|---|---|---|
+| a Harpy's most across its heading in a tick, on a unit | 0.195 px | 0 |
+| the same on a ground point | 1.437 px | 0 |
+| a Harpy brought up in reach a quarter turn off: moved before it fires | 21.96 px | 0.76 px |
+| a Sky Knight's ground given to a walker that comes at it | 48.2 px | 40.7 px |
+| how near that walker comes | 73 px | 71 px |
+| a Harpy that takes off 100 px from a post backs out to | 194 px | 195 px |
+| twelve Harpies on a still enemy: others within 50 px, on average | 0.07 | 0.07 |
+| their samples 170 to 240 px out | 96% | 93% |
+| their nearest sample | 136 px | 103 px |
+| octants they cover | 6 of 8 | 7 of 8 |
+| a Harpy on a ground point holds | 202 to 205 px | 182 to 193 px |
+| a Harpy following a walker, shots on the move | 15 of 19 | 16 of 19 |
+| a Harpy on a post its shots do not hurt, flights round it in a minute | 2 in 29 shots | 6 in 13 shots |
 
-`a_hover_attacker_nearer_than_its_distance_does_not_back_out` in
-`test_movement` starts a Harpy 100 px off a post: it went out to 195 px
-before and stays within 100 now. `a_hover_attacker_faces_the_way_it_flies`
-measures the most it moves in a tick off its heading, on a unit and on
-the ground: 0.195 and 1.124 px before, none now.
-`a_walker_does_not_push_a_hover_attacker_back` measures the ground a Sky
-Knight gives a walker that comes at it, along the walker's way, until
-the walker is under it: 58.4 px before, 20.3 with the facing alone and
-none now. The walker comes within 23 px of it, where it came within 41.
-`a_hover_attacker_in_reach_turns_where_it_is_before_it_fires` brings a
-Harpy up 150 px from a post a quarter turn off its heading. Before, it
-slid 21.96 px back from the post at 0.194 px a tick off its heading as
-it turned. Now it turns where it is, never further from the post, and
-fires facing it. A stage 3 bearing turn moves its point a few px as it
-turns, and it flies there forward, 3.34 px in all.
-`a_hover_flock_spreads_round_a_still_target` asks that no attacking
-sample come within 64 px of the target and that a third sit 170 to 240
-px out, so a flock that closed onto its target would fail it.
+Before, the knight and the backing Harpy gave ground at the creep,
+across their heading as well as along it. Now they give it only along
+their heading, always facing their target. A Wisp on a walker that
+walks to and fro along the line to it glides in 25 times and out 24 in
+a minute, 91 to 192 px from it. A Harpy that comes up in reach fires
+106 ticks after it takes off, 0.032 rad off its target. On a post its
+shots do not hurt it fires less, as it faces its way when it flies
+round the post and fires only when it faces it.
 
-## It glides in and out along the line (2026-11-15)
+In the Harpy duels of `test_ui_screens`, the real Harpy turns onto its
+target later. With D-026's bar the still targets took 6 shots and the
+walkers 4. Now every target is still taken, and each side takes 8. Two
+still targets, seeds 1000 and 16838, outlast the first shot and are
+taken at tick 283.
 
-Seen in the original, on Wisps and Sky Knights: a hover attacker glides back and forth along the
-line from its target, with momentum, and that is the only time a flyer
-moves backwards. No flyer moves across its heading, and on a move order
-none flies backwards, at most turning slowly in place. The engine's
-held still at their points.
-
-So the rule of the section above is read again. The engine's flyers
-had slid across their heading, which the original's never do. A flyer
-backing out along its heading is another matter. Stage 3 again picks
-the standoff whenever the flyer is more than 16 px off it, nearer as
-well as further (legacy:30254-30315). Holding its point, a flyer turns
-in place onto its target and then moves only along its heading. It
-thrusts at its point against drag, brakes for it at brakerate, and
-backs at no more than the trace's rate off the heading, (2 brakerate +
-acceleration) / (2 - acceleration / maxvelocity) a frame
-(legacy:183961-184004). That is 0.05 px a tick for the Iron Beak, which
-all but holds as was seen of it, 0.19 for the Harpy, 0.21 for the Sky
-Knight and 0.27 for the Wisp. A point off the line, a step out or a
-flight round the target, it turns and flies to.
-
-On a target that walks to and fro along that line a Wisp glides in 25
-times and out 25 times in a minute, 91 to 192 px from it. A Sky Knight
-gives a walker that walks at it 40 px, at up to 0.21 px a tick, where
-it gave none, and the walker still comes under it. A Harpy that takes
-off 100 px from a post backs out to 196.
-
-Tests: `a_hover_attacker_glides_in_and_out_along_the_line_to_its_target`,
+Tests in `test_movement`: `a_hover_attacker_faces_the_way_it_flies`,
+`a_hover_attacker_in_reach_turns_where_it_is_before_it_fires`,
+`a_hover_attacker_glides_in_and_out_along_the_line_to_its_target`,
 `a_hover_attacker_nearer_than_its_distance_backs_out_slowly` and
-`a_walker_pushes_a_hover_attacker_back_no_faster_than_it_backs` in
-`test_movement`. `a_hover_attacker_faces_the_way_it_flies` now measures
-movement across the heading only.
+`a_walker_pushes_a_hover_attacker_back_no_faster_than_it_backs`.

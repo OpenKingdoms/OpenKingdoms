@@ -2764,8 +2764,7 @@ TEST(a_walker_pushes_a_hover_attacker_back_no_faster_than_it_backs) {
     printf("(gave %.1f px to the walker, at up to %.2f px a tick, came "
            "within %.0f px of it, still on it %d) ", (double)pushed,
            (double)push_max, sqrt((double)nearest2), mv_unit(h)->target == post);
-    /* (2 brakerate + acceleration) / (2 - acceleration / maxvelocity)
-     * px a frame for the Sky Knight. */
+    /* The Sky Knight's back rate, px a tick (D-039). */
     ASSERT(push_max <= 0.213f);
     ASSERT(nearest2 < 120 * 120);
     ASSERT(point_far2 < 500 * 500);
@@ -2854,8 +2853,7 @@ TEST(a_hover_attacker_nearer_than_its_distance_backs_out_slowly) {
     ASSERT(shots >= 10);
     ASSERT(start >= 0.0f && start < 150.0f);
     ASSERT(far >= 180.0f && far <= 212.0f);
-    /* (2 brakerate + acceleration) / (2 - acceleration / maxvelocity)
-     * px a frame for the Harpy. */
+    /* The Harpy's back rate, px a tick (D-039). */
     ASSERT(fastest <= 0.195f);
     mv_end();
 }
@@ -2892,8 +2890,8 @@ TEST(a_hover_attacker_flies_in_to_its_standoff_without_a_stop) {
 /* A Harpy that comes up 150 px from a post a quarter turn off its
  * heading, in reach and inside its hoverattackdistance, turns where it is
  * onto the post before it fires: seen in the original, it turns in place
- * onto what it shoots (D-039). A stage 3 bearing turn may shift its point
- * a few px, which it flies to forward as any move, never backing off. */
+ * onto what it shoots (D-039). Still turning, it only coasts, so it
+ * fires from about where it came up. */
 TEST(a_hover_attacker_in_reach_turns_where_it_is_before_it_fires) {
     ASSERT_NOT_NULL(mv_world());
     int harpy = mv_add_hover_harpy();
@@ -3127,7 +3125,7 @@ TEST(a_hover_attacker_glides_in_and_out_along_the_line_to_its_target) {
     ASSERT(Units_OrderAttack(h, post));
     mv_run(1200);
     ASSERT(Units_OrderPatrol(post, 1820, 1584));
-    int ins = 0, outs = 0, way = 0;
+    int ins = 0, outs = 0, way = 0, started = 0;
     float lo = 1e9f, hi = 0.0f, ext = 0.0f;
     for (int t = 0; t < 5400; t++) {
         Units_TickEngines();
@@ -3140,11 +3138,20 @@ TEST(a_hover_attacker_glides_in_and_out_along_the_line_to_its_target) {
         if (r < lo) lo = r;
         if (r > hi) hi = r;
         /* A glide is a run of 4 px one way from where the last turned. */
-        if (way >= 0 && r > ext + 4.0f) { if (way == 0 || way < 0) outs++; way = 1; ext = r; }
-        else if (way <= 0 && r < ext - 4.0f) { if (way == 0 || way > 0) ins++; way = -1; ext = r; }
-        else if ((way > 0 && r > ext) || (way < 0 && r < ext) || way == 0) ext = r;
-        if (way > 0 && r < ext - 4.0f) { ins++; way = -1; ext = r; }
-        else if (way < 0 && r > ext + 4.0f) { outs++; way = 1; ext = r; }
+        if (!started) {
+            started = 1;
+            ext = r;
+        } else if (way > 0) {
+            if (r > ext) ext = r;
+            else if (r < ext - 4.0f) { ins++; way = -1; ext = r; }
+        } else if (way < 0) {
+            if (r < ext) ext = r;
+            else if (r > ext + 4.0f) { outs++; way = 1; ext = r; }
+        } else if (r > ext + 4.0f) {
+            outs++; way = 1; ext = r;
+        } else if (r < ext - 4.0f) {
+            ins++; way = -1; ext = r;
+        }
     }
     printf("(%d glides in and %d out over 60 s, %.0f to %.0f px from the "
            "post) ", ins, outs, (double)lo, (double)hi);

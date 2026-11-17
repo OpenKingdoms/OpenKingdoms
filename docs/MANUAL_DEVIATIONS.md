@@ -2517,8 +2517,9 @@ Format per entry:
   in place onto its target and then moves only along its heading, in
   and out along the line to the target, with its speed kept from tick
   to tick. Backwards it moves no faster than (2 brakerate +
-  acceleration) / (2 - acceleration / maxvelocity) a frame, 0.05 px a
-  tick for the Iron Beak and 0.27 for the Wisp. A point off that line,
+  acceleration) / (2 - acceleration / maxvelocity) a frame, and never
+  faster than its top speed, 0.05 px a tick for the Iron Beak and 0.27
+  for the Wisp. A point off that line,
   a step out or a flight round the target, it turns and flies to. On a
   hover attack it counts toward its crowd score only the flyers sharing
   its cells that move under 0.5 px a tick.
@@ -2537,10 +2538,9 @@ Format per entry:
   Sky Knights glide in and out along the line to their target with
   momentum, the only time a flyer moves backwards. So the engine keeps
   the trace's rate for that one way and none across. An Iron Beak, at 0.05 px a tick, all but
-  holds, which is what was seen of it. On 2026-11-14 the engine had
-  taken that for a rule that a hover attacker never backs out, and
-  stage 3 picked no point further out than the flyer stood. That cap is
-  gone and stage 3 picks as the trace reads it (legacy:30254-30315). In
+  holds, which is what was seen of it. Stage 3 picks the standoff as
+  the trace reads it (legacy:30254-30315), so a flyer nearer than its
+  distance backs out to it at that rate. In
   the original a flyer passing through a holding Wisp does not reliably
   push it out, and one that settles on its spot does, so passers are
   left out of the count.
