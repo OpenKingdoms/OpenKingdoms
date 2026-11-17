@@ -2524,7 +2524,9 @@ Format per entry:
   a step out or a flight round the target, it turns and flies to. Past
   stage 1, holding its point or flying round its target, it counts
   toward its crowd score only the flyers sharing its cells that move
-  under 0.5 px a tick. Closing in, it counts every sharer.
+  under 0.5 px a tick. Closing in, it counts every sharer. The score
+  carries over when it goes back to closing in, so sharers met on the
+  way back still count at its first look.
 - Why: the original sends a target that fails a reach test on the
   unit's path to a formation move, which steps out by the common rule,
   and flies the rest with a plain move that does not. That test was not

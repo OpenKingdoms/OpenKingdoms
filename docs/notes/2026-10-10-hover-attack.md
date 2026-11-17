@@ -90,7 +90,10 @@ attack's state field. `flyers_on_one_attack_run_crowd_each_other` in
 `test_movement` covers that. A hover attacker still closing in, in
 stage 1, counts every sharer too and steps out by the common rule
 (D-039), so two flying in side by side part.
-`hover_attackers_flying_in_together_step_apart` covers it.
+`hover_attackers_flying_in_together_step_apart` covers it. The crowd
+score carries over when a flyer goes back to closing in and on to a new
+point, so sharers met on the way back still count at its first look.
+The flock's spread here rests partly on that.
 
 A glide moves the flyer while it is in its attack state, so its
 MoveRate is graded by its speed there too, as the original grades it,
@@ -226,17 +229,18 @@ own script waits before it lets the shot go, so hers leaves well up.
 - `a_flyer_ordered_to_attack_fires_low_in_its_climb` in
   `test_line_of_fire` sends a synthetic flyer that climbs 1 px a tick at
   a target, plain and as a hover attacker. Its first shot came at the
-  100 px it was making for, 100 ticks up. It now comes at 8 px and 9 px.
+  100 px it was making for, 100 ticks up. With the bar alone it came at
+  8 px and 9 px. With the glide below, both come at 8 px.
 - `a_hunters_shot_from_her_climb_leaves_over_the_ground` in
   `test_ui_screens` starts two hunters facing their targets. They draw
   10 px up, and the shot leaves when her attack script lets it go, by
   then 85 px up and 80 px over the floor of its cell. It ends by her
   target.
-- The Harpy duel in `test_ui_screens` fires its first shot at 183.8 px,
-  16 px short of its 200 px cruise height, at tick 103 where it fired at
-  tick 115. A still swordsman is now taken by the first shot in three
-  runs of four and by the second in the fourth, so the still shots
-  counted go from 9 to 6.
+- With the bar alone, the Harpy duel in `test_ui_screens` fired its
+  first shot at 183.8 px, 16 px short of its 200 px cruise height, at
+  tick 103 where it fired at tick 115. A still swordsman was taken by the first shot in three runs
+  of four and by the second in the fourth, so the still shots counted
+  went from 9 to 6. The glide below changes the duel again.
 
 ## It faces its way and glides along the line (2026-11-15)
 
