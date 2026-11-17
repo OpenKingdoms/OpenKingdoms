@@ -11583,10 +11583,8 @@ static void enter_state(Unit *u, UnitAnimState new_state) {
  * radians, 0 when it did not. */
 static float g_turn_left;
 
-/* A flyer rolls into each turn by bankscale and its speed as the turn
- * starts, full through the turn's middle, then levels out in ever smaller
- * steps, as the original's Wisp and Parrot were seen to
- * (docs/notes/2026-11-15-flyers-bank-into-a-turn.md, D-050). */
+/* A flyer's roll into a turn, by bankscale and its speed as the turn
+ * starts (docs/notes/2026-11-15-flyers-bank-into-a-turn.md, D-050). */
 #define BANK_TOP      0.6981317f   /* 40 degrees at top speed, bankscale 1 */
 #define BANK_LEAST    0.0872665f   /* a turn under 5 degrees, a twitch, is none */
 #define BANK_IN       0.07f        /* a tick, 8 degrees a frame */
@@ -13358,9 +13356,8 @@ static int unit_closing_to_strike(const Unit *u, const UnitDef *def) {
     return weapon_is_melee(&def->weapons[slot]);
 }
 
-/* The turn a flyer makes at (px, py) onto its next queued move or patrol
- * leg, in radians from its heading, or -1 with none. *reach is how near
- * the point the leg ends: 8 px on a move, 128 on a patrol (D-049). */
+/* A flyer's turn at (px, py) onto its next queued leg, radians, or -1.
+ * *reach is where that leg ends: 8 px on a move, 128 on a patrol (D-049). */
 static float flyer_corner(const Unit *u, int32_t px, int32_t py, float *reach) {
     if (!u->flying) return -1.0f;
     int32_t qx, qy;
@@ -13387,10 +13384,8 @@ static float flyer_corner(const Unit *u, int32_t px, int32_t py, float *reach) {
     return fabsf(tak_atan2f(hx * ny - hy * nx, hx * nx + hy * ny));
 }
 
-/* Its speed over that point: seen in the original, about top times
- * 1 - turn / the turn it stops for, 95 degrees for the Wisp at turnrate
- * 1000 and about 130 for the Dirigible at 100, a slow turner swinging
- * round wide (docs/notes/2026-11-15-flyers-slow-for-a-corner.md, D-050). */
+/* Its speed for a turn: top times 1 - turn / the turn it stops for
+ * (docs/notes/2026-11-15-flyers-slow-for-a-corner.md, D-050). */
 static float flyer_corner_ppt(float corner, float top, float turn_rate) {
     float tr = turn_rate < 100.0f ? 100.0f : turn_rate > 1000.0f ? 1000.0f : turn_rate;
     float stop = 1.6580628f + 0.6108652f * (1000.0f - tr) / 900.0f;
@@ -13460,9 +13455,8 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
      * tests reach on every step (legacy:246390-246428). */
     int formation = u->cmd_kind == UNIT_CMD_MOVE && u->move_group;
     int closing = unit_closing_to_strike(u, def);
-    /* A flyer that cannot turn onto its next leg over the point at its
-     * corner speed starts its turn short of it, on the circle its
-     * turnrate gives at that speed. */
+    /* A flyer whose turning circle at its corner speed misses the point
+     * starts that turn short of it. */
     float reach = 8.0f;
     float corner = def->can_fly ? flyer_corner(u, ex, ey, &reach) : -1.0f;
     if (corner > 0.0f && def->turn_rate > 0.0f && reach <= 8.0f) {
@@ -13543,9 +13537,8 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             while (delta >  3.14159265f) delta -= 6.2831853f;
             while (delta < -3.14159265f) delta += 6.2831853f;
             g_turn_left = delta;
-            /* A flyer slowed for its turn comes round at up to its
-             * turninplacerate, nearly on the spot as the original's Wisp
-             * does (docs/notes/2026-11-15-flyers-slow-for-a-corner.md). */
+            /* A slowed flyer turns faster, up to its turninplacerate
+             * (docs/notes/2026-11-15-flyers-slow-for-a-corner.md). */
             float turn_now = turn_rate;
             float spot = def->turn_in_place_rate * ground;
             if (u->flying && def->can_fly && spot > turn_rate && max_ppt > 0.0f) {
@@ -13595,12 +13588,8 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
         float ndx = (float)(p[4] - u->world_x), ndy = (float)(p[5] - u->world_y);
         float d_next = sqrtf(ndx * ndx + ndy * ndy);
         if (u->flying && def->can_fly && !g_walk_face_on) {
-            /* A flyer thrusts against a drag of acceleration over
-             * maxvelocity (legacy:183961-184004, legacy:184045-184057).
-             * It brakes to stop on its point, to its corner speed for a
-             * queued one, to the speed its turn still to make allows, or
-             * for a point inside the circle it turns on, which it could
-             * never reach (D-050). */
+            /* Thrust against a drag of acceleration over maxvelocity
+             * (legacy:183961-184004, legacy:184045-184057), D-050. */
             if (v < 0.0f) v = 0.0f;
             int brake = stop_dist >= d_next;
             float v_cap = flyer_corner_ppt((float)he * (6.2831853f / 65536.0f), max_ppt,
@@ -13613,9 +13602,8 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
                 brake = v > v_end && brake_ppt > 0.0f &&
                         (v * v - v_end * v_end) / (2.0f * brake_ppt) >= d_corner;
             }
-            /* Off its way by more than its speed allows it shuts its
-             * thrust and the drag slows it as well, as the Wisp sheds
-             * 4.1 px a frame to 0.9 in 8 frames in a reversal. */
+            /* Turning harder than its speed allows, it shuts its thrust
+             * and drag slows it too, as the Wisp's reversal shows. */
             int turning = v > v_cap;
             int stopping = brake;
             if (turning) brake = 1;

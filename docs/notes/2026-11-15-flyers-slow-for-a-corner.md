@@ -1,10 +1,10 @@
 # Flyers slow for a corner by the turn they make there (2026-11-15)
 
-The owner of the KingdomsReforged fork recorded the original at 1:1
-flying Wisps and a Gryphon round queued routes with 45 and 90 degree
-corners, a lone Wisp making two reversals, a Wisp in a 69 degree turn,
-and a Dirigible on moves. The recordings stay with the owner. Frame by
-frame tracking of them gave these figures.
+The original was recorded at 1:1 for these notes, flying Wisps and a
+Gryphon round queued routes with 45 and 90 degree corners, a lone Wisp
+making two reversals, a Wisp in a 69 degree turn, and a Dirigible on
+moves. The recordings are not in the repository. Frame by frame
+tracking of them gave these figures.
 
 ## What the original does
 
@@ -22,8 +22,7 @@ frame tracking of them gave these figures.
 - In a reversal the Wisp sheds 4.1 px a frame to 0.9 within 8 frames,
   faster than its brakerate of 0.25 alone, and comes round all but on
   the spot, its way of travel swinging 9 to 20 degrees a frame near the
-  stop against a turnrate of 5.5. The owner sees it turn nearly on a
-  dime.
+  stop against a turnrate of 5.5. By eye it turns nearly on a dime.
 - A slow turner keeps more of its speed. The Dirigible, turnrate 100,
   swings round 60 to 110 degree corners on an arc of about 145 px at
   about 0.4 of its speed, where the Wisp's rule would all but stop it.
@@ -57,11 +56,16 @@ and the footage says otherwise for moves and attack runs
 - `a_flyer_sent_back_comes_round_nearly_on_the_spot` sends the Wisp's
   values back the way they came at full speed: down to 1 px a frame in
   19 ticks, round in 46, and 19 px on past where the order turned it.
-- Attack runs and patrols slow for their turns the same way. The
-  owner's recording of a Dirigible bombing and patrolling came down to
-  0.02 and 0.06 of its speed in its turns of about 143 degrees between
-  passes, and the owner sees its patrol turns match its queued ones.
-  A patrol leg still ends 128 px short of its point (D-049), so a
+- Attack runs slow for their turns the same way. A recording of a
+  Dirigible bombing came down to 0.02 and 0.06 of its speed in its
+  turns of about 143 degrees between bombing passes.
+- Patrols slow the same way too. That rests on less: the Dirigible's
+  patrol turns were judged by eye to match its queued ones, and were not
+  measured. No Parrot was measured. A Parrot reversing on patrol is held
+  to the rule by the Wisp's 136 degree reversals, 0 to 0.25, and by the
+  line through the turn a flyer stops for. At turnrate 1200 that turn is
+  95 degrees, so a reversal brings it down to the floor of 0.03. A
+  patrol leg still ends 128 px short of its point (D-049), so a
   patroller brakes to its corner speed for there.
 - A hover attack's flights slow the same way and brake to a stop on
   their point, until the flyer turns onto its target near its point,
@@ -73,8 +77,8 @@ and the footage says otherwise for moves and attack runs
   fits within 41 px on average, and one flown through at top speed
   misses by 188. Another came down from 3.5 to 0.5 in a 91 degree turn.
   None kept its speed round a turn or overshot its point.
-- The owner set the fork's Gryphon, flown by this rule, beside the
-  original's on queued turns and they share the same pattern.
+- A Gryphon flown by this rule was set beside the original's on queued
+  turns, and the two share the same pattern.
 
 `a_flyer_slows_for_a_queued_corner_by_its_turn` in `test_movement`
 flies the Wisp's values round a 45 and a 90 degree corner: 0.52 of its

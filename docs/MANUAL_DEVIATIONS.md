@@ -2736,9 +2736,14 @@ Format per entry:
   missions the engine does not have yet, and the run's own legs cover
   the approach. A patrol leg walked to within 8 px braked every flyer to
   a stop on each point, which the playtest saw on Parrots. Since
-  2026-11-15 a patroller slows for the turn onto its next leg as on
-  queued moves, by how sharp it is, as the recording of the original's
-  Dirigible on patrol shows (D-050).
+  2026-11-15 a patroller slows for the turn onto its next leg by how
+  sharp it is, as on queued moves (D-050). In a reversal it now all but
+  stops: the Parrot's values come down to 0.04 of 2.46 px a tick, where
+  the 128 px rule alone kept about 0.6. No Parrot was measured in the
+  original. Its reversal rests on the Wisp's 136 degree reversals, which
+  came down to 0 to 0.25 of its speed, and on D-050's line for the turn
+  a flyer stops for. The Dirigible's patrol turns were judged by eye to
+  match its queued ones.
 - Citation: the run (legacy:28491-29118), the reach test and formation
   move (legacy:28572-28630), the edge push (legacy:28854-28924) and the
   flying target and dropped key handed elsewhere (legacy:28524-28545).
@@ -2764,11 +2769,12 @@ Format per entry:
   its target near its point keeps the walk's rule (D-039).
 - Why: the trace's flyer mover turns all but brakerate of the speed
   onto the heading, which reads as keeping speed round a turn.
-  Recordings of the original made by the owner of the KingdomsReforged
-  fork show every flyer slowing for its turns, on moves, attack runs,
-  patrols and hover attack flights, and banking. The rules above are
-  fitted to those recordings. The circle and the start short of a point
-  are the engine's own, so a flyer never rings a point it cannot reach.
+  Recordings of the original made for the notes cited below show every
+  flyer slowing for its turns, on moves, attack runs and hover attack
+  flights, and banking. Patrol turns were judged by eye to match. The
+  rules above are fitted to those recordings. The circle and the start
+  short of a point are the engine's own, so a flyer never rings a point
+  it cannot reach.
 - Citation: the mover (legacy:183869-184070). The figures and the
   recordings they come from are in
   docs/notes/2026-11-15-flyers-slow-for-a-corner.md,

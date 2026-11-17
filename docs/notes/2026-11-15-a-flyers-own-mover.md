@@ -15,9 +15,10 @@ turns at turnrate, turns all but brakerate of its speed onto its
 heading, and thrusts by acceleration against a drag of acceleration
 over maxvelocity (legacy:183961-184004, legacy:184045-184057).
 
-Recordings of the original made by the owner of the KingdomsReforged
-fork show that it still slows for its turns, on moves, attack runs,
-patrols and a hover attack's flights alike, by how sharp the turn is.
+Recordings of the original made for these notes show that it still
+slows for its turns, on moves, attack runs and a hover attack's flights
+alike, by how sharp the turn is. Patrol turns were judged by eye to
+match.
 2026-11-15-flyers-slow-for-a-corner.md has the figures. The Dirigible
 between two bombing passes came down to 0.02 and 0.06 of its speed in
 turns of about 143 degrees, and kept about 0.4 of it through 60 to 110
@@ -39,7 +40,11 @@ slowed would ring such a point for good.
 A Dirigible from units/verball.fbi on attack runs reaches 0.75 px a
 tick, its top, on its passes and comes down to 0.03 between them.
 `a_flyer_on_an_attack_run_slows_to_come_round` in `test_movement` pins
-it. The walker's rule had brought it down to 0.08.
+it. Those are its reversals, about 143 degrees, where the original's
+came down to 0.02 and 0.06 too. In a quarter turn it keeps about a
+third of its top speed, where the walker's rule brought it down to
+about a sixth. `a_slow_flyer_keeps_its_way_through_a_quarter_turn`
+pins that.
 
 A hover attacker turned onto its target near its point, which the walk
 holds on that heading (D-039), keeps the walk's rule. How it moves

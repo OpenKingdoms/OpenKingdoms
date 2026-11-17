@@ -2,9 +2,8 @@
 
 ## What the original does
 
-- Seen by the owner of the KingdomsReforged fork: a flyer's model
-  rolls toward the inside of its
-  turn, and the roll follows the size of the turn. After the turn ends,
+- Seen by eye: a flyer's model rolls toward the inside of its turn,
+  and the roll follows the size of the turn. After the turn ends,
   short or long, the unit flies on straight while it comes back level
   in ever smaller steps. In a sharp corner it banks once.
 - A close recording of a Wisp making five 180 degree reversals, tracked
@@ -21,11 +20,11 @@
   - Build, plateau and return match across the five turns although
     their length varied by 6 frames and their speed by a quarter. The
     roll goes with the rate of turn, not with speed or length.
-  - The owner had judged the Wisp's most extreme roll at about 60 by
-    eye. The recording reads lower.
-- The owner judged a Parrot, bankscale 2 and turnrate 1200, at about 68
-  at most in the engine beside the original.
-- Seen by the owner on a Parrot: how far it banks goes with its speed.
+  - The Wisp's most extreme roll had been judged at about 60 by eye.
+    The recording reads lower.
+- A Parrot, bankscale 2 and turnrate 1200, was judged by eye at about
+  68 at most, set beside the original.
+- Seen by eye on a Parrot: how far it banks goes with its speed.
   From as near rest as it flies it banks only slightly. At speed even a
   small turn banks it hard for a split second, as long as the turn
   takes. The peak is always in the middle of the turn.
@@ -63,8 +62,8 @@ trailing one, or from the rate of turn. Both changed the roll with the
 speed and length of each turn, and the first levelled out five times
 too fast.
 
-The owner sees a small turn at speed bank hard for a split second,
-which this gives. Open: the absolute angle to better than 6 degrees.
+A small turn at speed is seen to bank hard for a split second, which
+this gives. Open: the absolute angle to better than 6 degrees.
 The engine draws the Parrot's model flatter than the original does, so
 side by side comparisons of the Parrot's roll read a little off. A
 recording of the engine's Wisp at a known roll would calibrate the
@@ -73,4 +72,4 @@ last.
 `a_flyer_sent_back_comes_round_nearly_on_the_spot` in `test_movement`
 pins a Wisp's reversal at about 37 degrees and still banked 0.4 s on.
 `a_flyer_slows_for_a_queued_corner_by_its_turn` pins the side it rolls
-to, which the owner confirmed in game.
+to, which was checked by eye against the original.

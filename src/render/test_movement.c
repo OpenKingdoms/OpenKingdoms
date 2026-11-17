@@ -3156,6 +3156,41 @@ TEST(a_flyer_on_an_attack_run_slows_to_come_round) {
     mv_end();
 }
 
+/* A Dirigible from units/verball.fbi at full speed sent off a quarter
+ * turn: seen in the original, it swings round at about 0.4 of its speed,
+ * where the walker's rule all but stopped it (#506). */
+TEST(a_slow_flyer_keeps_its_way_through_a_quarter_turn) {
+    ASSERT_NOT_NULL(mv_world());
+    int ball = mv_add_dirigible(0);
+    ASSERT(ball >= 0);
+    UnitDef *d = (UnitDef *)Units_GetDef(ball);   /* test-only */
+    d->max_velocity = 1.5f;
+    d->acceleration = 0.1f;
+    d->brake_rate = 0.075f;
+    d->turn_rate = 100.0f;
+    int h = Units_Spawn(ball, 1, 0, 800, 1200);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    Units_CommandMoveUnit(h, 2800, 1200);
+    for (int t = 0; t < 1200 && !(mv_unit(h)->world_x > 1200 && mv_unit(h)->cur_speed_ppt >= 0.74f); t++)
+        Units_TickEngines();
+    ASSERT(mv_unit(h)->cur_speed_ppt >= 0.74f);
+    float top = mv_unit(h)->cur_speed_ppt, slowest = top;
+    Units_CommandMoveUnit(h, mv_unit(h)->world_x, 2400);
+    int round = -1;
+    for (int t = 1; t <= 1200 && round < 0; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (u->cur_speed_ppt < slowest) slowest = u->cur_speed_ppt;
+        if (cosf(u->heading) < -0.985f) round = t;
+    }
+    printf("(round in %d ticks, slowest %.2f of %.2f px a tick) ", round,
+           (double)slowest, (double)top);
+    ASSERT(round > 0);
+    ASSERT(slowest >= top * 0.25f && slowest <= top * 0.5f);
+    mv_end();
+}
+
 /* A dropped shot leaves level and falls, its run across the ground set
  * so the fall ends on its aim (legacy:246799-246829): from a Dirigible
  * hovering 200 px off a point it lands there in under 2 s. */
@@ -3198,9 +3233,9 @@ TEST(a_dropped_shot_falls_onto_its_aim) {
 }
 
 /* The Wisp from units/zonflies.fbi patrolling to a point with a second
- * queued 45 degrees on:
- * it turns for the second 128 px short of the first (D-049) and keeps
- * about half its speed through the turn, as on a queued move. */
+ * queued 45 degrees on: it turns for the second 128 px short of the
+ * first (D-049) and keeps about half its speed through the turn, as on a
+ * queued move. */
 TEST(a_patrolling_flyer_slows_for_a_queued_point_by_its_turn) {
     ASSERT_NOT_NULL(mv_world());
     int wisp = mv_add_harpy();
@@ -3405,6 +3440,7 @@ int main(int argc, char **argv) {
     RUN(a_flyer_without_hoverattack_attacks_in_runs);
     RUN(a_flyer_on_an_attack_run_stays_on_the_map);
     RUN(a_flyer_on_an_attack_run_slows_to_come_round);
+    RUN(a_slow_flyer_keeps_its_way_through_a_quarter_turn);
     RUN(a_dropped_shot_falls_onto_its_aim);
     RUN(a_patrolling_flyer_slows_for_a_queued_point_by_its_turn);
     RUN(a_patrolling_flyer_slows_round_its_points);

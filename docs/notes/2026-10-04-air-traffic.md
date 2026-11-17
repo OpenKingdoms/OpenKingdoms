@@ -164,8 +164,12 @@ engine, since each flyer stopped on its own part of it.
 
 - The original's contention is slow. Four Gryphons sent to one point
   took over 30 seconds to all land at the default game speed.
-- A flyer given queued waypoints slows down and turns at each point. It
-  does not cut the corner.
+- A flyer given queued waypoints slows down and turns at each point,
+  and does not cut across to the next leg as the engine's ring did.
+  Recordings made later that day show the Wisp going over each point,
+  and the Gryphon, a slower turner, cutting inside by about the circle
+  its turnrate gives at its corner speed
+  (2026-11-15-flyers-slow-for-a-corner.md).
 
 The engine now goes over each queued point too. In
 `a_flyer_on_queued_points_slows_at_each` a flyer passes within 5, 4 and
