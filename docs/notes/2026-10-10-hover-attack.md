@@ -95,7 +95,9 @@ stage 1, counts every sharer too and steps out by the common rule
 A glide moves the flyer while it is in its attack state, so its
 MoveRate is graded by its speed there too, as the original grades it,
 and scripts and readers of its velocity see the speed's size, never a
-negative one.
+negative one. A glide inside the map's 32 px rim is refused only a
+step further out, as a flyer's coast is, so one in the rim glides back
+in. `a_hover_attacker_in_the_map_rim_glides_back_in` covers it.
 
 A hover attacker backing out has a speed under 0. Stage 4's test that
 its target stands still takes a speed of exactly 0, so a backing hover

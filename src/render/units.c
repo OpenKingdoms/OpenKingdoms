@@ -15492,9 +15492,7 @@ static void hover_glide(Unit *u, const UnitDef *def, int turning) {
     float fx = u->subpixel_x + hx * v, fy = u->subpixel_y + hy * v;
     int32_t mx = (int32_t)floorf(fx), my = (int32_t)floorf(fy);
     int32_t nx = u->world_x + mx, ny = u->world_y + my;
-    const GameWorld *w = World_Get();
-    if (w && w->map_pixels_w > 64 && w->map_pixels_h > 64 &&
-        (nx < 32 || ny < 32 || nx > w->map_pixels_w - 32 || ny > w->map_pixels_h - 32)) {
+    if (air_step_out(u->world_x, u->world_y, nx, ny)) {
         /* The map's edge stops it, as its points stay 32 px inside. */
         v = 0.0f;
         mx = my = 0;

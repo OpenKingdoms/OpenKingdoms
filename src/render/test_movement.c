@@ -3138,6 +3138,33 @@ TEST(a_flyer_on_an_attack_run_stays_on_the_map) {
     ASSERT(hi <= MV_TILES * 16);
 }
 
+/* A Harpy taking off in the map's 32 px rim and holding on a post just
+ * inside it glides back in out of the rim: only a step out further is
+ * refused at the edge. */
+TEST(a_hover_attacker_in_the_map_rim_glides_back_in) {
+    ASSERT_NOT_NULL(mv_world());
+    int harpy = mv_add_hover_harpy();
+    ASSERT(harpy >= 0);
+    int post = Units_Spawn(MV_HOVER_POST, 0, 0, 150, 1500);
+    int h = Units_Spawn(harpy, 1, 0, 16, 1500);
+    ASSERT(post >= 0 && h >= 0);
+    Units_DebugSetAggro(post, UNIT_AGGRO_PASSIVE);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    ((Unit *)mv_unit(h))->heading = 1.5707963f;   /* test-only: facing the post */
+    ASSERT(Units_OrderAttack(h, post));
+    int lo = 1 << 30, hi = 0;
+    for (int t = 0; t < 1800; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (t < 600) continue;
+        if (u->world_x < lo) lo = u->world_x;
+        if (u->world_x > hi) hi = u->world_x;
+    }
+    printf("(x %d to %d after 10 s) ", lo, hi);
+    ASSERT(lo >= 32);
+    mv_end();
+}
+
 /* The Wisp from units/zonflies.fbi on a walker that walks to and fro
  * along the line to it: holding its point it glides in and out along
  * that line, its point picked again once more than 16 px off 150
@@ -3404,6 +3431,7 @@ int main(int argc, char **argv) {
     RUN(flyers_on_one_attack_run_crowd_each_other);
     RUN(a_flyer_on_an_attack_run_stays_on_the_map);
     RUN(a_hover_attacker_glides_in_and_out_along_the_line_to_its_target);
+    RUN(a_hover_attacker_in_the_map_rim_glides_back_in);
     RUN(a_dropped_shot_falls_onto_its_aim);
     RUN(a_patrolling_flyer_slows_round_its_points);
     TEST_SUITE("State hash");
