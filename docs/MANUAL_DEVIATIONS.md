@@ -2193,7 +2193,8 @@ Format per entry:
   the air attack turns them on again (legacy:25797), the hover attack at
   its second stage (legacy:30223-30253). A shot at or under
   the floor of its cell bursts there (legacy:245470-245476). The manual
-  is silent. docs/notes/2026-10-10-hover-attack.md has the observation.
+  is silent. The observation and its timing are in the pull request
+  that brought this bar in.
 
 ## D-027: A factory still being built can take a queue
 
@@ -2551,9 +2552,9 @@ Format per entry:
 - Citation: the far test and the formation move (legacy:30139,
   legacy:30467-30502, legacy:235678-235762), the hover attack's step out
   (legacy:30636-30705), the move to its point (legacy:30362-30364) and
-  the plain move against a ground point (legacy:30328-30338). The crowd
-  count is in the Crowded section of
-  docs/notes/2026-10-10-hover-attack.md. The manual is silent.
+  the plain move against a ground point (legacy:30328-30338). The
+  observations of the glide and the crowd count, and the figures, are
+  in the pull request that brought them in. The manual is silent.
 
 ## D-040: A unit at its leash still fights what it reaches
 

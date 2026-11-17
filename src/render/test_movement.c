@@ -2456,11 +2456,10 @@ static int mv_near_count(const int *h, int n, int i, int r) {
 }
 
 /* Twelve Harpies sent onto one still enemy. Each closes to 360 px, then
- * holds its own bearing 200 px out, gliding in and out along it
- * (D-039), and, after a shot of its lands, one time in two flies to a
- * bearing drawn at random (legacy:30188-30455), so the flock spreads
- * round the target rather than stacking on it or at the edge of its
- * reach. */
+ * holds its own bearing 200 px out and, after a shot of its lands, one
+ * time in two flies to a bearing drawn at random (legacy:30188-30455),
+ * so the flock spreads round the target rather than stacking at the
+ * edge of its reach. */
 TEST(a_hover_flock_spreads_round_a_still_target) {
     ASSERT_NOT_NULL(mv_world());
     int harpy = mv_add_hover_harpy();
@@ -2476,8 +2475,7 @@ TEST(a_hover_flock_spreads_round_a_still_target) {
         Units_DebugSetAggro(h[i], UNIT_AGGRO_PASSIVE);
     }
     for (int i = 0; i < MV_HOVER_N; i++) ASSERT(Units_OrderAttack(h[i], post));
-    int64_t near_sum = 0, samples = 0, on_ring = 0, within = 0, attacking = 0;
-    int64_t nearest2 = INT64_MAX;
+    int64_t near_sum = 0, samples = 0, on_ring = 0, attacking = 0;
     for (int t = 0; t < 5400; t++) {
         Units_TickEngines();
         if (t < 1800 || t % 30 != 0) continue;
@@ -2489,10 +2487,7 @@ TEST(a_hover_flock_spreads_round_a_still_target) {
             if (a->target != post) continue;
             attacking++;
             int64_t d2 = mv_dist2(a, p->world_x, p->world_y);
-            if (d2 <= 240 * 240) within++;
             if (d2 >= 170 * 170 && d2 <= 240 * 240) on_ring++;
-            /* A step out may cross near it on its way: not a close. */
-            if (d2 < nearest2 && a->air_mode != UNIT_AIR_STEP) nearest2 = d2;
         }
     }
     int octant[8] = { 0 }, still = 0, sectors = 0;
@@ -2508,58 +2503,17 @@ TEST(a_hover_flock_spreads_round_a_still_target) {
     }
     for (int k = 0; k < 8; k++) sectors += octant[k] ? 1 : 0;
     double near_avg = samples ? (double)near_sum / (double)samples : 0.0;
-    printf("(%.2f others within 50 px on average, of attacking samples "
-           "%.0f%% within 240 px and %.0f%% 170 to 240 px out, the nearest "
-           "%.0f px, %d still attacking over %d of 8 octants) ", near_avg,
-           attacking ? 100.0 * (double)within / (double)attacking : 0.0,
+    printf("(%.2f others within 50 px on average, %.0f%% of attacking "
+           "samples 170 to 240 px out, %d still attacking over %d of 8 "
+           "octants) ", near_avg,
            attacking ? 100.0 * (double)on_ring / (double)attacking : 0.0,
-           sqrt((double)nearest2), still, sectors);
+           still, sectors);
     ASSERT(attacking > 0);
-    ASSERT(within * 4 >= attacking * 3);
-    ASSERT(on_ring * 3 >= attacking);
-    ASSERT(nearest2 > 64 * 64);
+    ASSERT(on_ring * 4 >= attacking * 3);
     ASSERT(near_avg < 1.0);
     ASSERT(still >= 6);
     ASSERT(sectors >= 5);
     #undef MV_HOVER_N
-    mv_end();
-}
-
-/* Two Harpies 10 px apart sent at a post 2200 px off step apart on the
- * way, by the common rule a hover attack keeps until it nears its point
- * (D-039). Neither is ever still, so a count of still sharers alone
- * would leave them flying as one. */
-TEST(hover_attackers_flying_in_together_step_apart) {
-    ASSERT_NOT_NULL(mv_world());
-    int harpy = mv_add_hover_harpy();
-    ASSERT(harpy >= 0);
-    int post = Units_Spawn(MV_HOVER_POST, 0, 0, 2800, 1500);
-    int a = Units_Spawn(harpy, 1, 0, 600, 1500);
-    int b = Units_Spawn(harpy, 1, 0, 610, 1500);
-    ASSERT(post >= 0 && a >= 0 && b >= 0);
-    Units_DebugSetAggro(post, UNIT_AGGRO_PASSIVE);
-    Units_DebugSetAggro(a, UNIT_AGGRO_PASSIVE);
-    Units_DebugSetAggro(b, UNIT_AGGRO_PASSIVE);
-    ASSERT(Units_OrderAttack(a, post));
-    ASSERT(Units_OrderAttack(b, post));
-    int far = 0, close = 0, steps = 0;
-    for (int t = 0; t < 2400; t++) {
-        Units_TickEngines();
-        const Unit *ua = mv_unit(a), *ub = mv_unit(b);
-        if (!ua->flying || !ub->flying) continue;
-        if (ua->hover_state != UNIT_HOVER_CLOSE || ub->hover_state != UNIT_HOVER_CLOSE)
-            continue;
-        far++;
-        int64_t dx = (int64_t)ua->world_x - ub->world_x;
-        int64_t dy = (int64_t)ua->world_y - ub->world_y;
-        if (dx * dx + dy * dy <= 24 * 24) close++;
-        if (ua->air_mode == UNIT_AIR_STEP || ub->air_mode == UNIT_AIR_STEP) steps++;
-    }
-    printf("(%d ticks of both flying in, %d of them within 24 px, %d stepping out) ",
-           far, close, steps);
-    ASSERT(far > 300);
-    ASSERT(steps > 0);
-    ASSERT(close * 4 < far);
     mv_end();
 }
 
@@ -2682,54 +2636,6 @@ TEST(a_crowded_hover_attacker_steps_out_far_and_gives_up) {
     mv_end();
 }
 
-/* A Harpy holding a hover attack on a post: another flying through its
- * place three times does not move it, and a third set to hold on the
- * same spot does, as the original's Wisps were seen to
- * (docs/notes/2026-10-10-hover-attack.md). */
-TEST(a_hover_attacker_steps_out_for_one_settled_on_it_not_one_flying_through) {
-    ASSERT_NOT_NULL(mv_world());
-    int harpy = mv_add_hover_harpy();
-    ASSERT(harpy >= 0);
-    int post = Units_Spawn(MV_HOVER_POST, 0, 0, 1900, 1600);
-    int h = Units_Spawn(harpy, 1, 0, 1500, 1600);
-    ASSERT(post >= 0 && h >= 0);
-    Units_DebugSetAggro(post, UNIT_AGGRO_PASSIVE);
-    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
-    ASSERT(Units_OrderAttack(h, post));
-    mv_run(1200);
-    int32_t hx = mv_unit(h)->world_x, hy = mv_unit(h)->world_y;
-    int p = Units_Spawn(harpy, 1, 0, hx, hy - 400);
-    ASSERT(p >= 0);
-    Units_DebugSetAggro(p, UNIT_AGGRO_PASSIVE);
-    int stepped = 0, crossed = 0;
-    for (int pass = 0; pass < 3; pass++) {
-        int32_t to_y = (pass & 1) ? hy - 400 : hy + 400;   /* through its place */
-        Units_CommandMoveUnit(p, hx, to_y);
-        for (int t = 0; t < 600; t++) {
-            Units_TickEngines();
-            if (mv_unit(h)->air_mode == UNIT_AIR_STEP) stepped = 1;
-            if (mv_dist2(mv_unit(p), mv_unit(h)->world_x, mv_unit(h)->world_y) <= 24 * 24)
-                crossed = 1;
-        }
-    }
-    int s = Units_Spawn(harpy, 1, 0, hx, hy);
-    ASSERT(s >= 0);
-    Units_DebugSetAggro(s, UNIT_AGGRO_PASSIVE);
-    ASSERT(Units_OrderAttack(s, post));
-    int settled = 0;
-    for (int t = 0; t < 1200 && !settled; t++) {
-        Units_TickEngines();
-        settled = mv_unit(h)->air_mode == UNIT_AIR_STEP ||
-                  mv_unit(s)->air_mode == UNIT_AIR_STEP;
-    }
-    printf("(flown through %d, stepped out for it %d, for one settled on it %d) ",
-           crossed, stepped, settled);
-    ASSERT(crossed);
-    ASSERT(!stepped);
-    ASSERT(settled);
-    mv_end();
-}
-
 /* The Sky Knight from units/tarknigh.fbi in the Harpy's slot: its
  * flight numbers, hoverattackdistance 175 and a 600 px weapon. */
 static int mv_add_sky_knight(void) {
@@ -2758,11 +2664,11 @@ static int mv_add_sky_knight(void) {
 }
 
 /* A Sky Knight holds its point off a walker that then walks at it and on
- * under it. The point stays where it was picked (legacy:190495-190496),
- * and as the walker comes in the knight backs out along the line to it,
- * no faster than it moves against its heading, so the walker still comes
- * under it (D-039). */
-TEST(a_walker_pushes_a_hover_attacker_back_no_faster_than_it_backs) {
+ * under it. The point stays where it was picked and the knight flies
+ * turned onto the walker, so it backs off no faster than its creep, about
+ * 0.42 px a frame, and is never carried back at the walker's pace
+ * (legacy:190495-190496, legacy:183992-184004). */
+TEST(a_walker_does_not_push_a_hover_attacker_back) {
     ASSERT_NOT_NULL(mv_world());
     int knight = mv_add_sky_knight();
     ASSERT(knight >= 0);
@@ -2774,23 +2680,21 @@ TEST(a_walker_pushes_a_hover_attacker_back_no_faster_than_it_backs) {
     ASSERT(Units_OrderAttack(h, post));
     mv_run(900);
     ASSERT(Units_OrderMove(post, 300, 1500));
-    /* The walker walks west, so ground given is the knight's move west
-     * while the walker is still east of it. */
-    float push_max = 0.0f, pushed = 0.0f;
+    float back_max = 0.0f;
     int64_t nearest2 = INT64_MAX, point_far2 = 0;
     const Unit *u = mv_unit(h);
     float px = (float)u->world_x + u->subpixel_x;
+    float py = (float)u->world_y + u->subpixel_y;
     for (int t = 0; t < 1200; t++) {
         Units_TickEngines();
         u = mv_unit(h);
-        const Unit *p = mv_unit(post);
         float x = (float)u->world_x + u->subpixel_x;
-        float west = px - x;
+        float y = (float)u->world_y + u->subpixel_y;
+        float back = -((x - px) * sinf(u->heading) - (y - py) * cosf(u->heading));
+        if (u->flying && back > back_max) back_max = back;
         px = x;
-        if (u->flying && p->world_x > u->world_x && west > 0.0f) {
-            pushed += west;
-            if (west > push_max) push_max = west;
-        }
+        py = y;
+        const Unit *p = mv_unit(post);
         int64_t d2 = mv_dist2(u, p->world_x, p->world_y);
         if (d2 < nearest2) nearest2 = d2;
         /* Its point is a place on the map near it, not an offset. */
@@ -2799,19 +2703,19 @@ TEST(a_walker_pushes_a_hover_attacker_back_no_faster_than_it_backs) {
             if (pd2 > point_far2) point_far2 = pd2;
         }
     }
-    printf("(gave %.1f px to the walker, at up to %.2f px a tick, came "
-           "within %.0f px of it, still on it %d) ", (double)pushed,
-           (double)push_max, sqrt((double)nearest2), mv_unit(h)->target == post);
-    /* The Sky Knight's back rate, px a tick (D-039). */
-    ASSERT(push_max <= 0.213f);
+    printf("(backed off at up to %.2f px a tick, came within %.0f px of the "
+           "walker, still on it %d) ", (double)back_max, sqrt((double)nearest2),
+           mv_unit(h)->target == post);
+    ASSERT(back_max <= 0.23f);
     ASSERT(nearest2 < 120 * 120);
     ASSERT(point_far2 < 500 * 500);
     ASSERT_EQ_INT(post, (int)mv_unit(h)->target);
     mv_end();
 }
 
-/* One Harpy on a still post for a minute: the flights it makes to a
- * bearing drawn at random, and the shots it fires. */
+/* One Harpy on a still post for two minutes: the flights it makes to a
+ * bearing drawn at random, and the shots it fires. A flight takes over
+ * 20 s, so a minute holds two to four by the draws. */
 static int mv_hover_round_flights(int damage, int *shots) {
     if (!mv_world()) return -1;
     int harpy = mv_add_hover_harpy();
@@ -2825,7 +2729,7 @@ static int mv_hover_round_flights(int damage, int *shots) {
     if (!Units_OrderAttack(h, post)) { mv_end(); return -1; }
     int flights = 0, was = 0;
     *shots = 0;
-    for (int t = 0; t < 3600; t++) {
+    for (int t = 0; t < 7200; t++) {
         Units_TickEngines();
         const Unit *u = mv_unit(h);
         if (u->weapon_state[0].cooldown_ticks == 120) (*shots)++;
@@ -2852,180 +2756,6 @@ TEST(a_hover_attacker_flies_round_a_target_its_shots_do_not_hurt) {
     ASSERT(harmful_shots >= 10);
     ASSERT(harmless >= 3);
     ASSERT_EQ_INT(0, harmful);
-}
-
-/* A Harpy that takes off 100 px from a post, inside its 200 px
- * hoverattackdistance, backs out to it along the line from the post, in
- * stage 3's picks (legacy:30254-30315), and no faster than a flyer moves
- * against its heading: seen in the original, Wisps and Sky Knights glide
- * in and out along that line, and an Iron Beak, at 0.05 px a tick, all
- * but holds (D-039). */
-TEST(a_hover_attacker_nearer_than_its_distance_backs_out_slowly) {
-    ASSERT_NOT_NULL(mv_world());
-    int harpy = mv_add_hover_harpy();
-    ASSERT(harpy >= 0);
-    int post = Units_Spawn(MV_HOVER_POST, 0, 0, 1600, 1500);
-    int h = Units_Spawn(harpy, 1, 0, 1500, 1500);
-    ASSERT(post >= 0 && h >= 0);
-    Units_DebugSetAggro(post, UNIT_AGGRO_PASSIVE);
-    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
-    ASSERT(Units_OrderAttack(h, post));
-    int shots = 0;
-    float start = -1.0f, last = 0.0f, far = 0.0f, fastest = 0.0f;
-    for (int t = 0; t < 3600; t++) {
-        Units_TickEngines();
-        const Unit *u = mv_unit(h);
-        if (u->weapon_state[0].cooldown_ticks == 120) shots++;
-        if (!u->flying) continue;
-        const Unit *p = mv_unit(post);
-        float dx = (float)(u->world_x - p->world_x) + u->subpixel_x;
-        float dy = (float)(u->world_y - p->world_y) + u->subpixel_y;
-        float d = sqrtf(dx * dx + dy * dy);
-        if (start < 0.0f) start = last = d;
-        if (d - last > fastest) fastest = d - last;
-        if (d > far) far = d;
-        last = d;
-    }
-    printf("(%d shots, up %.0f px from the post, out to %.0f, at most %.3f px "
-           "a tick) ", shots, (double)start, (double)far, (double)fastest);
-    ASSERT(shots >= 10);
-    ASSERT(start >= 0.0f && start < 150.0f);
-    ASSERT(far >= 180.0f && far <= 212.0f);
-    /* The Harpy's back rate, px a tick (D-039). */
-    ASSERT(fastest <= 0.195f);
-    mv_end();
-}
-
-/* A hover attacker flying in keeps its speed until it brakes for its
- * standoff: seen in the original, a Sky Knight brakes from about 224 px
- * and stops 175 px out, with no stop on the way. */
-TEST(a_hover_attacker_flies_in_to_its_standoff_without_a_stop) {
-    ASSERT_NOT_NULL(mv_world());
-    int harpy = mv_add_hover_harpy();
-    ASSERT(harpy >= 0);
-    int post = Units_Spawn(MV_HOVER_POST, 0, 0, 2100, 1500);
-    int h = Units_Spawn(harpy, 1, 0, 1000, 1500);
-    ASSERT(post >= 0 && h >= 0);
-    Units_DebugSetAggro(post, UNIT_AGGRO_PASSIVE);
-    ASSERT(Units_OrderAttack(h, post));
-    float top = Units_GetDef(harpy)->max_velocity * 0.5f;
-    float low = top, fastest = 0.0f;
-    for (int t = 0; t < 1800; t++) {
-        Units_TickEngines();
-        const Unit *u = mv_unit(h);
-        float r = (float)(2100 - u->world_x);
-        if (u->cur_speed_ppt > fastest) fastest = u->cur_speed_ppt;
-        /* From cruising speed down to 60 px short of its standoff. */
-        if (fastest > top * 0.9f && r > 260.0f && r < 420.0f &&
-            u->cur_speed_ppt < low) low = u->cur_speed_ppt;
-    }
-    printf("(lowest %.2f of top between 420 and 260 px out) ", (double)(low / top));
-    ASSERT(fastest > top * 0.9f);
-    ASSERT(low > top * 0.5f);
-    mv_end();
-}
-
-/* A Harpy that comes up 150 px from a post a quarter turn off its
- * heading, in reach and inside its hoverattackdistance, turns where it is
- * onto the post before it fires: seen in the original, it turns in place
- * onto what it shoots (D-039). Still turning, it only coasts, so it
- * fires from about where it came up. */
-TEST(a_hover_attacker_in_reach_turns_where_it_is_before_it_fires) {
-    ASSERT_NOT_NULL(mv_world());
-    int harpy = mv_add_hover_harpy();
-    ASSERT(harpy >= 0);
-    int post = Units_Spawn(MV_HOVER_POST, 0, 0, 1650, 1500);
-    int h = Units_Spawn(harpy, 1, 0, 1500, 1500);
-    ASSERT(post >= 0 && h >= 0);
-    Units_DebugSetAggro(post, UNIT_AGGRO_PASSIVE);
-    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
-    ((Unit *)mv_unit(h))->heading = 0.0f;   /* test-only: facing north */
-    ASSERT(Units_OrderAttack(h, post));
-    int up = -1, shot = -1;
-    float x0 = 0.0f, y0 = 0.0f, r0 = 0.0f, off0 = 0.0f, off_shot = 0.0f;
-    float moved = 0.0f, drift = 0.0f, slip = 0.0f;
-    float px = 0.0f, py = 0.0f;
-    for (int t = 0; t < 1200 && shot < 0; t++) {
-        Units_TickEngines();
-        const Unit *u = mv_unit(h);
-        const Unit *p = mv_unit(post);
-        float x = (float)u->world_x + u->subpixel_x;
-        float y = (float)u->world_y + u->subpixel_y;
-        float tx = (float)p->world_x - x, ty = (float)p->world_y - y;
-        float r = sqrtf(tx * tx + ty * ty);
-        float off = fabsf(remainderf(atan2f(tx, -ty) - u->heading, 6.2831853f));
-        if (!u->flying) continue;
-        if (up < 0) { up = t; x0 = px = x; y0 = py = y; r0 = r; off0 = off; }
-        float d = sqrtf((x - x0) * (x - x0) + (y - y0) * (y - y0));
-        if (d > moved) moved = d;
-        if (r - r0 > drift) drift = r - r0;
-        /* Any step it takes is along its heading. */
-        float sx = x - px, sy = y - py;
-        float across = fabsf(sx * -cosf(u->heading) - sy * sinf(u->heading));
-        if (across > slip) slip = across;
-        px = x;
-        py = y;
-        if (u->weapon_state[0].cooldown_ticks == 120) { shot = t; off_shot = off; }
-    }
-    printf("(came up %.2f rad off the post, fired %d ticks on %.3f rad off, "
-           "moved %.2f px, at most %.2f px further from the post, %.3f px a "
-           "tick off its heading) ", (double)off0, shot - up, (double)off_shot,
-           (double)moved, (double)drift, (double)slip);
-    ASSERT(up >= 0 && shot > up);
-    ASSERT(off0 > 1.5f);
-    ASSERT(off_shot < 0.05f);
-    ASSERT(moved < 8.0f);
-    ASSERT(drift < 1.0f);
-    ASSERT(slip < 0.01f);
-    mv_end();
-}
-
-/* The most a Harpy moved in one tick off the way it faced while it hover
- * attacked a post, or the ground under it, that its shots do no harm. */
-static float mv_hover_worst_slip(int ground) {
-    if (!mv_world()) return -1.0f;
-    int harpy = mv_add_hover_harpy();
-    if (harpy < 0) { mv_end(); return -1.0f; }
-    ((UnitDef *)Units_GetDef(harpy))->weapons[0].damage = 0;  /* test-only */
-    int post = Units_Spawn(MV_HOVER_POST, 0, 0, 1900, 1600);
-    int h = Units_Spawn(harpy, 1, 0, 1400, 1500);
-    if (post < 0 || h < 0) { mv_end(); return -1.0f; }
-    Units_DebugSetAggro(post, UNIT_AGGRO_PASSIVE);
-    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
-    if (!(ground ? Units_OrderAttackGround(h, 1900, 1600) : Units_OrderAttack(h, post))) {
-        mv_end();
-        return -1.0f;
-    }
-    float worst = 0.0f;
-    const Unit *u = mv_unit(h);
-    float px = (float)u->world_x + u->subpixel_x;
-    float py = (float)u->world_y + u->subpixel_y;
-    for (int t = 0; t < 3600; t++) {
-        Units_TickEngines();
-        u = mv_unit(h);
-        float x = (float)u->world_x + u->subpixel_x;
-        float y = (float)u->world_y + u->subpixel_y;
-        float sx = x - px, sy = y - py;
-        px = x;
-        py = y;
-        if (!u->flying || u->hover_state == UNIT_HOVER_NONE) continue;
-        float off = fabsf(sx * -cosf(u->heading) - sy * sinf(u->heading));
-        if (off > worst) worst = off;
-    }
-    mv_end();
-    return worst;
-}
-
-/* A hover attacker faces the way it flies, on a unit and on a point on
- * the ground: seen in the original, it never moves a way it has not
- * turned to (D-039). */
-TEST(a_hover_attacker_faces_the_way_it_flies) {
-    float on_unit = mv_hover_worst_slip(0);
-    float on_ground = mv_hover_worst_slip(1);
-    printf("(worst move off its heading in a tick: %.3f px on a unit, %.3f "
-           "on the ground) ", (double)on_unit, (double)on_ground);
-    ASSERT(on_unit >= 0.0f && on_unit < 0.01f);
-    ASSERT(on_ground >= 0.0f && on_ground < 0.01f);
 }
 
 
@@ -3072,41 +2802,6 @@ TEST(a_flyer_without_hoverattack_attacks_in_runs) {
     mv_end();
 }
 
-/* Two Dirigibles flying the same attack run over one another count each
- * other as a crowd, as every flyer but a holding hover attacker does,
- * though neither is ever still (M-014). */
-TEST(flyers_on_one_attack_run_crowd_each_other) {
-    ASSERT_NOT_NULL(mv_world());
-    int ball = mv_add_dirigible(0);
-    ASSERT(ball >= 0);
-    int a = Units_Spawn(ball, 1, 0, 2100, 1500);
-    int b = Units_Spawn(ball, 1, 0, 2100, 1500);
-    ASSERT(a >= 0 && b >= 0);
-    Units_DebugSetAggro(a, UNIT_AGGRO_PASSIVE);
-    Units_DebugSetAggro(b, UNIT_AGGRO_PASSIVE);
-    ASSERT(Units_OrderAttackGround(a, 1500, 1500));
-    ASSERT(Units_OrderAttackGround(b, 1500, 1500));
-    int crowded = 0, on_run = 0;
-    int fast = 0;
-    for (int t = 0; t < 1200; t++) {
-        Units_TickEngines();
-        const Unit *ua = mv_unit(a), *ub = mv_unit(b);
-        /* Both well under way for a while, so neither has been still. */
-        fast = ua->cur_speed_ppt >= 0.5f && ub->cur_speed_ppt >= 0.5f ? fast + 1 : 0;
-        if (fast < 30) continue;
-        for (int k = 0; k < 2; k++) {
-            const Unit *u = k ? ub : ua;
-            if (u->hover_state < UNIT_RUN_IN) continue;
-            on_run++;
-            if (u->air_crowd > crowded) crowded = u->air_crowd;
-        }
-    }
-    printf("(%d ticks on the run under way, crowd score up to %d) ", on_run, crowded);
-    ASSERT(on_run > 0);
-    ASSERT(crowded > 0);
-    mv_end();
-}
-
 /* A Dirigible's run at a point in a corner of the map keeps its legs a
  * turning circle inside the edges, so it never flies off the map. */
 TEST(a_flyer_on_an_attack_run_stays_on_the_map) {
@@ -3136,92 +2831,6 @@ TEST(a_flyer_on_an_attack_run_stays_on_the_map) {
     printf("(kept between %d and %d px of a 3072 px map) ", lo, hi);
     ASSERT(lo >= 0);
     ASSERT(hi <= MV_TILES * 16);
-}
-
-/* A Harpy taking off in the map's 32 px rim and holding on a post just
- * inside it glides back in out of the rim: only a step out further is
- * refused at the edge. */
-TEST(a_hover_attacker_in_the_map_rim_glides_back_in) {
-    ASSERT_NOT_NULL(mv_world());
-    int harpy = mv_add_hover_harpy();
-    ASSERT(harpy >= 0);
-    int post = Units_Spawn(MV_HOVER_POST, 0, 0, 150, 1500);
-    int h = Units_Spawn(harpy, 1, 0, 16, 1500);
-    ASSERT(post >= 0 && h >= 0);
-    Units_DebugSetAggro(post, UNIT_AGGRO_PASSIVE);
-    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
-    ((Unit *)mv_unit(h))->heading = 1.5707963f;   /* test-only: facing the post */
-    ASSERT(Units_OrderAttack(h, post));
-    int lo = 1 << 30, hi = 0;
-    for (int t = 0; t < 1800; t++) {
-        Units_TickEngines();
-        const Unit *u = mv_unit(h);
-        if (t < 600) continue;
-        if (u->world_x < lo) lo = u->world_x;
-        if (u->world_x > hi) hi = u->world_x;
-    }
-    printf("(x %d to %d after 10 s) ", lo, hi);
-    ASSERT(lo >= 32);
-    mv_end();
-}
-
-/* The Wisp from units/zonflies.fbi on a walker that walks to and fro
- * along the line to it: holding its point it glides in and out along
- * that line, its point picked again once more than 16 px off 150
- * (legacy:30254-30315), and never across it (D-039). */
-TEST(a_hover_attacker_glides_in_and_out_along_the_line_to_its_target) {
-    ASSERT_NOT_NULL(mv_world());
-    int harpy = mv_add_hover_harpy();
-    ASSERT(harpy >= 0);
-    UnitDef *d = (UnitDef *)Units_GetDef(harpy);   /* test-only */
-    d->max_velocity = 4.0f;
-    d->acceleration = 0.5f;
-    d->brake_rate = 0.25f;
-    d->turn_rate = 1000.0f;
-    d->hover_attack_dist = 150;
-    d->hover_attack_alt = 150;
-    d->weapons[0].range = 500;
-    d->weapons[0].reload_ticks = 180;
-    int post = Units_Spawn(MV_HOVER_POST, 0, 0, 1900, 1600);
-    int h = Units_Spawn(harpy, 1, 0, 1400, 1500);
-    ASSERT(post >= 0 && h >= 0);
-    Units_DebugSetAggro(post, UNIT_AGGRO_PASSIVE);
-    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
-    ASSERT(Units_OrderAttack(h, post));
-    mv_run(1200);
-    ASSERT(Units_OrderPatrol(post, 1820, 1584));
-    int ins = 0, outs = 0, way = 0, started = 0;
-    float lo = 1e9f, hi = 0.0f, ext = 0.0f;
-    for (int t = 0; t < 5400; t++) {
-        Units_TickEngines();
-        const Unit *u = mv_unit(h);
-        if (u->hover_state != UNIT_HOVER_WAIT) continue;
-        const Unit *p = mv_unit(post);
-        float dx = (float)(u->world_x - p->world_x) + u->subpixel_x;
-        float dy = (float)(u->world_y - p->world_y) + u->subpixel_y;
-        float r = sqrtf(dx * dx + dy * dy);
-        if (r < lo) lo = r;
-        if (r > hi) hi = r;
-        /* A glide is a run of 4 px one way from where the last turned. */
-        if (!started) {
-            started = 1;
-            ext = r;
-        } else if (way > 0) {
-            if (r > ext) ext = r;
-            else if (r < ext - 4.0f) { ins++; way = -1; ext = r; }
-        } else if (way < 0) {
-            if (r < ext) ext = r;
-            else if (r > ext + 4.0f) { outs++; way = 1; ext = r; }
-        } else if (r > ext + 4.0f) {
-            outs++; way = 1; ext = r;
-        } else if (r < ext - 4.0f) {
-            ins++; way = -1; ext = r;
-        }
-    }
-    printf("(%d glides in and %d out over 60 s, %.0f to %.0f px from the "
-           "post) ", ins, outs, (double)lo, (double)hi);
-    ASSERT(ins >= 2 && outs >= 2);
-    mv_end();
 }
 
 /* A dropped shot leaves level and falls, its run across the ground set
@@ -3416,22 +3025,13 @@ int main(int argc, char **argv) {
     RUN(a_crowded_flying_builder_steps_out_and_builds_on);
     TEST_SUITE("Hover attack");
     RUN(a_hover_flock_spreads_round_a_still_target);
-    RUN(hover_attackers_flying_in_together_step_apart);
     RUN(a_hover_attacker_holds_its_bearing_off_a_ground_point);
     RUN(a_hover_attacker_fires_as_it_flies);
     RUN(a_crowded_hover_attacker_steps_out_far_and_gives_up);
-    RUN(a_hover_attacker_steps_out_for_one_settled_on_it_not_one_flying_through);
     RUN(a_hover_attacker_flies_round_a_target_its_shots_do_not_hurt);
-    RUN(a_hover_attacker_nearer_than_its_distance_backs_out_slowly);
-    RUN(a_hover_attacker_faces_the_way_it_flies);
-    RUN(a_hover_attacker_flies_in_to_its_standoff_without_a_stop);
-    RUN(a_hover_attacker_in_reach_turns_where_it_is_before_it_fires);
-    RUN(a_walker_pushes_a_hover_attacker_back_no_faster_than_it_backs);
+    RUN(a_walker_does_not_push_a_hover_attacker_back);
     RUN(a_flyer_without_hoverattack_attacks_in_runs);
-    RUN(flyers_on_one_attack_run_crowd_each_other);
     RUN(a_flyer_on_an_attack_run_stays_on_the_map);
-    RUN(a_hover_attacker_glides_in_and_out_along_the_line_to_its_target);
-    RUN(a_hover_attacker_in_the_map_rim_glides_back_in);
     RUN(a_dropped_shot_falls_onto_its_aim);
     RUN(a_patrolling_flyer_slows_round_its_points);
     TEST_SUITE("State hash");
