@@ -2325,6 +2325,120 @@ TEST(a_flyer_on_queued_points_slows_at_each) {
     mv_end();
 }
 
+/* The Wisp from units/zonflies.fbi on queued points turning 45 then 90
+ * degrees to its right: seen in the original, it is down to about half
+ * its speed over the first and all but stopped over the second, goes
+ * over each, and is drawn rolled into its turns
+ * (docs/notes/2026-11-15-flyers-slow-for-a-corner.md). */
+TEST(a_flyer_slows_for_a_queued_corner_by_its_turn) {
+    ASSERT_NOT_NULL(mv_world());
+    int wisp = mv_add_harpy();
+    ASSERT(wisp >= 0);
+    UnitDef *d = (UnitDef *)Units_GetDef(wisp);   /* test-only */
+    d->max_velocity = 4.0f;
+    d->acceleration = 0.5f;
+    d->brake_rate = 0.25f;
+    d->turn_rate = 1000.0f;
+    d->bank_scale = 1.0f;
+    int h = Units_Spawn(wisp, 1, 0, 1000, 1500);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    static const int32_t wx[3] = { 1400, 1683, 1400 }, wy[3] = { 1500, 1783, 2066 };
+    for (int k = 0; k < 3; k++) {
+        UnitMoveLeg leg;
+        memset(&leg, 0, sizeof leg);
+        leg.x = wx[k];
+        leg.y = wy[k];
+        leg.kind = UNIT_LEG_MOVE;
+        ASSERT_EQ_INT(1, Units_OrderMoveLeg(h, &leg, k > 0));
+    }
+    int64_t best[2] = { INT64_MAX, INT64_MAX };
+    float slowest[2] = { 1e9f, 1e9f }, top = 0.0f, bank_hi = 0.0f, bank_lo = 0.0f;
+    for (int t = 0; t < 1800; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (u->cur_speed_ppt > top) top = u->cur_speed_ppt;
+        float bank = Units_DrawRoll(u);
+        if (mv_dist2(u, wx[0], wy[0]) <= 80 * 80 || mv_dist2(u, wx[1], wy[1]) <= 80 * 80) {
+            if (bank > bank_hi) bank_hi = bank;
+            if (bank < bank_lo) bank_lo = bank;
+        }
+        for (int k = 0; k < 2; k++) {
+            int64_t d2 = mv_dist2(u, wx[k], wy[k]);
+            if (d2 < best[k]) best[k] = d2;
+            if (u->flying && d2 <= 32 * 32 && u->cur_speed_ppt < slowest[k])
+                slowest[k] = u->cur_speed_ppt;
+        }
+    }
+    printf("(nearest %.0f and %.0f px, slowest there %.2f and %.2f of %.2f, "
+           "banked %.0f to %.0f degrees) ",
+           sqrt((double)best[0]), sqrt((double)best[1]),
+           (double)slowest[0], (double)slowest[1], (double)top,
+           (double)bank_lo * 57.29578, (double)bank_hi * 57.29578);
+    ASSERT(top >= 1.9f);
+    ASSERT(best[0] <= 16 * 16 && best[1] <= 12 * 12);
+    ASSERT(slowest[0] >= top * 0.35f && slowest[0] <= top * 0.7f);
+    ASSERT(slowest[1] <= top * 0.2f);
+    /* Both corners turn it right: it rolls that way, and the other way
+     * only by a small correction. */
+    ASSERT(bank_hi >= 0.35f && bank_hi <= 0.8f);
+    ASSERT(bank_lo >= -0.1f);
+    mv_end();
+}
+
+/* The Wisp from units/zonflies.fbi at full speed sent back the way it
+ * came: seen in the original, it sheds 4.1 px a frame to 0.9 within 8
+ * frames, comes round all but on the spot at up to its turninplacerate,
+ * and banks about 40 degrees, levelling out slowly after
+ * (docs/notes/2026-11-15-flyers-slow-for-a-corner.md,
+ * docs/notes/2026-11-15-flyers-bank-into-a-turn.md). */
+TEST(a_flyer_sent_back_comes_round_nearly_on_the_spot) {
+    ASSERT_NOT_NULL(mv_world());
+    int wisp = mv_add_harpy();
+    ASSERT(wisp >= 0);
+    UnitDef *d = (UnitDef *)Units_GetDef(wisp);   /* test-only */
+    d->max_velocity = 4.0f;
+    d->acceleration = 0.5f;
+    d->brake_rate = 0.25f;
+    d->turn_rate = 1000.0f;
+    d->turn_in_place_rate = 1500.0f;
+    d->bank_scale = 1.0f;
+    int h = Units_Spawn(wisp, 1, 0, 1000, 1500);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    Units_CommandMoveUnit(h, 2200, 1500);
+    for (int t = 0; t < 600 && !(mv_unit(h)->world_x > 1500 && mv_unit(h)->cur_speed_ppt >= 1.95f); t++)
+        Units_TickEngines();
+    ASSERT(mv_unit(h)->cur_speed_ppt >= 1.95f);
+    int32_t x0 = mv_unit(h)->world_x;
+    Units_CommandMoveUnit(h, 1000, 1500);
+    int32_t far = x0;
+    int shed = -1, round = -1;
+    float peak = 0.0f, after = 0.0f;
+    for (int t = 1; t <= 180; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (u->world_x > far) far = u->world_x;
+        if (shed < 0 && u->cur_speed_ppt <= 0.5f) shed = t;
+        if (round < 0 && sinf(u->heading) < -0.95f) round = t;
+        float bank = fabsf(Units_DrawRoll(u));
+        if (bank > peak) peak = bank;
+        if (round > 0 && t == round + 24) after = bank;
+    }
+    printf("(down to 1 px a frame in %d ticks, round in %d, %d px on past "
+           "where it was sent back, banked %.0f degrees and %.0f 0.4 s "
+           "after) ", shed, round, far - x0, (double)peak * 57.29578,
+           (double)after * 57.29578);
+    ASSERT(shed > 0 && shed <= 24);
+    ASSERT(round > 0 && round <= 60);
+    ASSERT(far - x0 <= 40);
+    /* The original's reversals hold about 40 degrees and are still half
+     * way over 13 to 16 frames after. */
+    ASSERT(peak >= 0.59f && peak <= 0.81f);
+    ASSERT(after >= peak * 0.25f && after <= peak * 0.8f);
+    mv_end();
+}
+
 /* Sent again to where it gave its point up, by the computer's same move
  * or once it is down, a flyer keeps to its ring and does not fly back. */
 TEST(a_flyer_sent_again_where_it_gave_up_keeps_its_ring) {
@@ -2887,8 +3001,9 @@ TEST(a_walker_does_not_push_a_hover_attacker_back) {
     mv_end();
 }
 
-/* One Harpy on a still post for a minute: the flights it makes to a
- * bearing drawn at random, and the shots it fires. */
+/* One Harpy on a still post for two minutes: the flights it makes to a
+ * bearing drawn at random, and the shots it fires. A flight takes over
+ * 20 s, so a minute holds two to four by the draws. */
 static int mv_hover_round_flights(int damage, int *shots) {
     if (!mv_world()) return -1;
     int harpy = mv_add_hover_harpy();
@@ -2902,7 +3017,7 @@ static int mv_hover_round_flights(int damage, int *shots) {
     if (!Units_OrderAttack(h, post)) { mv_end(); return -1; }
     int flights = 0, was = 0;
     *shots = 0;
-    for (int t = 0; t < 3600; t++) {
+    for (int t = 0; t < 7200; t++) {
         Units_TickEngines();
         const Unit *u = mv_unit(h);
         if (u->weapon_state[0].cooldown_ticks == 120) (*shots)++;
@@ -3006,6 +3121,41 @@ TEST(a_flyer_on_an_attack_run_stays_on_the_map) {
     ASSERT(hi <= MV_TILES * 16);
 }
 
+/* A Dirigible from units/verball.fbi on attack runs: it reaches its
+ * top speed on each pass and all but stops to come round between them,
+ * as the original's does, down to 0.02 and 0.06 of its speed
+ * (2026-11-15-flyers-slow-for-a-corner.md). */
+TEST(a_flyer_on_an_attack_run_slows_to_come_round) {
+    ASSERT_NOT_NULL(mv_world());
+    int ball = mv_add_dirigible(0);
+    ASSERT(ball >= 0);
+    UnitDef *d = (UnitDef *)Units_GetDef(ball);   /* test-only */
+    d->max_velocity = 1.5f;
+    d->acceleration = 0.1f;
+    d->brake_rate = 0.075f;
+    d->turn_rate = 100.0f;
+    int h = Units_Spawn(ball, 1, 0, 2100, 1500);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    ASSERT(Units_OrderAttackGround(h, 1500, 1500));
+    float top = 0.0f, low = 1e9f, turned = 0.0f, last = mv_unit(h)->heading;
+    for (int t = 0; t < 7200; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (u->cur_speed_ppt > top) top = u->cur_speed_ppt;
+        if (t < 1200) { last = u->heading; continue; }
+        if (u->cur_speed_ppt < low) low = u->cur_speed_ppt;
+        turned += fabsf(remainderf(u->heading - last, 6.2831853f));
+        last = u->heading;
+    }
+    printf("(top %.2f, slowest %.2f px a tick after 20 s, turned %.1f turns) ",
+           (double)top, (double)low, (double)(turned / 6.2831853f));
+    ASSERT(turned > 3.14159265f);
+    ASSERT(top >= 0.74f);
+    ASSERT(low <= top * 0.15f);
+    mv_end();
+}
+
 /* A dropped shot leaves level and falls, its run across the ground set
  * so the fall ends on its aim (legacy:246799-246829): from a Dirigible
  * hovering 200 px off a point it lands there in under 2 s. */
@@ -3047,10 +3197,52 @@ TEST(a_dropped_shot_falls_onto_its_aim) {
     mv_end();
 }
 
-/* A flyer's patrol leg ends within 128 px of its point and the next
- * starts at speed (legacy:26275), so a patroller never stops on a
- * waypoint. */
-TEST(a_patrolling_flyer_keeps_its_speed_round_its_points) {
+/* The Wisp from units/zonflies.fbi patrolling to a point with a second
+ * queued 45 degrees on:
+ * it turns for the second 128 px short of the first (D-049) and keeps
+ * about half its speed through the turn, as on a queued move. */
+TEST(a_patrolling_flyer_slows_for_a_queued_point_by_its_turn) {
+    ASSERT_NOT_NULL(mv_world());
+    int wisp = mv_add_harpy();
+    ASSERT(wisp >= 0);
+    UnitDef *d = (UnitDef *)Units_GetDef(wisp);   /* test-only */
+    d->max_velocity = 4.0f;
+    d->acceleration = 0.5f;
+    d->brake_rate = 0.25f;
+    d->turn_rate = 1000.0f;
+    d->turn_in_place_rate = 1500.0f;
+    int h = Units_Spawn(wisp, 1, 0, 800, 1500);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    ASSERT(Units_OrderPatrol(h, 1400, 1500));
+    UnitMoveLeg leg;
+    memset(&leg, 0, sizeof leg);
+    leg.kind = UNIT_LEG_PATROL;
+    leg.x = 1683;
+    leg.y = 1783;
+    ASSERT(Units_OrderLeg(h, &leg, 1));
+    float top = 0.0f, slowest = 1e9f;
+    int went_on = 0;
+    for (int t = 0; t < 900; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (u->cur_speed_ppt > top) top = u->cur_speed_ppt;
+        if (mv_dist2(u, 1400, 1500) <= 200 * 200 && u->cur_speed_ppt < slowest)
+            slowest = u->cur_speed_ppt;
+        if (u->world_y > 1600) went_on = 1;
+    }
+    printf("(top %.2f, slowest by the first point %.2f, on to the second %d) ",
+           (double)top, (double)slowest, went_on);
+    ASSERT(went_on);
+    ASSERT(slowest >= top * 0.35f && slowest <= top * 0.7f);
+    mv_end();
+}
+
+/* A flyer's patrol leg ends within 128 px of its point (legacy:26275,
+ * D-049) and it slows for the turn there as on queued moves, seen in the
+ * original's Dirigible: between two points it all but stops to come
+ * round, never quite still, and makes its top speed between them. */
+TEST(a_patrolling_flyer_slows_round_its_points) {
     ASSERT_NOT_NULL(mv_world());
     int harpy = mv_add_harpy();
     ASSERT(harpy >= 0);
@@ -3072,7 +3264,8 @@ TEST(a_patrolling_flyer_keeps_its_speed_round_its_points) {
         if (t >= 600 && u->cur_speed_ppt < low) low = u->cur_speed_ppt;
     }
     printf("(top %.2f, slowest %.2f px a tick after 10 s) ", top, low);
-    ASSERT(low * 2.0f > top);
+    ASSERT(top >= 2.4f);
+    ASSERT(low > 0.0f && low <= top * 0.15f);
     mv_end();
 }
 
@@ -3192,6 +3385,8 @@ int main(int argc, char **argv) {
     RUN(a_flyer_sent_to_a_point_comes_down_on_it);
     RUN(a_flyer_sent_on_after_giving_its_point_up_tries_the_new_one);
     RUN(a_flyer_on_queued_points_slows_at_each);
+    RUN(a_flyer_slows_for_a_queued_corner_by_its_turn);
+    RUN(a_flyer_sent_back_comes_round_nearly_on_the_spot);
     RUN(a_flyer_sent_again_where_it_gave_up_keeps_its_ring);
     RUN(the_landing_search_repeats_exactly);
     RUN(a_flyer_cruises_over_the_sea_not_the_sea_floor);
@@ -3209,8 +3404,10 @@ int main(int argc, char **argv) {
     RUN(a_walker_does_not_push_a_hover_attacker_back);
     RUN(a_flyer_without_hoverattack_attacks_in_runs);
     RUN(a_flyer_on_an_attack_run_stays_on_the_map);
+    RUN(a_flyer_on_an_attack_run_slows_to_come_round);
     RUN(a_dropped_shot_falls_onto_its_aim);
-    RUN(a_patrolling_flyer_keeps_its_speed_round_its_points);
+    RUN(a_patrolling_flyer_slows_for_a_queued_point_by_its_turn);
+    RUN(a_patrolling_flyer_slows_round_its_points);
     TEST_SUITE("State hash");
     RUN(a_repeated_run_hashes_the_same);
     RUN(a_cold_planner_hashes_the_same);

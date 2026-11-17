@@ -60,10 +60,12 @@ Ours, and left out (D-049):
   engine keeps the run's points its turning circle and 32 px inside the
   map, maxvelocity over turnrate, 156 px for a Dirigible, so it turns
   before it reaches the edge.
-- The engine's walk slows a flyer whose heading is far off its way,
-  where the original's flyer mover keeps its speed and swings round.
-  A Dirigible, which turns 100 a frame, slows almost to a stop at the
-  quarter turn.
+- The engine's walk slowed a flyer whose heading was far off its way.
+  A Dirigible, which turns 100 a frame, slowed almost to a stop at the
+  quarter turn. Since 2026-11-15 a flyer has a mover of its own, and on
+  attack runs slows for its turns as recordings of the original show,
+  less in a quarter turn and all but to a stop in a reversal
+  (2026-11-15-a-flyers-own-mover.md).
 - A flyer without `hoverattack` attacking a flyer still stands off it
   and fires, as before.
 

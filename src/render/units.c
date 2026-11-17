@@ -93,6 +93,13 @@ static float   g_proj_shake_sec[TAK_MAX_PROJECTILES];
  * the store like the shake, so neither saved nor hashed. */
 static int16_t g_proj_def[TAK_MAX_PROJECTILES];
 static int8_t  g_proj_wslot[TAK_MAX_PROJECTILES];
+/* A flyer's bank into its turn, radians (bank_tick). Drawn only, so
+ * neither saved nor hashed. */
+static float   g_bank[TAK_MAX_UNITS];
+static float   g_bank_was[TAK_MAX_UNITS];     /* last tick's heading */
+static float   g_bank_amp[TAK_MAX_UNITS];     /* this turn's roll at its middle */
+static float   g_bank_turned[TAK_MAX_UNITS];  /* of this turn so far */
+static int8_t  g_bank_dir[TAK_MAX_UNITS];     /* its way, 0 between turns */
 static UnitsBlastHook g_blast_hook = NULL;
 
 static int slot_of_projectile(const Projectile *p) {
@@ -8492,6 +8499,7 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
     out->brake_rate     = TDF_ReadFloat(tdf, "brakerate",    0.0f);
     out->turn_rate      = TDF_ReadFloat(tdf, "turnrate",     0.0f);
     out->turn_in_place_rate = TDF_ReadFloat(tdf, "turninplacerate", 0.0f);
+    out->bank_scale     = TDF_ReadFloat(tdf, "bankscale",    0.0f);
 
     /* Capability flags drive per-unit action button visibility.
      * The decomp reads these from the same UNITINFO section as the
@@ -10053,6 +10061,11 @@ void Units_ClearInstances(void) {
     memset(g_units, 0, sizeof(g_units));
     memset(g_projectiles, 0, sizeof(g_projectiles));
     memset(g_proj_effects, 0, sizeof(g_proj_effects));
+    memset(g_bank, 0, sizeof g_bank);
+    memset(g_bank_was, 0, sizeof g_bank_was);
+    memset(g_bank_amp, 0, sizeof g_bank_amp);
+    memset(g_bank_turned, 0, sizeof g_bank_turned);
+    memset(g_bank_dir, 0, sizeof g_bank_dir);
     g_unit_count = 0;
     g_projectile_count = 0;
     g_proj_effect_count = 0;
@@ -10337,6 +10350,11 @@ int Units_Spawn(int def_idx, int player_id, int team_color_idx,
     u->heading        = 0.0f;
     u->pitch          = 0.0f;
     u->roll           = 0.0f;
+    g_bank[slot]      = 0.0f;
+    g_bank_was[slot]  = 0.0f;
+    g_bank_amp[slot]  = 0.0f;
+    g_bank_turned[slot] = 0.0f;
+    g_bank_dir[slot]  = 0;
     u->velocity       = 0;
     u->health         = def->max_health > 0 ? def->max_health : 100;
     u->max_health     = u->health;
@@ -11564,6 +11582,66 @@ static void enter_state(Unit *u, UnitAnimState new_state) {
 /* The turn this tick's unit still had to go when it last turned, in
  * radians, 0 when it did not. */
 static float g_turn_left;
+
+/* A flyer rolls into each turn by bankscale and its speed as the turn
+ * starts, full through the turn's middle, then levels out in ever smaller
+ * steps, as the original's Wisp and Parrot were seen to
+ * (docs/notes/2026-11-15-flyers-bank-into-a-turn.md, D-050). */
+#define BANK_TOP      0.6981317f   /* 40 degrees at top speed, bankscale 1 */
+#define BANK_LEAST    0.0872665f   /* a turn under 5 degrees, a twitch, is none */
+#define BANK_IN       0.07f        /* a tick, 8 degrees a frame */
+#define BANK_EASE     0.07f        /* of the gap a tick in the turn's last part */
+#define BANK_OUT      0.023f       /* of the gap a tick after it */
+#define BANK_MAX      1.1868239f   /* a Parrot judged beside the original, and no flyer further */
+
+static void bank_tick(const Unit *u, int i, const UnitDef *def, float left) {
+    float d = u->heading - g_bank_was[i];
+    while (d >  3.14159265f) d -= 6.2831853f;
+    while (d < -3.14159265f) d += 6.2831853f;
+    g_bank_was[i] = u->heading;
+    int banks = u->flying && def->can_fly && def->bank_scale > 0.0f &&
+                u->alive == UNIT_ALIVE_ACTIVE;
+    int dir = !banks ? 0 : d > 1e-4f ? 1 : d < -1e-4f ? -1 : 0;
+    if (dir != 0 && dir != g_bank_dir[i]) {
+        float top = def->max_velocity * 0.5f;
+        float pace = top > 0.0f ? fabsf(u->cur_speed_ppt) / top : 0.0f;
+        if (pace > 1.0f) pace = 1.0f;
+        g_bank_amp[i] = BANK_TOP * def->bank_scale * pace;
+        g_bank_turned[i] = 0.0f;
+    }
+    g_bank_dir[i] = (int8_t)dir;
+    float want = 0.0f;
+    if (dir != 0) {
+        g_bank_turned[i] += fabsf(d);
+        float rest = fabsf(left) - fabsf(d);
+        if (rest < 0.0f) rest = 0.0f;
+        float total = g_bank_turned[i] + rest;
+        if (total >= BANK_LEAST) {
+            /* Full through the middle half, swelling and easing at
+             * either end. */
+            float env = 2.0f * tak_sinf(3.14159265f * g_bank_turned[i] / total);
+            if (env > 1.0f) env = 1.0f;
+            want = (float)dir * g_bank_amp[i] * env;
+            if (want >  BANK_MAX) want =  BANK_MAX;
+            if (want < -BANK_MAX) want = -BANK_MAX;
+        }
+    }
+    float b = g_bank[i];
+    if ((want > b && want > 0.0f) || (want < b && want < 0.0f)) {
+        float step = want - b;
+        if (step >  BANK_IN) step =  BANK_IN;
+        if (step < -BANK_IN) step = -BANK_IN;
+        g_bank[i] = b + step;
+    } else {
+        g_bank[i] = b + (want - b) * (dir != 0 ? BANK_EASE : BANK_OUT);
+    }
+}
+
+float Units_DrawRoll(const Unit *u) {
+    int i = (int)(u - g_units);
+    if (i < 0 || i >= TAK_MAX_UNITS) return u->roll;
+    return u->roll + g_bank[i];
+}
 
 /* Legacy caches the movement rate tier and invokes MoveRate only when
  * it changes (legacy:184448). Kingdoms has no StartMoving/StopMoving:
@@ -13280,6 +13358,48 @@ static int unit_closing_to_strike(const Unit *u, const UnitDef *def) {
     return weapon_is_melee(&def->weapons[slot]);
 }
 
+/* The turn a flyer makes at (px, py) onto its next queued move or patrol
+ * leg, in radians from its heading, or -1 with none. *reach is how near
+ * the point the leg ends: 8 px on a move, 128 on a patrol (D-049). */
+static float flyer_corner(const Unit *u, int32_t px, int32_t py, float *reach) {
+    if (!u->flying) return -1.0f;
+    int32_t qx, qy;
+    if (u->cmd_kind == UNIT_CMD_MOVE && u->leg_count > 0 &&
+        u->legs[0].kind == UNIT_LEG_MOVE) {
+        qx = u->legs[0].x;
+        qy = u->legs[0].y;
+        *reach = 8.0f;
+    } else if (u->cmd_kind == UNIT_CMD_PATROL && u->target < 0 &&
+               u->post_set != UNIT_POST_FIGHT) {
+        qx = u->patrol_x;
+        qy = u->patrol_y;
+        if (u->leg_count > 0 && u->legs[0].kind == UNIT_LEG_PATROL) {
+            qx = u->legs[0].x;
+            qy = u->legs[0].y;
+        }
+        *reach = 128.0f;
+    } else {
+        return -1.0f;
+    }
+    float nx = (float)(qx - px), ny = (float)(qy - py);
+    if (nx == 0.0f && ny == 0.0f) return -1.0f;
+    float hx = tak_sinf(u->heading), hy = -tak_cosf(u->heading);
+    return fabsf(tak_atan2f(hx * ny - hy * nx, hx * nx + hy * ny));
+}
+
+/* Its speed over that point: seen in the original, about top times
+ * 1 - turn / the turn it stops for, 95 degrees for the Wisp at turnrate
+ * 1000 and about 130 for the Dirigible at 100, a slow turner swinging
+ * round wide (docs/notes/2026-11-15-flyers-slow-for-a-corner.md, D-050). */
+static float flyer_corner_ppt(float corner, float top, float turn_rate) {
+    float tr = turn_rate < 100.0f ? 100.0f : turn_rate > 1000.0f ? 1000.0f : turn_rate;
+    float stop = 1.6580628f + 0.6108652f * (1000.0f - tr) / 900.0f;
+    float k = 1.0f - corner / stop;
+    /* Never quite still: the Dirigible's reversals bottom out at 0.02 to
+     * 0.06 of its speed. */
+    return top * (k > 0.03f ? k : 0.03f);
+}
+
 static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     extern int g_cmb_prof_on;
     double walk_t = g_cmb_prof_on ? eng_now_ms() : 0.0;
@@ -13340,6 +13460,19 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
      * tests reach on every step (legacy:246390-246428). */
     int formation = u->cmd_kind == UNIT_CMD_MOVE && u->move_group;
     int closing = unit_closing_to_strike(u, def);
+    /* A flyer that cannot turn onto its next leg over the point at its
+     * corner speed starts its turn short of it, on the circle its
+     * turnrate gives at that speed. */
+    float reach = 8.0f;
+    float corner = def->can_fly ? flyer_corner(u, ex, ey, &reach) : -1.0f;
+    if (corner > 0.0f && def->turn_rate > 0.0f && reach <= 8.0f) {
+        float v_end = flyer_corner_ppt(corner, def->max_velocity * 0.5f, def->turn_rate);
+        if (v_end > u->cur_speed_ppt) v_end = u->cur_speed_ppt;
+        float rad = v_end / (def->turn_rate * (6.2831853f / 65536.0f) * 0.5f);
+        float half = corner * 0.5f;
+        float lead = rad * tak_sinf(half) / tak_cosf(half);
+        if (lead > 8.0f && (float)gd2 < lead * lead) return 1;
+    }
     if (gd2 < ((formation || closing) ? 4 : 64)) {
         /* The route ended short of the point because someone stood on
          * it when it was planned. Ask again in half a second, walking at
@@ -13410,8 +13543,17 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             while (delta >  3.14159265f) delta -= 6.2831853f;
             while (delta < -3.14159265f) delta += 6.2831853f;
             g_turn_left = delta;
+            /* A flyer slowed for its turn comes round at up to its
+             * turninplacerate, nearly on the spot as the original's Wisp
+             * does (docs/notes/2026-11-15-flyers-slow-for-a-corner.md). */
+            float turn_now = turn_rate;
+            float spot = def->turn_in_place_rate * ground;
+            if (u->flying && def->can_fly && spot > turn_rate && max_ppt > 0.0f) {
+                float slow = 1.0f - u->cur_speed_ppt / max_ppt;
+                if (slow > 0.0f) turn_now += (spot - turn_rate) * slow;
+            }
             if (turn_rate > 0.0f) {
-                float step = turn_rate * (6.2831853f / 65536.0f) * 0.5f;
+                float step = turn_now * (6.2831853f / 65536.0f) * 0.5f;
                 if (delta >  step) delta =  step;
                 if (delta < -step) delta = -step;
             }
@@ -13452,8 +13594,53 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
         float d_aim = sqrtf(adx * adx + ady * ady);
         float ndx = (float)(p[4] - u->world_x), ndy = (float)(p[5] - u->world_y);
         float d_next = sqrtf(ndx * ndx + ndy * ndy);
-        if (2.0f * turn_dist < d_aim && stop_dist < d_next) v += accel_ppt;
-        else v -= brake_ppt;
+        if (u->flying && def->can_fly && !g_walk_face_on) {
+            /* A flyer thrusts against a drag of acceleration over
+             * maxvelocity (legacy:183961-184004, legacy:184045-184057).
+             * It brakes to stop on its point, to its corner speed for a
+             * queued one, to the speed its turn still to make allows, or
+             * for a point inside the circle it turns on, which it could
+             * never reach (D-050). */
+            if (v < 0.0f) v = 0.0f;
+            int brake = stop_dist >= d_next;
+            float v_cap = flyer_corner_ppt((float)he * (6.2831853f / 65536.0f), max_ppt,
+                                           def->turn_rate);
+            if (corner >= 0.0f) {
+                float v_end = flyer_corner_ppt(corner, max_ppt, def->turn_rate);
+                float cx = (float)(p[4] - u->world_x) - u->subpixel_x;
+                float cy = (float)(p[5] - u->world_y) - u->subpixel_y;
+                float d_corner = sqrtf(cx * cx + cy * cy) - reach - v;
+                brake = v > v_end && brake_ppt > 0.0f &&
+                        (v * v - v_end * v_end) / (2.0f * brake_ppt) >= d_corner;
+            }
+            /* Off its way by more than its speed allows it shuts its
+             * thrust and the drag slows it as well, as the Wisp sheds
+             * 4.1 px a frame to 0.9 in 8 frames in a reversal. */
+            int turning = v > v_cap;
+            int stopping = brake;
+            if (turning) brake = 1;
+            if (!brake && turn_rate > 0.0f && v > 0.0f) {
+                float rad = v / (turn_rate * (6.2831853f / 65536.0f) * 0.5f);
+                float hx = tak_sinf(u->heading), hy = -tak_cosf(u->heading);
+                float fwd = ndx * hx + ndy * hy;
+                float lat = fabsf(ndx * hy - ndy * hx);
+                brake = fwd * fwd + (lat - rad) * (lat - rad) < rad * rad;
+            }
+            if (turning) {
+                float drag = accel_ppt * v / max_ppt;
+                v -= drag > brake_ppt ? drag : brake_ppt;
+                if (!stopping && v < v_cap) v = v_cap;
+            } else if (brake) {
+                v -= brake_ppt;
+            } else {
+                v += accel_ppt * (1.0f - v / max_ppt);
+                if (v > v_cap) v = v_cap;
+            }
+        } else if (2.0f * turn_dist < d_aim && stop_dist < d_next) {
+            v += accel_ppt;
+        } else {
+            v -= brake_ppt;
+        }
         if (v > max_ppt) v = max_ppt;
         if (v < 0.0f) v = 0.0f;
     }
@@ -17062,7 +17249,12 @@ static void Units_TickCombat(void) {
                     chase_walk_ends(u);
                     unit_clear_path(u);
                 } else if (arrived) {
-                    u->velocity = 0; u->cur_speed_ppt = 0.0f;
+                    /* Over a queued point a flyer goes on at its corner
+                     * speed. */
+                    float reach_at = 8.0f;
+                    if (air_leg_on || flyer_corner(u, u->cmd_x, u->cmd_y, &reach_at) < 0.0f) {
+                        u->velocity = 0; u->cur_speed_ppt = 0.0f;
+                    }
                     if (air_leg_on) {
                         /* An air leg is no part of the order. */
                     } else if (u->cmd_kind == UNIT_CMD_MOVE && u->air_hold &&
@@ -17398,6 +17590,7 @@ static void Units_TickCombat(void) {
          * way legacy caches them (legacy:184448, legacy:183171). */
         update_move_rate(u, def, u->heading != heading_at_entry);
         update_turn_direction(u, heading_at_entry);
+        bank_tick(u, i, def, g_turn_left);
         (void)target_d2;
         CMB_MARK(4);
     }
@@ -18897,7 +19090,8 @@ static void transform_unit_verts(const UnitMesh *m, const struct GameWorld *worl
     const float ch = tak_cosf(u->heading);
     const float sh = tak_sinf(u->heading);
     const float cp = tak_cosf(u->pitch), sp = tak_sinf(u->pitch);
-    const float cr = tak_cosf(u->roll),  sr = tak_sinf(u->roll);
+    const float roll = Units_DrawRoll(u);
+    const float cr = tak_cosf(roll),  sr = tak_sinf(roll);
     const int   V  = m->vert_count;
 
     /* A body being built draws opaque or not at all (legacy:197474).

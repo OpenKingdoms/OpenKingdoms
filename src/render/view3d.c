@@ -755,7 +755,7 @@ static void draw_mass(const GpuModel *m, const Unit *u, const UnitDef *def, floa
     for (int k = 0; k < 3; k++) rgb[k] /= 128.0f * 255.0f;
     GL3D_SetTint(rgb, 1.0f);
     draw_model_part(m, u->cob ? u->cob->pieces : NULL, u->cob ? u->cob->piece_count : 0, 0,
-                    (float)u->world_x, h, (float)u->world_y, u->heading, u->pitch, u->roll,
+                    (float)u->world_x, h, (float)u->world_y, u->heading, u->pitch, Units_DrawRoll(u),
                     (float)mass / 255.0f, part, lift);
     GL3D_SetTint(NULL, 0.0f);
 }
@@ -827,7 +827,7 @@ static void draw_units(const GameWorld *world, const float planes[6][4], int see
         if (!body) GL3D_SetColorWrite(0);
         draw_model_part(m, u->cob ? u->cob->pieces : NULL, u->cob ? u->cob->piece_count : 0, 0,
                         (float)u->world_x, h, (float)u->world_y,
-                        u->heading, u->pitch, u->roll, body ? alpha : 1.0f, part, 0.0f);
+                        u->heading, u->pitch, Units_DrawRoll(u), body ? alpha : 1.0f, part, 0.0f);
         GL3D_SetColorWrite(1);
         if (mass > 0) draw_mass(m, u, def, h, mass, part, 0.0f);
         s_counts.units++;

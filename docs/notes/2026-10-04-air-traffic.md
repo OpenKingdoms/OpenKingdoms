@@ -167,12 +167,13 @@ engine, since each flyer stopped on its own part of it.
 - A flyer given queued waypoints slows down and turns at each point. It
   does not cut the corner.
 
-The engine now goes over each queued point too, and stops there:
-arriving ends the walk at no speed. In
-`a_flyer_on_queued_points_slows_at_each` a flyer passes within 1, 2 and
-7 px of three points and comes to a stop by each. On the ring it had
-passed 72 to 101 px wide of every one. Whether the original's flyer
-comes to a full stop at a point was not seen.
+The engine now goes over each queued point too. In
+`a_flyer_on_queued_points_slows_at_each` a flyer passes within 5, 4 and
+8 px of three points. On the ring it had passed 72 to 101 px wide of
+every one. Since 2026-11-15 it slows for a point by the turn it makes
+there and goes on at that speed, the more the sharper the turn, as
+recordings of the original show. A Wisp all but stops for a quarter
+turn (2026-11-15-flyers-slow-for-a-corner.md).
 
 The slow contention is not copied. The engine proposes a departure for
 it (M-017): a flyer tries the point once, and once the crowd score
@@ -186,5 +187,8 @@ ticks:
 | 10 | 1312 | 2134 | 1490 |
 | 20 | 1532 | 4218 | 1778 |
 | 30 | 1712 | 6042 | 1924 |
+
+Since the flyer's own mover (2026-11-15-a-flyers-own-mover.md) ten,
+twenty and thirty are down by ticks 1282, 1612 and 1826.
 
 A flyer counts as down here once it has landed and its height is 0.

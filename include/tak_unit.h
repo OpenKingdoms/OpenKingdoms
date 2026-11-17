@@ -586,6 +586,8 @@ typedef struct UnitDef {
      * none never turns its body onto what it shoots (legacy:162866,
      * legacy:249301-249306). */
     float    turn_in_place_rate;
+    /* bankscale, how far a flyer is drawn rolled into its turns. */
+    float    bank_scale;
 
     /* Capability bitmask — drives which action buttons appear when
      * this unit is selected (legacy:150627+, where each bit of the
@@ -1621,6 +1623,9 @@ float             Units_SiteHeight(const struct GameWorld *w, int def_idx,
 /* How opaque a unit is drawn, 0..255: a ghost at half (legacy:197442-197457,
  * legacy:372436-372441), or 255. */
 int               Units_DrawnAlpha(const Unit *u);
+/* The roll a unit is drawn at: its own and a flyer's bank into its turn.
+ * Drawing only. */
+float             Units_DrawRoll(const Unit *u);
 
 /* Test hook: the height a unit stands at for the simulation, its shots
  * and the shots aimed at it. -1 for a bad handle. */

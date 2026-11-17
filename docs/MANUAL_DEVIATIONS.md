@@ -1689,7 +1689,8 @@ Format per entry:
 - Measured: Harpies sent to one point in `test_movement` were all down
   by tick 1490 for ten, 1778 for twenty and 1924 for thirty. Ending on
   the ring alone it was 1312, 1532 and 1712. Making for the point alone
-  it was 2134, 4218 and 6042.
+  it was 2134, 4218 and 6042. Since the flyer's own mover (D-050) ten,
+  twenty and thirty are down by 1282, 1612 and 1826.
 - Citation: the manual describes no rule for it. What was seen in the
   original is in docs/notes/2026-10-04-air-traffic.md.
 
@@ -2734,7 +2735,10 @@ Format per entry:
 - Why: the formation move, the edge push and the air to air mission are
   missions the engine does not have yet, and the run's own legs cover
   the approach. A patrol leg walked to within 8 px braked every flyer to
-  a stop on each point, which the playtest saw on Parrots.
+  a stop on each point, which the playtest saw on Parrots. Since
+  2026-11-15 a patroller slows for the turn onto its next leg as on
+  queued moves, by how sharp it is, as the recording of the original's
+  Dirigible on patrol shows (D-050).
 - Citation: the run (legacy:28491-29118), the reach test and formation
   move (legacy:28572-28630), the edge push (legacy:28854-28924) and the
   flying target and dropped key handed elsewhere (legacy:28524-28545).
@@ -2742,6 +2746,34 @@ Format per entry:
   and flies its legs round the order point at its weapon's range plus
   160 px, a shape the engine does not copy. The manual is silent.
   docs/notes/2026-11-14-air-attacks-and-dropped-shots.md has the detail.
+
+## D-050: A flyer's turns and bank follow recordings, not a traced rule
+
+- Change: a flyer in the air slows for each turn by how sharp it is,
+  to top times 1 - turn / the turn it stops for, and never below 0.03
+  of top. The turn it stops for runs straight from 130 degrees at
+  turnrate 100 to 95 at 1000. Over that speed it shuts its thrust and
+  slows by brakerate or by its drag, whichever is more, and it turns
+  faster as it slows, up to its turninplacerate at a standstill. It
+  starts a turn short of a point it could not come round over, and it
+  brakes for a point inside the circle it is turning on. It banks into
+  a turn by 40 degrees times its `bankscale` times its speed over top,
+  peaking at the middle of the turn and coming back level after it,
+  capped at 68 degrees and none for a turn under 5. The bank is drawn
+  only and is not part of the simulation. A hover attacker turned onto
+  its target near its point keeps the walk's rule (D-039).
+- Why: the trace's flyer mover turns all but brakerate of the speed
+  onto the heading, which reads as keeping speed round a turn.
+  Recordings of the original made by the owner of the KingdomsReforged
+  fork show every flyer slowing for its turns, on moves, attack runs,
+  patrols and hover attack flights, and banking. The rules above are
+  fitted to those recordings. The circle and the start short of a point
+  are the engine's own, so a flyer never rings a point it cannot reach.
+- Citation: the mover (legacy:183869-184070). The figures and the
+  recordings they come from are in
+  docs/notes/2026-11-15-flyers-slow-for-a-corner.md,
+  docs/notes/2026-11-15-flyers-bank-into-a-turn.md and
+  docs/notes/2026-11-15-a-flyers-own-mover.md. The manual is silent.
 
 ## R-008: A reel's soundtrack goes through the game's mixer
 
