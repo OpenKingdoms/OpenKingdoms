@@ -2762,7 +2762,9 @@ Format per entry:
   faster as it slows, up to its turninplacerate at a standstill. It
   starts a turn of up to 120 degrees short of a point it could not
   come round over while heading at it, and it brakes for a point inside
-  the circle it is turning on. It banks into
+  the circle it is turning on. A move with a queued corner ends on
+  reaching its point without waiting out the move's hold of rand(10) +
+  5 frames. It banks into
   a turn by 40 degrees times its `bankscale` times its speed over top,
   peaking at the middle of the turn and coming back level after it,
   capped at 68 degrees and none for a turn under 5. The bank is drawn
@@ -2775,7 +2777,9 @@ Format per entry:
   flights, and banking. Patrol turns were judged by eye to match. The
   rules above are fitted to those recordings. The circle and the start
   short of a point are the engine's own, so a flyer never rings a point
-  it cannot reach.
+  it cannot reach. Waiting out the hold at a queued corner held a fast
+  flyer still in mid air at full speed, and the original flies on
+  through its corners.
 - Citation: the mover (legacy:183869-184070). The figures and the
   recordings they come from are in
   docs/notes/2026-11-15-flyers-slow-for-a-corner.md,

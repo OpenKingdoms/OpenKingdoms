@@ -13356,6 +13356,25 @@ static int unit_closing_to_strike(const Unit *u, const UnitDef *def) {
     return weapon_is_melee(&def->weapons[slot]);
 }
 
+/* A flyer carried on along its heading at its speed for a tick in which
+ * its walk did not move it. */
+static void flyer_coast(Unit *u) {
+    float v = u->cur_speed_ppt;
+    if (v <= 0.0f) return;
+    float fx = u->subpixel_x + tak_sinf(u->heading) * v;
+    float fy = u->subpixel_y - tak_cosf(u->heading) * v;
+    int32_t mx = (int32_t)floorf(fx), my = (int32_t)floorf(fy);
+    int32_t nx = u->world_x + mx, ny = u->world_y + my;
+    const GameWorld *w = World_Get();
+    if (w && w->map_pixels_w > 64 && w->map_pixels_h > 64 &&
+        (nx < 32 || ny < 32 || nx > w->map_pixels_w - 32 || ny > w->map_pixels_h - 32))
+        return;
+    u->world_x = nx;
+    u->world_y = ny;
+    u->subpixel_x = fx - (float)mx;
+    u->subpixel_y = fy - (float)my;
+}
+
 /* A flyer's turn at (px, py) from its way in onto its next queued leg,
  * or -1. *reach is where that leg ends: 8 px on a move, 128 on a patrol. */
 static float flyer_corner(const Unit *u, int32_t px, int32_t py, float *reach) {
@@ -13468,12 +13487,17 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     float reach = 8.0f, lead_at = 0.0f;
     float corner = def->can_fly ? flyer_corner(u, ex, ey, &reach) : -1.0f;
     if (corner > 0.0f && corner <= 2.0943951f && def->turn_rate > 0.0f && reach <= 8.0f &&
-        gd2 > 0) {
+        gd2 > 0 && !u->move_group) {
         float glen = sqrtf((float)gd2);
         float on = ((float)gdx * tak_sinf(u->heading) - (float)gdy * tak_cosf(u->heading)) / glen;
-        float v_end = flyer_corner_ppt(corner, def->max_velocity * 0.5f, def->turn_rate);
+        float top = def->max_velocity * 0.5f;
+        float v_end = flyer_corner_ppt(corner, top, def->turn_rate);
         if (v_end > u->cur_speed_ppt) v_end = u->cur_speed_ppt;
-        float rad = v_end / (def->turn_rate * (6.2831853f / 65536.0f) * 0.5f);
+        /* At its corner speed it turns as the walk's blend below does. */
+        float rate = def->turn_rate;
+        if (def->turn_in_place_rate > rate && top > 0.0f)
+            rate += (def->turn_in_place_rate - rate) * (1.0f - v_end / top);
+        float rad = v_end / (rate * (6.2831853f / 65536.0f) * 0.5f);
         float half = corner * 0.5f;
         float lead = rad * tak_sinf(half) / tak_cosf(half);
         if (on >= 0.9396926f && lead > 8.0f) {   /* within 20 degrees */
@@ -17253,15 +17277,19 @@ static void Units_TickCombat(void) {
                     unit_clear_path(u);
                 } else if (arrived) {
                     /* Over a queued point a flyer goes on at its corner
-                     * speed. */
+                     * speed, through the tick and without its move's hold. */
                     float reach_at = 8.0f;
-                    if (air_leg_on || flyer_corner(u, u->cmd_x, u->cmd_y, &reach_at) < 0.0f) {
+                    int corner_on = !air_leg_on &&
+                                    flyer_corner(u, u->cmd_x, u->cmd_y, &reach_at) >= 0.0f;
+                    if (!corner_on) {
                         u->velocity = 0; u->cur_speed_ppt = 0.0f;
+                    } else {
+                        flyer_coast(u);
                     }
                     if (air_leg_on) {
                         /* An air leg is no part of the order. */
                     } else if (u->cmd_kind == UNIT_CMD_MOVE && u->air_hold &&
-                               u->air_band) {
+                               u->air_band && !corner_on) {
                         /* A flyer's move waits out its frames there. */
                     } else if (u->cmd_kind == UNIT_CMD_MOVE) {
                         u->cmd_kind = UNIT_CMD_NONE;
@@ -17274,6 +17302,7 @@ static void Units_TickCombat(void) {
                         u->move_paced = 0;
                         if (u->face_mode == UNIT_FACE_ARRIVE)
                             u->face_mode = UNIT_FACE_HOLD;
+                        if (corner_on) unit_next_leg(u, i);
                     } else if (u->cmd_kind == UNIT_CMD_BUILD &&
                                u->build_target < 0 &&
                                (!builder_in_reach(u, def, u->build_def,
@@ -19953,7 +19982,8 @@ static int order_unit_front(const struct GameWorld *world, int handle, const Uni
 
 /* Two units of one mesh standing and animated alike draw in one order. */
 static int unit_same_pose(const Unit *a, const Unit *b) {
-    if (a->heading != b->heading || a->pitch != b->pitch || a->roll != b->roll ||
+    if (a->heading != b->heading || a->pitch != b->pitch ||
+        Units_DrawRoll(a) != Units_DrawRoll(b) ||
         a->facing != b->facing || !a->cob != !b->cob)
         return 0;
     if (!a->cob) return 1;

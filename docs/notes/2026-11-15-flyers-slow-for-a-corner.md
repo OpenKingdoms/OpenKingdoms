@@ -52,6 +52,17 @@ and the footage says otherwise for moves and attack runs
   an out and back, a box and a zigzag.
 - A step out of a crowd is a leg of its own and has no corner, even
   with moves queued behind it.
+- The circle is the one it turns on at its corner speed, its turnrate
+  raised toward its turninplacerate as walk_tick raises it.
+- A move with a queued corner ends at its point at once and the next
+  leg is taken in the same tick, the flyer carried on along its heading
+  for that tick. The move's hold of rand(10) + 5 frames (the move mission's,
+  legacy:25066-25110) is not waited out there. Waiting it out held a
+  fast flyer still in mid air at full speed for up to 23 ticks over a
+  short leg. A move that ends in a stop still waits it out.
+  `a_flyer_never_hangs_at_a_queued_point` covers it.
+- A unit moving in a group takes no start short, so a group's point
+  keeps its own rule.
 - On any move or attack run it flies no faster than the turn still to
   make allows, by the same rule. So it all but stops to come round a
   sharp turn and speeds up as it comes onto its way. It never goes

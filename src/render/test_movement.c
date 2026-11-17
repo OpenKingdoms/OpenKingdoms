@@ -2386,6 +2386,11 @@ TEST(a_flyer_slows_for_a_queued_corner_by_its_turn) {
     mv_end();
 }
 
+/* The route flyer's turninplacerate, and the ticks it hung in the air:
+ * flying at over 0.25 px a tick and not moving. */
+static float g_mv_route_tip;
+static int g_mv_route_hung;
+
 /* A flyer of the given rates flown from (1000, 1500) over n queued points:
  * how near it came to each, in px. -1 if it could not be set up. */
 static int mv_route_nearest(float speed, float accel, float brake, float turn,
@@ -2399,6 +2404,8 @@ static int mv_route_nearest(float speed, float accel, float brake, float turn,
     d->acceleration = accel;
     d->brake_rate = brake;
     d->turn_rate = turn;
+    d->turn_in_place_rate = g_mv_route_tip;
+    g_mv_route_hung = 0;
     int h = Units_Spawn(fly, 1, 0, 1000, 1500);
     if (h < 0) { mv_end(); return -1; }
     Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
@@ -2412,9 +2419,15 @@ static int mv_route_nearest(float speed, float accel, float brake, float turn,
     }
     int64_t best[8];
     for (int k = 0; k < n; k++) best[k] = INT64_MAX;
+    float px = 0.0f, py = 0.0f;
     for (int t = 0; t < ticks; t++) {
         Units_TickEngines();
         const Unit *u = mv_unit(h);
+        float x = (float)u->world_x + u->subpixel_x, y = (float)u->world_y + u->subpixel_y;
+        if (t > 0 && u->flying && u->cur_speed_ppt > 0.25f &&
+            fabsf(x - px) + fabsf(y - py) < 0.05f) g_mv_route_hung++;
+        px = x;
+        py = y;
         for (int k = 0; k < n; k++) {
             int64_t d2 = mv_dist2(u, wx[k], wy[k]);
             if (d2 < best[k]) best[k] = d2;
@@ -2456,6 +2469,35 @@ TEST(a_flyer_flies_to_every_queued_point_of_its_route) {
         ASSERT(zig[0] <= 40.0 && zig[2] <= 12.0);
     }
     printf("\n    ");
+}
+
+/* A fast flyer over short queued legs, which its move's hold of 5 to 14
+ * frames outlasts, never hangs still at speed at a point, and a corner
+ * costs it no tick standing. A turninplacerate well above its turnrate
+ * tightens the circle it cuts a corner on. */
+TEST(a_flyer_never_hangs_at_a_queued_point) {
+    static const int32_t hop_x[3] = { 1700, 1760, 1760 }, hop_y[3] = { 1500, 1500, 1900 };
+    static const int32_t box_x[4] = { 1500, 1500, 1000, 1000 };
+    static const int32_t box_y[4] = { 1500, 2000, 2000, 1500 };
+    double hop[3], box[4], tight[4];
+    g_mv_route_tip = 0.0f;
+    ASSERT_EQ_INT(0, mv_route_nearest(8.1f, 0.3f, 0.2f, 400.0f, hop_x, hop_y, 3, 2000, hop));
+    int hop_hung = g_mv_route_hung;
+    ASSERT_EQ_INT(0, mv_route_nearest(4.2f, 0.25f, 0.2f, 300.0f, box_x, box_y, 4, 6000, box));
+    int box_hung = g_mv_route_hung;
+    g_mv_route_tip = 900.0f;
+    ASSERT_EQ_INT(0, mv_route_nearest(4.2f, 0.25f, 0.2f, 300.0f, box_x, box_y, 4, 6000, tight));
+    int tight_hung = g_mv_route_hung;
+    g_mv_route_tip = 0.0f;
+    printf("(short legs %.0f, %.0f, %.0f px, hung %d ticks; box corners %.0f to %.0f, "
+           "with turninplacerate 900 %.0f to %.0f, hung %d and %d) ",
+           hop[0], hop[1], hop[2], hop_hung, box[1], box[2], tight[1], tight[2],
+           box_hung, tight_hung);
+    ASSERT_EQ_INT(0, hop_hung);
+    ASSERT_EQ_INT(0, box_hung);
+    ASSERT_EQ_INT(0, tight_hung);
+    for (int k = 0; k < 3; k++) ASSERT(hop[k] <= 40.0);
+    for (int k = 1; k < 3; k++) ASSERT(tight[k] <= box[k] + 1.0);
 }
 
 /* The Wisp from units/zonflies.fbi at full speed sent back the way it
@@ -3494,6 +3536,7 @@ int main(int argc, char **argv) {
     RUN(a_flyer_on_queued_points_slows_at_each);
     RUN(a_flyer_slows_for_a_queued_corner_by_its_turn);
     RUN(a_flyer_flies_to_every_queued_point_of_its_route);
+    RUN(a_flyer_never_hangs_at_a_queued_point);
     RUN(a_flyer_sent_back_comes_round_nearly_on_the_spot);
     RUN(a_flyer_sent_again_where_it_gave_up_keeps_its_ring);
     RUN(the_landing_search_repeats_exactly);
