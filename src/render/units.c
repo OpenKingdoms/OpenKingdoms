@@ -13383,7 +13383,7 @@ static void flyer_coast(Unit *u) {
 }
 
 /* A flyer's turn at (px, py) from its way in onto its next queued leg,
- * or -1. *reach is where that leg ends: 8 px on a move, 128 on a patrol. */
+ * or -1. *reach is where that leg ends: 8 px on a move, 128 on most patrols. */
 static float flyer_corner(const Unit *u, int32_t px, int32_t py, float *reach) {
     if (!u->flying) return -1.0f;
     /* A step out is a leg of its own. */
@@ -13402,7 +13402,10 @@ static float flyer_corner(const Unit *u, int32_t px, int32_t py, float *reach) {
             qx = u->legs[0].x;
             qy = u->legs[0].y;
         }
-        *reach = 128.0f;
+        /* The 128 px switch waits while the next point is as near, so
+         * then the leg ends on the walk's 8 (Units_TickCombat). */
+        int64_t nx = (int64_t)qx - u->world_x, ny = (int64_t)qy - u->world_y;
+        *reach = nx * nx + ny * ny > 128 * 128 ? 128.0f : 8.0f;
     } else {
         return -1.0f;
     }

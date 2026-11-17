@@ -2387,7 +2387,7 @@ TEST(a_flyer_slows_for_a_queued_corner_by_its_turn) {
 }
 
 /* The route flyer's turninplacerate, and the ticks it hung in the air:
- * flying at over 0.25 px a tick and not moving. */
+ * flying with a speed and moving under half of it. */
 static float g_mv_route_tip;
 static int g_mv_route_hung;
 
@@ -2424,8 +2424,8 @@ static int mv_route_nearest(float speed, float accel, float brake, float turn,
         Units_TickEngines();
         const Unit *u = mv_unit(h);
         float x = (float)u->world_x + u->subpixel_x, y = (float)u->world_y + u->subpixel_y;
-        if (t > 0 && u->flying && u->cur_speed_ppt > 0.25f &&
-            fabsf(x - px) + fabsf(y - py) < 0.05f) g_mv_route_hung++;
+        if (t > 0 && u->flying && u->cur_speed_ppt > 0.0f &&
+            fabsf(x - px) + fabsf(y - py) < 0.5f * u->cur_speed_ppt) g_mv_route_hung++;
         px = x;
         py = y;
         for (int k = 0; k < n; k++) {
@@ -3418,6 +3418,38 @@ TEST(a_patrolling_flyer_slows_round_its_points) {
     mv_end();
 }
 
+/* A patrol between points 100 px apart, nearer than the 128 px its legs
+ * end at, still flies each leg under way and turns at each point, not
+ * crawling the whole leg at its corner speed. */
+TEST(a_flyer_on_a_short_patrol_flies_its_legs) {
+    ASSERT_NOT_NULL(mv_world());
+    int harpy = mv_add_harpy();
+    ASSERT(harpy >= 0);
+    /* The Gargoyle's rates are about these. */
+    UnitDef *d = (UnitDef *)Units_GetDef(harpy);   /* test-only */
+    d->max_velocity = 3.9f;
+    d->acceleration = 0.2f;
+    d->brake_rate = 0.15f;
+    d->turn_rate = 600.0f;
+    int h = Units_Spawn(harpy, 1, 0, 1000, 1500);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    ASSERT(Units_OrderPatrol(h, 1100, 1500));
+    float top = d->max_velocity * 0.5f, fastest = 0.0f;
+    int turns = 0, east = 1;
+    for (int t = 0; t < 3600; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (t >= 300 && u->cur_speed_ppt > fastest) fastest = u->cur_speed_ppt;
+        int now_east = u->cmd_x > 1050;
+        if (now_east != east) { turns++; east = now_east; }
+    }
+    printf("(fastest %.2f of %.2f after 5 s, %d legs in 60 s) ", fastest, top, turns);
+    ASSERT(fastest >= top * 0.3f);
+    ASSERT(turns >= 10);
+    mv_end();
+}
+
 /* The Dark Priest from units/tarpries.fbi, a flying builder, and a two
  * tile frame for it that takes 30 s. */
 enum { MV_PRIEST = MV_DEF_COUNT, MV_PRIEST_COUNT };
@@ -3560,6 +3592,7 @@ int main(int argc, char **argv) {
     RUN(a_dropped_shot_falls_onto_its_aim);
     RUN(a_patrolling_flyer_slows_for_a_queued_point_by_its_turn);
     RUN(a_patrolling_flyer_slows_round_its_points);
+    RUN(a_flyer_on_a_short_patrol_flies_its_legs);
     TEST_SUITE("State hash");
     RUN(a_repeated_run_hashes_the_same);
     RUN(a_cold_planner_hashes_the_same);

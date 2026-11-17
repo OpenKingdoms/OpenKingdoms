@@ -87,7 +87,12 @@ and the footage says otherwise for moves and attack runs
   line through the turn a flyer stops for. At turnrate 1200 that turn is
   95 degrees, so a reversal brings it down to the floor of 0.03. A
   patrol leg still ends 128 px short of its point (D-049), so a
-  patroller brakes to its corner speed for there.
+  patroller brakes to its corner speed for there. While its next point
+  is as near as that the leg goes on to the point itself, and it brakes
+  for the point instead. Until 2026-11-17 it braked for 128 px short
+  there too, so a patrol between points under 128 px apart crawled
+  every leg at its corner speed.
+  `a_flyer_on_a_short_patrol_flies_its_legs` covers it.
 - A hover attack's flights slow the same way and brake to a stop on
   their point, until the flyer turns onto its target near its point,
   where it keeps the walk's rule (D-039). In a recording of Sky Knights
