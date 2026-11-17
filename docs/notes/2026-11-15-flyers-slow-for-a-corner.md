@@ -56,10 +56,11 @@ and the footage says otherwise for moves and attack runs
   raised toward its turninplacerate as walk_tick raises it.
 - A move with a queued corner ends at its point at once and the next
   leg is taken in the same tick, the flyer carried on along its heading
-  for that tick. The move's hold of rand(10) + 5 frames (the move mission's,
-  legacy:25066-25110) is not waited out there. Waiting it out held a
-  fast flyer still in mid air at full speed for up to 23 ticks over a
-  short leg. A move that ends in a stop still waits it out.
+  for that tick. The move's hold of rand(10) + 5 frames (the move
+  mission's, legacy:25066-25110) is not waited out there. Waiting it
+  out held a fast flyer still in mid air at full speed over a short leg
+  for over 20 ticks in a row, 24 for the Sky Knight's values and 23 for
+  the Black Dragon's. A move that ends in a stop still waits it out.
   `a_flyer_never_hangs_at_a_queued_point` covers it.
 - A unit moving in a group takes no start short, so a group's point
   keeps its own rule.
