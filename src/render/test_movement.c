@@ -2860,6 +2860,35 @@ TEST(a_hover_attacker_nearer_than_its_distance_backs_out_slowly) {
     mv_end();
 }
 
+/* A hover attacker flying in keeps its speed until it brakes for its
+ * standoff: seen in the original, a Sky Knight brakes from about 224 px
+ * and stops 175 px out, with no stop on the way. */
+TEST(a_hover_attacker_flies_in_to_its_standoff_without_a_stop) {
+    ASSERT_NOT_NULL(mv_world());
+    int harpy = mv_add_hover_harpy();
+    ASSERT(harpy >= 0);
+    int post = Units_Spawn(MV_HOVER_POST, 0, 0, 2100, 1500);
+    int h = Units_Spawn(harpy, 1, 0, 1000, 1500);
+    ASSERT(post >= 0 && h >= 0);
+    Units_DebugSetAggro(post, UNIT_AGGRO_PASSIVE);
+    ASSERT(Units_OrderAttack(h, post));
+    float top = Units_GetDef(harpy)->max_velocity * 0.5f;
+    float low = top, fastest = 0.0f;
+    for (int t = 0; t < 1800; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        float r = (float)(2100 - u->world_x);
+        if (u->cur_speed_ppt > fastest) fastest = u->cur_speed_ppt;
+        /* From cruising speed down to 60 px short of its standoff. */
+        if (fastest > top * 0.9f && r > 260.0f && r < 420.0f &&
+            u->cur_speed_ppt < low) low = u->cur_speed_ppt;
+    }
+    printf("(lowest %.2f of top between 420 and 260 px out) ", (double)(low / top));
+    ASSERT(fastest > top * 0.9f);
+    ASSERT(low > top * 0.5f);
+    mv_end();
+}
+
 /* A Harpy that comes up 150 px from a post a quarter turn off its
  * heading, in reach and inside its hoverattackdistance, turns where it is
  * onto the post before it fires: seen in the original, it turns in place
@@ -3322,6 +3351,7 @@ int main(int argc, char **argv) {
     RUN(a_hover_attacker_flies_round_a_target_its_shots_do_not_hurt);
     RUN(a_hover_attacker_nearer_than_its_distance_backs_out_slowly);
     RUN(a_hover_attacker_faces_the_way_it_flies);
+    RUN(a_hover_attacker_flies_in_to_its_standoff_without_a_stop);
     RUN(a_hover_attacker_in_reach_turns_where_it_is_before_it_fires);
     RUN(a_walker_pushes_a_hover_attacker_back_no_faster_than_it_backs);
     RUN(a_flyer_without_hoverattack_attacks_in_runs);

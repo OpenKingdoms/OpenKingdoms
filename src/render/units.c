@@ -15543,12 +15543,10 @@ static void hover_attack_tick(Unit *u, int h, const UnitDef *def,
                     (min_range <= 0 || d2 >= min_range * min_range);
     }
     if (u->hover_state == UNIT_HOVER_CLOSE) {
-        int64_t arrive = hover_attack_dist(u, def) + 144;
+        /* On toward it until stage 3 picks a point, never stopping short. */
         *desired = UNIT_ANIM_MOVING;
-        if (dx * dx + dy * dy > arrive * arrive) {
-            *goal_x = tx;
-            *goal_y = ty;
-        }
+        *goal_x = tx;
+        *goal_y = ty;
         return;
     }
     int32_t px, py;

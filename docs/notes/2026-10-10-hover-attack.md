@@ -33,7 +33,11 @@ waits on comes in (legacy:182119-182192).
 - Stage 1 turns the weapons off. Within the hover distance plus 160 px
   of the target it goes straight on to stage 2. Otherwise it flies at
   the target, to within the hover distance plus 144, and looks again in
-  15 frames or when that move ends (legacy:30185-30222).
+  15 frames or when that move ends (legacy:30185-30222). The end of
+  that move does not stop the flyer. It keeps its speed until stage 3
+  gives it a point. Seen in the original, a Sky Knight flying in brakes
+  from about 224 px and stops 175 px out. The engine had stopped it dead
+  at the hover distance plus 144 and set off again.
 - Stage 2 sets the weapon in hand on the target, or on the ground point
   (legacy:30223-30253). From here the weapons fire on their own as the
   flyer moves.
