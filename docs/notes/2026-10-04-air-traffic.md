@@ -172,7 +172,7 @@ engine, since each flyer stopped on its own part of it.
   (2026-11-15-flyers-slow-for-a-corner.md).
 
 The engine now goes over each queued point too. In
-`a_flyer_on_queued_points_slows_at_each` a flyer passes within 5, 4 and
+`a_flyer_on_queued_points_slows_at_each` a flyer passes within 4, 4 and
 8 px of three points. On the ring it had passed 72 to 101 px wide of
 every one. Since 2026-11-15 it slows for a point by the turn it makes
 there and goes on at that speed, the more the sharper the turn, as

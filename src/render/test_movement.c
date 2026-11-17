@@ -2386,6 +2386,78 @@ TEST(a_flyer_slows_for_a_queued_corner_by_its_turn) {
     mv_end();
 }
 
+/* A flyer of the given rates flown from (1000, 1500) over n queued points:
+ * how near it came to each, in px. -1 if it could not be set up. */
+static int mv_route_nearest(float speed, float accel, float brake, float turn,
+                            const int32_t *wx, const int32_t *wy, int n,
+                            int ticks, double *nearest) {
+    if (!mv_world()) return -1;
+    int fly = mv_add_harpy();
+    if (fly < 0) { mv_end(); return -1; }
+    UnitDef *d = (UnitDef *)Units_GetDef(fly);   /* test-only */
+    d->max_velocity = speed;
+    d->acceleration = accel;
+    d->brake_rate = brake;
+    d->turn_rate = turn;
+    int h = Units_Spawn(fly, 1, 0, 1000, 1500);
+    if (h < 0) { mv_end(); return -1; }
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    for (int k = 0; k < n; k++) {
+        UnitMoveLeg leg;
+        memset(&leg, 0, sizeof leg);
+        leg.x = wx[k];
+        leg.y = wy[k];
+        leg.kind = UNIT_LEG_MOVE;
+        if (Units_OrderMoveLeg(h, &leg, k > 0) != 1) { mv_end(); return -1; }
+    }
+    int64_t best[8];
+    for (int k = 0; k < n; k++) best[k] = INT64_MAX;
+    for (int t = 0; t < ticks; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        for (int k = 0; k < n; k++) {
+            int64_t d2 = mv_dist2(u, wx[k], wy[k]);
+            if (d2 < best[k]) best[k] = d2;
+        }
+    }
+    for (int k = 0; k < n; k++) nearest[k] = sqrt((double)best[k]);
+    mv_end();
+    return 0;
+}
+
+/* Every queued point is flown to, whatever the turn on to the next: out
+ * and back, a box and a zigzag, for a Wisp (units/zonflies.fbi) and a
+ * Dirigible (units/verball.fbi). A slow turner may start a gentle
+ * turn short and cut inside it, never a sharp one. */
+TEST(a_flyer_flies_to_every_queued_point_of_its_route) {
+    static const int32_t back_x[2] = { 1600, 1000 }, back_y[2] = { 1500, 1500 };
+    static const int32_t box_x[4] = { 1500, 1500, 1000, 1000 };
+    static const int32_t box_y[4] = { 1500, 2000, 2000, 1500 };
+    static const int32_t zig_x[3] = { 1400, 1500, 1900 }, zig_y[3] = { 1500, 1900, 1500 };
+    static const float rate[2][4] = { { 4.0f, 0.5f, 0.25f, 1000.0f },
+                                      { 1.5f, 0.1f, 0.075f, 100.0f } };
+    static const char *who[2] = { "Wisp", "Dirigible" };
+    for (int f = 0; f < 2; f++) {
+        double back[2], box[4], zig[3];
+        ASSERT_EQ_INT(0, mv_route_nearest(rate[f][0], rate[f][1], rate[f][2], rate[f][3],
+                                          back_x, back_y, 2, 4000, back));
+        ASSERT_EQ_INT(0, mv_route_nearest(rate[f][0], rate[f][1], rate[f][2], rate[f][3],
+                                          box_x, box_y, 4, 9000, box));
+        ASSERT_EQ_INT(0, mv_route_nearest(rate[f][0], rate[f][1], rate[f][2], rate[f][3],
+                                          zig_x, zig_y, 3, 6000, zig));
+        printf("\n    %s: out and back %.0f, %.0f; box %.0f, %.0f, %.0f, %.0f; "
+               "zigzag %.0f, %.0f, %.0f px", who[f], back[0], back[1],
+               box[0], box[1], box[2], box[3], zig[0], zig[1], zig[2]);
+        /* A reversal and the zigzag's sharp turn go over the point. */
+        ASSERT(back[0] <= 12.0 && back[1] <= 12.0);
+        ASSERT(zig[1] <= 12.0);
+        /* A quarter turn is cut by no more than the turning circle allows. */
+        for (int k = 0; k < 4; k++) ASSERT(box[k] <= (f ? 40.0 : 12.0));
+        ASSERT(zig[0] <= 40.0 && zig[2] <= 12.0);
+    }
+    printf("\n    ");
+}
+
 /* The Wisp from units/zonflies.fbi at full speed sent back the way it
  * came: seen in the original, it sheds 4.1 px a frame to 0.9 within 8
  * frames, comes round all but on the spot at up to its turninplacerate,
@@ -3421,6 +3493,7 @@ int main(int argc, char **argv) {
     RUN(a_flyer_sent_on_after_giving_its_point_up_tries_the_new_one);
     RUN(a_flyer_on_queued_points_slows_at_each);
     RUN(a_flyer_slows_for_a_queued_corner_by_its_turn);
+    RUN(a_flyer_flies_to_every_queued_point_of_its_route);
     RUN(a_flyer_sent_back_comes_round_nearly_on_the_spot);
     RUN(a_flyer_sent_again_where_it_gave_up_keeps_its_ring);
     RUN(the_landing_search_repeats_exactly);

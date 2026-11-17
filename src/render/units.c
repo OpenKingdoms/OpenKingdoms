@@ -13356,10 +13356,12 @@ static int unit_closing_to_strike(const Unit *u, const UnitDef *def) {
     return weapon_is_melee(&def->weapons[slot]);
 }
 
-/* A flyer's turn at (px, py) onto its next queued leg, radians, or -1.
- * *reach is where that leg ends: 8 px on a move, 128 on a patrol (D-049). */
+/* A flyer's turn at (px, py) from its way in onto its next queued leg,
+ * or -1. *reach is where that leg ends: 8 px on a move, 128 on a patrol. */
 static float flyer_corner(const Unit *u, int32_t px, int32_t py, float *reach) {
     if (!u->flying) return -1.0f;
+    /* A step out is a leg of its own. */
+    if (u->air_mode != UNIT_AIR_NONE && u->air_mode != UNIT_AIR_LOOK) return -1.0f;
     int32_t qx, qy;
     if (u->cmd_kind == UNIT_CMD_MOVE && u->leg_count > 0 &&
         u->legs[0].kind == UNIT_LEG_MOVE) {
@@ -13380,7 +13382,13 @@ static float flyer_corner(const Unit *u, int32_t px, int32_t py, float *reach) {
     }
     float nx = (float)(qx - px), ny = (float)(qy - py);
     if (nx == 0.0f && ny == 0.0f) return -1.0f;
-    float hx = tak_sinf(u->heading), hy = -tak_cosf(u->heading);
+    float hx = (float)(px - u->world_x) - u->subpixel_x;
+    float hy = (float)(py - u->world_y) - u->subpixel_y;
+    /* Over the point its heading is the way in. */
+    if (hx * hx + hy * hy < 16.0f * 16.0f) {
+        hx = tak_sinf(u->heading);
+        hy = -tak_cosf(u->heading);
+    }
     return fabsf(tak_atan2f(hx * ny - hy * nx, hx * nx + hy * ny));
 }
 
@@ -13455,17 +13463,23 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
      * tests reach on every step (legacy:246390-246428). */
     int formation = u->cmd_kind == UNIT_CMD_MOVE && u->move_group;
     int closing = unit_closing_to_strike(u, def);
-    /* A flyer whose turning circle at its corner speed misses the point
-     * starts that turn short of it. */
-    float reach = 8.0f;
+    /* A flyer whose turning circle misses the point starts a turn of up
+     * to 120 degrees short of it, but only while heading at it. */
+    float reach = 8.0f, lead_at = 0.0f;
     float corner = def->can_fly ? flyer_corner(u, ex, ey, &reach) : -1.0f;
-    if (corner > 0.0f && def->turn_rate > 0.0f && reach <= 8.0f) {
+    if (corner > 0.0f && corner <= 2.0943951f && def->turn_rate > 0.0f && reach <= 8.0f &&
+        gd2 > 0) {
+        float glen = sqrtf((float)gd2);
+        float on = ((float)gdx * tak_sinf(u->heading) - (float)gdy * tak_cosf(u->heading)) / glen;
         float v_end = flyer_corner_ppt(corner, def->max_velocity * 0.5f, def->turn_rate);
         if (v_end > u->cur_speed_ppt) v_end = u->cur_speed_ppt;
         float rad = v_end / (def->turn_rate * (6.2831853f / 65536.0f) * 0.5f);
         float half = corner * 0.5f;
         float lead = rad * tak_sinf(half) / tak_cosf(half);
-        if (lead > 8.0f && (float)gd2 < lead * lead) return 1;
+        if (on >= 0.9396926f && lead > 8.0f) {   /* within 20 degrees */
+            lead_at = lead;
+            if (glen < lead) return 1;
+        }
     }
     if (gd2 < ((formation || closing) ? 4 : 64)) {
         /* The route ended short of the point because someone stood on
@@ -13598,7 +13612,8 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
                 float v_end = flyer_corner_ppt(corner, max_ppt, def->turn_rate);
                 float cx = (float)(p[4] - u->world_x) - u->subpixel_x;
                 float cy = (float)(p[5] - u->world_y) - u->subpixel_y;
-                float d_corner = sqrtf(cx * cx + cy * cy) - reach - v;
+                /* Down to its corner speed where the turn starts. */
+                float d_corner = sqrtf(cx * cx + cy * cy) - (lead_at > reach ? lead_at : reach) - v;
                 brake = v > v_end && brake_ppt > 0.0f &&
                         (v * v - v_end * v_end) / (2.0f * brake_ppt) >= d_corner;
             }

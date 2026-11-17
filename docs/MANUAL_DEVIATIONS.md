@@ -2760,8 +2760,9 @@ Format per entry:
   turnrate 100 to 95 at 1000. Over that speed it shuts its thrust and
   slows by brakerate or by its drag, whichever is more, and it turns
   faster as it slows, up to its turninplacerate at a standstill. It
-  starts a turn short of a point it could not come round over, and it
-  brakes for a point inside the circle it is turning on. It banks into
+  starts a turn of up to 120 degrees short of a point it could not
+  come round over while heading at it, and it brakes for a point inside
+  the circle it is turning on. It banks into
   a turn by 40 degrees times its `bankscale` times its speed over top,
   peaking at the middle of the turn and coming back level after it,
   capped at 68 degrees and none for a turn under 5. The bank is drawn

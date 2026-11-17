@@ -42,7 +42,16 @@ and the footage says otherwise for moves and attack runs
   95 at 1000, held there beyond. Two units are too few to say more than
   a straight line between them.
 - Where its turnrate cannot bring it round over the point at that
-  speed, it starts the turn short of it, on that circle.
+  speed, it starts the turn short of it, on that circle, and brakes to
+  its corner speed by there. It does so only while heading at the
+  point, and only for a turn of up to 120 degrees. A sharper turn,
+  such as a reversal, goes over the point. Until 2026-11-17 the turn
+  was measured from the heading and the lead was taken at any heading,
+  so a route that doubled back counted its point reached hundreds of
+  px short. `a_flyer_flies_to_every_queued_point_of_its_route` covers
+  an out and back, a box and a zigzag.
+- A step out of a crowd is a leg of its own and has no corner, even
+  with moves queued behind it.
 - On any move or attack run it flies no faster than the turn still to
   make allows, by the same rule. So it all but stops to come round a
   sharp turn and speeds up as it comes onto its way. It never goes
@@ -81,7 +90,7 @@ and the footage says otherwise for moves and attack runs
   turns, and the two share the same pattern.
 
 `a_flyer_slows_for_a_queued_corner_by_its_turn` in `test_movement`
-flies the Wisp's values round a 45 and a 90 degree corner: 0.52 of its
+flies the Wisp's values round a 45 and a 90 degree corner: 0.53 of its
 top speed over the first, 0.04 over the second, within 3 px of each.
 `a_patrolling_flyer_slows_for_a_queued_point_by_its_turn` turns it 45
 degrees onto a queued patrol point, 0.49 of its top speed by the first
