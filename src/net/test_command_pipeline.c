@@ -121,6 +121,7 @@ static void cp_add_pool_spells(UnitDef *d) {
     cheap->damage = 10;
     cheap->velocity_pps = 400;
     cheap->mana_per_shot = 100;
+    cheap->switch_reload_ticks = 120;
     UnitWeapon *dear = &d->weapons[1];
     strncpy(dear->name, "TESTDEAR", sizeof(dear->name) - 1);
     dear->range = 300;
@@ -128,6 +129,7 @@ static void cp_add_pool_spells(UnitDef *d) {
     dear->damage = 40;
     dear->velocity_pps = 400;
     dear->mana_per_shot = 400;
+    dear->switch_reload_ticks = 240;
     d->max_mana = 0;
     d->cap_flags |= UNIT_CAP_ATTACK | UNIT_CAP_W_SWITCH;
 }
@@ -2850,6 +2852,61 @@ TEST(a_caster_on_the_seats_pool_drops_to_a_spell_it_can_pay_for) {
     cp_end();
 }
 
+/* The weapon button starts the new slot's switch reload, so a cast
+ * ordered at once waits it out. The original's Fire Mage cast 152 frames
+ * after the Fire Storm press, its 5 s reload and about 2. */
+TEST(a_weapon_button_starts_the_new_slots_reload) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    int mage = Units_Spawn(CP_DEF_POOLMAGE, 1, 0, 800, 800);
+    int prey = Units_Spawn(CP_DEF_WALKER, 2, 1, 900, 800);
+    ASSERT(mage >= 0 && prey >= 0);
+    Economy_AdjustCaps(&w->economy, 1, 1000, 0.0f);
+    ASSERT(Economy_GetMana(&w->economy, 1) >= 400);
+    const UnitDef *d = Units_GetDef(CP_DEF_POOLMAGE);
+
+    cp_cmd(TAK_CMD_SET_WEAPON, 1);
+    g_cmd.arg = 1;
+    cp_cmd_unit(mage);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(1, (int)cp_unit(mage)->weapon_slot);
+    ASSERT_EQ_INT(d->weapons[1].switch_reload_ticks,
+                  cp_unit(mage)->weapon_state[1].cooldown_ticks);
+
+    /* A press of the slot already in hand starts nothing. */
+    cp_tick();
+    int left = cp_unit(mage)->weapon_state[1].cooldown_ticks;
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(left, cp_unit(mage)->weapon_state[1].cooldown_ticks);
+
+    cp_cmd(TAK_CMD_ATTACK, 1);
+    g_cmd.target_unit_id = Units_GetStableId(prey);
+    cp_cmd_unit(mage);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    int hp0 = cp_unit(prey)->health, hit = -1;
+    for (int t = 0; t < 600 && hit < 0; t++) {
+        cp_tick();
+        if (cp_unit(prey)->health < hp0) hit = t;
+    }
+    printf("(hit %d ticks after the order, %d left of the switch) ", hit, left);
+    ASSERT(hit >= left);
+
+    /* The direct slot change the computer and order lists use sets none. */
+    ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(mage, 0));
+    ASSERT_EQ_INT(0, cp_unit(mage)->weapon_state[0].cooldown_ticks);
+
+    /* A unit that cannot switch takes the slot and no reload. */
+    ((UnitDef *)d)->cap_flags &= ~UNIT_CAP_W_SWITCH;   /* test-only */
+    cp_cmd(TAK_CMD_SET_WEAPON, 1);
+    g_cmd.arg = 1;
+    cp_cmd_unit(mage);
+    ((Unit *)cp_unit(mage))->weapon_state[1].cooldown_ticks = 0;
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(0, cp_unit(mage)->weapon_state[1].cooldown_ticks);
+    ((UnitDef *)d)->cap_flags |= UNIT_CAP_W_SWITCH;
+    cp_end();
+}
+
 /* ── formation moves ───────────────────────────────────────────────── */
 
 /* A formation as a turn bundle delivers it, from seat 1: xy holds a
@@ -3990,6 +4047,7 @@ int main(int argc, char **argv) {
     RUN(a_units_selection_quad_turns_with_it);
     RUN(a_capture_lands_on_the_same_tick_on_every_machine);
     RUN(a_caster_on_the_seats_pool_drops_to_a_spell_it_can_pay_for);
+    RUN(a_weapon_button_starts_the_new_slots_reload);
     TEST_SUITE("Formation moves");
     RUN(a_formation_sends_each_unit_to_its_own_point);
     RUN(a_formation_turns_to_its_heading_on_arrival_and_holds_it);

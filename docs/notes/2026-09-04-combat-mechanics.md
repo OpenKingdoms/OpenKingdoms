@@ -249,6 +249,18 @@ never answers fire after two seconds, see D-042.
 How `burst`, `burstrate` and `sprayangle` act inside each type's
 launch (legacy:246400-249100) is not established.
 
+A press of a weapon button starts the new weapon's reload. In frame
+grabs of the original, a Fire Mage (TARMAGE) facing a lodestone 288 px
+off cast Fire Storm 152 frames after its button press, whether the
+order came 30 or 120 frames after the press, and a press away and back
+started the wait again. That is Fire Storm's `reloadtime = 5`, 150
+frames, counted from the press. A fourth take does not fit: a press
+at frame 90 cast at 301, where 242 would. Only a switch to the Fire
+Mage's third weapon was grabbed. The engine takes the same rule for
+every slot of every unit with `weaponswitching`, and starts it on the
+button only (D-060). No shipped weapon sets `switchreloadtime`, so a
+switch reloads by `reloadtime`, and never for less than is left.
+
 ### Which weapons fire
 
 A unit without `weaponswitching` fires every weapon. The original

@@ -247,6 +247,7 @@ typedef struct UnitWeapon {
     int32_t burst_rate_ticks; /* burstrate converted to 60Hz ticks */
     int32_t spray_angle;      /* sprayangle authored angular spread */
     int32_t reload_ticks;     /* ticks (60 Hz); converted from FBI's seconds */
+    int32_t switch_reload_ticks; /* switchreloadtime, else reload_ticks: the wait a switch to this slot sets */
     int32_t damage;           /* HP per hit (default damage; categories ignored for MVP) */
     int32_t damage_scale_count;
     UnitDamageScale damage_scales[TAK_DAMAGE_CATEGORY_MAX];
@@ -2020,6 +2021,9 @@ int               Units_BoardAtOnce(int rider, int carrier);
 int               Units_OrderStop(int handle);
 int               Units_OrderSetAggro(int handle, int aggro_mode);
 int               Units_OrderSetWeaponSlot(int handle, int slot);
+/* The player's weapon button: a change of slot also starts the new
+ * slot's switch reload (D-060). */
+int               Units_OrderSwitchWeapon(int handle, int slot);
 /* The sweep cursor, one unit at a time. Each unit makes its own
  * choice between raising a body and clearing it. target_handle is the
  * unit under the click, or -1: it is taken only once the cell holds

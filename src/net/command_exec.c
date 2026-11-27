@@ -405,8 +405,8 @@ static int exec_unit_command(const TAK_GameCommand *cmd, int count) {
             break;
         case TAK_CMD_SET_WEAPON:
             for (int i = 0; i < count; i++)
-                applied += Units_OrderSetWeaponSlot(g_exec_handles[i],
-                                                    (int)cmd->arg);
+                applied += Units_OrderSwitchWeapon(g_exec_handles[i],
+                                                   (int)cmd->arg);
             break;
         case TAK_CMD_SPECIAL_WEAPON:
             /* Slot 2 is the special one. With a unit under the click the
