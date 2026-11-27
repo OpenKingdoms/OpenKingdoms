@@ -197,8 +197,13 @@ fifths of the flight time, where the flight time is the distance to
 the sweet spot over the weapon's speed (legacy:234031-234060,
 legacy:234043-234055, the multiply by 0xCCCC at legacy:234049). A
 weapon with `dontleadtargets` aims at a frozen target position instead
-of the live one (legacy:249211-249250). The engine leads only mind
-control shots, see D-038.
+of the live one (legacy:249211-249250). The engine takes the frozen
+position as where the target stands when the shot leaves, so the shot
+has no lead. Four weapons set it, all dropped weapons on flyers:
+TARBEAK's Egg Bomb, VERBALL's cannonball and CREAERI's two cannons.
+The engine leads every shot with a flight, Guided, remote effect,
+wandering and flame fronts among them, see D-038. Lightning lands the
+tick it fires, so it has nothing to lead over.
 
 A shot leaves with the unit's heading plus the slot's aim heading, the
 slot's pitch and the weapon's speed (legacy:246602-246637).
@@ -955,8 +960,8 @@ its line stood a fifth of the flight earlier. For a swordsman at 33 px
 a second and a flight of 1.7 seconds that is 11 px behind it, inside
 its quad. A faster unit, or one that turns or changes pace while the
 shot is in the air, can be missed, and a recruit keeps its side on one
-roll in five. The engine flies mind control shots this way and every
-other shot as D-038 sets out.
+roll in five. The engine flies mind control shots this way. Every
+other shot takes the same lead, with the reach D-038 sets out.
 
 ## Healing and auras
 

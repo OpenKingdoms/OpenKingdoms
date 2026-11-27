@@ -9625,6 +9625,7 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
                    ? TDF_ReadInt(tdf, "turnrate", 0) : 0;
             w->turn_rate = (uint16_t)(tr < 0 ? 0 : tr > 65535 ? 65535 : tr);
         }
+        w->dont_lead = (uint8_t)(TDF_ReadInt(tdf, "dontleadtargets", 0) & 1);
         w->dropped        = ascii_contains_ci(w->subtype, "dropped") ? 1 : 0;
         /* The mind control family: one flight, three hits. Stone is a
          * Line of Sight subtype only, ice also a Remote Effect one
@@ -15270,12 +15271,12 @@ static int weapon_aim_ready(Unit *u, int slot, int aim_key,
     return 0;
 }
 
-/* A mind control shot aims where its target will be: the sweet spot
- * plus four fifths of the target's velocity over the flight from the
- * caster (legacy:234031-234060, the 0xcccc at legacy:234049). */
-static void mind_control_lead(const GameWorld *w, const Unit *u, const Unit *t,
-                              int target_handle, float speed_pps,
-                              int32_t *tx, int32_t *ty) {
+/* A shot aims where its target will be: the sweet spot plus four fifths
+ * of the target's velocity over the flight from the shooter
+ * (legacy:234031-234060, the 0xcccc at legacy:234049). */
+static void shot_lead(const GameWorld *w, const Unit *u, const Unit *t,
+                      int target_handle, float speed_pps,
+                      int32_t *tx, int32_t *ty) {
     float v = t->cur_speed_ppt;
     if (v <= 0.0f || speed_pps <= 0.0f) return;
     float dx = (float)(t->world_x - u->world_x);
@@ -15339,8 +15340,12 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
      * (legacy :249725). Lightning's ray hits now, a flame's front flies. */
     if (wp->los_kind == 1 || wp->los_kind == 2) {
         int front = wp->los_kind == 2 && wp->velocity_pps > 0;
+        /* A flame's front has a flight, so it leads as any shot. */
+        int32_t ax = t->world_x, ay = t->world_y;
+        if (front && !wp->dont_lead && sw)
+            shot_lead(sw, u, t, target_handle, (float)wp->velocity_pps, &ax, &ay);
         int bslot = spawn_projectile(u->world_x, u->world_y,
-                                     t->world_x, t->world_y,
+                                     ax, ay,
                                      front ? (float)wp->velocity_pps : 1.0f,
                                      wp->damage, wp->area_of_effect,
                                      wp->edge_effectiveness, wp,
@@ -15497,7 +15502,9 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             ty += (int32_t)(ny * offset);
         }
     }
-    if (wp->mind_control && sw) mind_control_lead(sw, u, t, target_handle, speed, &tx, &ty);
+    /* A shot leads a moving target unless its weapon sets
+     * dontleadtargets (legacy:249211-249250). */
+    if (!wp->dont_lead && sw) shot_lead(sw, u, t, target_handle, speed, &tx, &ty);
 
     int shot = spawn_projectile(u->world_x, u->world_y,
                       tx, ty,

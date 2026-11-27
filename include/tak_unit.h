@@ -290,6 +290,9 @@ typedef struct UnitWeapon {
      * to stone or ice (legacy:249811-249826, legacy:247868-247996).
      * One of UNIT_SPELL_*, 0 for any other weapon. */
     uint8_t mind_control;
+    /* `dontleadtargets`: no lead, the shot aims where its target stands
+     * when it leaves, read as the frozen position of legacy:249211-249250. */
+    uint8_t dont_lead;
     /* A hover attacker's standoff and height with this weapon, 0 to take
      * the unit's (legacy:250022-250024), and the `dropped` key, which
      * sends the attack another way (legacy:250054-250055, 30051). */

@@ -3398,7 +3398,7 @@ static const char LF_FBI_ICY[] =
     "[UNITINFO]\n{\n\tUnitName=FBIICY;\n\tbmcode=1;\n\tfrozen=ICYFROZEN;\n"
     "\tstone=ICYSTONE;\n\tturninplacerate=750;\n}\n"
     "[WEAPON1]\n{\n\tname=Freeze;\n\ttype=line of sight;\n"
-    "\tsubtype=turntofrozen;\n\taimtolerance=1024;\n}\n";
+    "\tsubtype=turntofrozen;\n\taimtolerance=1024;\n\tdontleadtargets=1;\n}\n";
 static const char LF_FBI_FORT[] =
     "[UNITINFO]\n{\n\tUnitName=FBIFORT;\n\tbmcode=0;\n\tfrozen=FORTICE;\n}\n";
 static const char LF_FBI_LORD[] =
@@ -3440,6 +3440,7 @@ TEST(the_unit_file_names_its_statues_and_who_can_be_turned) {
     ASSERT_EQ_INT(UNIT_SPELL_FROZEN, icy.weapons[0].mind_control);
     ASSERT(icy.turn_in_place_rate == 750.0f);
     ASSERT_EQ_INT(1024, icy.weapons[0].aim_tolerance);
+    ASSERT_EQ_INT(1, icy.weapons[0].dont_lead);
     ASSERT_EQ_INT(1, fort.cant_be_frozen);
     ASSERT_EQ_INT(1, fort.cant_be_stoned);
     ASSERT_EQ_INT(1, lord.cant_be_frozen);
@@ -3474,6 +3475,48 @@ TEST(a_freeze_beam_turns_a_walker_to_ice_and_passes_over_the_rest) {
     ASSERT_EQ_INT(0, hurt);
     ASSERT_EQ_INT(UNIT_ALIVE_DEAD, alive);
     ASSERT(statue >= 0);
+}
+
+/* How far north of a target walking north at 1 px a tick a shot of
+ * `def` aims, its weapon with `dont_lead` as given. */
+static int32_t lf_lead_north_of(int def, int dont_lead) {
+    if (!lf_world(0, 0)) return -1000;
+    ((UnitWeapon *)&Units_GetDef(def)->weapons[0])->dont_lead = (uint8_t)dont_lead;
+    int a = lf_spawn(def, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_ICEMAN, 2, LF_SX + 200, LF_ROW);
+    int32_t north = -1000;
+    if (a >= 0 && t >= 0) {
+        Unit *v = (Unit *)lf_unit(t);
+        v->heading = 0.0f;
+        v->cur_speed_ppt = 1.0f;
+        int count = 0;
+        if (Units_DebugFireAt(a, 0, t)) {
+            const Projectile *ps = Units_GetProjectiles(&count);
+            for (int i = 0; i < count; i++)
+                if (ps[i].alive && ps[i].shooter == a) north = v->world_y - ps[i].dest_y;
+        }
+    }
+    ((UnitWeapon *)&Units_GetDef(def)->weapons[0])->dont_lead = 0;
+    lf_end();
+    return north;
+}
+
+/* Every shot with a flight leads a moving target as the original does,
+ * by four fifths of the flight, unless its weapon sets dontleadtargets.
+ * Lightning lands the tick it fires, so it has nothing to lead over. */
+TEST(a_shot_leads_a_walking_target_unless_its_weapon_says_not) {
+    static const struct { int def; const char *what; int32_t ahead; } k[] = {
+        { LF_ARCHER, "arrow", 21 },    { LF_FREEZER, "freeze", 12 },
+        { LF_GUIDED, "guided", 28 },   { LF_FLAME, "flame", 32 },
+        { LF_SPELL, "remote", 24 },    { LF_TWISTER, "wander", 214 },
+        { LF_LIGHTNING, "lightning", 0 },
+    };
+    for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        int32_t led = lf_lead_north_of(k[i].def, 0), held = lf_lead_north_of(k[i].def, 1);
+        printf("(%s %d/%d) ", k[i].what, (int)led, (int)held);
+        ASSERT_EQ_INT(k[i].ahead, led);
+        ASSERT_EQ_INT(0, held);
+    }
 }
 
 /* The heading error of unit a off the bearing to unit t, 65536 a turn. */
@@ -6321,6 +6364,7 @@ int main(int argc, char **argv) {
     RUN(a_weapon_gives_the_attack_order_and_unitstandorders_the_stances);
     RUN(the_unit_file_names_its_statues_and_who_can_be_turned);
     RUN(a_freeze_beam_turns_a_walker_to_ice_and_passes_over_the_rest);
+    RUN(a_shot_leads_a_walking_target_unless_its_weapon_says_not);
     RUN(a_breather_turns_onto_its_target_before_it_breathes);
     RUN(a_unit_that_cannot_turn_in_place_shoots_without_turning);
     RUN(a_paralyzer_holds_its_target_without_wounding_it);

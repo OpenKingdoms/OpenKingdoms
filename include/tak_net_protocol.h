@@ -221,8 +221,9 @@
  * 91: a switch to a different weapon starts that weapon's reload. 92: a
  * flame's harm is a front at weaponvelocity that meets what is in its way
  * and dies out when its emittime is spent. 93: a Guided shot turns after
- * its target at its weapon's turnrate. */
-#define TAK_ENGINE_BUILD_ID           93
+ * its target at its weapon's turnrate. 94: every shot with a flight leads
+ * a moving target, unless its weapon sets dontleadtargets. */
+#define TAK_ENGINE_BUILD_ID           94
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
