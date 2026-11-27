@@ -23672,7 +23672,7 @@ TEST(sound_area_shot_passes_under_a_cruising_flyer) {
 }
 
 /* The dragon's fire breath is a line-of-sight weapon: it lands where
- * it is aimed the moment it is fired. The original steps the ray
+ * it is aimed once its front gets there. The original steps the ray
  * through the same cell test as any other shot and hands what it
  * finds to the impact sound (legacy:247590-247594,
  * legacy:246981-246985), so breathing at the ground under an enemy

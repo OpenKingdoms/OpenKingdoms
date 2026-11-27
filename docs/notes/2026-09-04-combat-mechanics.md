@@ -311,6 +311,19 @@ range through the test on its first frame to find where it stops
 (legacy:247535-247575). The mind control, stone and frost rays are
 straight shots.
 
+A flame's harm is not dealt when it is let go. In frame grabs of the
+original its front leaves the muzzle at `weaponvelocity` and the
+target's bar steps when the front reaches the body: a Fire Mage's
+breath (250) hits a swordsman 7 frames after its first flame pixel at
+96 px and 18 at 192 px. A flame harms nothing farther than its front
+travels in `emittime` frames at `weaponvelocity`. That fits every grab: the Fire Mage (250 px), the Sky
+Knight (525), the Fire Wagon (600) and TARSPOUT (450) all hit, and a
+Black Dragon breathing from 610 px with a reach of 345 harms nothing. A
+flame fired at the ground also takes its travel time. The engine gives
+it the same speed and reach, and centres a flame's splash on the unit
+it struck where that unit stands when the front arrives. Every grab is
+of standing units, so neither is seen.
+
 Remote Effect spells and Wandering shots run no test on the way
 (legacy:249842-249950, legacy:249099-249160). So the 17 Remote Effect
 spells, Earthquake, Hail Shower, Firestorm, Ring of Fire, Tsunami and

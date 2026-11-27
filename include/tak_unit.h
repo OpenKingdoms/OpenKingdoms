@@ -338,8 +338,9 @@ typedef struct Projectile {
     char     hit_sound_class[24]; /* copied from the firing weapon */
     char     hit_sound[24];
     char     water_sound[24];
-    /* LOS beam: damage already applied at fire; this entry only holds
-     * the visual for ttl_ticks. src→dest is the drawn ray. */
+    /* LOS beam: holds the visual for ttl_ticks, src→world is the drawn
+     * ray. Lightning hit at fire. A flame's harm flies at speed_ppt from
+     * src to dest, age_ticks counting, and lands on target there. */
     uint8_t  is_beam;
     uint8_t  beam_rgb[3][3];      /* [inner|middle|outer][r,g,b] */
     uint8_t  beam_add;            /* drawn added. Drawing only, not saved. */

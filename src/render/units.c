@@ -4121,6 +4121,62 @@ static void wander_launch(int slot, const UnitWeapon *wp, const Unit *u,
     wander_note_heading(p);
 }
 
+/* The tick a flame's harm reaches its strike point, counted from its
+ * firing. 0 for a beam with nothing on its way. */
+static int flame_front_ticks(const Projectile *p) {
+    if (!p->is_beam || !(p->speed_ppt > 0.0f)) return 0;
+    int64_t dx = (int64_t)p->dest_x - p->src_x, dy = (int64_t)p->dest_y - p->src_y;
+    int64_t dist = (int64_t)unit_isqrt64((uint64_t)(dx * dx + dy * dy));
+    int64_t v = (int64_t)(p->speed_ppt * 60.0f + 0.5f);
+    int64_t n = v > 0 ? (dist * 60 + v - 1) / v : 1;
+    return n > 0 ? (int)n : 1;
+}
+
+/* A ray fired at the ground goes off where it stopped. The cell test's
+ * unit picks the impact sound (legacy:247590-247594, legacy:246981-246985)
+ * and the damage stays the splash. */
+static void ground_ray_burst(Projectile *p, int idx) {
+    int struck = projectile_struck_unit(p);
+    projectile_impact_fx(p, struck >= 0 ? &g_units[struck] : NULL);
+    if (p->area_of_effect > 0) apply_projectile_area_damage(p);
+    blast_scenery(p, -1);
+}
+
+/* The flame's harm arrives: on the unit its walk struck while that unit
+ * stands, its splash centred where the unit now is, else as a burst at
+ * the point. */
+static void flame_front_lands(Projectile *p, int idx) {
+    int vi = p->target;
+    if (vi >= 0 && vi < g_unit_count && g_units[vi].alive == UNIT_ALIVE_ACTIVE) {
+        p->world_x = g_units[vi].world_x;
+        p->world_y = g_units[vi].world_y;
+        shot_strike_unit(p, idx, vi);
+    }
+    else if (p->friendly_fire)
+        ground_ray_burst(p, idx);
+    else
+        shot_burst(p, idx);
+}
+
+/* A flame's harm flies at weaponvelocity to where its walk struck and does
+ * none past emittime's flight (docs/notes/2026-09-04-combat-mechanics.md).
+ * 0 for any other beam, which lands now. */
+static int flame_hold_harm(Projectile *b, const UnitWeapon *wp, int kind,
+                           int struck, int32_t hx, int32_t hy) {
+    if (wp->los_kind != 2 || wp->velocity_pps <= 0) return 0;
+    int64_t fx = (int64_t)hx - b->src_x, fy = (int64_t)hy - b->src_y;
+    int64_t reach = (int64_t)wp->velocity_pps * wp->emit_ticks / 60;
+    if (kind == TAK_SHOT_OFFMAP ||
+        (int64_t)unit_isqrt64((uint64_t)(fx * fx + fy * fy)) > reach)
+        return 1;
+    b->dest_x    = hx;
+    b->dest_y    = hy;
+    b->target    = (int16_t)(kind == TAK_SHOT_UNIT ? struck : -1);
+    b->speed_ppt = (float)wp->velocity_pps / 60.0f;
+    b->age_ticks = 0;
+    return 1;
+}
+
 /* Per-tick: advance projectiles, hit-test against target, apply damage. */
 static void tick_projectiles(void) {
     bolts_tick();
@@ -4176,14 +4232,23 @@ static void tick_projectiles(void) {
             if ((g_sim_tick & 1u) == 0) wander_frame(p);
             continue;
         }
-        if (--p->ttl_ticks <= 0) { p->alive = 0; continue; }
+        /* A flame outlasts its drawing until its harm has landed. */
+        int front = flame_front_ticks(p);
+        if (--p->ttl_ticks <= 0 && p->age_ticks >= front) { p->alive = 0; continue; }
         /* A mind control shot whose caster is dead or dying takes this
          * step and is gone (legacy:247710-247713). A stone or ice shot
          * once away flies on (legacy:247803-247818). */
         int last = p->mind_control == UNIT_SPELL_MIND && !shot_caster_stands(p);
-        /* Beams already dealt their damage at fire — hold, don't move. */
+        /* A beam holds and does not move. Lightning dealt its damage at
+         * fire, a flame's lands on the tick its front gets there. */
         if (p->is_beam) {
-            if (p->visual_kind == UNIT_PROJECTILE_VIS_FLAME) flame_particle(p, i);
+            /* Landed once: the flight ends, so the entry ends on its ttl. */
+            if (front > 0 && ++p->age_ticks >= front) {
+                flame_front_lands(p, i);
+                p->speed_ppt = 0.0f;
+            }
+            if (p->ttl_ticks > 0 && p->visual_kind == UNIT_PROJECTILE_VIS_FLAME)
+                flame_particle(p, i);
             continue;
         }
         p->age_ticks++;
@@ -9365,7 +9430,7 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         copy_bounded(w->water_sound, sizeof(w->water_sound),
                      TDF_ReadString(tdf, "soundwater", ""));
         w->sound_trigger = (uint8_t)(TDF_ReadInt(tdf, "soundtrigger", 0) & 1);
-        /* Line-of-Sight weapons hit instantly and hold a beam effect
+        /* Line-of-Sight weapons trace at once and hold a beam effect
          * for emittime (30Hz frames → our 60Hz ticks). */
         w->los_kind = 0;
         if (ascii_contains_ci(w->type, "line of sight")) {
@@ -10933,9 +10998,12 @@ static void unit_forget_slot(int slot) {
     for (int i = 0; i < g_projectile_count; i++) {
         Projectile *p = &g_projectiles[i];
         if (p->target == slot) {
-            /* A shot in flight lands where its target fell. */
-            p->dest_x = old->world_x;
-            p->dest_y = old->world_y;
+            /* A shot in flight lands where its target fell. A flame's
+             * harm keeps the point its walk struck. */
+            if (!p->is_beam) {
+                p->dest_x = old->world_x;
+                p->dest_y = old->world_y;
+            }
             p->target = -1;
         }
         if (p->shooter == slot) p->shooter = -1;
@@ -15103,8 +15171,8 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
     play_weapon_start_sound(u, wp);
     spawn_nimbus(u, wp);
 
-    /* Line-of-Sight: instant ray — damage lands now, the pool entry
-     * only holds the beam visual for emittime (legacy :249725). */
+    /* Line-of-Sight: the ray is traced now and the pool entry holds the
+     * beam visual for emittime (legacy :249725). Only lightning hits now. */
     if (wp->los_kind == 1 || wp->los_kind == 2) {
         int bslot = spawn_projectile(u->world_x, u->world_y,
                                      t->world_x, t->world_y, 1.0f,
@@ -15124,6 +15192,13 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             shot_note_end(shooter_idx, target_handle, kind, vi, rx0, ry0,
                           t->world_x, t->world_y, rx1, ry1);
             if (kind != TAK_SHOT_UNIT || vi < 0 || vi >= g_unit_count) return;
+            /* A flame harms nothing past emittime's flight here too. */
+            if (wp->los_kind == 2 && wp->velocity_pps > 0) {
+                int64_t fx = (int64_t)rx1 - rx0, fy = (int64_t)ry1 - ry0;
+                if ((int64_t)unit_isqrt64((uint64_t)(fx * fx + fy * fy)) >
+                    (int64_t)wp->velocity_pps * wp->emit_ticks / 60)
+                    return;
+            }
             Unit *v = &g_units[vi];
             if (vi != target_handle &&
                 !unit_players_are_enemies(u->player_id, v->player_id)) return;
@@ -15163,6 +15238,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
         float eh = sw ? shot_aim_height(sw, ex, ey, target_handle) : bh;
         int struck = target_handle;
         int kind = TAK_SHOT_UNIT;
+        int32_t hx = ex, hy = ey;
         if (sw) {
             float aim = eh;
             kind = shot_walk(b, bx, by, bh, t->world_x, t->world_y, aim,
@@ -15170,6 +15246,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             if (kind == TAK_SHOT_FLY) { kind = TAK_SHOT_UNIT; struck = target_handle; }
             shot_note_end(shooter_idx, target_handle, kind, struck, bx, by,
                           t->world_x, t->world_y, ex, ey);
+            hx = ex; hy = ey;
             g_flame_stop[bslot][0] = ex;
             g_flame_stop[bslot][1] = ey;
             g_flame_stop[bslot][2] = (int32_t)eh;
@@ -15195,6 +15272,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
         memcpy(b->beam_rgb[2], wp->beam_outer,  3);
         b->beam_add = wp->beam_add;
         if (wp->los_kind == 1) bolt_note(b, wp);
+        if (flame_hold_harm(b, wp, kind, struck, hx, hy)) return;
         if (kind != TAK_SHOT_UNIT || struck != target_handle) {
             if (kind == TAK_SHOT_UNIT) shot_strike_unit(b, bslot, struck);
             else if (kind != TAK_SHOT_OFFMAP) shot_burst(b, bslot);
@@ -15547,8 +15625,8 @@ static void fire_ground_shot_now(Unit *u, int shooter_idx, int slot,
     spell_effects_at(wp, slot_idx, u->cmd_x, u->cmd_y, u->stable_id);
     wander_launch(slot_idx, wp, u, u->cmd_x, u->cmd_y);
     if (slot_idx < 0 || (wp->los_kind != 1 && wp->los_kind != 2)) return;
-    /* LOS ground shot: the ray goes off where it stops, at once, and
-     * the beam holds. */
+    /* LOS ground shot: the ray is traced at once and the beam holds.
+     * Lightning goes off now, a flame when it gets there. */
     Projectile *b = &g_projectiles[slot_idx];
     b->is_beam   = 1;
     if (wp->los_kind == 2) b->visual_kind = UNIT_PROJECTILE_VIS_FLAME;
@@ -15580,21 +15658,16 @@ static void fire_ground_shot_now(Unit *u, int shooter_idx, int slot,
     memcpy(b->beam_rgb[2], wp->beam_outer,  3);
     b->beam_add = wp->beam_add;
     if (wp->los_kind == 1) bolt_note(b, wp);
+    if (flame_hold_harm(b, wp, kind, struck, ex, ey)) return;
     if (kind == TAK_SHOT_OFFMAP) return;
     if (kind == TAK_SHOT_UNIT) {
         shot_strike_unit(b, slot_idx, struck);
         return;
     }
-    /* The ray runs through the same cell test as any other shot and
-     * the unit it finds picks the impact sound (legacy:247590-247594,
-     * legacy:246981-246985). The damage stays the splash. */
-    struck = projectile_struck_unit(b);
-    projectile_impact_fx(b, struck >= 0 ? &g_units[struck] : NULL);
-    if (b->area_of_effect > 0) apply_projectile_area_damage(b);
-    blast_scenery(b, -1);
+    ground_ray_burst(b, slot_idx);
 }
 
-/* A beam lands as it is fired, so its harm is added up here too. */
+/* Lightning lands as it is fired, so its harm is added up here too. */
 static void fire_weapon_shot(Unit *u, int shooter_idx, int slot,
                              const UnitWeapon *wp, int target_handle,
                              int burst_ordinal, int run_fire_script) {
