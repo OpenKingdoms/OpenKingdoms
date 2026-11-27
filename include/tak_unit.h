@@ -295,6 +295,9 @@ typedef struct UnitWeapon {
     int16_t hover_attack_dist;
     int16_t hover_attack_alt;
     uint8_t drop_key;
+    /* A Guided weapon's own turnrate, how fast its shot turns onto its
+     * target, in degrees a second. 0 flies straight. */
+    uint16_t turn_rate;
     /* Button icon JPEG names (no extension, no path) — resolve to
      * `data/anims/weaponpic/<lowercased>.jpg`. The legacy engine reads
      * these `buttonimage*` fields from the inline [WEAPONn] section
@@ -386,6 +389,8 @@ typedef struct Projectile {
     uint32_t wander_seed;
     int32_t  wander_left, wander_turn, wander_every;
     int16_t  wander_art[3];       /* start, loop, end sprite slots      */
+    /* A guided shot's turn onto its target, its weapon's turn_rate. */
+    uint16_t turn_rate;
 } Projectile;
 
 /* The phases of a Wandering shot: one frame waiting on its caster, its

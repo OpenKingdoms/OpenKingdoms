@@ -104,7 +104,7 @@ The weapon record, by TDF key (legacy:249668-250434):
 | `minrange` | Minimum range |
 | `reloadtime` | Seconds in the file, kept in frames |
 | `switchreloadtime` | Reload applied on switching to this slot |
-| `turnrate` | Turret turn rate |
+| `turnrate` | Turret turn rate, and how fast a Guided shot turns after its target |
 | `burst`, `burstrate` | Shots in a burst, and the gap between them |
 | `sprayangle` | Spread of a burst |
 | `randomdecay` | Read, meaning not established |
@@ -303,13 +303,31 @@ authored 300 tall, as the largest trees and rocks are, stops shots at
 
 The ballistic shell runs the test on every step of its arc
 (legacy:246642-246690). A straight shot, which is a Line of Sight
-weapon with no special subtype or a Guided one, leaves the QueryWeapon
-piece on a line to its aim point and keeps that line
-(legacy:246851-246925, legacy:246927-247010). Lightning follows the
+weapon with no special subtype or a Guided one without a `turnrate`,
+leaves the QueryWeapon piece on a line to its aim point and keeps that
+line (legacy:246851-246925, legacy:246927-247010). Frame grabs of the
+original show a Guided shot with one turning, below. Lightning follows the
 same straight line (legacy:247147-247160). A flame walks its whole
 range through the test on its first frame to find where it stops
 (legacy:247535-247575). The mind control, stone and frost rays are
 straight shots.
+
+A Guided weapon may set its own `turnrate`, and its shot turns after
+its target by it. Eighteen Guided blocks set one, most at 180. In frame
+grabs of the original the Tracking Arrow (ARABOW) turns after a Horseman
+crossing its line, up to about 3 degrees a frame near the end, and all
+7 strike. The Fire Demon's Fire Ball of Gloom (`turnrate` 180) turns up
+to 3.74 degrees a frame over 6 frames after a crossing Horseman and a
+Wisp, and 14 of 15 strike. The Harpy's mind control shot flies straight.
+Read as degrees a second, 6 a frame at 180, the value fits every grab
+and holds in play. 65536ths of a turn a frame does not. The grabs
+cannot tell degrees a second from no cap at all, so the scale is
+inferred. Seen in play rather than in the grabs: a homing shot re-aims
+at its target's height, flies straight on once its target is gone, and
+its life is not stretched for the chase. The Tracking Arrow flies at
+twice its `weaponvelocity`, 50 px a frame, where the Fire Ball flies at
+its listed 250 px a second, so that is no Guided rule. Why it does is
+open, and the engine flies both at their listed speed.
 
 Remote Effect spells and Wandering shots run no test on the way
 (legacy:249842-249950, legacy:249099-249160). So the 17 Remote Effect

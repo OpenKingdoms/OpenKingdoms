@@ -510,7 +510,10 @@ static size_t unit_leg_off(int i) {
 #define P_WANDER_TURN   (P_WANDER + 46u)
 #define P_WANDER_EVERY  (P_WANDER + 50u)
 #define P_WANDER_ART    (P_WANDER + 54u)   /* three string indices */
-#define P_END           (P_WANDER + 60u)
+/* A guided shot's turn rate, version 5 on. An older record has 0, a
+ * shot that flies straight, which is how every shot flew then. */
+#define P_TURN_RATE     (P_WANDER + 60u)
+#define P_END           (P_TURN_RATE + 2u)
 _Static_assert(P_END == TAK_PROJ_RECORD_BYTES, "PROJ layout and width disagree");
 
 /* FEAT, one record per placed feature, corpses included. */
@@ -660,7 +663,7 @@ _Static_assert(CT_END == TAK_COB_THREAD_BYTES,
 #define VER_UNIT 23
 #define VER_UPTH 1
 #define VER_UCOB 1
-#define VER_PROJ 4
+#define VER_PROJ 5
 #define VER_FEAT 3
 #define VER_FOGV 1
 #define VER_ECON 1
@@ -2081,6 +2084,7 @@ static int encode_projectiles(uint8_t *recs, const Projectile *pool, int count,
         tak_put_i32(r + P_WANDER_LEFT, p->wander_left);
         tak_put_i32(r + P_WANDER_TURN, p->wander_turn);
         tak_put_i32(r + P_WANDER_EVERY, p->wander_every);
+        tak_put_u16(r + P_TURN_RATE, p->turn_rate);
         for (int k = 0; k < 3; k++) {
             const char *art = p->wander ? Units_SpriteArtFile(p->wander_art[k]) : NULL;
             tak_put_u16(r + P_WANDER_ART + 2u * (unsigned)k,
@@ -2163,6 +2167,7 @@ static void decode_projectile(Projectile *p, const uint8_t *r,
     p->wander_left = tak_get_i32(r + P_WANDER_LEFT);
     p->wander_turn = tak_get_i32(r + P_WANDER_TURN);
     p->wander_every = tak_get_i32(r + P_WANDER_EVERY);
+    p->turn_rate = tak_get_u16(r + P_TURN_RATE);
     for (int k = 0; k < 3; k++) {
         const char *art = string_or_empty(t, tak_get_u16(r + P_WANDER_ART + 2u * (unsigned)k));
         p->wander_art[k] = (int16_t)(p->wander && art ? Units_SpriteArtSlot(art) : -1);

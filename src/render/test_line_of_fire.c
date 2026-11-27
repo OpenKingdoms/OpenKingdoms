@@ -46,7 +46,7 @@ enum { LF_ARCHER = 0, LF_BOLT, LF_FIREBALL, LF_LIGHTNING, LF_FLAME, LF_SIEGE,
        LF_ROVEROAM, LF_HAWK, LF_MASON, LF_FREEZER, LF_ICEMAN, LF_BREATHER,
        LF_TURRET, LF_STUNNER, LF_RADAR, LF_JAMMER, LF_PRIEST, LF_PATIENT, LF_SHAMAN, LF_FIRE,
        LF_SLOWBLADE, LF_BLADEROAM, LF_PICKY, LF_STONE, LF_TRACKER, LF_TWOBOW,
-       LF_DEF_COUNT };
+       LF_GUIDED, LF_UNGUIDED, LF_DEF_COUNT };
 
 /* The shooter stands west of the target on one row of cells. */
 #define LF_SX   800
@@ -317,6 +317,13 @@ static GameWorld *lf_world(int line_of_sight, int fog) {
     defs[LF_TRACKER].turn_in_place_rate = 2300.0f;
     wp = lf_weapon(&defs[LF_TRACKER], "TESTTRACKW", "Line of Sight", 500, 400, 1);
     wp->aim_tolerance = 1024;
+    /* A Fire Swirl's guided shot, turnrate 200, and one with none. */
+    lf_fill(&defs[LF_GUIDED], "TESTGUIDE", 1.2f, 300);
+    wp = lf_weapon(&defs[LF_GUIDED], "TESTGUIDEW", "Guided", 350, 1200, 40);
+    wp->turn_rate = 200;
+    defs[LF_UNGUIDED] = defs[LF_GUIDED];
+    strncpy(defs[LF_UNGUIDED].unitname, "TESTUNGUIDE", sizeof(defs[LF_UNGUIDED].unitname) - 1);
+    defs[LF_UNGUIDED].weapons[0].turn_rate = 0;
     /* Maneuvering archers that take the nearest, one on a short leash,
      * one on a long one, and one that roams. They creep, so the dummy
      * behind stays the nearer for the whole run. */
@@ -943,6 +950,54 @@ TEST(a_shot_whose_target_dies_flies_on_and_lands) {
     ASSERT(ps[slot].world_x > LF_TX - 24 && ps[slot].world_x < LF_TX + 200);
     ASSERT(ps[slot].height < (float)(LF_GROUND + 1));
     lf_end();
+}
+
+/* A guided shot whose target steps aside turns onto it at its weapon's
+ * turnrate in degrees a second, and flies at its weaponvelocity. */
+typedef struct { float turned, fastest, dir_y, speed; int health; } LfGuided;
+
+static LfGuided lf_guided_run(int def) {
+    LfGuided g = { -1.0f, 0.0f, 0.0f, 0.0f, -1 };
+    if (!lf_world(0, 0)) return g;
+    int s = lf_spawn(def, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 600, LF_ROW);
+    if (s < 0 || t < 0) return g;
+    for (int i = 0; i < 4; i++) Units_TickEngines();
+    if (!Units_DebugFireAt(s, 0, t)) return g;
+    int count = 0;
+    const Projectile *ps = Units_GetProjectiles(&count);
+    int slot = -1;
+    for (int i = 0; i < count; i++) if (ps[i].alive && ps[i].shooter == s) slot = i;
+    if (slot < 0 || Units_DebugPlace(t, LF_SX + 600, LF_ROW + 240) != 0) return g;
+    g.speed = ps[slot].speed_ppt;
+    float start = atan2f(ps[slot].dir_x, -ps[slot].dir_y), was = start;
+    for (int i = 0; i < 200 && ps[slot].alive; i++) {
+        Units_TickEngines();
+        ps = Units_GetProjectiles(&count);
+        if (!ps[slot].alive) break;
+        float now = atan2f(ps[slot].dir_x, -ps[slot].dir_y);
+        if (fabsf(now - was) > g.fastest) g.fastest = fabsf(now - was);
+        was = now;
+        g.dir_y = ps[slot].dir_y;
+    }
+    g.turned = was - start;
+    g.health = lf_unit(t)->health;
+    lf_end();
+    return g;
+}
+
+TEST(a_guided_shot_turns_onto_its_target_at_its_weapons_turnrate) {
+    LfGuided g = lf_guided_run(LF_GUIDED);
+    float step = 200.0f * (3.14159265f / 180.0f) / 60.0f;
+    printf("(turned %.4f rad, fastest %.5f a tick, turnrate step %.5f, %.3f px a tick) ",
+           g.turned, g.fastest, step, g.speed);
+    /* A full step a tick at most, toward +y, and it strikes. */
+    ASSERT(g.fastest >= step * 0.99f && g.fastest <= step * 1.01f);
+    ASSERT(g.turned > 0.3f && g.dir_y > 0.0f);
+    ASSERT(g.health >= 0 && g.health < 1000);
+    ASSERT(fabsf(g.speed - 350.0f / 60.0f) < 0.01f);
+    g = lf_guided_run(LF_UNGUIDED);
+    ASSERT(g.turned == 0.0f && g.dir_y == 0.0f && g.health == 1000);
 }
 
 /* Only a shot fired at the ground has a fuse at its aim point. A bolt
@@ -4986,6 +5041,7 @@ int main(int argc, char **argv) {
     RUN(a_water_weapon_passes_under_the_sea_and_a_bolt_does_not);
     RUN(a_shot_whose_target_dies_flies_on_and_lands);
     RUN(a_bolt_whose_target_dies_flies_past_its_aim);
+    RUN(a_guided_shot_turns_onto_its_target_at_its_weapons_turnrate);
     RUN(lightning_with_the_pool_full_still_meets_the_rock);
     RUN(a_beam_with_the_pool_full_strikes_what_is_in_its_way);
     RUN(a_remote_spell_behind_a_ridge_still_lands);
