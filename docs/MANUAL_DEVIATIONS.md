@@ -1202,19 +1202,6 @@ pull request, not here.
   string, not a rule.
 - Citation: Manual §II, the main menu, names the door Exit to Windows.
 
-## D-013: Two main menu doors rest a few pixels off their hit rect anchor
-
-- Change: the machine door's sheet is drawn 2 px left and 3 px up of the
-  hit rect anchor, and the knight's 3 px right and 1 px up. The girl's
-  sits on the anchor.
-- Why: the hover clips are drawn where the original draws them
-  (legacy:35248, legacy:147846), but where it rests a sheet is not
-  known. The offsets fit each sheet to its clips, so a hover does not
-  move the door. If the original's doors jump the same way, this is
-  where ours differ.
-- Citation: issue #212. The manual does not describe the menu at this
-  level.
-
 ## D-014: Sight reads the eye fresh at every stamp
 
 - Change: a unit's sight grows and shrinks with the ground it falls on,
@@ -1942,5 +1929,16 @@ pull request, not here.
 - Citation: legacy:173086-173338, legacy:206542-206576, legacy:173375.
   `a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot`.
   The manual is silent.
+
+## D-059: The dragon's snort is laid onto the K as a change
+
+- Change: while the Credits door plays, each frame of the snort's clip
+  is added to the page as its difference from the clip's still, so the
+  page's K stays and only the glow and the smoke change.
+- Why: the clips are an opaque render whose K is redder than the
+  page's, and drawn whole they put a red square around the head. What
+  the original draws during the snort is not known.
+- Citation: `blit_change` in `src/render/main_menu.c`. The manual is
+  silent.
 
 *(More entries added as deviations land.)*
