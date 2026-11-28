@@ -249,24 +249,13 @@ never answers fire after two seconds, see D-042.
 How `burst`, `burstrate` and `sprayangle` act inside each type's
 launch (legacy:246400-249100) is not established.
 
-Any switch to a different weapon starts that weapon's reload. In frame
-grabs of the original, a Fire Mage (TARMAGE) facing a lodestone 288 px
-off cast Fire Storm 149 to 153 frames after its button press in five
-takes, whether the order came 30 or 120 frames after the press. That is
-Fire Storm's `reloadtime = 5`, 150 frames, counted from the press. In
-play the computer player's switches and the walk down to a cheaper
-weapon when mana is short reload the same way. A press away and back
-starts the wait again, a press of the weapon already in hand does
-nothing, and a loaded weapon fires as soon as it is ordered. The reload
-falls on the weapon switched to and no other. A switch to the first or
-second weapon waits too. Every unit with `weaponswitching` waits the
-same way in play and in recordings: the monarchs, the dragons, the
-priests, the Acolyte, the Weather Witch, the Mind Mage and the Mage
-Archer. Only the Fire Mage was grabbed frame by frame. The special
-weapon command matches nothing in the original and nothing sends it, so
-it changes the slot without a reload. No shipped weapon sets
-`switchreloadtime`, so a switch reloads by `reloadtime`, and never for
-less than is left.
+Any switch to a different weapon, by its button, by the computer or by
+the walk down to a cheaper spell, sets that weapon's reload to its
+`switchreloadtime` (legacy:233962-233972), which is its `reloadtime`
+when the file gives none (legacy:249716-249722). No shipped weapon sets
+it. A press of the weapon in hand does nothing. The special weapon
+command matches nothing in the original and nothing sends it, so it
+changes the slot without a reload.
 
 ### Which weapons fire
 

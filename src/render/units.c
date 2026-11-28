@@ -6052,12 +6052,11 @@ int Units_OrderSetWeaponSlot(int handle, int slot) {
     return 1;
 }
 
-/* A switch to a different weapon starts its reload. Only a unit
- * that switches reloads, and never for less than is left. */
+/* A switch to a different weapon sets its reload to the weapon's switch
+ * reload, on a unit that switches (legacy:233962-233972). */
 static void switch_reload(Unit *u, const UnitDef *d, int from) {
     int slot = u->weapon_slot;
-    if (slot != from && d && (d->cap_flags & UNIT_CAP_W_SWITCH) &&
-        u->weapon_state[slot].cooldown_ticks < d->weapons[slot].switch_reload_ticks)
+    if (slot != from && d && (d->cap_flags & UNIT_CAP_W_SWITCH))
         u->weapon_state[slot].cooldown_ticks = d->weapons[slot].switch_reload_ticks;
 }
 
@@ -9371,7 +9370,8 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         float reload_secs = TDF_ReadFloat(tdf, "reloadtime", 1.0f);
         if (reload_secs < 0.05f) reload_secs = 0.05f;
         w->reload_ticks   = (int32_t)(reload_secs * 60.0f + 0.5f);
-        /* No shipped weapon sets it; read in seconds like reloadtime. */
+        /* reloadtime when absent (legacy:249716-249722). No shipped
+         * weapon sets it, so it is read in seconds like reloadtime. */
         float switch_secs = TDF_ReadFloat(tdf, "switchreloadtime", -1.0f);
         w->switch_reload_ticks = switch_secs < 0.0f ? w->reload_ticks
                                : (int32_t)(switch_secs * 60.0f + 0.5f);
