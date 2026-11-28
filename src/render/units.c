@@ -2942,11 +2942,9 @@ static void projectile_impact_shake(const Projectile *p) {
     blast_shake_at(p->world_x, p->world_y, mag, sec);
 }
 
-/* Every burst comes through here, so the hook hears it: where, which
- * way, whose weapon and what it came down on. */
 /* Ticks a flame's front flies before it dies out, harming nothing:
- * 14/15 of its emittime, as grabbed on the Drake (30, about 28 frames)
- * and the Black Dragon and Sky Knight (45, about 42). */
+ * 14/15 of its emittime, grabbed on five flyers and on emittime edited
+ * to 100. What makes the factor is not known. */
 static int flame_front_life(int emit_ticks) {
     return emit_ticks * 14 / 15;
 }
@@ -2958,6 +2956,8 @@ static int flame_front_flies(const Projectile *p) {
            (p->speed_ppt > 0.0f || p->vel_up_ppt != 0.0f);
 }
 
+/* Every burst comes through here, so the hook hears it: where, which
+ * way, whose weapon and what it came down on. */
 static void note_blast(const Projectile *p, const Unit *victim,
                        int def, int wslot, int shooter) {
     if (!g_blast_hook) return;

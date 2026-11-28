@@ -323,23 +323,40 @@ way during the flight takes the harm and cuts the drawn stream short. A
 flyer's flame on an attack-ground order bursts as its front gets down
 there, and harms features as any attack does.
 
-The front dies out after a life, harmless in the air, and the life
-follows `emittime`. Grabs of three flyers breathing first from a set
-distance, timed from the first flame pixel to the target's bar step,
-along the 3D line:
+The front flies at `weaponvelocity`. On level shots at a standing
+Knight the hit time grows with distance at the weapon's speed: 8.65 px
+a frame for the Fire Mage (250, so 8.33) from 63 to 191 px, and 10.7
+for TARSPOUT (300, so 10.0) from 92 to 188 px.
 
-- Drake (500, `emittime` 30): hits up to 28 frames of flight in ten
-  takes, misses from about 29 to 30 in five.
-- Black Dragon (230, `emittime` 45): hits up to 44 frames in eight
-  takes, misses from about 47 in twelve.
-- Sky Knight (350, `emittime` 45): hits up to 41 frames in ten takes,
-  one miss at 40 to 42 on an unsure height, misses past 48 in six.
+The front dies out after 14/15 of `emittime`, harmless in the air.
+Grabs of five flyers breathing first from a set distance, read as
+frames of flight along the 3D line at the weapon's speed:
 
-A fixed life or a fixed reach fits one flyer and not the others. The
-hit times run up to 2 frames short of distance over speed, since the
-front meets the body before its middle. Allowing for that, 14/15 of
-`emittime` fits all three, about 28 and 42 frames. The engine gives
-each flame that.
+| Flyer | `emittime` | Longest hit | Shortest miss | 14/15 of `emittime` |
+|---|---|---|---|---|
+| Drake (500) | 30 | 28.4 | about 29 to 30 | 28 |
+| Sky Knight (350) | 45 | 41 | 48.5 | 42 |
+| Black Dragon (230) | 45 | 42.3 | 47.2 | 42 |
+| Ancient Dragon (230) | 50 | 43.1 | 47.6 | 46.7 |
+| Sea Dragon (230) | 55 | 47.6 | 49.6 | 51.3 |
+
+The front meets a body before its middle, so a hit can come up to 2
+frames short of the distance over the speed. The ratio is read to
+about 2 frames: the Sea Dragon stops a little short of 14/15, and 0.9
+would fit as well. Units edited in the original, through an archive
+in the game folder newer than the game's own, settle what the life
+follows:
+
+- An Ancient Dragon with `emittime` 100 hits at 479 px, 62.5 frames,
+  where the stock one misses past 47.6. So the life follows
+  `emittime`, and a long breath reaches far.
+- A Sky Knight with `weaponvelocity` 230 misses from 400 to 585 px,
+  52 to 76 frames, as 14/15 of its 45 predicts. So the life is not a
+  reach in pixels.
+
+What makes the factor is not known. The front's speed is full, so it
+sits in the life. A countdown a little faster than one a frame, such
+as an extra tick every 15 or 16 frames, would give it.
 
 A flame's particles draw the sheet its subtype names: `flame`,
 `bluefire` or `dieselflame`. The Fire Wagon's dieselflame is a solid
@@ -393,8 +410,10 @@ A single angle in every direction does not fit both: the rows want
 about 0.3 degrees and the diagonals about 1. Scaling the height rate as
 well does not fit either: the rows want 2.5 percent and the diagonals
 4.5. The ground components alone fit both at 4 to 5 percent, which is
-the tenth of the reference read as the whole range. The draws come from
-the drawing's own generator, so breaths differ from one another.
+the tenth of the reference read as the whole range. The same stray
+shows in the original on TARSPOUT's `fire`, the Sage's `bluefire` and
+the Fire Wagon's `dieselflame`. The draws come from the drawing's own
+generator, so breaths differ from one another.
 
 Remote Effect spells and Wandering shots run no test on the way
 (legacy:249842-249950, legacy:249099-249160). So the 17 Remote Effect
