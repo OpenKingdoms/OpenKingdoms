@@ -29,9 +29,17 @@ fps.
 ### The doors
 
 Each door is a button with eight states (legacy:147778). State 2 is
-rest, drawn from the sprite sheet. States 4 to 7 play clips 4 to 7,
-`Movies/Gui/<name>N.bik`: 4 is the still after a click, 5 the enter
-clip, 6 the hover clip and 7 the leave clip.
+rest. States 4 to 7 play clips 4 to 7, `Movies/Gui/<name>N.bik`: 4 is
+the still after a click, 5 the enter clip, 6 the hover clip and 7 the
+leave clip.
+
+A resting door is drawn from clip 4's still, as the original's resting
+menu shows, not from the sprite sheet, which is a larger render of the
+same art. Clip 5's first frame and clip 7's last are the same picture,
+so a hover does not move the door. The snort is the exception: its
+still is redder than the page's K, which is what the original shows at
+rest, so the K stays the page's and the snort is added as its change
+from the still (D-059).
 
 Entering sets the hover flag and, from rest, starts clip 5
 (legacy:148064-148070). Each tick the button hands over only once the
