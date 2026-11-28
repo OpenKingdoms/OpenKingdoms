@@ -785,7 +785,7 @@ typedef struct UnitDef {
      * MoveRate, by calling or starting `walk` itself. */
     uint8_t  script_walks;
     /* totalallowed: the most of the type one seat may own, frames
-     * counted. 0 is no cap. */
+     * counted. 0 is no cap, as the key's absence, and below 0 none. */
     int16_t  total_allowed;
 
     /* COB script bundle (Phase D). Loaded eagerly per-def. */

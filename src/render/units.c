@@ -2339,11 +2339,10 @@ static int g_side_live[TAK_MAX_PLAYERS + 1];
  * frame, round and round, so a small side looks every frame
  * (legacy:18985-18996). */
 static int unit_pass_turn(const Unit *u) {
-    /* The lobby's units per side, also in a mission: whether the
-     * original reads the mission's maxunits here is not known. */
-    const GameWorld *w = World_Get();
-    int cap = w && w->cfg.units_per_side > 0 ? w->cfg.units_per_side
-                                              : TAK_UNITS_PER_SIDE_DEFAULT;
+    /* The seat's limit, a mission's maxunits included: the original
+     * reads the one field both set (legacy:131549, legacy:168656). */
+    int cap = Units_SeatUnitCap();
+    if (cap <= 0) cap = TAK_UNITS_PER_SIDE_DEFAULT;
     int per_frame = cap / 30 + 1;
     int live = u->player_id <= TAK_MAX_PLAYERS ? g_side_live[u->player_id] : 0;
     uint32_t frames = live > per_frame ? (uint32_t)((live + per_frame - 1) / per_frame) : 1u;
@@ -9206,8 +9205,11 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         out->min_cloak_distance = 80;
     out->init_cloaked = (uint8_t)(TDF_ReadInt(tdf, "init_cloaked", 0) & 1);
     {
-        int cap = TDF_ReadInt(tdf, "totalallowed", 0);
-        out->total_allowed = (int16_t)(cap > 0 ? (cap < 32767 ? cap : 32767) : 0);
+        /* Absent is -1, no cap. Any other value caps, 0 and below
+         * allowing none (legacy:163070, legacy:226875-226888). */
+        int cap = TDF_ReadInt(tdf, "totalallowed", -1);
+        out->total_allowed = (int16_t)(cap == -1 ? 0 : cap <= 0 ? -1
+                                       : cap < 32767 ? cap : 32767);
     }
     if (out->cloak_cost_per_sec > 0.0f) out->cap_flags |= UNIT_CAP_CLOAK;
     if (TDF_ReadInt(tdf, "cantransport",   0)) out->cap_flags |= UNIT_CAP_TRANSPORT;
@@ -10901,7 +10903,8 @@ static int unit_seat_at_limit(int player_id) {
 int Units_TypeCapReached(int player_id, int def_idx) {
     if (def_idx < 0 || def_idx >= g_def_count) return 0;
     int cap = g_defs[def_idx].total_allowed;
-    return cap > 0 && unit_seat_owns(player_id, def_idx) >= cap;
+    if (cap == 0) return 0;
+    return cap < 0 || unit_seat_owns(player_id, def_idx) >= cap;
 }
 
 /* Set only around a mission's start placements. */
