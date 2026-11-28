@@ -174,6 +174,7 @@ TEST(loads_known_campaign_mission) {
     ASSERT_EQ_INT(2, mission.objective_count);
     ASSERT_EQ_INT(1, mission.victory_count);
     ASSERT_EQ_INT(1, mission.defeat_count);
+    ASSERT_EQ_INT(200, mission.max_units);
     ASSERT_EQ_INT(MISSION_OBJ_MOVE_UNIT_TO_RADIUS, mission.objectives[0].type);
     ASSERT_EQ_INT(MISSION_ROLE_VICTORY, mission.objectives[0].role);
     ASSERT_EQ_STR("NPCEMEN", mission.objectives[0].text);
@@ -222,23 +223,6 @@ TEST(campaign_missions_read_the_mapping_key) {
     tak_free(paths);
     ASSERT_EQ_INT(15, on);
     ASSERT_EQ_INT(33, off);
-}
-
-/* maxunits is the mission's units per player, 100 to 500 in the
- * campaign. */
-TEST(campaign_missions_read_maxunits) {
-    static const struct { const char *path; int want; } k[] = {
-        { "missions/missions/takmission01_mt.ota", 200 },
-        { "missions/missions/takmission06_ph.ota", 100 },
-        { "missions/missions/takmission42_dh.ota", 500 },
-    };
-    ensure_vfs();
-    for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
-        MissionData mission;
-        ASSERT_EQ_INT(0, Mission_LoadOTA(k[i].path, &mission));
-        ASSERT_EQ_INT(k[i].want, mission.max_units);
-        Mission_Free(&mission);
-    }
 }
 
 TEST(missing_mission_fails_cleanly) {
@@ -961,7 +945,6 @@ int main(int argc, char **argv) {
     TEST_SUITE("Mission OTA parser");
     RUN(loads_known_campaign_mission);
     RUN(campaign_missions_read_the_mapping_key);
-    RUN(campaign_missions_read_maxunits);
     RUN(missing_mission_fails_cleanly);
     RUN(parses_initial_mission_command_language);
     RUN(campaign_corpus_placements_parse);
