@@ -343,16 +343,29 @@ each flame that.
 
 A flame's particles draw the sheet its subtype names: `flame`,
 `bluefire` or `dieselflame`. The Fire Wagon's dieselflame is a solid
-white stream in the original. Each flame flies at `weaponvelocity`,
-as the original's drawn front does at 96 px and at 192 px. It lives
-half its `emittime` and plays its sheet once over that, holding where
-the stream stops if it gets there. So the drawing of a far breath ends
-short of its target while the harm flies on. The Drake's drawn stream
-stops growing about 10 frames in, about 150 px out, against hits at up
-to 480 px. The Fire Wagon's (`emittime` 60) grows at 10 px a frame for
-about 25 frames, to where it stops short of its target. Its speed is
-jittered a tenth along the stream, so the stream's end stays on its
-line.
+white stream in the original.
+
+Each flame flies the 3D line from the mouth to the breath's aim at
+`weaponvelocity`, without its caster's motion. It lives just that
+flight and plays its sheet once over it, so it fades out as it gets
+there. The sheet's last three pictures are nearly clear, so the stream
+shows to about three quarters of the way and thins out short of the
+target. Grabs of the original, with the target in the picture:
+
+- Drake (500), flying at the target from 230 to 440 px: the stream's
+  end moves 13 to 15 px a frame along the ground, which is 500 in 3D.
+  With the caster's motion added it would be about 18. It stops 70 to
+  130 px short of the target's middle, 0.7 to 0.77 of the way. After
+  the last flame leaves, the stream is gone in 0.75 to 0.85 of that
+  flame's flight.
+- Sky Knight (350) from 311 to 524 px: the end holds 75 to 130 px short,
+  0.72 to 0.78 of the way, also past its front's reach.
+- Fire Mage (250) at 96 px: the end holds 23 px short.
+
+A unit that steps into the line cuts the stream at it before the
+flames thin out, and flames already past it play out. Each flame's
+speed is jittered a tenth along the stream, and every flame ends at the
+stream's end, so the end does not spread.
 
 Remote Effect spells and Wandering shots run no test on the way
 (legacy:249842-249950, legacy:249099-249160). So the 17 Remote Effect

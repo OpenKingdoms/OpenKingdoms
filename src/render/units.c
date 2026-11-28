@@ -97,14 +97,12 @@ static float   g_proj_shake_sec[TAK_MAX_PROJECTILES];
  * the store like the shake, so neither saved nor hashed. */
 static int16_t g_proj_def[TAK_MAX_PROJECTILES];
 static int8_t  g_proj_wslot[TAK_MAX_PROJECTILES];
-/* A breath's caster by stable id, 0 when not known, and where its body
- * stood at the last flame. Drawing only, neither saved nor hashed. */
+/* A breath's caster by stable id, 0 when not known. Drawing only,
+ * neither saved nor hashed. */
 static uint32_t g_proj_sid[TAK_MAX_PROJECTILES];
 static int32_t  g_proj_piece[TAK_MAX_PROJECTILES];   /* its firing piece, or < 0 */
-static int32_t  g_flame_body[TAK_MAX_PROJECTILES][2];
-static uint8_t  g_flame_body_set[TAK_MAX_PROJECTILES];
-/* Where a breath's walk met what it struck, before the strike point is
- * set on the target's middle: the flames run out there. */
+/* Where a breath is aimed, or where its front met what stepped into its
+ * way: the flames run out there. */
 static int32_t  g_flame_stop[TAK_MAX_PROJECTILES][3];   /* x, y and height */
 static UnitsBlastHook g_blast_hook = NULL;
 
@@ -1893,7 +1891,6 @@ static void proj_note_source(int slot, const Unit *shooter, const UnitWeapon *wp
     g_proj_def[slot] = (int16_t)(d ? shooter->def_idx : -1);
     g_proj_wslot[slot] = -1;
     g_proj_sid[slot] = shooter ? shooter->stable_id : 0;
-    g_flame_body_set[slot] = 0;
     for (int k = 0; d && wp && k < 3; k++)
         if (wp == &d->weapons[k]) g_proj_wslot[slot] = (int8_t)k;
 }
@@ -4166,8 +4163,9 @@ static void shot_step_flat(Projectile *p) {
     p->world_y += step_y;
 }
 
-/* The drawn stream of beam `idx` runs out at (x, y, h). Flames already
- * on their way stop there too, and those past it play out. Drawing only. */
+/* The drawn stream of beam `idx` runs out at (x, y, h). Flames still
+ * short of it end there, cut short before they thin out, as the
+ * original's breath is at a unit that steps in. Drawing only. */
 static void flame_stop_at(int idx, int32_t x, int32_t y, float h) {
     g_flame_stop[idx][0] = x;
     g_flame_stop[idx][1] = y;
@@ -4181,7 +4179,7 @@ static void flame_stop_at(int idx, int32_t x, int32_t y, float h) {
         float left = ((float)(x - e->world_x) * vx + (float)(y - e->world_y) * vy) / v2;
         if (left <= 0.0f) continue;
         float end = (float)e->age_ticks + floorf(left);
-        if (!e->move_ticks || end < (float)e->move_ticks) e->move_ticks = (uint16_t)end;
+        if (end < (float)e->life_ticks) e->life_ticks = (uint16_t)end;
     }
 }
 
@@ -4202,16 +4200,8 @@ static int flame_front_launch(Projectile *b, int idx, const UnitWeapon *wp,
     int struck = -1;
     if (w) (void)shot_walk(b, x0, y0, h0, ex, ey, eh, target, 0,
                            &ex, &ey, &eh, &struck);
-    /* Drawn no farther than the front flies in its life. */
-    float dx = (float)(ex - x0), dy = (float)(ey - y0), dz = eh - h0;
-    float d = sqrtf(dx * dx + dy * dy + dz * dz);
-    float reach = (float)wp->velocity_pps * flame_front_life(wp->emit_ticks) / 60.0f;
-    if (d > reach) {
-        float k = reach / d;
-        ex = x0 + (int32_t)(dx * k);
-        ey = y0 + (int32_t)(dy * k);
-        eh = h0 + dz * k;
-    }
+    /* Drawn to the aim even past the front's reach, as the original's
+     * Sky Knight's is. */
     flame_stop_at(idx, ex, ey, eh);
     return 1;
 }
@@ -4235,7 +4225,8 @@ static void flame_front_step(Projectile *p, int idx) {
     }
     p->speed_ppt = 0.0f;
     p->vel_up_ppt = 0.0f;
-    flame_stop_at(idx, p->world_x, p->world_y, p->height);
+    /* A front spent in the air leaves the drawing as it is. */
+    if (ended) flame_stop_at(idx, p->world_x, p->world_y, p->height);
 }
 
 /* Per-tick: advance projectiles, hit-test against target, apply damage. */
@@ -4257,8 +4248,6 @@ static void tick_projectiles(void) {
             tick_puff(e);
             if (!e->alive) continue;
         }
-        if (e->move_ticks && e->age_ticks >= e->move_ticks)
-            e->vx_fp = e->vy_fp = e->rise = 0;
         if (e->vx_fp || e->vy_fp) {
             e->x_acc += e->vx_fp; e->world_x += e->x_acc >> 16; e->x_acc &= 0xffff;
             e->y_acc += e->vy_fp; e->world_y += e->y_acc >> 16; e->y_acc &= 0xffff;
@@ -11166,7 +11155,6 @@ Projectile *Units_LoadProjectiles(int count) {
     /* A shot from a save has no record of whose it was. */
     memset(g_proj_def, 0xff, sizeof(g_proj_def));
     memset(g_proj_wslot, 0xff, sizeof(g_proj_wslot));
-    memset(g_flame_body_set, 0, sizeof(g_flame_body_set));
     memset(g_flame_stop, 0, sizeof(g_flame_stop));
     memset(g_proj_sid, 0, sizeof(g_proj_sid));
     memset(g_proj_piece, 0xff, sizeof(g_proj_piece));
@@ -15554,8 +15542,7 @@ static const UnitWeapon *shot_weapon(int idx) {
 /* Where a flame leaves: the firing piece, or the beam's start from a save.
  * 0 once the caster is not alive, which ends the breath, as in the original. */
 static int flame_origin(const Projectile *p, int idx, const UnitWeapon *wp,
-                        float *x, float *y, float *h, float *vx, float *vy) {
-    *vx = *vy = 0.0f;
+                        float *x, float *y, float *h) {
     Unit *c = (p->shooter >= 0 && p->shooter < g_unit_count)
             ? &g_units[p->shooter] : NULL;
     uint8_t a = c ? c->alive : 0;
@@ -15591,14 +15578,6 @@ static int flame_origin(const Projectile *p, int idx, const UnitWeapon *wp,
     *y = fy;
     *h = beam_clearance(fh, w ? Terrain_SampleHeight(w, (int32_t)floorf(fx),
                                                      (int32_t)floorf(fy)) : 0);
-    /* The caster's own motion over the 2 ticks since the last flame. */
-    if (g_flame_body_set[idx]) {
-        *vx = (float)(c->world_x - g_flame_body[idx][0]) * 0.5f;
-        *vy = (float)(c->world_y - g_flame_body[idx][1]) * 0.5f;
-    }
-    g_flame_body[idx][0] = c->world_x;
-    g_flame_body[idx][1] = c->world_y;
-    g_flame_body_set[idx] = 1;
     return 1;
 }
 
@@ -15617,51 +15596,47 @@ static int flame_sheet(const UnitWeapon *wp) {
 }
 
 /* One flame a frame from the mouth to where the stream runs out, its
- * speed jittered a tenth (legacy:247444), plus the caster's motion. */
+ * speed jittered a tenth (legacy:247444). */
 static void flame_particle(const Projectile *p, int idx) {
     /* emit_ticks is even, so the first tick after the shot sheds one. */
     if (!(p->ttl_ticks & 1)) return;
     const UnitWeapon *wp = shot_weapon(idx);
     int sheet_idx = flame_sheet(wp);
     if (sheet_idx < 0) return;
-    float ox = 0.0f, oy = 0.0f, h0 = 0.0f, cvx = 0.0f, cvy = 0.0f;
-    if (!flame_origin(p, idx, wp, &ox, &oy, &h0, &cvx, &cvy)) return;
-    /* It runs out where the front met what it struck, short of a
-     * target's middle, as the original's spout and wagon flames do. */
+    float ox = 0.0f, oy = 0.0f, h0 = 0.0f;
+    if (!flame_origin(p, idx, wp, &ox, &oy, &h0)) return;
+    /* It runs out where the breath is aimed, or where the front met what
+     * stepped into its way. */
     int32_t tx = g_flame_stop[idx][0], ty = g_flame_stop[idx][1];
     float th = (float)g_flame_stop[idx][2];
     if (!tx && !ty) { tx = p->world_x; ty = p->world_y; th = p->height; }
     float dx = (float)tx - ox, dy = (float)ty - oy;
     float len = sqrtf(dx * dx + dy * dy);
-    if (len < 1.0f) return;
-    dx /= len;
-    dy /= len;
+    float d3 = sqrtf(len * len + (th - h0) * (th - h0));
+    if (d3 < 1.0f) return;
     /* 8 px a tick where the weapon is not known, as from a save. */
     float speed = wp && wp->velocity_pps > 0 ? (float)wp->velocity_pps / 60.0f : 8.0f;
     /* One factor along the stream, so the flames keep to its line. */
     uint32_t n = unit_deterministic_noise((uint32_t)idx, (uint32_t)p->ttl_ticks, 7u);
     float j = 1.0f + ((float)(n & 0xffu) / 255.0f - 0.5f) * 0.2f;
-    /* It flies at weaponvelocity and lives half its emittime, its sheet
-     * once over that, as grabbed on the Drake and the Fire Wagon. It holds
-     * where the stream stops, or dies short of a far target. */
+    /* It flies the 3D line at weaponvelocity, without its caster's
+     * motion, and lives just its flight with its sheet once over it. So it
+     * fades out as it gets there, and the original's stream shows to about
+     * three quarters of the way. */
     float pace = speed * j;
-    float flight = floorf(len / pace);
+    float flight = floorf(d3 / pace);
     if (flight < 1.0f) flight = 1.0f;
     if (flight > 65535.0f) flight = 65535.0f;
     int pics = proj_sprite_pics(sheet_idx);
-    int life = wp ? wp->emit_ticks / 2 : pics * FX_TICKS_PER_ORIG_FRAME;
-    if (life < 1) life = 1;
-    int tpf = pics > 0 ? (life + pics - 1) / pics : FX_TICKS_PER_ORIG_FRAME;
-    if (tpf < FX_TICKS_PER_ORIG_FRAME) tpf = FX_TICKS_PER_ORIG_FRAME;
-    /* It falls or climbs to where the stream stops as it gets there. */
+    int tpf = pics > 0 ? (int)flight / pics : FX_TICKS_PER_ORIG_FRAME;
+    if (tpf < 1) tpf = 1;
     ProjectileEffect *e = spawn_unit_fx_moving(sheet_idx, (int32_t)floorf(ox),
                                                (int32_t)floorf(oy), (int32_t)h0,
                                                (int32_t)((th - h0) / flight * 65536.0f));
     if (!e) return;
-    e->vx_fp = (int32_t)((dx * pace + cvx) * 65536.0f);
-    e->vy_fp = (int32_t)((dy * pace + cvy) * 65536.0f);
-    e->move_ticks = (uint16_t)flight;
-    e->life_ticks = (uint16_t)(life < 65535 ? life : 65535);
+    e->vx_fp = (int32_t)(dx * pace / d3 * 65536.0f);
+    e->vy_fp = (int32_t)(dy * pace / d3 * 65536.0f);
+    e->life_ticks = (uint16_t)flight;
     e->ticks_per_frame = (uint8_t)(tpf < 255 ? tpf : 255);
     e->add = p->beam_add;
     e->flame_beam = (int16_t)(idx + 1);
