@@ -392,7 +392,7 @@ leaves its line, while a diagonal one also strays to the side. Each
 flame lives its own flight, so the stream's end stays at the stop's
 distance.
 
-This was fitted to fresh grabs of the original's Drake, two along a row
+This was fitted to grabs of the original's Drake, two along a row
 and two on a diagonal. Synthetic streams were drawn from the `flame`
 sheet with each take's own path and put through the same detector.
 Across is the standard deviation of the flames' offset from the line,
