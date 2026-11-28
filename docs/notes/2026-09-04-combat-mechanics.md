@@ -368,25 +368,33 @@ picture:
 A unit that steps into the line cuts the stream at it before the
 flames thin out, and flames already past it play out.
 
-Each flame's speed varies up to 6 percent either way, and its aim by
-about a third of a degree (standard deviation 0.35 degrees, in the
-ground and in height). Every flame lives its own flight, so only the
-aim moves where it ends. Both were fitted to 40 frames of the original's
-Drake streams. Synthetic streams drawn from the `flame` sheet, with the
-same detector, were set beside them:
+Each ground component of a flame's velocity is scaled on its own by a
+factor over a tenth, 0.95 to 1.05 (legacy:247444), and its height rate
+is left as aimed. So a stream along a row varies in speed and barely
+leaves its line, while a diagonal one also strays to the side. Each
+flame lives its own flight, so the stream's end stays at the stop's
+distance.
 
-| | Across the line, sd | Gaps along it, 10th to 90th percentile |
-|---|---|---|
-| Original | 1.4 px | 9 to 30 px |
-| No variation | 0.9 px | 11 to 19 px |
-| Speed 6 percent, aim 0.35 degrees | 1.3 to 1.4 px | 10 to 30 px |
-| Speed 10 percent, aim 0.35 degrees | 1.3 px | 10 to 33 px |
+This was fitted to fresh grabs of the original's Drake, two along a row
+and two on a diagonal. Synthetic streams were drawn from the `flame`
+sheet with each take's own path and put through the same detector.
+Across is the standard deviation of the flames' offset from the line,
+and gaps run from the 10th to the 90th percentile of the spaces between
+them:
 
-No aim variation alone reaches the original's gaps, so the speed does
-vary. "A tenth either way" (legacy:247444) is more than the fit allows,
-and the grabs had the streams along a row only, so the split of the aim
-between directions is not settled. The draws come from the drawing's
-own generator, so breaths differ from one another.
+| | Row, across | Row, gaps | Diagonal, across | Diagonal, gaps |
+|---|---|---|---|---|
+| Original | 1.4 to 1.6 px | 9 to 28 px | 3.1 to 3.7 px | 4 to 21 px |
+| No variation | 1.2 to 1.4 px | 10 to 33 px | 1.4 to 1.5 px | 8 to 26 px |
+| Ground components 5 percent | 1.7 to 1.8 px | 9 to 30 px | 3.8 to 3.9 px | 4 to 23 px |
+| Ground components 3 percent | 1.4 to 1.6 px | 10 to 30 px | 2.6 px | 6 to 24 px |
+
+A single angle in every direction does not fit both: the rows want
+about 0.3 degrees and the diagonals about 1. Scaling the height rate as
+well does not fit either: the rows want 2.5 percent and the diagonals
+4.5. The ground components alone fit both at 4 to 5 percent, which is
+the tenth of the reference read as the whole range. The draws come from
+the drawing's own generator, so breaths differ from one another.
 
 Remote Effect spells and Wandering shots run no test on the way
 (legacy:249842-249950, legacy:249099-249160). So the 17 Remote Effect
