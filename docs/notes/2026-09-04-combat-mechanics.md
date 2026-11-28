@@ -308,7 +308,8 @@ piece on a line to its aim point and keeps that line
 (legacy:246851-246925, legacy:246927-247010). Lightning follows the
 same straight line (legacy:247147-247160). A flame walks its whole
 range through the test on its first frame to find where it stops
-(legacy:247535-247575). The mind control, stone and frost rays are
+(legacy:247535-247575). That walk sets where its drawn stream runs out.
+Its harm is a front, below. The mind control, stone and frost rays are
 straight shots.
 
 A flame's harm is not dealt when it is let go. It is a front that

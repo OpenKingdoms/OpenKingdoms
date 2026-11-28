@@ -4204,6 +4204,10 @@ static int flame_front_launch(Projectile *b, int idx, const UnitWeapon *wp,
     int struck = -1;
     if (w) (void)shot_walk(b, x0, y0, h0, ex, ey, eh, target, 0,
                            &ex, &ey, &eh, &struck);
+    /* The last breath in this slot keeps its flames, untouched by this
+     * one's stop. */
+    for (int i = 0; i < g_proj_effect_count; i++)
+        if (g_proj_effects[i].flame_beam == idx + 1) g_proj_effects[i].flame_beam = 0;
     /* Drawn to the aim even past the front's reach, as the original's
      * Sky Knight's is. */
     flame_stop_at(idx, ex, ey, eh);
@@ -15227,17 +15231,17 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             float rdh;
             int kind = beam_ray_walk(u, slot, wp, target_handle, &vi,
                                      &rx0, &ry0, &rx1, &ry1, &rdh);
-            shot_note_end(shooter_idx, target_handle, kind, vi, rx0, ry0,
-                          t->world_x, t->world_y, rx1, ry1);
-            if (kind != TAK_SHOT_UNIT || vi < 0 || vi >= g_unit_count) return;
             /* A flame lands at once here but harms nothing past its
-             * front's flight. */
+             * front's flight, and notes nothing, as a spent front. */
             if (front) {
                 float fx = (float)(rx1 - rx0), fy = (float)(ry1 - ry0);
                 if (sqrtf(fx * fx + fy * fy + rdh * rdh) >
                     (float)wp->velocity_pps * flame_front_life(wp->emit_ticks) / 60.0f)
                     return;
             }
+            shot_note_end(shooter_idx, target_handle, kind, vi, rx0, ry0,
+                          t->world_x, t->world_y, rx1, ry1);
+            if (kind != TAK_SHOT_UNIT || vi < 0 || vi >= g_unit_count) return;
             Unit *v = &g_units[vi];
             if (vi != target_handle &&
                 !unit_players_are_enemies(u->player_id, v->player_id)) return;
@@ -15612,7 +15616,16 @@ static void flame_particle(const Projectile *p, int idx) {
      * stepped into its way. */
     int32_t tx = g_flame_stop[idx][0], ty = g_flame_stop[idx][1];
     float th = (float)g_flame_stop[idx][2];
-    if (!tx && !ty) { tx = p->world_x; ty = p->world_y; th = p->height; }
+    if (!tx && !ty) {
+        /* From a save: where the breath was aimed, as its walk would set. */
+        const GameWorld *w = World_Get();
+        tx = p->dest_x;
+        ty = p->dest_y;
+        th = w ? shot_aim_height(w, tx, ty, p->target) : p->height;
+        g_flame_stop[idx][0] = tx;
+        g_flame_stop[idx][1] = ty;
+        g_flame_stop[idx][2] = (int32_t)th;
+    }
     float dx = (float)tx - ox, dy = (float)ty - oy, dz = th - h0;
     float len = sqrtf(dx * dx + dy * dy);
     float d3 = sqrtf(len * len + dz * dz);
