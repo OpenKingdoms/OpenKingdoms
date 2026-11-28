@@ -15641,16 +15641,16 @@ static void flame_particle(const Projectile *p, int idx) {
     /* One factor along the stream, so the flames keep to its line. */
     uint32_t n = unit_deterministic_noise((uint32_t)idx, (uint32_t)p->ttl_ticks, 7u);
     float j = 1.0f + ((float)(n & 0xffu) / 255.0f - 0.5f) * 0.2f;
-    /* It flies at weaponvelocity to where the stream stops, as the
-     * original's front does at any reach, and its sheet plays out there
-     * when the flight is shorter than the sheet. */
+    /* It flies at weaponvelocity and lives half its emittime, its sheet
+     * once over that, as grabbed on the Drake and the Fire Wagon. It holds
+     * where the stream stops, or dies short of a far target. */
     float pace = speed * j;
     float flight = floorf(len / pace);
     if (flight < 1.0f) flight = 1.0f;
     if (flight > 65535.0f) flight = 65535.0f;
     int pics = proj_sprite_pics(sheet_idx);
-    float sheet = (float)(pics > 0 ? pics * FX_TICKS_PER_ORIG_FRAME : 1);
-    uint16_t life = (uint16_t)(flight > sheet ? flight : sheet);
+    int life = wp ? wp->emit_ticks / 2 : pics * FX_TICKS_PER_ORIG_FRAME;
+    if (life < 1) life = 1;
     int tpf = pics > 0 ? (life + pics - 1) / pics : FX_TICKS_PER_ORIG_FRAME;
     if (tpf < FX_TICKS_PER_ORIG_FRAME) tpf = FX_TICKS_PER_ORIG_FRAME;
     /* It falls or climbs to where the stream stops as it gets there. */
@@ -15661,7 +15661,7 @@ static void flame_particle(const Projectile *p, int idx) {
     e->vx_fp = (int32_t)((dx * pace + cvx) * 65536.0f);
     e->vy_fp = (int32_t)((dy * pace + cvy) * 65536.0f);
     e->move_ticks = (uint16_t)flight;
-    e->life_ticks = life;
+    e->life_ticks = (uint16_t)(life < 65535 ? life : 65535);
     e->ticks_per_frame = (uint8_t)(tpf < 255 ? tpf : 255);
     e->add = p->beam_add;
     e->flame_beam = (int16_t)(idx + 1);
