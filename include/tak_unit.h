@@ -477,6 +477,8 @@ typedef struct ProjectileEffect {
     uint32_t follow_id;
     /* A flame of the breath in shot slot flame_beam - 1, 0 for none. */
     int16_t  flame_beam;
+    /* It stops moving at this age and plays out where it is, 0 never. */
+    uint16_t move_ticks;
 } ProjectileEffect;
 
 /* The light flash sizes, as a weapon's `lightmap` names them. */

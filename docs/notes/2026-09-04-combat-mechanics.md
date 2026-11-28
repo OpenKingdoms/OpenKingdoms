@@ -343,8 +343,10 @@ each flame that.
 
 A flame's particles draw the sheet its subtype names: `flame`,
 `bluefire` or `dieselflame`. The Fire Wagon's dieselflame is a solid
-white stream in the original. Each particle's speed is jittered a
-tenth along the stream, so the stream's end stays on its line.
+white stream in the original. Each flame flies at `weaponvelocity`,
+as the original's drawn front does at 96 px and at 192 px, to where
+the stream stops, and plays out its sheet there. Its speed is jittered
+a tenth along the stream, so the stream's end stays on its line.
 
 Remote Effect spells and Wandering shots run no test on the way
 (legacy:249842-249950, legacy:249099-249160). So the 17 Remote Effect

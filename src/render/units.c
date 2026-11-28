@@ -4167,7 +4167,7 @@ static void shot_step_flat(Projectile *p) {
 }
 
 /* The drawn stream of beam `idx` runs out at (x, y, h). Flames already
- * on their way stop there too. Drawing only. */
+ * on their way stop there too, and those past it play out. Drawing only. */
 static void flame_stop_at(int idx, int32_t x, int32_t y, float h) {
     g_flame_stop[idx][0] = x;
     g_flame_stop[idx][1] = y;
@@ -4179,9 +4179,9 @@ static void flame_stop_at(int idx, int32_t x, int32_t y, float h) {
         float v2 = vx * vx + vy * vy;
         if (v2 <= 0.0f) continue;
         float left = ((float)(x - e->world_x) * vx + (float)(y - e->world_y) * vy) / v2;
-        if (left <= 0.0f) { e->alive = 0; continue; }
-        float end = (float)e->age_ticks + ceilf(left);
-        if (end < (float)e->life_ticks) e->life_ticks = (uint16_t)end;
+        if (left <= 0.0f) continue;
+        float end = (float)e->age_ticks + floorf(left);
+        if (!e->move_ticks || end < (float)e->move_ticks) e->move_ticks = (uint16_t)end;
     }
 }
 
@@ -4257,6 +4257,8 @@ static void tick_projectiles(void) {
             tick_puff(e);
             if (!e->alive) continue;
         }
+        if (e->move_ticks && e->age_ticks >= e->move_ticks)
+            e->vx_fp = e->vy_fp = e->rise = 0;
         if (e->vx_fp || e->vy_fp) {
             e->x_acc += e->vx_fp; e->world_x += e->x_acc >> 16; e->x_acc &= 0xffff;
             e->y_acc += e->vy_fp; e->world_y += e->y_acc >> 16; e->y_acc &= 0xffff;
@@ -15639,24 +15641,26 @@ static void flame_particle(const Projectile *p, int idx) {
     /* One factor along the stream, so the flames keep to its line. */
     uint32_t n = unit_deterministic_noise((uint32_t)idx, (uint32_t)p->ttl_ticks, 7u);
     float j = 1.0f + ((float)(n & 0xffu) / 255.0f - 0.5f) * 0.2f;
-    /* Its sheet plays once over its flight to the strike point, as in the
-     * original: a short flight slows to the sheet's time. */
+    /* It flies at weaponvelocity to where the stream stops, as the
+     * original's front does at any reach, and its sheet plays out there
+     * when the flight is shorter than the sheet. */
+    float pace = speed * j;
+    float flight = floorf(len / pace);
+    if (flight < 1.0f) flight = 1.0f;
+    if (flight > 65535.0f) flight = 65535.0f;
     int pics = proj_sprite_pics(sheet_idx);
     float sheet = (float)(pics > 0 ? pics * FX_TICKS_PER_ORIG_FRAME : 1);
-    float flight = len / speed > sheet ? len / speed : sheet;
-    if (flight > 65535.0f) flight = 65535.0f;
-    float pace = len / flight;
-    /* A fast one ends at the stop, not past it. */
-    uint16_t life = (uint16_t)ceilf(j > 1.0f ? flight / j : flight);
+    uint16_t life = (uint16_t)(flight > sheet ? flight : sheet);
     int tpf = pics > 0 ? (life + pics - 1) / pics : FX_TICKS_PER_ORIG_FRAME;
     if (tpf < FX_TICKS_PER_ORIG_FRAME) tpf = FX_TICKS_PER_ORIG_FRAME;
     /* It falls or climbs to where the stream stops as it gets there. */
     ProjectileEffect *e = spawn_unit_fx_moving(sheet_idx, (int32_t)floorf(ox),
                                                (int32_t)floorf(oy), (int32_t)h0,
-                                               (int32_t)((th - h0) * j / flight * 65536.0f));
+                                               (int32_t)((th - h0) / flight * 65536.0f));
     if (!e) return;
-    e->vx_fp = (int32_t)((dx * pace * j + cvx) * 65536.0f);
-    e->vy_fp = (int32_t)((dy * pace * j + cvy) * 65536.0f);
+    e->vx_fp = (int32_t)((dx * pace + cvx) * 65536.0f);
+    e->vy_fp = (int32_t)((dy * pace + cvy) * 65536.0f);
+    e->move_ticks = (uint16_t)flight;
     e->life_ticks = life;
     e->ticks_per_frame = (uint8_t)(tpf < 255 ? tpf : 255);
     e->add = p->beam_add;
