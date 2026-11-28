@@ -2107,17 +2107,20 @@ static int spawn_projectile(int32_t x, int32_t y,
             /* The horizontal term shrinks with pitch, which is what
              * stretches a lobbed shot's flight time. */
             p->speed_ppt  = p->speed_ppt * (cp > 0.05f ? cp : 0.05f);
-        } else if (meets && lw && p->speed_ppt > 0.0f && len >= 1.0f) {
+        } else if (meets && lw && p->speed_ppt > 0.0f &&
+                   (len >= 1.0f || source_weapon->los_kind == 2)) {
             /* Any other shot flies straight from the muzzle to the point
              * it aims at (legacy:246851-246866). */
             float rise = shot_aim_height(lw, tx, ty, target_handle) - p->height;
-            if (p->mind_control) {
+            float line = sqrtf(len * len + rise * rise);
+            if ((p->mind_control || source_weapon->los_kind == 2) &&
+                line >= 1.0f) {
                 /* weaponvelocity along the line, so a steep shot crosses
-                 * the ground slower (legacy:246885-246892). */
-                float line = sqrtf(len * len + rise * rise);
+                 * the ground slower (legacy:246885-246892). A flame's
+                 * front too, which may fall straight down. */
                 p->vel_up_ppt = rise * p->speed_ppt / line;
                 p->speed_ppt  = p->speed_ppt * len / line;
-            } else {
+            } else if (len >= 1.0f) {
                 p->vel_up_ppt = rise * p->speed_ppt / len;
             }
             if (p->spin_pitch == 0.0f && p->spin_heading == 0.0f &&
@@ -2940,6 +2943,17 @@ static void projectile_impact_shake(const Projectile *p) {
 
 /* Every burst comes through here, so the hook hears it: where, which
  * way, whose weapon and what it came down on. */
+/* Ticks a flame's front flies before it dies out, harming nothing.
+ * Provisional: 36 frames fits every grab with the front flying in 3D. */
+#define FLAME_FRONT_LIFE_TICKS 72
+
+/* A flame's front is in flight on its beam's entry: it meets what is in
+ * its way like any shot. Ended, both speeds are 0. */
+static int flame_front_flies(const Projectile *p) {
+    return p->is_beam && p->visual_kind == UNIT_PROJECTILE_VIS_FLAME &&
+           (p->speed_ppt > 0.0f || p->vel_up_ppt != 0.0f);
+}
+
 static void note_blast(const Projectile *p, const Unit *victim,
                        int def, int wslot, int shooter) {
     if (!g_blast_hook) return;
@@ -2950,7 +2964,7 @@ static void note_blast(const Projectile *p, const Unit *victim,
     b.height = p->height;
     float dx = p->dir_x * p->speed_ppt, dy = p->dir_y * p->speed_ppt;
     float up = p->vel_up_ppt;
-    if (p->is_beam || p->speed_ppt <= 0.0f) {
+    if ((p->is_beam && !flame_front_flies(p)) || p->speed_ppt <= 0.0f) {
         /* A beam goes from the muzzle to where its ray stopped. */
         dx = (float)(p->world_x - p->src_x);
         dy = (float)(p->world_y - p->src_y);
@@ -3385,11 +3399,25 @@ static void shot_strike_unit(Projectile *p, int idx, int vi) {
     }
 }
 
+/* A ray fired at the ground goes off where it stopped. The cell test's
+ * unit picks the impact sound (legacy:247590-247594, legacy:246981-246985)
+ * and the damage stays the splash. */
+static void ground_ray_burst(Projectile *p) {
+    int struck = projectile_struck_unit(p);
+    projectile_impact_fx(p, struck >= 0 ? &g_units[struck] : NULL);
+    if (p->area_of_effect > 0) apply_projectile_area_damage(p);
+    blast_scenery(p, -1);
+}
+
 /* A shot that ends on a feature, the sea or the ground bursts there:
  * its splash if it has one and no other harm (legacy:245029-245036).
- * A shot fired at the ground keeps the burst it always had. Leaves the
- * shot alive. */
+ * A shot fired at the ground keeps the burst it always had, a flame's
+ * the ray's. Leaves the shot alive. */
 static void shot_burst(Projectile *p, int idx) {
+    if (p->friendly_fire && p->is_beam) {
+        ground_ray_burst(p);
+        return;
+    }
     if (p->friendly_fire) {
         projectile_detonate_at(p, idx);
         return;
@@ -3778,19 +3806,20 @@ static void shot_note_end(int shooter, int target, int kind, int struck,
 
 /* One tick of a shot that meets what it flies into. The move is made
  * whole, the test runs along it in substeps, and the first hit puts the
- * shot where it happened. */
-static void projectile_fly(Projectile *p, int idx, int32_t old_x,
-                           int32_t old_y, float old_h) {
+ * shot where it happened. Returns 1 once the shot has ended. */
+static int projectile_fly(Projectile *p, int idx, int32_t old_x,
+                          int32_t old_y, float old_h) {
     GameWorld *gw = World_Get();
     int32_t ex, ey;
     float eh;
     int struck = -1;
-    /* Only a shot fired at the ground has a fuse at its aim point. One
-     * whose target died flies on to whatever it meets. */
-    int fuse = p->friendly_fire && p->gravity_ppt2 <= 0.0f;
+    /* Only a shot fired at the ground has a fuse at its aim point, and a
+     * flame's runs on down to the ground there. One whose target died
+     * flies on to whatever it meets. */
+    int fuse = p->friendly_fire && p->gravity_ppt2 <= 0.0f && !p->is_beam;
     int kind = shot_walk(p, old_x, old_y, old_h, p->world_x, p->world_y,
                          p->height, p->target, fuse, &ex, &ey, &eh, &struck);
-    if (kind == TAK_SHOT_FLY) return;
+    if (kind == TAK_SHOT_FLY) return 0;
     shot_note_end(p->shooter, p->target, kind, struck, p->src_x, p->src_y,
                   p->dest_x, p->dest_y, ex, ey);
     p->world_x = ex;
@@ -3801,46 +3830,42 @@ static void projectile_fly(Projectile *p, int idx, int32_t old_x,
         p->world_x = p->dest_x;
         p->world_y = p->dest_y;
         shot_burst(p, idx);
-        p->alive = 0;
-        return;
+        return 1;
     case TAK_SHOT_OFFMAP:
-        p->alive = 0;
-        return;
+        return 1;
     case TAK_SHOT_UNIT:
         shot_strike_unit(p, idx, struck);
-        p->alive = 0;
-        return;
+        return 1;
     case TAK_SHOT_BOUNCE:
         /* The vertical speed turns and keeps a quarter
          * (legacy:245474-245475). */
         p->vel_up_ppt = -p->vel_up_ppt * 0.25f;
-        return;
+        return 0;
     default: {
         /* Where the map lets shots through the sea, one that ends on
          * the sea bed is gone without a burst (legacy:244975-244984). */
         int bed = 0;
         if (kind == TAK_SHOT_GROUND && gw && gw->no_sea_level_trigger &&
             ShotPath_CellFloor(gw, ex, ey, &bed) && bed < gw->water_height) {
-            p->alive = 0;
-            return;
+            return 1;
         }
         shot_burst(p, idx);
-        p->alive = 0;
-        return;
+        return 1;
     }
     }
 }
 
 /* The ray of a beam that finds the shot pool full: the same walk from
  * the shooter's muzzle as a drawn one. Returns TAK_SHOT_UNIT with
- * *struck the unit it reached, or the kind it stopped on, and where it
- * started and ended. */
+ * *struck the unit it reached, or the kind it stopped on, where it
+ * started and ended, and how far it climbed. */
 static int beam_ray_walk(Unit *u, int slot, const UnitWeapon *wp,
                          int target_handle, int *struck, int32_t *bx,
-                         int32_t *by, int32_t *ex, int32_t *ey) {
+                         int32_t *by, int32_t *ex, int32_t *ey, float *dh) {
     const GameWorld *w = World_Get();
     const Unit *t = &g_units[target_handle];
     *struck = target_handle;
+    *dh = 0.0f;
     *bx = u->world_x;
     *by = u->world_y;
     *ex = t->world_x;
@@ -3865,6 +3890,7 @@ static int beam_ray_walk(Unit *u, int slot, const UnitWeapon *wp,
     *by = y0;
     int kind = shot_walk(&ray, x0, y0, h0, t->world_x, t->world_y, aim,
                          target_handle, 0, ex, ey, &eh, struck);
+    *dh = eh - h0;
     if (kind == TAK_SHOT_FLY) {
         kind = TAK_SHOT_UNIT;
         *struck = target_handle;
@@ -4121,60 +4147,88 @@ static void wander_launch(int slot, const UnitWeapon *wp, const Unit *u,
     wander_note_heading(p);
 }
 
-/* The tick a flame's harm reaches its strike point, counted from its
- * firing. 0 for a beam with nothing on its way. */
-static int flame_front_ticks(const Projectile *p) {
-    if (!p->is_beam || !(p->speed_ppt > 0.0f)) return 0;
-    int64_t dx = (int64_t)p->dest_x - p->src_x, dy = (int64_t)p->dest_y - p->src_y;
-    int64_t dist = (int64_t)unit_isqrt64((uint64_t)(dx * dx + dy * dy));
-    int64_t v = (int64_t)(p->speed_ppt * 60.0f + 0.5f);
-    int64_t n = v > 0 ? (dist * 60 + v - 1) / v : 1;
-    return n > 0 ? (int)n : 1;
+/* One step along the shot's heading. Carry the fraction of a pixel each
+ * step owes. Rounding the step to a whole pixel instead threw the shot
+ * off its line: a cast toward zero cost a shot heading up and left most
+ * of its vertical travel, so it flew past a target 500 px away about
+ * 50 px to one side and never hit anything. */
+static void shot_step_flat(Projectile *p) {
+    float sx = p->sub_x + p->dir_x * p->speed_ppt;
+    float sy = p->sub_y + p->dir_y * p->speed_ppt;
+    int32_t step_x = (int32_t)floorf(sx);
+    int32_t step_y = (int32_t)floorf(sy);
+    p->sub_x = sx - (float)step_x;
+    p->sub_y = sy - (float)step_y;
+    p->world_x += step_x;
+    p->world_y += step_y;
 }
 
-/* A ray fired at the ground goes off where it stopped. The cell test's
- * unit picks the impact sound (legacy:247590-247594, legacy:246981-246985)
- * and the damage stays the splash. */
-static void ground_ray_burst(Projectile *p, int idx) {
-    int struck = projectile_struck_unit(p);
-    projectile_impact_fx(p, struck >= 0 ? &g_units[struck] : NULL);
-    if (p->area_of_effect > 0) apply_projectile_area_damage(p);
-    blast_scenery(p, -1);
-}
-
-/* The flame's harm arrives: on the unit its walk struck while that unit
- * stands, its splash centred where the unit now is, else as a burst at
- * the point. */
-static void flame_front_lands(Projectile *p, int idx) {
-    int vi = p->target;
-    if (vi >= 0 && vi < g_unit_count && g_units[vi].alive == UNIT_ALIVE_ACTIVE) {
-        p->world_x = g_units[vi].world_x;
-        p->world_y = g_units[vi].world_y;
-        shot_strike_unit(p, idx, vi);
+/* The drawn stream of beam `idx` runs out at (x, y, h). Flames already
+ * on their way stop there too. Drawing only. */
+static void flame_stop_at(int idx, int32_t x, int32_t y, float h) {
+    g_flame_stop[idx][0] = x;
+    g_flame_stop[idx][1] = y;
+    g_flame_stop[idx][2] = (int32_t)h;
+    for (int i = 0; i < g_proj_effect_count; i++) {
+        ProjectileEffect *e = &g_proj_effects[i];
+        if (!e->alive || e->flame_beam != idx + 1) continue;
+        float vx = (float)e->vx_fp / 65536.0f, vy = (float)e->vy_fp / 65536.0f;
+        float v2 = vx * vx + vy * vy;
+        if (v2 <= 0.0f) continue;
+        float left = ((float)(x - e->world_x) * vx + (float)(y - e->world_y) * vy) / v2;
+        if (left <= 0.0f) { e->alive = 0; continue; }
+        float end = (float)e->age_ticks + ceilf(left);
+        if (end < (float)e->life_ticks) e->life_ticks = (uint16_t)end;
     }
-    else if (p->friendly_fire)
-        ground_ray_burst(p, idx);
-    else
-        shot_burst(p, idx);
 }
 
-/* A flame's harm flies at weaponvelocity to where its walk struck and does
- * none past emittime's flight (docs/notes/2026-09-04-combat-mechanics.md).
- * 0 for any other beam, which lands now. */
-static int flame_hold_harm(Projectile *b, const UnitWeapon *wp, int kind,
-                           int struck, int32_t hx, int32_t hy) {
+/* A flame's harm is a front that leaves the muzzle at weaponvelocity
+ * along the line to its aim and meets what is in its way. The walk now
+ * only sets where the drawn stream runs out. 0 for any other beam. */
+static int flame_front_launch(Projectile *b, int idx, const UnitWeapon *wp,
+                              int target) {
     if (wp->los_kind != 2 || wp->velocity_pps <= 0) return 0;
-    int64_t fx = (int64_t)hx - b->src_x, fy = (int64_t)hy - b->src_y;
-    int64_t reach = (int64_t)wp->velocity_pps * wp->emit_ticks / 60;
-    if (kind == TAK_SHOT_OFFMAP ||
-        (int64_t)unit_isqrt64((uint64_t)(fx * fx + fy * fy)) > reach)
-        return 1;
-    b->dest_x    = hx;
-    b->dest_y    = hy;
-    b->target    = (int16_t)(kind == TAK_SHOT_UNIT ? struck : -1);
-    b->speed_ppt = (float)wp->velocity_pps / 60.0f;
+    const GameWorld *w = World_Get();
+    int32_t x0 = b->world_x, y0 = b->world_y;
+    float h0 = b->height;
+    b->src_x = x0;
+    b->src_y = y0;
     b->age_ticks = 0;
+    int32_t ex = b->dest_x, ey = b->dest_y;
+    float eh = w ? shot_aim_height(w, ex, ey, target) : h0;
+    int struck = -1;
+    if (w) (void)shot_walk(b, x0, y0, h0, ex, ey, eh, target, 0,
+                           &ex, &ey, &eh, &struck);
+    /* Drawn no farther than the front flies in its life. */
+    float dx = (float)(ex - x0), dy = (float)(ey - y0), dz = eh - h0;
+    float d = sqrtf(dx * dx + dy * dy + dz * dz);
+    float reach = (float)wp->velocity_pps * FLAME_FRONT_LIFE_TICKS / 60.0f;
+    if (d > reach) {
+        float k = reach / d;
+        ex = x0 + (int32_t)(dx * k);
+        ey = y0 + (int32_t)(dy * k);
+        eh = h0 + dz * k;
+    }
+    flame_stop_at(idx, ex, ey, eh);
     return 1;
+}
+
+/* One tick of a flame's front. It ends on what it meets, or harmless in
+ * the air once its life is out. A hover attacker closes in by its own
+ * standoff, so a spent front is not a shot that fell short (D-025). */
+static void flame_front_step(Projectile *p, int idx) {
+    int32_t old_x = p->world_x, old_y = p->world_y;
+    float old_h = p->height;
+    shot_step_flat(p);
+    p->height += p->vel_up_ppt;
+    if (p->target >= 0 &&
+        (p->target >= g_unit_count || g_units[p->target].alive != 1))
+        p->target = -1;
+    int ended = projectile_fly(p, idx, old_x, old_y, old_h);
+    if (!ended && ++p->age_ticks < FLAME_FRONT_LIFE_TICKS) return;
+    p->speed_ppt = 0.0f;
+    p->vel_up_ppt = 0.0f;
+    flame_stop_at(idx, p->world_x, p->world_y, p->height);
 }
 
 /* Per-tick: advance projectiles, hit-test against target, apply damage. */
@@ -4232,21 +4286,17 @@ static void tick_projectiles(void) {
             if ((g_sim_tick & 1u) == 0) wander_frame(p);
             continue;
         }
-        /* A flame outlasts its drawing until its harm has landed. */
-        int front = flame_front_ticks(p);
-        if (--p->ttl_ticks <= 0 && p->age_ticks >= front) { p->alive = 0; continue; }
+        /* A flame outlasts its drawing while its front flies. */
+        int flying = flame_front_flies(p);
+        if (--p->ttl_ticks <= 0 && !flying) { p->alive = 0; continue; }
         /* A mind control shot whose caster is dead or dying takes this
          * step and is gone (legacy:247710-247713). A stone or ice shot
          * once away flies on (legacy:247803-247818). */
         int last = p->mind_control == UNIT_SPELL_MIND && !shot_caster_stands(p);
-        /* A beam holds and does not move. Lightning dealt its damage at
-         * fire, a flame's lands on the tick its front gets there. */
+        /* Lightning dealt its damage at fire and holds. A flame's front
+         * flies on its own entry while the stream is drawn. */
         if (p->is_beam) {
-            /* Landed once: the flight ends, so the entry ends on its ttl. */
-            if (front > 0 && ++p->age_ticks >= front) {
-                flame_front_lands(p, i);
-                p->speed_ppt = 0.0f;
-            }
+            if (flying) flame_front_step(p, i);
             if (p->ttl_ticks > 0 && p->visual_kind == UNIT_PROJECTILE_VIS_FLAME)
                 flame_particle(p, i);
             continue;
@@ -4256,19 +4306,7 @@ static void tick_projectiles(void) {
         int32_t old_y = p->world_y;
         float old_h = p->height;
         int tested = (p->path_flags & UNIT_PROJ_PATH_TESTED) != 0;
-        /* Carry the fraction of a pixel each step owes. Rounding the
-         * step to a whole pixel instead threw the shot off its line:
-         * a cast toward zero cost a shot heading up and left most of
-         * its vertical travel, so it flew past a target 500 px away
-         * about 50 px to one side and never hit anything. */
-        float sx = p->sub_x + p->dir_x * p->speed_ppt;
-        float sy = p->sub_y + p->dir_y * p->speed_ppt;
-        int32_t step_x = (int32_t)floorf(sx);
-        int32_t step_y = (int32_t)floorf(sy);
-        p->sub_x = sx - (float)step_x;
-        p->sub_y = sy - (float)step_y;
-        p->world_x += step_x;
-        p->world_y += step_y;
+        shot_step_flat(p);
         /* Gravity first, then integrate — the legacy order
          * (legacy:246654-246658). A straight shot keeps its line
          * (legacy:246927-247010). A remote effect's hidden shot hugs
@@ -4297,8 +4335,7 @@ static void tick_projectiles(void) {
             (p->target >= g_unit_count || g_units[p->target].alive != 1))
             p->target = -1;
         if (tested) {
-            projectile_fly(p, i, old_x, old_y, old_h);
-            if (last) p->alive = 0;
+            if (projectile_fly(p, i, old_x, old_y, old_h) || last) p->alive = 0;
             continue;
         }
         /* A ballistic ground shot tests the ground under it on every
@@ -10998,12 +11035,9 @@ static void unit_forget_slot(int slot) {
     for (int i = 0; i < g_projectile_count; i++) {
         Projectile *p = &g_projectiles[i];
         if (p->target == slot) {
-            /* A shot in flight lands where its target fell. A flame's
-             * harm keeps the point its walk struck. */
-            if (!p->is_beam) {
-                p->dest_x = old->world_x;
-                p->dest_y = old->world_y;
-            }
+            /* A shot in flight lands where its target fell. */
+            p->dest_x = old->world_x;
+            p->dest_y = old->world_y;
             p->target = -1;
         }
         if (p->shooter == slot) p->shooter = -1;
@@ -15171,11 +15205,13 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
     play_weapon_start_sound(u, wp);
     spawn_nimbus(u, wp);
 
-    /* Line-of-Sight: the ray is traced now and the pool entry holds the
-     * beam visual for emittime (legacy :249725). Only lightning hits now. */
+    /* Line-of-Sight: the pool entry holds the beam visual for emittime
+     * (legacy :249725). Lightning's ray hits now, a flame's front flies. */
     if (wp->los_kind == 1 || wp->los_kind == 2) {
+        int front = wp->los_kind == 2 && wp->velocity_pps > 0;
         int bslot = spawn_projectile(u->world_x, u->world_y,
-                                     t->world_x, t->world_y, 1.0f,
+                                     t->world_x, t->world_y,
+                                     front ? (float)wp->velocity_pps : 1.0f,
                                      wp->damage, wp->area_of_effect,
                                      wp->edge_effectiveness, wp,
                                      weapon_visual_kind(wp),
@@ -15187,16 +15223,18 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
         if (bslot < 0) {
             int vi = target_handle;
             int32_t rx0, ry0, rx1, ry1;
+            float rdh;
             int kind = beam_ray_walk(u, slot, wp, target_handle, &vi,
-                                     &rx0, &ry0, &rx1, &ry1);
+                                     &rx0, &ry0, &rx1, &ry1, &rdh);
             shot_note_end(shooter_idx, target_handle, kind, vi, rx0, ry0,
                           t->world_x, t->world_y, rx1, ry1);
             if (kind != TAK_SHOT_UNIT || vi < 0 || vi >= g_unit_count) return;
-            /* A flame harms nothing past emittime's flight here too. */
-            if (wp->los_kind == 2 && wp->velocity_pps > 0) {
-                int64_t fx = (int64_t)rx1 - rx0, fy = (int64_t)ry1 - ry0;
-                if ((int64_t)unit_isqrt64((uint64_t)(fx * fx + fy * fy)) >
-                    (int64_t)wp->velocity_pps * wp->emit_ticks / 60)
+            /* A flame lands at once here but harms nothing past its
+             * front's flight. */
+            if (front) {
+                float fx = (float)(rx1 - rx0), fy = (float)(ry1 - ry0);
+                if (sqrtf(fx * fx + fy * fy + rdh * rdh) >
+                    (float)wp->velocity_pps * FLAME_FRONT_LIFE_TICKS / 60.0f)
                     return;
             }
             Unit *v = &g_units[vi];
@@ -15229,6 +15267,12 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
         Projectile *b = &g_projectiles[bslot];
         b->is_beam   = 1;
         if (wp->los_kind == 2) b->visual_kind = UNIT_PROJECTILE_VIS_FLAME;
+        b->ttl_ticks = (int16_t)wp->emit_ticks;
+        memcpy(b->beam_rgb[0], wp->beam_inner,  3);
+        memcpy(b->beam_rgb[1], wp->beam_middle, 3);
+        memcpy(b->beam_rgb[2], wp->beam_outer,  3);
+        b->beam_add = wp->beam_add;
+        if (front && flame_front_launch(b, bslot, wp, target_handle)) return;
         /* The ray leaves the muzzle and stops on the first thing in its
          * way, the flame's walk (legacy:247535-247575) and the
          * lightning's straight flight (legacy:247147-247160, :247204). */
@@ -15238,7 +15282,6 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
         float eh = sw ? shot_aim_height(sw, ex, ey, target_handle) : bh;
         int struck = target_handle;
         int kind = TAK_SHOT_UNIT;
-        int32_t hx = ex, hy = ey;
         if (sw) {
             float aim = eh;
             kind = shot_walk(b, bx, by, bh, t->world_x, t->world_y, aim,
@@ -15246,7 +15289,6 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             if (kind == TAK_SHOT_FLY) { kind = TAK_SHOT_UNIT; struck = target_handle; }
             shot_note_end(shooter_idx, target_handle, kind, struck, bx, by,
                           t->world_x, t->world_y, ex, ey);
-            hx = ex; hy = ey;
             g_flame_stop[bslot][0] = ex;
             g_flame_stop[bslot][1] = ey;
             g_flame_stop[bslot][2] = (int32_t)eh;
@@ -15266,13 +15308,8 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
         b->dest_y    = ey;
         b->height    = eh;
         b->speed_ppt = 0.0f;
-        b->ttl_ticks = (int16_t)wp->emit_ticks;
-        memcpy(b->beam_rgb[0], wp->beam_inner,  3);
-        memcpy(b->beam_rgb[1], wp->beam_middle, 3);
-        memcpy(b->beam_rgb[2], wp->beam_outer,  3);
-        b->beam_add = wp->beam_add;
+        if (wp->los_kind == 2) b->vel_up_ppt = 0.0f;   /* no front */
         if (wp->los_kind == 1) bolt_note(b, wp);
-        if (flame_hold_harm(b, wp, kind, struck, hx, hy)) return;
         if (kind != TAK_SHOT_UNIT || struck != target_handle) {
             if (kind == TAK_SHOT_UNIT) shot_strike_unit(b, bslot, struck);
             else if (kind != TAK_SHOT_OFFMAP) shot_burst(b, bslot);
@@ -15556,19 +15593,32 @@ static int flame_origin(const Projectile *p, int idx, const UnitWeapon *wp,
     return 1;
 }
 
-/* One flame a frame from the mouth to the strike point, jittered a tenth
- * (legacy:247444), at weaponvelocity plus the caster's motion. */
+/* The sheet a breath draws: the weapon's subtype names its own,
+ * dieselflame and bluefire beside the plain flame. */
+static int flame_sheet(const UnitWeapon *wp) {
+    static int s_sheet[3] = {-2, -2, -2};
+    static const char *const names[3] = {"flame", "bluefire", "dieselflame"};
+    int k = !wp ? 0
+          : ascii_contains_ci(wp->subtype, "dieselflame") ? 2
+          : ascii_contains_ci(wp->subtype, "bluefire") ? 1 : 0;
+    if (s_sheet[k] == -2) s_sheet[k] = proj_sprite_index(names[k], names[k]);
+    /* A data set without the subtype's own sheet draws the plain one. */
+    if (k && proj_sprite_frames(s_sheet[k]) <= 0) return flame_sheet(NULL);
+    return s_sheet[k];
+}
+
+/* One flame a frame from the mouth to where the stream runs out, its
+ * speed jittered a tenth (legacy:247444), plus the caster's motion. */
 static void flame_particle(const Projectile *p, int idx) {
-    static int s_flame = -2;
-    if (s_flame == -2) s_flame = proj_sprite_index("flame", "flame");
-    if (s_flame < 0) return;
     /* emit_ticks is even, so the first tick after the shot sheds one. */
     if (!(p->ttl_ticks & 1)) return;
-    float ox = 0.0f, oy = 0.0f, h0 = 0.0f, cvx = 0.0f, cvy = 0.0f;
     const UnitWeapon *wp = shot_weapon(idx);
+    int sheet_idx = flame_sheet(wp);
+    if (sheet_idx < 0) return;
+    float ox = 0.0f, oy = 0.0f, h0 = 0.0f, cvx = 0.0f, cvy = 0.0f;
     if (!flame_origin(p, idx, wp, &ox, &oy, &h0, &cvx, &cvy)) return;
-    /* It runs out where the walk met what it struck, short of a target's
-     * middle, as the original's spout and wagon flames do. */
+    /* It runs out where the front met what it struck, short of a
+     * target's middle, as the original's spout and wagon flames do. */
     int32_t tx = g_flame_stop[idx][0], ty = g_flame_stop[idx][1];
     float th = (float)g_flame_stop[idx][2];
     if (!tx && !ty) { tx = p->world_x; ty = p->world_y; th = p->height; }
@@ -15579,29 +15629,31 @@ static void flame_particle(const Projectile *p, int idx) {
     dy /= len;
     /* 8 px a tick where the weapon is not known, as from a save. */
     float speed = wp && wp->velocity_pps > 0 ? (float)wp->velocity_pps / 60.0f : 8.0f;
+    /* One factor along the stream, so the flames keep to its line. */
     uint32_t n = unit_deterministic_noise((uint32_t)idx, (uint32_t)p->ttl_ticks, 7u);
-    float jx = 1.0f + ((float)(n & 0xffu) / 255.0f - 0.5f) * 0.2f;
-    float jy = 1.0f + ((float)((n >> 8) & 0xffu) / 255.0f - 0.5f) * 0.2f;
+    float j = 1.0f + ((float)(n & 0xffu) / 255.0f - 0.5f) * 0.2f;
     /* Its sheet plays once over its flight to the strike point, as in the
      * original: a short flight slows to the sheet's time. */
-    int pics = proj_sprite_pics(s_flame);
+    int pics = proj_sprite_pics(sheet_idx);
     float sheet = (float)(pics > 0 ? pics * FX_TICKS_PER_ORIG_FRAME : 1);
     float flight = len / speed > sheet ? len / speed : sheet;
     if (flight > 65535.0f) flight = 65535.0f;
     float pace = len / flight;
-    uint16_t life = (uint16_t)ceilf(flight);
+    /* A fast one ends at the stop, not past it. */
+    uint16_t life = (uint16_t)ceilf(j > 1.0f ? flight / j : flight);
     int tpf = pics > 0 ? (life + pics - 1) / pics : FX_TICKS_PER_ORIG_FRAME;
     if (tpf < FX_TICKS_PER_ORIG_FRAME) tpf = FX_TICKS_PER_ORIG_FRAME;
-    /* It falls or climbs to where the ray stopped as it gets there. */
-    ProjectileEffect *e = spawn_unit_fx_moving(s_flame, (int32_t)floorf(ox),
+    /* It falls or climbs to where the stream stops as it gets there. */
+    ProjectileEffect *e = spawn_unit_fx_moving(sheet_idx, (int32_t)floorf(ox),
                                                (int32_t)floorf(oy), (int32_t)h0,
-                                               (int32_t)((th - h0) / flight * 65536.0f));
+                                               (int32_t)((th - h0) * j / flight * 65536.0f));
     if (!e) return;
-    e->vx_fp = (int32_t)((dx * pace * jx + cvx) * 65536.0f);
-    e->vy_fp = (int32_t)((dy * pace * jy + cvy) * 65536.0f);
+    e->vx_fp = (int32_t)((dx * pace * j + cvx) * 65536.0f);
+    e->vy_fp = (int32_t)((dy * pace * j + cvy) * 65536.0f);
     e->life_ticks = life;
     e->ticks_per_frame = (uint8_t)(tpf < 255 ? tpf : 255);
     e->add = p->beam_add;
+    e->flame_beam = (int16_t)(idx + 1);
 }
 
 static void fire_ground_shot_now(Unit *u, int shooter_idx, int slot,
@@ -15615,9 +15667,11 @@ static void fire_ground_shot_now(Unit *u, int shooter_idx, int slot,
     spawn_nimbus(u, wp);
     float speed = (float)wp->velocity_pps;
     if (speed <= 0.0f) speed = 720.0f;
+    int beam = wp->los_kind == 1 ||
+               (wp->los_kind == 2 && wp->velocity_pps <= 0);
     int slot_idx = spawn_projectile(u->world_x, u->world_y,
                                     u->cmd_x, u->cmd_y,
-                                    (wp->los_kind==1||wp->los_kind==2) ? 1.0f : speed,
+                                    beam ? 1.0f : speed,
                                     wp->damage, wp->area_of_effect,
                                     wp->edge_effectiveness, wp,
                                     weapon_visual_kind(wp), -1, shooter_idx,
@@ -15625,11 +15679,17 @@ static void fire_ground_shot_now(Unit *u, int shooter_idx, int slot,
     spell_effects_at(wp, slot_idx, u->cmd_x, u->cmd_y, u->stable_id);
     wander_launch(slot_idx, wp, u, u->cmd_x, u->cmd_y);
     if (slot_idx < 0 || (wp->los_kind != 1 && wp->los_kind != 2)) return;
-    /* LOS ground shot: the ray is traced at once and the beam holds.
-     * Lightning goes off now, a flame when it gets there. */
+    /* LOS ground shot: the beam holds. Lightning's ray goes off now, a
+     * flame's front when it gets there. */
     Projectile *b = &g_projectiles[slot_idx];
     b->is_beam   = 1;
     if (wp->los_kind == 2) b->visual_kind = UNIT_PROJECTILE_VIS_FLAME;
+    b->ttl_ticks = (int16_t)wp->emit_ticks;
+    memcpy(b->beam_rgb[0], wp->beam_inner,  3);
+    memcpy(b->beam_rgb[1], wp->beam_middle, 3);
+    memcpy(b->beam_rgb[2], wp->beam_outer,  3);
+    b->beam_add = wp->beam_add;
+    if (flame_front_launch(b, slot_idx, wp, -1)) return;
     int32_t bx = b->world_x, by = b->world_y;
     float bh = b->height;
     int32_t ex = u->cmd_x, ey = u->cmd_y;
@@ -15652,19 +15712,14 @@ static void fire_ground_shot_now(Unit *u, int shooter_idx, int slot,
     b->dest_y    = ey;
     b->height    = eh;
     b->speed_ppt = 0.0f;
-    b->ttl_ticks = (int16_t)wp->emit_ticks;
-    memcpy(b->beam_rgb[0], wp->beam_inner,  3);
-    memcpy(b->beam_rgb[1], wp->beam_middle, 3);
-    memcpy(b->beam_rgb[2], wp->beam_outer,  3);
-    b->beam_add = wp->beam_add;
+    if (wp->los_kind == 2) b->vel_up_ppt = 0.0f;   /* no front */
     if (wp->los_kind == 1) bolt_note(b, wp);
-    if (flame_hold_harm(b, wp, kind, struck, ex, ey)) return;
     if (kind == TAK_SHOT_OFFMAP) return;
     if (kind == TAK_SHOT_UNIT) {
         shot_strike_unit(b, slot_idx, struck);
         return;
     }
-    ground_ray_burst(b, slot_idx);
+    ground_ray_burst(b);
 }
 
 /* Lightning lands as it is fired, so its harm is added up here too. */

@@ -183,7 +183,7 @@ static GameWorld *lf_world(int line_of_sight, int fog) {
     strncpy(wp->subtype, "fire", sizeof(wp->subtype) - 1);
     wp->los_kind = 2;
     wp->is_los = 1;
-    wp->emit_ticks = 90;    /* 45 frames: it reaches 450 px */
+    wp->emit_ticks = 90;    /* 45 frames drawn */
     /* A catapult throwing high over what stands in front. */
     lf_fill(&defs[LF_SIEGE], "TESTPULT", 0.0f, 600);
     defs[LF_SIEGE].bmcode = 1;
@@ -775,42 +775,61 @@ TEST(lightning_ends_at_a_rock_in_its_way) {
     lf_end();
 }
 
+/* The beam a flame just let go, or -1. */
+static int lf_beam(void) {
+    int count = 0, beam = -1;
+    const Projectile *ps = Units_GetProjectiles(&count);
+    for (int i = 0; i < count; i++) if (ps[i].alive && ps[i].is_beam) beam = i;
+    return beam;
+}
+
+/* Ticks until `unit` is first hurt, or -1 within `ticks`. */
+static int lf_ticks_to_harm(int unit, int ticks) {
+    int hp = lf_unit(unit)->health;
+    for (int i = 1; i <= ticks; i++) {
+        Units_TickEngines();
+        if (lf_unit(unit)->health < hp) return i;
+    }
+    return -1;
+}
+
+/* Ticks a front at 300 px a second takes from the beam's muzzle to
+ * (x, y, h), 5 px a tick in 3D. */
+static int lf_front_ticks(int beam, int32_t x, int32_t y, float h) {
+    int count = 0;
+    const Projectile *ps = Units_GetProjectiles(&count);
+    double dx = x - ps[beam].src_x, dy = y - ps[beam].src_y;
+    double dz = h - ps[beam].height;
+    return (int)ceil(sqrt(dx * dx + dy * dy + dz * dz) / 5.0);
+}
+
+/* A flame's harm is a front at weaponvelocity, 300, that lands when it
+ * reaches the target's body, and a ridge in its way stops it. */
 TEST(a_flame_stops_at_a_ridge_and_reaches_over_open_ground) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
     int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
-    int t = lf_spawn(LF_TARGET, 2, LF_TX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW);
     ASSERT(s >= 0 && t >= 0);
     for (int i = 0; i < 4; i++) Units_TickEngines();
     ASSERT(Units_DebugFireAt(s, 0, t));
-    /* The harm flies at weaponvelocity, 300, from the muzzle to where
-     * the walk struck, and lands on that tick. */
-    int count = 0;
-    const Projectile *ps = Units_GetProjectiles(&count);
-    int beam = -1;
-    for (int i = 0; i < count; i++) if (ps[i].alive && ps[i].is_beam) beam = i;
+    int beam = lf_beam();
     ASSERT(beam >= 0);
-    double ddx = ps[beam].dest_x - ps[beam].src_x, ddy = ps[beam].dest_y - ps[beam].src_y;
-    double dist = floor(sqrt(ddx * ddx + ddy * ddy));
-    int front = (int)ceil(dist * 60.0 / 300.0);
-    printf("(flame lands %d ticks out, %d px) ", front, (int)dist);
-    ASSERT(dist > 300.0 && dist <= 400.0);
-    ASSERT(ps[beam].dest_x <= LF_TX);
-    for (int i = 0; i < front - 1; i++) Units_TickEngines();
-    ASSERT_EQ_INT(1000, lf_unit(t)->health);
-    Units_TickEngines();
+    int front = lf_front_ticks(beam, LF_SX + 300, LF_ROW, (float)LF_GROUND);
+    int hit = lf_ticks_to_harm(t, 200);
+    printf("(front %d ticks, harm at %d) ", front, hit);
+    ASSERT(hit >= front - 8 && hit <= front + 1);
     ASSERT_EQ_INT(950, lf_unit(t)->health);
-    int hurt = lf_unit(t)->health;
-    for (int i = 0; i < 60; i++) Units_TickEngines();
+    for (int i = 0; i < 120; i++) Units_TickEngines();
     lf_ridge(w, 20);
     ASSERT(Units_DebugFireAt(s, 0, t));
     for (int i = 0; i < 120; i++) Units_TickEngines();
-    ASSERT_EQ_INT(hurt, lf_unit(t)->health);
+    ASSERT_EQ_INT(950, lf_unit(t)->health);
     lf_end();
 }
 
 /* A flame at the ground bursts at its aim point after its flight at
- * weaponvelocity, and not at all past its 450 px reach. */
+ * weaponvelocity, and not at all past its front's life, 360 px. */
 TEST(a_flame_at_the_ground_bursts_when_it_gets_there) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
@@ -821,26 +840,20 @@ TEST(a_flame_at_the_ground_bursts_when_it_gets_there) {
     fw->area_of_effect = 96;
     for (int i = 0; i < 4; i++) Units_TickEngines();
     ASSERT(Units_DebugFireGround(s, 0, LF_SX + 300, LF_ROW));
-    int count = 0, beam = -1;
-    const Projectile *ps = Units_GetProjectiles(&count);
-    for (int i = 0; i < count; i++) if (ps[i].alive && ps[i].is_beam) beam = i;
+    int beam = lf_beam();
     ASSERT(beam >= 0);
-    double ddx = ps[beam].dest_x - ps[beam].src_x, ddy = ps[beam].dest_y - ps[beam].src_y;
-    int front = (int)ceil(floor(sqrt(ddx * ddx + ddy * ddy)) * 60.0 / 300.0);
-    printf("(ground flame lands %d ticks out) ", front);
-    ASSERT(front > 40);
-    for (int i = 0; i < front - 1; i++) Units_TickEngines();
-    ASSERT_EQ_INT(1000, lf_unit(near)->health);
-    Units_TickEngines();
-    ASSERT(lf_unit(near)->health < 1000);
+    int front = lf_front_ticks(beam, LF_SX + 300, LF_ROW, (float)LF_GROUND);
+    int hit = lf_ticks_to_harm(near, 200);
+    printf("(front %d ticks, burst at %d) ", front, hit);
+    ASSERT(hit >= front - 8 && hit <= front + 1);
     ASSERT(Units_DebugFireGround(s, 0, LF_SX + 500, LF_ROW + 400));
     for (int i = 0; i < 200; i++) Units_TickEngines();
     ASSERT_EQ_INT(1000, lf_unit(far)->health);
     lf_end();
 }
 
-/* Past weaponvelocity x emittime, 450 px, a flame is drawn and harms
- * nothing. */
+/* A front lives 72 ticks, 360 px at 300: past that a flame is drawn,
+ * harms nothing and its front dies out in the air. */
 TEST(a_flame_does_no_harm_past_its_reach) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
@@ -848,11 +861,15 @@ TEST(a_flame_does_no_harm_past_its_reach) {
     ASSERT(s >= 0 && t >= 0);
     for (int i = 0; i < 4; i++) Units_TickEngines();
     ASSERT(Units_DebugFireAt(s, 0, t));
-    int count = 0, beam = -1;
-    const Projectile *ps = Units_GetProjectiles(&count);
-    for (int i = 0; i < count; i++) if (ps[i].alive && ps[i].is_beam) beam = i;
+    int beam = lf_beam();
     ASSERT(beam >= 0);
-    for (int i = 0; i < 200; i++) Units_TickEngines();
+    for (int i = 0; i < 80; i++) Units_TickEngines();
+    int count = 0;
+    const Projectile *ps = Units_GetProjectiles(&count);
+    ASSERT(ps[beam].alive && ps[beam].is_beam);
+    ASSERT(ps[beam].speed_ppt == 0.0f && ps[beam].vel_up_ppt == 0.0f);
+    ASSERT(ps[beam].world_x >= LF_SX + 340 && ps[beam].world_x <= LF_SX + 380);
+    for (int i = 0; i < 120; i++) Units_TickEngines();
     ASSERT_EQ_INT(1000, lf_unit(t)->health);
     lf_end();
 }
@@ -882,21 +899,86 @@ TEST(a_flame_lands_once_when_its_targets_slot_is_reused) {
     lf_end();
 }
 
-/* A splash flame's harm lands on the unit it struck where that unit
- * stands when the front arrives. */
-TEST(a_flames_splash_follows_the_unit_it_struck) {
+/* The front flies at the point it was aimed at: a target that steps off
+ * the line before it gets there is not hit. */
+TEST(a_target_that_walks_off_the_line_is_not_hit) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
     int t = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW);
     ASSERT(s >= 0 && t >= 0);
-    UnitWeapon *fw = (UnitWeapon *)&Units_GetDef(lf_unit(s)->def_idx)->weapons[0];
-    fw->area_of_effect = 48;
     for (int i = 0; i < 4; i++) Units_TickEngines();
     ASSERT(Units_DebugFireAt(s, 0, t));
-    ((Unit *)lf_unit(t))->world_y += 40;   /* test-only: it stepped aside */
+    ((Unit *)lf_unit(t))->world_y += 64;   /* test-only: it stepped aside */
     for (int i = 0; i < 120; i++) Units_TickEngines();
-    ASSERT(lf_unit(t)->health < 1000);
-    fw->area_of_effect = 0;
+    ASSERT_EQ_INT(1000, lf_unit(t)->health);
+    lf_end();
+}
+
+/* A unit that steps into the flame's way during its flight takes the
+ * harm, as it would any shot's, and the target behind does not. */
+TEST(a_walker_stepping_into_a_flames_path_takes_the_hit) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW);
+    int wk = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW + 200);
+    ASSERT(s >= 0 && t >= 0 && wk >= 0);
+    for (int i = 0; i < 4; i++) Units_TickEngines();
+    ASSERT(Units_DebugFireAt(s, 0, t));
+    int beam = lf_beam();
+    ASSERT(beam >= 0);
+    for (int i = 0; i < 15; i++) Units_TickEngines();
+    ((Unit *)lf_unit(wk))->world_y = LF_ROW;   /* test-only: it walked in */
+    for (int i = 0; i < 120; i++) Units_TickEngines();
+    ASSERT_EQ_INT(950, lf_unit(wk)->health);
+    ASSERT_EQ_INT(1000, lf_unit(t)->health);
+    int count = 0;
+    const Projectile *ps = Units_GetProjectiles(&count);
+    ASSERT(ps[beam].world_x >= LF_SX + 160 && ps[beam].world_x <= LF_SX + 224);
+    lf_end();
+}
+
+/* A front flies in 3D: a flyer high over a target the ground breather
+ * reaches is too far off along the line and harms nothing. */
+TEST(a_flyers_flame_reach_counts_height) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    UnitDef *fd = (UnitDef *)Units_GetDef(LF_HAWK);
+    fd->weapons[0] = Units_GetDef(LF_FLAME)->weapons[0];
+    fd->num_weapons = 1;
+    int g = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
+    int h = lf_spawn(LF_HAWK, 1, LF_SX, LF_ROW + 400);
+    int tg = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW);
+    int th = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW + 400);
+    ASSERT(g >= 0 && h >= 0 && tg >= 0 && th >= 0);
+    for (int i = 0; i < 4; i++) Units_TickEngines();
+    ((Unit *)lf_unit(h))->flight_alt = 320.0f;   /* test-only: 450 px off */
+    ASSERT(Units_DebugFireAt(g, 0, tg));
+    ASSERT(Units_DebugFireAt(h, 0, th));
+    for (int i = 0; i < 120; i++) Units_TickEngines();
+    ASSERT_EQ_INT(950, lf_unit(tg)->health);
+    ASSERT_EQ_INT(1000, lf_unit(th)->health);
+    lf_end();
+}
+
+/* A flyer's flame at the ground bursts when its front gets down there. */
+TEST(a_flyers_attack_ground_flame_bursts_on_arrival) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    UnitDef *fd = (UnitDef *)Units_GetDef(LF_HAWK);
+    fd->weapons[0] = Units_GetDef(LF_FLAME)->weapons[0];
+    fd->weapons[0].area_of_effect = 96;
+    fd->num_weapons = 1;
+    int h = lf_spawn(LF_HAWK, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW);
+    ASSERT(h >= 0 && t >= 0);
+    for (int i = 0; i < 4; i++) Units_TickEngines();
+    ((Unit *)lf_unit(h))->flight_alt = 100.0f;   /* test-only */
+    ASSERT(Units_DebugFireGround(h, 0, LF_SX + 200, LF_ROW));
+    int beam = lf_beam();
+    ASSERT(beam >= 0);
+    int front = lf_front_ticks(beam, LF_SX + 200, LF_ROW, (float)LF_GROUND);
+    int hit = lf_ticks_to_harm(t, 200);
+    printf("(front %d ticks, burst at %d) ", front, hit);
+    ASSERT(front > 44);
+    ASSERT(hit >= front - 8 && hit <= front + 1);
     lf_end();
 }
 
@@ -5086,7 +5168,10 @@ int main(int argc, char **argv) {
     RUN(a_flame_stops_at_a_ridge_and_reaches_over_open_ground);
     RUN(a_flame_does_no_harm_past_its_reach);
     RUN(a_flame_lands_once_when_its_targets_slot_is_reused);
-    RUN(a_flames_splash_follows_the_unit_it_struck);
+    RUN(a_target_that_walks_off_the_line_is_not_hit);
+    RUN(a_walker_stepping_into_a_flames_path_takes_the_hit);
+    RUN(a_flyers_flame_reach_counts_height);
+    RUN(a_flyers_attack_ground_flame_bursts_on_arrival);
     RUN(a_flame_at_the_ground_bursts_when_it_gets_there);
     TEST_SUITE("Shots through a wall");
     RUN(an_enemy_wall_takes_the_arrow);

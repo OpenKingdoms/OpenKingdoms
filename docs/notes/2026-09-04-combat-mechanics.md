@@ -311,18 +311,29 @@ range through the test on its first frame to find where it stops
 (legacy:247535-247575). The mind control, stone and frost rays are
 straight shots.
 
-A flame's harm is not dealt when it is let go. In frame grabs of the
-original its front leaves the muzzle at `weaponvelocity` and the
-target's bar steps when the front reaches the body: a Fire Mage's
-breath (250) hits a swordsman 7 frames after its first flame pixel at
-96 px and 18 at 192 px. A flame harms nothing farther than its front
-travels in `emittime` frames at `weaponvelocity`. That fits every grab: the Fire Mage (250 px), the Sky
-Knight (525), the Fire Wagon (600) and TARSPOUT (450) all hit, and a
-Black Dragon breathing from 610 px with a reach of 345 harms nothing. A
-flame fired at the ground also takes its travel time. The engine gives
-it the same speed and reach, and centres a flame's splash on the unit
-it struck where that unit stands when the front arrives. Every grab is
-of standing units, so neither is seen.
+A flame's harm is not dealt when it is let go. It is a front that
+leaves the muzzle at `weaponvelocity` along the line to its aim, in
+3D, and meets what is in its way like any other shot. In frame grabs
+of the original the target's bar steps when the front reaches the
+body: a Fire Mage's breath (250) hits a swordsman 7 frames after its
+first flame pixel at 96 px and 18 at 192 px, and a Black Dragon's
+breath from 176 px, flying at its cruisealt of 150, kills 30 frames
+in. Slowed down in the original, a unit that walks into the flame's
+way during the flight takes the harm and cuts the drawn stream short. A
+flyer's flame on an attack-ground order bursts as its front gets down
+there, and harms features as any attack does.
+
+The front dies out after a life, harmless in the air. Its length is
+not yet measured. A Sky Knight (350, `emittime` 45) breathing from
+about 400 px flat, 430 to 450 px along the line, missed a guard tower,
+so the life is not `emittime`. Every hit grabbed is a flight of 18 to
+35 frames and the knight's miss about 38. The engine gives every flame
+a provisional life of 36 frames.
+
+A flame's particles draw the sheet its subtype names: `flame`,
+`bluefire` or `dieselflame`. The Fire Wagon's dieselflame is a solid
+white stream in the original. Each particle's speed is jittered a
+tenth along the stream, so the stream's end stays on its line.
 
 Remote Effect spells and Wandering shots run no test on the way
 (legacy:249842-249950, legacy:249099-249160). So the 17 Remote Effect

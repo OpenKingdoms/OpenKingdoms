@@ -217,8 +217,8 @@
  * a scripted map in a match plays its start units and rules. 88: every
  * builder of a group told to build takes the order. 89: a computer cut
  * off by water crosses past waders, with its fleet and safer flights.
- * 90: a flame's harm flies at weaponvelocity, lands when it arrives and
- * reaches no farther than weaponvelocity times emittime. */
+ * 90: a flame's harm is a front at weaponvelocity that meets what is in
+ * its way and dies out after its life. */
 #define TAK_ENGINE_BUILD_ID           90
 
 #define TAK_NET_FRAME_HEADER          3u
