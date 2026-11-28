@@ -259,8 +259,10 @@ weapon when mana is short reload the same way. A press away and back
 starts the wait again, a press of the weapon already in hand does
 nothing, and a loaded weapon fires as soon as it is ordered. The reload
 falls on the weapon switched to and no other. A switch to the first or
-second weapon waits too. Only a switch to the Fire Mage's third weapon
-was grabbed, and the engine takes the rule for every unit with
+second weapon waits too. The Weather Witch (TARWITCH), the Acolyte
+(ARAPRIES) and the monarchs (ARAKING, TARNECRO, VERMAGE, ZONHUNT,
+ZONHURT) wait the same way. Only a switch to the Fire Mage's third
+weapon was grabbed, and the engine takes the rule for every unit with
 `weaponswitching`. The special weapon command matches nothing in the
 original and nothing sends it, so it changes the slot without a reload.
 No shipped weapon sets `switchreloadtime`, so a switch reloads by
