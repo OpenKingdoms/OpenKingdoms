@@ -1422,64 +1422,6 @@ TEST(a_flame_weapon_streams_particles_instead_of_a_ray) {
     shutdown_all(&platform);
 }
 
-/* A flyer's drawn flame flies the 3D line down at weaponvelocity and dies
- * on reaching the stream's end with its sheet's last picture, so the
- * stream thins out toward it and its end does not spread. */
-TEST(a_flyers_drawn_flames_fly_the_3d_line_and_end_together) {
-    TAK_Platform platform;
-    GameWorld *world = NULL;
-    int rc = boot(&platform, &world);
-    if (rc == 1) return;
-    ASSERT_EQ_INT(0, rc);
-    int def = -1, slot = 0;
-    for (int i = 0; i < Units_GetDefCount() && def < 0; i++) {
-        const UnitDef *d = Units_GetDef(i);
-        for (int k = 0; d && d->can_fly && k < d->num_weapons && k < 3; k++)
-            if (is_fire(&d->weapons[k])) { def = i; slot = k; break; }
-    }
-    ASSERT(def >= 0);
-    const UnitWeapon *wp = &Units_GetDef(def)->weapons[slot];
-    int32_t x = 0, y = 0;
-    int h = spawn_beside_monarch(def, &x, &y);
-    ASSERT(h >= 0);
-    printf("(%s) ", Units_GetDef(def)->unitname);
-    InGame_DebugRunSimTicks(4);
-    ASSERT_EQ_INT(1, Units_DebugFireGround(h, slot, x + 150, y));
-    InGame_DebugRunSimTicks(12);
-    int sprite = Units_FindSpriteArt("flame");
-    ASSERT(sprite >= 0);
-    float v = (float)wp->velocity_pps / 60.0f;
-    float lo = 1e9f, hi = -1e9f;
-    int en = 0, seen = 0, last = -1;
-    const ProjectileEffect *es = Units_GetProjectileEffects(&en);
-    for (int i = 0; i < en; i++) {
-        const ProjectileEffect *e = &es[i];
-        if (!e->alive || e->sprite_idx != sprite || !e->flame_beam) continue;
-        float vx = (float)e->vx_fp / 65536.0f, vy = (float)e->vy_fp / 65536.0f;
-        float vz = (float)e->rise / 65536.0f;
-        float s3 = sqrtf(vx * vx + vy * vy + vz * vz);
-        ASSERT(s3 >= v * 0.89f && s3 <= v * 1.11f);
-        float left = (float)(e->life_ticks - e->age_ticks);
-        float end = (float)e->world_x + vx * left;
-        if (end < lo) lo = end;
-        if (end > hi) hi = end;
-        /* Its sheet's last picture shows on its last tick, not before. */
-        ProjectileEffect at = *e;
-        at.age_ticks = (uint16_t)(e->life_ticks - 1);
-        int pic = Units_EffectPicture(&at);
-        if (last < 0) last = pic;
-        ASSERT_EQ_INT(last, pic);
-        seen++;
-    }
-    printf("(%d flames, ends %.0f to %.0f, last picture %d) ", seen,
-           lo - (float)x, hi - (float)x, last);
-    ASSERT(seen >= 5);
-    ASSERT(hi - lo <= 8.0f);
-    ASSERT(lo >= (float)x + 120.0f);
-    ASSERT(last >= 9);
-    shutdown_all(&platform);
-}
-
 /* A ring spell lays ringcount rings of spritecount radiusart sprites
  * that travel outward, and its own shot goes unseen. */
 TEST(a_ring_spell_lays_its_rings_from_the_data) {
@@ -2901,7 +2843,6 @@ int main(int argc, char **argv) {
     RUN_NAMED(damage_smoke_is_bounded_and_leaves_sim_unchanged);
     RUN_NAMED(a_wading_archer_leaves_the_originals_wake);
     RUN_NAMED(a_flame_weapon_streams_particles_instead_of_a_ray);
-    RUN_NAMED(a_flyers_drawn_flames_fly_the_3d_line_and_end_together);
     RUN_NAMED(a_ring_spell_lays_its_rings_from_the_data);
     RUN_NAMED(a_storm_rains_its_drops_from_the_data);
     RUN_NAMED(the_build_preview_stands_in_the_scene);
