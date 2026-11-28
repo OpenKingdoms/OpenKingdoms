@@ -2943,9 +2943,9 @@ static void projectile_impact_shake(const Projectile *p) {
 
 /* Every burst comes through here, so the hook hears it: where, which
  * way, whose weapon and what it came down on. */
-/* Ticks a flame's front flies before it dies out, harming nothing.
- * Provisional: 36 frames fits every grab with the front flying in 3D. */
-#define FLAME_FRONT_LIFE_TICKS 72
+/* Ticks a flame's front flies before it dies out, harming nothing. A
+ * Sky Knight's breath hits at 41 frames of flight and misses past 42. */
+#define FLAME_FRONT_LIFE_TICKS 82
 
 /* A flame's front is in flight on its beam's entry: it meets what is in
  * its way like any shot. Ended, both speeds are 0. */

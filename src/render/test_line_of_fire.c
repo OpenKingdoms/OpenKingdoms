@@ -829,7 +829,7 @@ TEST(a_flame_stops_at_a_ridge_and_reaches_over_open_ground) {
 }
 
 /* A flame at the ground bursts at its aim point after its flight at
- * weaponvelocity, and not at all past its front's life, 360 px. */
+ * weaponvelocity, and not at all past its front's life, 410 px. */
 TEST(a_flame_at_the_ground_bursts_when_it_gets_there) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
@@ -852,7 +852,7 @@ TEST(a_flame_at_the_ground_bursts_when_it_gets_there) {
     lf_end();
 }
 
-/* A front lives 72 ticks, 360 px at 300: past that a flame is drawn,
+/* A front lives 82 ticks, 410 px at 300: past that a flame is drawn,
  * harms nothing and its front dies out in the air. */
 TEST(a_flame_does_no_harm_past_its_reach) {
     ASSERT_NOT_NULL(lf_world(0, 0));
@@ -863,12 +863,12 @@ TEST(a_flame_does_no_harm_past_its_reach) {
     ASSERT(Units_DebugFireAt(s, 0, t));
     int beam = lf_beam();
     ASSERT(beam >= 0);
-    for (int i = 0; i < 80; i++) Units_TickEngines();
+    for (int i = 0; i < 86; i++) Units_TickEngines();
     int count = 0;
     const Projectile *ps = Units_GetProjectiles(&count);
     ASSERT(ps[beam].alive && ps[beam].is_beam);
     ASSERT(ps[beam].speed_ppt == 0.0f && ps[beam].vel_up_ppt == 0.0f);
-    ASSERT(ps[beam].world_x >= LF_SX + 340 && ps[beam].world_x <= LF_SX + 380);
+    ASSERT(ps[beam].world_x >= LF_SX + 390 && ps[beam].world_x <= LF_SX + 430);
     for (int i = 0; i < 120; i++) Units_TickEngines();
     ASSERT_EQ_INT(1000, lf_unit(t)->health);
     lf_end();
@@ -950,7 +950,7 @@ TEST(a_flyers_flame_reach_counts_height) {
     int th = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW + 400);
     ASSERT(g >= 0 && h >= 0 && tg >= 0 && th >= 0);
     for (int i = 0; i < 4; i++) Units_TickEngines();
-    ((Unit *)lf_unit(h))->flight_alt = 320.0f;   /* test-only: 450 px off */
+    ((Unit *)lf_unit(h))->flight_alt = 380.0f;   /* test-only: 490 px off */
     ASSERT(Units_DebugFireAt(g, 0, tg));
     ASSERT(Units_DebugFireAt(h, 0, th));
     for (int i = 0; i < 120; i++) Units_TickEngines();
