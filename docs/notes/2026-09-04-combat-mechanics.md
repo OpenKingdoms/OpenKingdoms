@@ -308,113 +308,27 @@ piece on a line to its aim point and keeps that line
 (legacy:246851-246925, legacy:246927-247010). Lightning follows the
 same straight line (legacy:247147-247160). A flame walks its whole
 range through the test on its first frame to find where it stops
-(legacy:247535-247575). Its harm is a front, below, and its drawn
-stream runs to the aim until the front cuts it where it ends. The mind control, stone and frost rays are
-straight shots.
+(legacy:247535-247575), which is where its drawn stream runs out. The
+engine runs the stream to the aim and cuts it where the front stops.
+The mind control, stone and frost rays are straight shots.
 
-A flame's harm is not dealt when it is let go. It is a front that
-leaves the muzzle at `weaponvelocity` along the line to its aim, in
-3D, and meets what is in its way like any other shot. In frame grabs
-of the original the target's bar steps when the front reaches the
-body: a Fire Mage's breath (250) hits a swordsman 7 frames after its
-first flame pixel at 96 px and 18 at 192 px, and a Black Dragon's
-breath from 176 px, flying at its cruisealt of 150, kills 30 frames
-in. Slowed down in the original, a unit that walks into the flame's
-way during the flight takes the harm and cuts the drawn stream short. A
-flyer's flame on an attack-ground order bursts as its front gets down
-there, and harms features as any attack does.
-
-The front flies at `weaponvelocity`. On level shots at a standing
-Knight the hit time grows with distance at the weapon's speed: 8.65 px
-a frame for the Fire Mage (250, so 8.33) from 63 to 191 px, and 10.7
-for TARSPOUT (300, so 10.0) from 92 to 188 px.
-
-The front dies out after 14/15 of `emittime`, harmless in the air.
-Grabs of five flyers breathing first from a set distance, read as
-frames of flight along the 3D line at the weapon's speed:
-
-| Flyer | `emittime` | Longest hit | Shortest miss | 14/15 of `emittime` |
-|---|---|---|---|---|
-| Drake (500) | 30 | 28.4 | about 29 to 30 | 28 |
-| Sky Knight (350) | 45 | 41 | 48.5 | 42 |
-| Black Dragon (230) | 45 | 42.3 | 47.2 | 42 |
-| Ancient Dragon (230) | 50 | 43.1 | 47.6 | 46.7 |
-| Sea Dragon (230) | 55 | 47.6 | 49.6 | 51.3 |
-
-The front meets a body before its middle, so a hit can come up to 2
-frames short of the distance over the speed. The ratio is read to
-about 2 frames: the Sea Dragon stops a little short of 14/15, and 0.9
-would fit as well. Units edited in the original, through an archive
-in the game folder newer than the game's own, settle what the life
-follows:
-
-- An Ancient Dragon with `emittime` 100 hits at 479 px, 62.5 frames,
-  where the stock one misses past 47.6. So the life follows
-  `emittime`, and a long breath reaches far.
-- A Sky Knight with `weaponvelocity` 230 misses from 400 to 585 px,
-  52 to 76 frames, as 14/15 of its 45 predicts. So the life is not a
-  reach in pixels.
-
-What makes the factor is not known. The front's speed is full, so it
-sits in the life. A countdown a little faster than one a frame, such
-as an extra tick every 15 or 16 frames, would give it.
+A flame's harm is a front, not dealt when it is let go. It leaves the
+muzzle at `weaponvelocity` along the 3D line to its aim, one frame's
+travel on each frame after the first, and meets what is in its way like
+any other shot (legacy:247583-247598). It moves while the frame is short
+of its start plus `emittime` (legacy:247471), so for `emittime` less one
+frame, and then dies out harmless in the air. It goes no further once
+its caster is not alive (legacy:247524-247531). A unit that steps into
+its way cuts the drawn stream there.
 
 A flame's particles draw the sheet its subtype names: `flame`,
-`bluefire` or `dieselflame`. The Fire Wagon's dieselflame is a solid
-white stream in the original.
-
-Each flame flies the 3D line from the mouth to the breath's aim at
-`weaponvelocity`, without its caster's motion. It lives just that
-flight and its sheet spans it, the last picture on arrival, so it fades
-out as it gets there. The sheet's last pictures are nearly clear (TAF
-alpha 2.3, 1.0, 0.4 and 0 of 15 in pictures 8 to 11), so the bright
-stream ends about three quarters of the way and a faint tail runs on
-nearly to the target. Grabs of the original, with the target in the
-picture:
-
-- Drake (500), flying at the target from 230 to 440 px: the stream's
-  end moves 13 to 15 px a frame along the ground, which is 500 in 3D.
-  With the caster's motion added it would be about 18. The bright end
-  stops 70 to 130 px short of the target's middle, 0.7 to 0.77 of the
-  way. Light over the ground, read against a frame before the breath,
-  reaches 40 to 56 px short, 0.9 to 0.95 of the way, and the last
-  flame's light goes out at about its arrival.
-- Sky Knight (350) from 311 to 524 px: the bright end holds 75 to 130 px
-  short, 0.72 to 0.78 of the way, also past its front's reach.
-- Fire Mage (250) at 96 px: the end holds 23 px short.
-
-A unit that steps into the line cuts the stream at it before the
-flames thin out, and flames already past it play out.
-
-Each ground component of a flame's velocity is scaled on its own by a
-factor over a tenth, 0.95 to 1.05 (legacy:247444), and its height rate
-is left as aimed. So a stream along a row varies in speed and barely
-leaves its line, while a diagonal one also strays to the side. Each
-flame lives its own flight, so the stream's end stays at the stop's
-distance.
-
-This was fitted to grabs of the original's Drake, two along a row
-and two on a diagonal. Synthetic streams were drawn from the `flame`
-sheet with each take's own path and put through the same detector.
-Across is the standard deviation of the flames' offset from the line,
-and gaps run from the 10th to the 90th percentile of the spaces between
-them:
-
-| | Row, across | Row, gaps | Diagonal, across | Diagonal, gaps |
-|---|---|---|---|---|
-| Original | 1.4 to 1.6 px | 9 to 28 px | 3.1 to 3.7 px | 4 to 21 px |
-| No variation | 1.2 to 1.4 px | 10 to 33 px | 1.4 to 1.5 px | 8 to 26 px |
-| Ground components 5 percent | 1.7 to 1.8 px | 9 to 30 px | 3.8 to 3.9 px | 4 to 23 px |
-| Ground components 3 percent | 1.4 to 1.6 px | 10 to 30 px | 2.6 px | 6 to 24 px |
-
-A single angle in every direction does not fit both: the rows want
-about 0.3 degrees and the diagonals about 1. Scaling the height rate as
-well does not fit either: the rows want 2.5 percent and the diagonals
-4.5. The ground components alone fit both at 4 to 5 percent, which is
-the tenth of the reference read as the whole range. The same stray
-shows in the original on TARSPOUT's `fire`, the Sage's `bluefire` and
-the Fire Wagon's `dieselflame`. The draws come from the drawing's own
-generator, so breaths differ from one another.
+`bluefire` or `dieselflame`. Each flies from the mouth to the stream's
+end at `weaponvelocity`, without its caster's motion, each component of
+its velocity scaled on its own by 0.95 to 1.05 (legacy:247601-247616),
+and every one lives the frames the stream takes to its end
+(legacy:247568-247573). Its sheet spans that flight with the last,
+nearly clear picture on arrival, so the bright stream ends short of the
+target, as in the original.
 
 Remote Effect spells and Wandering shots run no test on the way
 (legacy:249842-249950, legacy:249099-249160). So the 17 Remote Effect

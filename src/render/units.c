@@ -2946,11 +2946,12 @@ static void projectile_impact_shake(const Projectile *p) {
     blast_shake_at(p->world_x, p->world_y, mag, sec);
 }
 
-/* Ticks a flame's front flies before it dies out, harming nothing:
- * 14/15 of its emittime, grabbed on five flyers and on emittime edited
- * to 100. What makes the factor is not known. */
+/* Ticks a flame's front flies before it dies out, harming nothing. It
+ * moves on each frame after its first while the frame is short of its
+ * start plus emittime, so emittime less one frame (legacy:247471,
+ * legacy:247583-247598). */
 static int flame_front_life(int emit_ticks) {
-    return emit_ticks * 14 / 15;
+    return emit_ticks > 2 ? emit_ticks - 2 : 0;   /* two ticks a frame */
 }
 
 /* A flame's front is in flight on its beam's entry: it meets what is in
@@ -4221,6 +4222,13 @@ static int flame_front_launch(Projectile *b, int idx, const UnitWeapon *wp,
  * the air once its life is out. A hover attacker closes in by its own
  * standoff, so a spent front is not a shot that fell short (D-025). */
 static void flame_front_step(Projectile *p, int idx) {
+    /* It goes no further once its caster is not alive
+     * (legacy:247524-247531). */
+    if (!shot_caster_stands(p)) {
+        p->speed_ppt = 0.0f;
+        p->vel_up_ppt = 0.0f;
+        return;
+    }
     int32_t old_x = p->world_x, old_y = p->world_y;
     float old_h = p->height;
     shot_step_flat(p);
@@ -15635,16 +15643,15 @@ static void flame_particle(const Projectile *p, int idx) {
     if (d3 < 1.0f) return;
     /* 8 px a tick where the weapon is not known, as from a save. */
     float speed = wp && wp->velocity_pps > 0 ? (float)wp->velocity_pps / 60.0f : 8.0f;
-    /* Each ground component of its velocity is scaled on its own, over a
-     * tenth (legacy:247444), and the height rate is left as aimed. Fitted
-     * to the original's Drake streams along a row and on a diagonal. */
+    /* Each component of its velocity is scaled on its own by 0.95 to
+     * 1.05 (legacy:247601-247616). */
     float vx = dx / d3 * speed * (0.95f + (float)fx_rand(1024) / 1023.0f * 0.1f);
     float vy = dy / d3 * speed * (0.95f + (float)fx_rand(1024) / 1023.0f * 0.1f);
-    float vz = dz / d3 * speed;
-    /* It lives just its flight, with its sheet spread over it and the last
-     * picture on arrival. So it fades out as it gets there, and the
-     * original's bright stream ends about three quarters of the way. */
-    float flight = floorf(d3 / sqrtf(vx * vx + vy * vy + vz * vz));
+    float vz = dz / d3 * speed * (0.95f + (float)fx_rand(1024) / 1023.0f * 0.1f);
+    /* Every flame lives the frames the stream takes to its end
+     * (legacy:247568-247573), its sheet spread over them and the last
+     * picture on arrival, so the bright stream thins out short of it. */
+    float flight = floorf(d3 / speed);
     if (flight < 1.0f) flight = 1.0f;
     if (flight > 65535.0f) flight = 65535.0f;
     ProjectileEffect *e = spawn_unit_fx_moving(sheet_idx, (int32_t)floorf(ox),
