@@ -869,9 +869,8 @@ TEST(a_flame_at_the_ground_bursts_when_it_gets_there) {
     lf_end();
 }
 
-/* A front lives emittime less a frame, 88 ticks and 440 px at 300, and
- * counts its flight in 3D: past that it dies in the air and harms
- * nothing. */
+/* A front lives emittime less a frame, 440 px at 300, and counts its
+ * flight in 3D: past that it dies in the air and harms nothing. */
 TEST(a_flame_does_no_harm_past_its_reach) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     UnitDef *fd = (UnitDef *)Units_GetDef(LF_HAWK);
@@ -885,17 +884,17 @@ TEST(a_flame_does_no_harm_past_its_reach) {
     ASSERT(s >= 0 && far >= 0 && near >= 0 && h >= 0 && under >= 0);
     UnitWeapon *fw = (UnitWeapon *)&Units_GetDef(lf_unit(s)->def_idx)->weapons[0];
     for (int i = 0; i < 4; i++) Units_TickEngines();
-    ((Unit *)lf_unit(h))->flight_alt = 380.0f;   /* test-only: 550 px off */
     ASSERT(Units_DebugFireAt(s, 0, far));
     int beam = lf_beam();
     ASSERT(beam >= 0);
-    for (int i = 0; i < 88; i++) Units_TickEngines();
+    for (int i = 0; i < 91; i++) Units_TickEngines();
     int count = 0;
     const Projectile *ps = Units_GetProjectiles(&count);
     ASSERT(ps[beam].alive && ps[beam].is_beam);
     ASSERT(ps[beam].speed_ppt == 0.0f && ps[beam].vel_up_ppt == 0.0f);
     printf("(front died at %d px) ", (int)(ps[beam].world_x - LF_SX));
     ASSERT(ps[beam].world_x >= LF_SX + 425 && ps[beam].world_x <= LF_SX + 470);
+    ((Unit *)lf_unit(h))->flight_alt = 380.0f;   /* test-only: 550 px off */
     ASSERT(Units_DebugFireAt(h, 0, under));
     for (int i = 0; i < 120; i++) Units_TickEngines();
     ASSERT_EQ_INT(1000, lf_unit(far)->health);

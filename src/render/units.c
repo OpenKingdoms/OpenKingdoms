@@ -2950,6 +2950,7 @@ static void projectile_impact_shake(const Projectile *p) {
  * moves on each frame after its first while the frame is short of its
  * start plus emittime, so emittime less one frame (legacy:247471,
  * legacy:247583-247598). */
+#define FLAME_FRONT_HOLD 3
 static int flame_front_life(int emit_ticks) {
     return emit_ticks > 2 ? emit_ticks - 2 : 0;   /* two ticks a frame */
 }
@@ -4229,6 +4230,10 @@ static void flame_front_step(Projectile *p, int idx) {
         p->vel_up_ppt = 0.0f;
         return;
     }
+    /* The original starts a shot on the next frame, walks the stop there
+     * and moves the front from the frame after (legacy:246906-246907,
+     * legacy:247532-247583). Three ticks of hold line our steps up. */
+    if (++p->age_ticks <= FLAME_FRONT_HOLD) return;
     int32_t old_x = p->world_x, old_y = p->world_y;
     float old_h = p->height;
     shot_step_flat(p);
@@ -4237,11 +4242,9 @@ static void flame_front_step(Projectile *p, int idx) {
         (p->target >= g_unit_count || g_units[p->target].alive != 1))
         p->target = -1;
     int ended = projectile_fly(p, idx, old_x, old_y, old_h);
-    if (!ended) {
-        /* While it flies, its ttl and age add up to its emittime's ticks. */
-        p->age_ticks++;
-        if (p->age_ticks < flame_front_life(p->ttl_ticks + p->age_ticks)) return;
-    }
+    /* While it flies, its ttl and age add up to its emittime's ticks. */
+    if (!ended && p->age_ticks - FLAME_FRONT_HOLD <
+                  flame_front_life(p->ttl_ticks + p->age_ticks)) return;
     p->speed_ppt = 0.0f;
     p->vel_up_ppt = 0.0f;
     /* A front spent in the air leaves the drawing as it is. */
