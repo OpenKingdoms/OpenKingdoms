@@ -255,14 +255,15 @@ off cast Fire Storm 149 to 153 frames after its button press in five
 takes, whether the order came 30 or 120 frames after the press. That is
 Fire Storm's `reloadtime = 5`, 150 frames, counted from the press. In
 play the computer player's switches and the walk down to a cheaper
-weapon when mana is short reload the same way. Only a switch to the
-Fire Mage's third weapon was grabbed, and the engine takes the rule for
-every slot of every unit with `weaponswitching`. It starts nothing on a
-press of the weapon already in hand, which has not been seen. The
-special weapon command matches nothing in the original and nothing
-sends it, so it changes the slot without a reload. No shipped weapon
-sets `switchreloadtime`, so a switch reloads by `reloadtime`, and never
-for less than is left.
+weapon when mana is short reload the same way. A press away and back
+starts the wait again, a press of the weapon already in hand does
+nothing, and a loaded weapon fires as soon as it is ordered. The reload
+falls on the weapon switched to and no other. Only a switch to the Fire
+Mage's third weapon was grabbed, and the engine takes the rule for every
+slot of every unit with `weaponswitching`. The special weapon command
+matches nothing in the original and nothing sends it, so it changes the
+slot without a reload. No shipped weapon sets `switchreloadtime`, so a
+switch reloads by `reloadtime`, and never for less than is left.
 
 ### Which weapons fire
 
