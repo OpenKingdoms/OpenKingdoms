@@ -11151,8 +11151,8 @@ int Units_Spawn(int def_idx, int player_id, int team_color_idx,
     if (def_idx < 0 || def_idx >= g_def_count) return -1;
     /* A type the mission leaves out is never made (legacy:226872-226874). */
     if (g_defs[def_idx].mission_barred) { g_unit_spawn_fails++; return -1; }
-    if (!g_spawn_uncapped && (unit_seat_at_limit(player_id) ||
-                              Units_TypeCapReached(player_id, def_idx))) {
+    if ((!g_spawn_uncapped && unit_seat_at_limit(player_id)) ||
+        Units_TypeCapReached(player_id, def_idx)) {
         g_unit_spawn_fails++;
         return -1;
     }

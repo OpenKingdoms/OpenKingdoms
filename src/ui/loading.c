@@ -876,7 +876,7 @@ static void loading_advance_step(TAK_Platform *platform) {
                     continue;
                 }
                 /* takmission18_ph places 168 units for a seat its maxunits
-                 * caps at 150, so a placement is made whatever the caps. */
+                 * caps at 150, so a placement is made past the seat's limit. */
                 int32_t px = p->x * 16, pz = p->z * 16;
                 Units_MissionPlacePoint(def, 0, &px, &pz);
                 int handle = Units_SpawnUncapped(def, p->player, color, px, pz);

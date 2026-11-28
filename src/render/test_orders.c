@@ -320,9 +320,9 @@ TEST(a_barracks_at_the_unit_limit_waits_and_goes_on) {
     oq_end();
 }
 
-/* totalallowed caps a type per seat, the frame on the pad counted. A run
- * queued below the cap is dropped once it is met, so the queue behind it
- * goes on, and a mission's placement is made whatever the cap. */
+/* totalallowed caps a type per seat, the frame on the pad and a mission's
+ * placements counted. A run queued below the cap is dropped once it is
+ * met, so the queue behind it goes on. */
 TEST(a_type_at_its_total_allowed_is_not_made) {
     ASSERT_NOT_NULL(oq_world());
     int b = oq_barracks();
@@ -341,7 +341,7 @@ TEST(a_type_at_its_total_allowed_is_not_made) {
     ASSERT_EQ_INT(-1, Units_FactoryEnqueue(b, OQ_SOLDIER));
     ASSERT_EQ_INT(-1, Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 200, OQ_CY));
     ASSERT(Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX + 200, OQ_CY + 200) >= 0);
-    ASSERT(Units_SpawnUncapped(OQ_SOLDIER, 1, 0, OQ_CX + 260, OQ_CY) >= 0);
+    ASSERT_EQ_INT(-1, Units_SpawnUncapped(OQ_SOLDIER, 1, 0, OQ_CX + 260, OQ_CY));
     /* A cap of 0 or below allows none. */
     sd->total_allowed = -1;
     ASSERT_EQ_INT(1, Units_TypeCapReached(2, OQ_SOLDIER));

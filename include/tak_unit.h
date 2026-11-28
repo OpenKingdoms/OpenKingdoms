@@ -1511,8 +1511,10 @@ void              Units_LoadFinish(void);
 int               Units_Spawn(int def_idx, int player_id, int team_color_idx,
                                int32_t world_x, int32_t world_y);
 
-/* Units_Spawn exempt from the seat's unit limit and the type's
- * totalallowed, for the units a mission places at its start. */
+/* Units_Spawn exempt from the seat's unit limit, for the units a
+ * mission places at its start. The type's totalallowed still holds,
+ * as every placement goes through the original's create
+ * (legacy:226875-226888). */
 int               Units_SpawnUncapped(int def_idx, int player_id,
                                       int team_color_idx,
                                       int32_t world_x, int32_t world_y);
