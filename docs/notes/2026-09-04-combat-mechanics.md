@@ -347,19 +347,22 @@ white stream in the original.
 
 Each flame flies the 3D line from the mouth to the breath's aim at
 `weaponvelocity`, without its caster's motion. It lives just that
-flight and plays its sheet once over it, so it fades out as it gets
-there. The sheet's last three pictures are nearly clear, so the stream
-shows to about three quarters of the way and thins out short of the
-target. Grabs of the original, with the target in the picture:
+flight and its sheet spans it, the last picture on arrival, so it fades
+out as it gets there. The sheet's last pictures are nearly clear (TAF
+alpha 2.3, 1.0, 0.4 and 0 of 15 in pictures 8 to 11), so the bright
+stream ends about three quarters of the way and a faint tail runs on
+nearly to the target. Grabs of the original, with the target in the
+picture:
 
 - Drake (500), flying at the target from 230 to 440 px: the stream's
   end moves 13 to 15 px a frame along the ground, which is 500 in 3D.
-  With the caster's motion added it would be about 18. It stops 70 to
-  130 px short of the target's middle, 0.7 to 0.77 of the way. After
-  the last flame leaves, the stream is gone in 0.75 to 0.85 of that
-  flame's flight.
-- Sky Knight (350) from 311 to 524 px: the end holds 75 to 130 px short,
-  0.72 to 0.78 of the way, also past its front's reach.
+  With the caster's motion added it would be about 18. The bright end
+  stops 70 to 130 px short of the target's middle, 0.7 to 0.77 of the
+  way. Light over the ground, read against a frame before the breath,
+  reaches 40 to 56 px short, 0.9 to 0.95 of the way, and the last
+  flame's light goes out at about its arrival.
+- Sky Knight (350) from 311 to 524 px: the bright end holds 75 to 130 px
+  short, 0.72 to 0.78 of the way, also past its front's reach.
 - Fire Mage (250) at 96 px: the end holds 23 px short.
 
 A unit that steps into the line cuts the stream at it before the

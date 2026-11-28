@@ -1144,11 +1144,15 @@ static int fx_rand(int n) {
 }
 
 static int sheet_picture(int sprite, int age);
+static int proj_sprite_pics(int idx);
 
 int Units_EffectPicture(const ProjectileEffect *e) {
     if (!e) return 0;
     if (e->puff_owner_id) return e->pic;
     if (e->sheet_timed) return sheet_picture(e->sprite_idx, e->age_ticks);
+    if (e->sheet_ticks)
+        return (int)((uint32_t)e->age_ticks *
+                     (uint32_t)proj_sprite_pics(e->sprite_idx) / e->sheet_ticks);
     return e->age_ticks / (e->ticks_per_frame ? e->ticks_per_frame : 2);
 }
 
@@ -15627,9 +15631,6 @@ static void flame_particle(const Projectile *p, int idx) {
     float flight = floorf(d3 / pace);
     if (flight < 1.0f) flight = 1.0f;
     if (flight > 65535.0f) flight = 65535.0f;
-    int pics = proj_sprite_pics(sheet_idx);
-    int tpf = pics > 0 ? (int)flight / pics : FX_TICKS_PER_ORIG_FRAME;
-    if (tpf < 1) tpf = 1;
     ProjectileEffect *e = spawn_unit_fx_moving(sheet_idx, (int32_t)floorf(ox),
                                                (int32_t)floorf(oy), (int32_t)h0,
                                                (int32_t)((th - h0) / flight * 65536.0f));
@@ -15637,7 +15638,8 @@ static void flame_particle(const Projectile *p, int idx) {
     e->vx_fp = (int32_t)(dx * pace / d3 * 65536.0f);
     e->vy_fp = (int32_t)(dy * pace / d3 * 65536.0f);
     e->life_ticks = (uint16_t)flight;
-    e->ticks_per_frame = (uint8_t)(tpf < 255 ? tpf : 255);
+    /* The whole sheet spans the flight, its last picture on arrival. */
+    e->sheet_ticks = (uint16_t)flight;
     e->add = p->beam_add;
     e->flame_beam = (int16_t)(idx + 1);
 }

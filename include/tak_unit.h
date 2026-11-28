@@ -477,6 +477,8 @@ typedef struct ProjectileEffect {
     uint32_t follow_id;
     /* A flame of the breath in shot slot flame_beam - 1, 0 for none. */
     int16_t  flame_beam;
+    /* Its sheet plays once over this many ticks, 0 by ticks_per_frame. */
+    uint16_t sheet_ticks;
 } ProjectileEffect;
 
 /* The light flash sizes, as a weapon's `lightmap` names them. */

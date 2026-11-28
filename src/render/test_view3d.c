@@ -1423,8 +1423,8 @@ TEST(a_flame_weapon_streams_particles_instead_of_a_ray) {
 }
 
 /* A flyer's drawn flame flies the 3D line down at weaponvelocity and dies
- * on reaching the stream's end, so the stream thins out short of it and
- * its end does not spread. */
+ * on reaching the stream's end with its sheet's last picture, so the
+ * stream thins out toward it and its end does not spread. */
 TEST(a_flyers_drawn_flames_fly_the_3d_line_and_end_together) {
     TAK_Platform platform;
     GameWorld *world = NULL;
@@ -1450,7 +1450,7 @@ TEST(a_flyers_drawn_flames_fly_the_3d_line_and_end_together) {
     ASSERT(sprite >= 0);
     float v = (float)wp->velocity_pps / 60.0f;
     float lo = 1e9f, hi = -1e9f;
-    int en = 0, seen = 0;
+    int en = 0, seen = 0, last = -1;
     const ProjectileEffect *es = Units_GetProjectileEffects(&en);
     for (int i = 0; i < en; i++) {
         const ProjectileEffect *e = &es[i];
@@ -1463,12 +1463,20 @@ TEST(a_flyers_drawn_flames_fly_the_3d_line_and_end_together) {
         float end = (float)e->world_x + vx * left;
         if (end < lo) lo = end;
         if (end > hi) hi = end;
+        /* Its sheet's last picture shows on its last tick, not before. */
+        ProjectileEffect at = *e;
+        at.age_ticks = (uint16_t)(e->life_ticks - 1);
+        int pic = Units_EffectPicture(&at);
+        if (last < 0) last = pic;
+        ASSERT_EQ_INT(last, pic);
         seen++;
     }
-    printf("(%d flames, ends %.0f to %.0f) ", seen, lo - (float)x, hi - (float)x);
+    printf("(%d flames, ends %.0f to %.0f, last picture %d) ", seen,
+           lo - (float)x, hi - (float)x, last);
     ASSERT(seen >= 5);
     ASSERT(hi - lo <= 8.0f);
     ASSERT(lo >= (float)x + 120.0f);
+    ASSERT(last >= 9);
     shutdown_all(&platform);
 }
 
