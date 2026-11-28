@@ -1201,18 +1201,6 @@ pull request, not here.
   string, not a rule.
 - Citation: Manual §II, the main menu, names the door Exit to Windows.
 
-## D-013: Withdrawn
-
-- Change: none. This entry nudged the machine's and the knight's
-  resting sheets a few pixels off the hit rect anchor so they met the
-  door's clips.
-- Why: withdrawn. The original never rests a door on its sheet when
-  the clips can play. It rests on clip 4's still, so the door and its
-  clips are one picture and nothing needs nudging. See
-  docs/notes/ui.md, Menu clips and cut scenes. A build without
-  the decoder draws the sheet on the anchor unmoved.
-- Citation: none.
-
 ## D-014: Sight reads the eye fresh at every stamp
 
 - Change: a unit's sight grows and shrinks with the ground it falls on,
@@ -1944,17 +1932,12 @@ pull request, not here.
 ## D-059: The dragon's snort is laid onto the K as a change
 
 - Change: while the Credits door plays, each frame of the snort's clip
-  is drawn as its difference from the clip's resting still, added to
-  the page beneath. Where the clip shows what its still shows, the
-  page's K stays. The glow in the eye and the smoke are what change.
-- Why: the snort's clips are an opaque 124 by 101 render whose K is
-  redder and darker than the page's. The gold stroke is 199,131,10 in
-  the clip and 221,185,20 on the page. Drawn as it is, the clip put a
-  red rectangle around the dragon's head with hard edges on the K, and
-  the original shows no such square. What it does during the snort has
-  not been captured, so this is recorded as ours until it is.
-- Citation: `blit_change` and the Credits door in
-  `src/render/main_menu.c`. The manual does not describe the menu at
-  this level.
+  is added to the page as its difference from the clip's still, so the
+  page's K stays and only the glow and the smoke change.
+- Why: the clips are an opaque render whose K is redder than the
+  page's, and drawn whole they put a red square around the head. What
+  the original draws during the snort is not known.
+- Citation: `blit_change` in `src/render/main_menu.c`. The manual is
+  silent.
 
 *(More entries added as deviations land.)*
