@@ -366,9 +366,27 @@ picture:
 - Fire Mage (250) at 96 px: the end holds 23 px short.
 
 A unit that steps into the line cuts the stream at it before the
-flames thin out, and flames already past it play out. Each flame's
-speed is jittered a tenth along the stream, and every flame ends at the
-stream's end, so the end does not spread.
+flames thin out, and flames already past it play out.
+
+Each flame's speed varies up to 6 percent either way, and its aim by
+about a third of a degree (standard deviation 0.35 degrees, in the
+ground and in height). Every flame lives its own flight, so only the
+aim moves where it ends. Both were fitted to 40 frames of the original's
+Drake streams. Synthetic streams drawn from the `flame` sheet, with the
+same detector, were set beside them:
+
+| | Across the line, sd | Gaps along it, 10th to 90th percentile |
+|---|---|---|
+| Original | 1.4 px | 9 to 30 px |
+| No variation | 0.9 px | 11 to 19 px |
+| Speed 6 percent, aim 0.35 degrees | 1.3 to 1.4 px | 10 to 30 px |
+| Speed 10 percent, aim 0.35 degrees | 1.3 px | 10 to 33 px |
+
+No aim variation alone reaches the original's gaps, so the speed does
+vary. "A tenth either way" (legacy:247444) is more than the fit allows,
+and the grabs had the streams along a row only, so the split of the aim
+between directions is not settled. The draws come from the drawing's
+own generator, so breaths differ from one another.
 
 Remote Effect spells and Wandering shots run no test on the way
 (legacy:249842-249950, legacy:249099-249160). So the 17 Remote Effect

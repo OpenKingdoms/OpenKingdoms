@@ -15599,8 +15599,13 @@ static int flame_sheet(const UnitWeapon *wp) {
     return s_sheet[k];
 }
 
-/* One flame a frame from the mouth to where the stream runs out, its
- * speed jittered a tenth (legacy:247444). */
+/* A drawing-only draw over -r to r, the sum of two, so small ones come
+ * more often than large ones. */
+static float flame_spread(float r) {
+    return ((float)(fx_rand(1024) + fx_rand(1024)) / 1023.0f - 1.0f) * r;
+}
+
+/* One flame a frame from the mouth to where the stream runs out. */
 static void flame_particle(const Projectile *p, int idx) {
     /* emit_ticks is even, so the first tick after the shot sheds one. */
     if (!(p->ttl_ticks & 1)) return;
@@ -15614,31 +15619,39 @@ static void flame_particle(const Projectile *p, int idx) {
     int32_t tx = g_flame_stop[idx][0], ty = g_flame_stop[idx][1];
     float th = (float)g_flame_stop[idx][2];
     if (!tx && !ty) { tx = p->world_x; ty = p->world_y; th = p->height; }
-    float dx = (float)tx - ox, dy = (float)ty - oy;
+    float dx = (float)tx - ox, dy = (float)ty - oy, dz = th - h0;
     float len = sqrtf(dx * dx + dy * dy);
-    float d3 = sqrtf(len * len + (th - h0) * (th - h0));
+    float d3 = sqrtf(len * len + dz * dz);
     if (d3 < 1.0f) return;
     /* 8 px a tick where the weapon is not known, as from a save. */
     float speed = wp && wp->velocity_pps > 0 ? (float)wp->velocity_pps / 60.0f : 8.0f;
-    /* One factor along the stream, so the flames keep to its line. */
-    uint32_t n = unit_deterministic_noise((uint32_t)idx, (uint32_t)p->ttl_ticks, 7u);
-    float j = 1.0f + ((float)(n & 0xffu) / 255.0f - 0.5f) * 0.2f;
-    /* It flies the 3D line at weaponvelocity, without its caster's
-     * motion, and lives just its flight with its sheet once over it. So it
-     * fades out as it gets there, and the original's stream shows to about
-     * three quarters of the way. */
-    float pace = speed * j;
+    /* Its speed varies up to 6 percent either way and its aim by about a
+     * third of a degree, fitted to the original's Drake streams: the gaps
+     * along them and the offsets across. */
+    float pace = speed * (1.0f + ((float)fx_rand(1024) / 1023.0f - 0.5f) * 0.12f);
+    float ux = dx / d3, uy = dy / d3, uz = dz / d3;
+    if (len >= 1.0f) {
+        float yaw = flame_spread(0.015f), pitch = flame_spread(0.015f);
+        float sx = -dy / len, sy = dx / len;
+        float px = -(dx / len) * uz, py = -(dy / len) * uz, pz = len / d3;
+        ux += sx * yaw + px * pitch;
+        uy += sy * yaw + py * pitch;
+        uz += pz * pitch;
+    }
+    /* It flies at weaponvelocity, without its caster's motion, and lives
+     * just its flight with its sheet spread over it, the last picture on
+     * arrival. So it fades out as it gets there, and the original's bright
+     * stream ends about three quarters of the way. */
     float flight = floorf(d3 / pace);
     if (flight < 1.0f) flight = 1.0f;
     if (flight > 65535.0f) flight = 65535.0f;
     ProjectileEffect *e = spawn_unit_fx_moving(sheet_idx, (int32_t)floorf(ox),
                                                (int32_t)floorf(oy), (int32_t)h0,
-                                               (int32_t)((th - h0) / flight * 65536.0f));
+                                               (int32_t)(uz * pace * 65536.0f));
     if (!e) return;
-    e->vx_fp = (int32_t)(dx * pace / d3 * 65536.0f);
-    e->vy_fp = (int32_t)(dy * pace / d3 * 65536.0f);
+    e->vx_fp = (int32_t)(ux * pace * 65536.0f);
+    e->vy_fp = (int32_t)(uy * pace * 65536.0f);
     e->life_ticks = (uint16_t)flight;
-    /* The whole sheet spans the flight, its last picture on arrival. */
     e->sheet_ticks = (uint16_t)flight;
     e->add = p->beam_add;
     e->flame_beam = (int16_t)(idx + 1);
