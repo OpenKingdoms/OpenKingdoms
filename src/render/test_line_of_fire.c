@@ -833,7 +833,7 @@ TEST(a_flame_stops_at_a_ridge_and_reaches_over_open_ground) {
 TEST(a_flame_at_the_ground_bursts_when_it_gets_there) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
-    int near = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW);
+    int near = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW + 24);
     int far = lf_spawn(LF_TARGET, 2, LF_SX + 500, LF_ROW + 400);
     ASSERT(s >= 0 && near >= 0 && far >= 0);
     UnitWeapon *fw = (UnitWeapon *)&Units_GetDef(lf_unit(s)->def_idx)->weapons[0];
@@ -987,7 +987,7 @@ TEST(a_flyers_attack_ground_flame_bursts_on_arrival) {
     fd->weapons[0].area_of_effect = 96;
     fd->num_weapons = 1;
     int h = lf_spawn(LF_HAWK, 1, LF_SX, LF_ROW);
-    int t = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW + 24);
     ASSERT(h >= 0 && t >= 0);
     for (int i = 0; i < 4; i++) Units_TickEngines();
     ((Unit *)lf_unit(h))->flight_alt = 100.0f;   /* test-only */
@@ -3497,21 +3497,24 @@ TEST(a_breather_turns_onto_its_target_before_it_breathes) {
     ASSERT(a >= 0 && t >= 0);
     ((Unit *)lf_unit(a))->heading = 0.0f;
     ASSERT(Units_OrderAttack(a, t));
-    int fired = -1, err_at_fire = -1, err_at_20 = -1;
-    for (int i = 0; i < 300 && fired < 0; i++) {
+    /* The facing is read as the breath leaves, the harm as it lands. */
+    int fired = -1, hit = -1, err_at_fire = -1, err_at_20 = -1;
+    for (int i = 0; i < 300 && hit < 0; i++) {
         Units_TickEngines();
         if (i == 20) err_at_20 = lf_facing_error(a, t);
-        if (lf_unit(t)->health < 1000) {
+        if (fired < 0 && lf_beam() >= 0) {
             fired = i;
             err_at_fire = lf_facing_error(a, t);
         }
+        if (lf_unit(t)->health < 1000) hit = i;
     }
     lf_end();
-    printf("(breathed at tick %d, %d off it then, %d off at tick 20) ",
-           fired, err_at_fire, err_at_20);
+    printf("(breathed at tick %d, %d off it then, %d off at tick 20, hit at %d) ",
+           fired, err_at_fire, err_at_20, hit);
     ASSERT(err_at_20 > 0x4000);
     ASSERT(fired >= 80);
     ASSERT(err_at_fire >= 0 && err_at_fire <= 1024);
+    ASSERT(hit > fired);
 }
 
 /* A unit with no turninplacerate keeps its heading and lets its

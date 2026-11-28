@@ -1150,9 +1150,13 @@ int Units_EffectPicture(const ProjectileEffect *e) {
     if (!e) return 0;
     if (e->puff_owner_id) return e->pic;
     if (e->sheet_timed) return sheet_picture(e->sprite_idx, e->age_ticks);
+    /* Over its flight: the first picture on its first tick, the last on
+     * its last, however short. */
     if (e->sheet_ticks)
-        return (int)((uint32_t)e->age_ticks *
-                     (uint32_t)proj_sprite_pics(e->sprite_idx) / e->sheet_ticks);
+        return e->sheet_ticks < 2 ? 0
+             : (int)((uint32_t)e->age_ticks *
+                     (uint32_t)(proj_sprite_pics(e->sprite_idx) - 1) /
+                     (uint32_t)(e->sheet_ticks - 1));
     return e->age_ticks / (e->ticks_per_frame ? e->ticks_per_frame : 2);
 }
 
@@ -4178,9 +4182,11 @@ static void flame_stop_at(int idx, int32_t x, int32_t y, float h) {
         ProjectileEffect *e = &g_proj_effects[i];
         if (!e->alive || e->flame_beam != idx + 1) continue;
         float vx = (float)e->vx_fp / 65536.0f, vy = (float)e->vy_fp / 65536.0f;
-        float v2 = vx * vx + vy * vy;
+        float vz = (float)e->rise / 65536.0f;
+        float v2 = vx * vx + vy * vy + vz * vz;
         if (v2 <= 0.0f) continue;
-        float left = ((float)(x - e->world_x) * vx + (float)(y - e->world_y) * vy) / v2;
+        float left = ((float)(x - e->world_x) * vx + (float)(y - e->world_y) * vy +
+                      (h - (float)e->height_fp / 65536.0f) * vz) / v2;
         if (left <= 0.0f) continue;
         float end = (float)e->age_ticks + floorf(left);
         if (end < (float)e->life_ticks) e->life_ticks = (uint16_t)end;
@@ -4188,8 +4194,8 @@ static void flame_stop_at(int idx, int32_t x, int32_t y, float h) {
 }
 
 /* A flame's harm is a front that leaves the muzzle at weaponvelocity
- * along the line to its aim and meets what is in its way. The walk now
- * only sets where the drawn stream runs out. 0 for any other beam. */
+ * along the line to its aim and meets what is in its way. 0 for any
+ * other beam. */
 static int flame_front_launch(Projectile *b, int idx, const UnitWeapon *wp,
                               int target) {
     if (wp->los_kind != 2 || wp->velocity_pps <= 0) return 0;
@@ -4201,15 +4207,12 @@ static int flame_front_launch(Projectile *b, int idx, const UnitWeapon *wp,
     b->age_ticks = 0;
     int32_t ex = b->dest_x, ey = b->dest_y;
     float eh = w ? shot_aim_height(w, ex, ey, target) : h0;
-    int struck = -1;
-    if (w) (void)shot_walk(b, x0, y0, h0, ex, ey, eh, target, 0,
-                           &ex, &ey, &eh, &struck);
     /* The last breath in this slot keeps its flames, untouched by this
      * one's stop. */
     for (int i = 0; i < g_proj_effect_count; i++)
         if (g_proj_effects[i].flame_beam == idx + 1) g_proj_effects[i].flame_beam = 0;
     /* Drawn to the aim even past the front's reach, as the original's
-     * Sky Knight's is. */
+     * Sky Knight's is. What the front meets on the way cuts it there. */
     flame_stop_at(idx, ex, ey, eh);
     return 1;
 }
