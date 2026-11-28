@@ -249,6 +249,14 @@ never answers fire after two seconds, see D-042.
 How `burst`, `burstrate` and `sprayangle` act inside each type's
 launch (legacy:246400-249100) is not established.
 
+Any switch to a different weapon, by its button, by the computer or by
+the walk down to a cheaper spell, sets that weapon's reload to its
+`switchreloadtime` (legacy:233962-233972), which is its `reloadtime`
+when the file gives none (legacy:249716-249722). No shipped weapon sets
+it. A press of the weapon in hand does nothing. The special weapon
+command matches nothing in the original and nothing sends it, so it
+changes the slot without a reload.
+
 ### Which weapons fire
 
 A unit without `weaponswitching` fires every weapon. The original

@@ -2347,9 +2347,10 @@ static int g_side_live[TAK_MAX_PLAYERS + 1];
  * frame, round and round, so a small side looks every frame
  * (legacy:18985-18996). */
 static int unit_pass_turn(const Unit *u) {
-    const GameWorld *w = World_Get();
-    int cap = w && w->cfg.units_per_side > 0 ? w->cfg.units_per_side
-                                              : TAK_UNITS_PER_SIDE_DEFAULT;
+    /* The seat's limit, a mission's maxunits included: the original
+     * reads the one field both set (legacy:131549, legacy:168656). */
+    int cap = Units_SeatUnitCap();
+    if (cap <= 0) cap = TAK_UNITS_PER_SIDE_DEFAULT;
     int per_frame = cap / 30 + 1;
     int live = u->player_id <= TAK_MAX_PLAYERS ? g_side_live[u->player_id] : 0;
     uint32_t frames = live > per_frame ? (uint32_t)((live + per_frame - 1) / per_frame) : 1u;
@@ -6174,6 +6175,23 @@ int Units_OrderSetWeaponSlot(int handle, int slot) {
     return 1;
 }
 
+/* A switch to a different weapon sets its reload to the weapon's switch
+ * reload, on a unit that switches (legacy:233962-233972). */
+static void switch_reload(Unit *u, const UnitDef *d, int from) {
+    int slot = u->weapon_slot;
+    if (slot != from && d && (d->cap_flags & UNIT_CAP_W_SWITCH))
+        u->weapon_state[slot].cooldown_ticks = d->weapons[slot].switch_reload_ticks;
+}
+
+int Units_OrderSwitchWeapon(int handle, int slot) {
+    Unit *u = order_unit(handle);
+    if (!u) return 0;
+    int from = u->weapon_slot;
+    if (!Units_OrderSetWeaponSlot(handle, slot)) return 0;
+    switch_reload(u, Units_GetDef(u->def_idx), from);
+    return 1;
+}
+
 /* Every wrapper below walks the local player's selection and calls one
  * of the primitives above. A selection is presentation, so nothing in
  * the simulation reads one. */
@@ -7946,9 +7964,11 @@ static int factory_in_hand(const Unit *f) {
  * started, so a product that cannot be placed is not lost. */
 static int factory_start_next(int fh) {
     Unit *f = &g_units[fh];
-    /* A type the mission bars is never made, so a queue a save from
-     * before the roster holds moves on past it. */
-    while (f->prod_queue_len > 0 && unit_def_barred(f->prod_queue[0]))
+    /* A run of a type the mission bars, or of one at its totalallowed,
+     * goes, so what is queued behind it is made. */
+    while (f->prod_queue_len > 0 &&
+           (unit_def_barred(f->prod_queue[0]) ||
+            Units_TypeCapReached(f->player_id, f->prod_queue[0])))
         prod_drop_run(f, 0);
     if (f->prod_queue_len == 0 || f->under_construction) return 0;
     if (factory_in_hand(f) >= 0 || !factory_ready(f)) return 0;
@@ -8532,6 +8552,8 @@ int Units_FactoryAdd(int factory_handle, int def_idx, int count, int unfinished)
     const UnitDef *pd = Units_GetDef(def_idx);
     if (!unit_def_is_factory(Units_GetDef(f->def_idx)) || !pd ||
         !(pd->max_velocity > 0.0f)) return -1;
+    /* The build button is out while the seat owns totalallowed. */
+    if (Units_TypeCapReached(f->player_id, def_idx)) return -1;
     int endless = (unsigned)count >= UNIT_PROD_ENDLESS;
     int n = f->prod_queue_len;
     /* Nothing goes behind a run without end (legacy:181811-181813). */
@@ -9321,6 +9343,13 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
     if (out->cloak_cost_per_sec > 0.0f && out->min_cloak_distance == 0)
         out->min_cloak_distance = 80;
     out->init_cloaked = (uint8_t)(TDF_ReadInt(tdf, "init_cloaked", 0) & 1);
+    {
+        /* Absent is -1, no cap. Any other value caps, 0 and below
+         * allowing none (legacy:163070, legacy:226875-226888). */
+        int cap = TDF_ReadInt(tdf, "totalallowed", -1);
+        out->total_allowed = (int16_t)(cap == -1 ? 0 : cap <= 0 ? -1
+                                       : cap < 32767 ? cap : 32767);
+    }
     if (out->cloak_cost_per_sec > 0.0f) out->cap_flags |= UNIT_CAP_CLOAK;
     if (TDF_ReadInt(tdf, "cantransport",   0)) out->cap_flags |= UNIT_CAP_TRANSPORT;
     if (TDF_ReadInt(tdf, "builder",        0)) out->cap_flags |= UNIT_CAP_BUILDER;
@@ -9475,6 +9504,11 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         float reload_secs = TDF_ReadFloat(tdf, "reloadtime", 1.0f);
         if (reload_secs < 0.05f) reload_secs = 0.05f;
         w->reload_ticks   = (int32_t)(reload_secs * 60.0f + 0.5f);
+        /* reloadtime when absent (legacy:249716-249722). No shipped
+         * weapon sets it, so it is read in seconds like reloadtime. */
+        float switch_secs = TDF_ReadFloat(tdf, "switchreloadtime", -1.0f);
+        w->switch_reload_ticks = switch_secs < 0.0f ? w->reload_ticks
+                               : (int32_t)(switch_secs * 60.0f + 0.5f);
         w->mana_per_shot  = TDF_ReadInt(tdf, "manapershot", 0);
         /* `weaponvelocity` is world px/sec — same unit system as
          * `range` (both consumed unscaled; decomp stores raw :249987).
@@ -10984,20 +11018,41 @@ static int32_t cob_host_call_function(void *user, int fn_id,
  * never runs out of TAK_MAX_UNITS slots. Deaths happen in the simulation
  * step, so every machine picks the same slot. */
 
-/* A seat at the lobby's units-per-player limit makes no more units. */
-static int unit_seat_at_limit(int player_id) {
+int Units_SeatUnitCap(void) {
     const GameWorld *w = World_Get();
-    int cap = w ? w->cfg.units_per_side : 0;
-    if (cap <= 0) return 0;
+    if (!w) return 0;
+    if (w->mission.path[0] && w->mission.max_units > 0) return w->mission.max_units;
+    return w->cfg.units_per_side;
+}
+
+/* A seat's units of def_idx, or of every type for -1, frames counted. */
+static int unit_seat_owns(int player_id, int def_idx) {
     int n = 0;
     for (int i = 0; i < g_unit_count; i++) {
         const Unit *o = &g_units[i];
         if (o->player_id == player_id &&
+            (def_idx < 0 || o->def_idx == def_idx) &&
             (o->alive == UNIT_ALIVE_ACTIVE ||
              o->alive == UNIT_ALIVE_TRANSPORTED)) n++;
     }
-    return n >= cap;
+    return n;
 }
+
+/* A seat at its units-per-player limit makes no more units. */
+static int unit_seat_at_limit(int player_id) {
+    int cap = Units_SeatUnitCap();
+    return cap > 0 && unit_seat_owns(player_id, -1) >= cap;
+}
+
+int Units_TypeCapReached(int player_id, int def_idx) {
+    if (def_idx < 0 || def_idx >= g_def_count) return 0;
+    int cap = g_defs[def_idx].total_allowed;
+    if (cap == 0) return 0;
+    return cap < 0 || unit_seat_owns(player_id, def_idx) >= cap;
+}
+
+/* Set only around a mission's start placements. */
+static int g_spawn_uncapped;
 
 static int unit_free_slot(void) {
     for (int i = 0; i < g_unit_count; i++) {
@@ -11226,12 +11281,24 @@ static int unit_spawn_facing(int def_idx, int player_id, int color_idx,
     return h;
 }
 
+int Units_SpawnUncapped(int def_idx, int player_id, int team_color_idx,
+                        int32_t world_x, int32_t world_y) {
+    g_spawn_uncapped = 1;
+    int h = Units_Spawn(def_idx, player_id, team_color_idx, world_x, world_y);
+    g_spawn_uncapped = 0;
+    return h;
+}
+
 int Units_Spawn(int def_idx, int player_id, int team_color_idx,
                 int32_t world_x, int32_t world_y) {
     if (def_idx < 0 || def_idx >= g_def_count) return -1;
     /* A type the mission leaves out is never made (legacy:226872-226874). */
     if (g_defs[def_idx].mission_barred) { g_unit_spawn_fails++; return -1; }
-    if (unit_seat_at_limit(player_id)) { g_unit_spawn_fails++; return -1; }
+    if ((!g_spawn_uncapped && unit_seat_at_limit(player_id)) ||
+        Units_TypeCapReached(player_id, def_idx)) {
+        g_unit_spawn_fails++;
+        return -1;
+    }
     int slot = unit_free_slot();
     if (slot < 0) { g_unit_spawn_fails++; return -1; }
     if (team_color_idx < 0 || team_color_idx > 11) team_color_idx = 0;
@@ -17087,6 +17154,7 @@ static float caster_mana_available(const Unit *u, const UnitDef *def) {
  * from the current slot and commits the switch to the unit
  * (legacy:245905-245913, legacy:233957-233975), so the range check, the
  * aim and the magic button row all follow the slot that really fires.
+ * Like any switch it starts the new weapon's reload.
  * The walk is one way: mana coming back does not re-arm the dearer
  * spell, only the player or the AI picker does (legacy:19055-19082). */
 static void caster_weapon_fallback(Unit *u, const UnitDef *def) {
@@ -17101,7 +17169,9 @@ static void caster_weapon_fallback(Unit *u, const UnitDef *def) {
         if (mana >= (float)cost) break;
         slot--;
     }
+    int from = u->weapon_slot;
     u->weapon_slot = (uint8_t)slot;
+    switch_reload(u, def, from);
 }
 
 /* Free self repair (legacy:236281-236286). Every unit and building with
