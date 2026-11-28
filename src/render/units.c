@@ -2943,9 +2943,12 @@ static void projectile_impact_shake(const Projectile *p) {
 
 /* Every burst comes through here, so the hook hears it: where, which
  * way, whose weapon and what it came down on. */
-/* Ticks a flame's front flies before it dies out, harming nothing. A
- * Sky Knight's breath hits at 41 frames of flight and misses past 42. */
-#define FLAME_FRONT_LIFE_TICKS 82
+/* Ticks a flame's front flies before it dies out, harming nothing:
+ * 14/15 of its emittime, as grabbed on the Drake (30, about 28 frames)
+ * and the Black Dragon and Sky Knight (45, about 42). */
+static int flame_front_life(int emit_ticks) {
+    return emit_ticks * 14 / 15;
+}
 
 /* A flame's front is in flight on its beam's entry: it meets what is in
  * its way like any shot. Ended, both speeds are 0. */
@@ -4202,7 +4205,7 @@ static int flame_front_launch(Projectile *b, int idx, const UnitWeapon *wp,
     /* Drawn no farther than the front flies in its life. */
     float dx = (float)(ex - x0), dy = (float)(ey - y0), dz = eh - h0;
     float d = sqrtf(dx * dx + dy * dy + dz * dz);
-    float reach = (float)wp->velocity_pps * FLAME_FRONT_LIFE_TICKS / 60.0f;
+    float reach = (float)wp->velocity_pps * flame_front_life(wp->emit_ticks) / 60.0f;
     if (d > reach) {
         float k = reach / d;
         ex = x0 + (int32_t)(dx * k);
@@ -4225,7 +4228,11 @@ static void flame_front_step(Projectile *p, int idx) {
         (p->target >= g_unit_count || g_units[p->target].alive != 1))
         p->target = -1;
     int ended = projectile_fly(p, idx, old_x, old_y, old_h);
-    if (!ended && ++p->age_ticks < FLAME_FRONT_LIFE_TICKS) return;
+    if (!ended) {
+        /* While it flies, its ttl and age add up to its emittime's ticks. */
+        p->age_ticks++;
+        if (p->age_ticks < flame_front_life(p->ttl_ticks + p->age_ticks)) return;
+    }
     p->speed_ppt = 0.0f;
     p->vel_up_ppt = 0.0f;
     flame_stop_at(idx, p->world_x, p->world_y, p->height);
@@ -15234,7 +15241,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             if (front) {
                 float fx = (float)(rx1 - rx0), fy = (float)(ry1 - ry0);
                 if (sqrtf(fx * fx + fy * fy + rdh * rdh) >
-                    (float)wp->velocity_pps * FLAME_FRONT_LIFE_TICKS / 60.0f)
+                    (float)wp->velocity_pps * flame_front_life(wp->emit_ticks) / 60.0f)
                     return;
             }
             Unit *v = &g_units[vi];

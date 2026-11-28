@@ -323,16 +323,23 @@ way during the flight takes the harm and cuts the drawn stream short. A
 flyer's flame on an attack-ground order bursts as its front gets down
 there, and harms features as any attack does.
 
-The front dies out after a life, harmless in the air. Grabs of a Sky
-Knight (350, `emittime` 45) breathing first as it flies at a target
-revealed late put the cut-off at about 41 frames of flight along the
-3D line: hits at 32 to 41 frames in ten takes, a miss at 40 to 42 in
-one, and misses past 48 in six. So the knight reaches about 480 px
-along the line, short of the 525 that `emittime` would give. Black
-Dragon hits reach 36 frames and its misses start past 70. Whether
-the life is the same for every flame or follows `emittime` is not
-seen, since only the knight bounds it from above. The engine gives
-every flame 41 frames.
+The front dies out after a life, harmless in the air, and the life
+follows `emittime`. Grabs of three flyers breathing first from a set
+distance, timed from the first flame pixel to the target's bar step,
+along the 3D line:
+
+- Drake (500, `emittime` 30): hits up to 28 frames of flight in ten
+  takes, misses from about 29 to 30 in five.
+- Black Dragon (230, `emittime` 45): hits up to 44 frames in eight
+  takes, misses from about 47 in twelve.
+- Sky Knight (350, `emittime` 45): hits up to 41 frames in ten takes,
+  one miss at 40 to 42 on an unsure height, misses past 48 in six.
+
+A fixed life or a fixed reach fits one flyer and not the others. The
+hit times run up to 2 frames short of distance over speed, since the
+front meets the body before its middle. Allowing for that, 14/15 of
+`emittime` fits all three, about 28 and 42 frames. The engine gives
+each flame that.
 
 A flame's particles draw the sheet its subtype names: `flame`,
 `bluefire` or `dieselflame`. The Fire Wagon's dieselflame is a solid

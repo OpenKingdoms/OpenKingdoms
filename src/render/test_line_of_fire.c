@@ -829,7 +829,7 @@ TEST(a_flame_stops_at_a_ridge_and_reaches_over_open_ground) {
 }
 
 /* A flame at the ground bursts at its aim point after its flight at
- * weaponvelocity, and not at all past its front's life, 410 px. */
+ * weaponvelocity, and not at all past its front's life, 420 px. */
 TEST(a_flame_at_the_ground_bursts_when_it_gets_there) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
@@ -852,8 +852,8 @@ TEST(a_flame_at_the_ground_bursts_when_it_gets_there) {
     lf_end();
 }
 
-/* A front lives 82 ticks, 410 px at 300: past that a flame is drawn,
- * harms nothing and its front dies out in the air. */
+/* A front lives 14/15 of emittime, 84 ticks, 420 px at 300: past that a
+ * flame is drawn, harms nothing and its front dies out in the air. */
 TEST(a_flame_does_no_harm_past_its_reach) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
@@ -863,14 +863,34 @@ TEST(a_flame_does_no_harm_past_its_reach) {
     ASSERT(Units_DebugFireAt(s, 0, t));
     int beam = lf_beam();
     ASSERT(beam >= 0);
-    for (int i = 0; i < 86; i++) Units_TickEngines();
+    for (int i = 0; i < 88; i++) Units_TickEngines();
     int count = 0;
     const Projectile *ps = Units_GetProjectiles(&count);
     ASSERT(ps[beam].alive && ps[beam].is_beam);
     ASSERT(ps[beam].speed_ppt == 0.0f && ps[beam].vel_up_ppt == 0.0f);
-    ASSERT(ps[beam].world_x >= LF_SX + 390 && ps[beam].world_x <= LF_SX + 430);
+    ASSERT(ps[beam].world_x >= LF_SX + 400 && ps[beam].world_x <= LF_SX + 440);
     for (int i = 0; i < 120; i++) Units_TickEngines();
     ASSERT_EQ_INT(1000, lf_unit(t)->health);
+    lf_end();
+}
+
+/* The front's life follows emittime: with 30 frames, 56 ticks and 280 px
+ * at 300, the flame that hit at 330 px with 45 frames falls short. */
+TEST(a_flames_life_follows_its_emittime) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 330, LF_ROW);
+    ASSERT(s >= 0 && t >= 0);
+    UnitWeapon *fw = (UnitWeapon *)&Units_GetDef(lf_unit(s)->def_idx)->weapons[0];
+    for (int i = 0; i < 4; i++) Units_TickEngines();
+    ASSERT(Units_DebugFireAt(s, 0, t));
+    for (int i = 0; i < 120; i++) Units_TickEngines();
+    ASSERT_EQ_INT(950, lf_unit(t)->health);
+    fw->emit_ticks = 60;   /* test-only */
+    ASSERT(Units_DebugFireAt(s, 0, t));
+    for (int i = 0; i < 120; i++) Units_TickEngines();
+    ASSERT_EQ_INT(950, lf_unit(t)->health);
+    fw->emit_ticks = 90;
     lf_end();
 }
 
@@ -5168,6 +5188,7 @@ int main(int argc, char **argv) {
     RUN(a_flame_stops_at_a_ridge_and_reaches_over_open_ground);
     RUN(a_flame_does_no_harm_past_its_reach);
     RUN(a_flame_lands_once_when_its_targets_slot_is_reused);
+    RUN(a_flames_life_follows_its_emittime);
     RUN(a_target_that_walks_off_the_line_is_not_hit);
     RUN(a_walker_stepping_into_a_flames_path_takes_the_hit);
     RUN(a_flyers_flame_reach_counts_height);
