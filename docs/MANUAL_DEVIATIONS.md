@@ -1942,21 +1942,4 @@ pull request, not here.
   `a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot`.
   The manual is silent.
 
-## D-060: Only the weapon buttons start a switch reload
-
-- Change: a press of a weapon button that changes the slot of a unit
-  with `weaponswitching` starts the new weapon's reload, its
-  `switchreloadtime` or else its `reloadtime`, never shorter than what
-  is left, as the original does for the Fire Mage. The computer
-  player's switch, the walk down to a cheaper weapon when mana is
-  short, an order list's special attack and the special weapon command
-  change the slot without it.
-  `switchreloadtime` is read in seconds.
-- Why: only the button has been seen in the original. Whether the
-  other switches reload is not known, so they keep what they did. No
-  shipped weapon sets `switchreloadtime`, so its unit has no effect on
-  the shipped game.
-- Citation: frame grabs of the original's Fire Mage, recorded in
-  docs/notes/2026-09-04-combat-mechanics.md. The manual is silent.
-
 *(More entries added as deviations land.)*

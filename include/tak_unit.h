@@ -2021,8 +2021,8 @@ int               Units_BoardAtOnce(int rider, int carrier);
 int               Units_OrderStop(int handle);
 int               Units_OrderSetAggro(int handle, int aggro_mode);
 int               Units_OrderSetWeaponSlot(int handle, int slot);
-/* The player's weapon button: a change of slot also starts the new
- * slot's switch reload (D-060). */
+/* A weapon button or the computer's pick: a change of slot also starts
+ * the new slot's switch reload. */
 int               Units_OrderSwitchWeapon(int handle, int slot);
 /* The sweep cursor, one unit at a time. Each unit makes its own
  * choice between raising a body and clearing it. target_handle is the

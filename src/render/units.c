@@ -6052,16 +6052,21 @@ int Units_OrderSetWeaponSlot(int handle, int slot) {
     return 1;
 }
 
+/* A switch to a different weapon starts its reload. Only a unit
+ * that switches reloads, and never for less than is left. */
+static void switch_reload(Unit *u, const UnitDef *d, int from) {
+    int slot = u->weapon_slot;
+    if (slot != from && d && (d->cap_flags & UNIT_CAP_W_SWITCH) &&
+        u->weapon_state[slot].cooldown_ticks < d->weapons[slot].switch_reload_ticks)
+        u->weapon_state[slot].cooldown_ticks = d->weapons[slot].switch_reload_ticks;
+}
+
 int Units_OrderSwitchWeapon(int handle, int slot) {
     Unit *u = order_unit(handle);
     if (!u) return 0;
     int from = u->weapon_slot;
     if (!Units_OrderSetWeaponSlot(handle, slot)) return 0;
-    /* Only a unit that switches reloads, and never for less than is left. */
-    const UnitDef *d = Units_GetDef(u->def_idx);
-    if (slot != from && d && (d->cap_flags & UNIT_CAP_W_SWITCH) &&
-        u->weapon_state[slot].cooldown_ticks < d->weapons[slot].switch_reload_ticks)
-        u->weapon_state[slot].cooldown_ticks = d->weapons[slot].switch_reload_ticks;
+    switch_reload(u, Units_GetDef(u->def_idx), from);
     return 1;
 }
 
@@ -16963,6 +16968,7 @@ static float caster_mana_available(const Unit *u, const UnitDef *def) {
  * from the current slot and commits the switch to the unit
  * (legacy:245905-245913, legacy:233957-233975), so the range check, the
  * aim and the magic button row all follow the slot that really fires.
+ * Like any switch it starts the new weapon's reload.
  * The walk is one way: mana coming back does not re-arm the dearer
  * spell, only the player or the AI picker does (legacy:19055-19082). */
 static void caster_weapon_fallback(Unit *u, const UnitDef *def) {
@@ -16977,7 +16983,9 @@ static void caster_weapon_fallback(Unit *u, const UnitDef *def) {
         if (mana >= (float)cost) break;
         slot--;
     }
+    int from = u->weapon_slot;
     u->weapon_slot = (uint8_t)slot;
+    switch_reload(u, def, from);
 }
 
 /* Free self repair (legacy:236281-236286). Every unit and building with

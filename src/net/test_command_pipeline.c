@@ -2838,23 +2838,26 @@ TEST(a_caster_on_the_seats_pool_drops_to_a_spell_it_can_pay_for) {
 
     cp_tick();
     ASSERT_EQ_INT(0, (int)cp_unit(mage)->weapon_slot);
+    /* The walk down is a switch, so the cheap spell reloads first. */
+    int wait = cp_unit(mage)->weapon_state[0].cooldown_ticks;
+    ASSERT(wait > 0);
 
     int hp0 = cp_unit(prey)->health;
-    int hit = 0;
-    for (int t = 0; t < 600 && !hit; t++) {
+    int hit = -1;
+    for (int t = 0; t < 600 && hit < 0; t++) {
         cp_tick();
         if (cp_unit(prey)->alive != UNIT_ALIVE_ACTIVE ||
-            cp_unit(prey)->health < hp0) hit = 1;
+            cp_unit(prey)->health < hp0) hit = t;
     }
-    ASSERT(hit);
+    ASSERT(hit >= wait);
     /* The cheap spell is what the pool paid for. */
     ASSERT_EQ_INT(50, Economy_GetMana(&w->economy, 1));
     cp_end();
 }
 
 /* The weapon button starts the new slot's switch reload, so a cast
- * ordered at once waits it out. The original's Fire Mage cast 152 frames
- * after the Fire Storm press, its 5 s reload and about 2. */
+ * ordered at once waits it out. The original's Fire Mage cast 149 to 153
+ * frames after the Fire Storm press, its 5 s reload. */
 TEST(a_weapon_button_starts_the_new_slots_reload) {
     GameWorld *w = cp_world();
     ASSERT_NOT_NULL(w);
@@ -2891,7 +2894,8 @@ TEST(a_weapon_button_starts_the_new_slots_reload) {
     printf("(hit %d ticks after the order, %d left of the switch) ", hit, left);
     ASSERT(hit >= left);
 
-    /* The direct slot change the computer and order lists use sets none. */
+    /* The direct slot change, left only to the special weapon command
+     * that nothing sends since #146, sets none. */
     ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(mage, 0));
     ASSERT_EQ_INT(0, cp_unit(mage)->weapon_state[0].cooldown_ticks);
 
