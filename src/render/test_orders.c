@@ -39,6 +39,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
+#include <math.h>
 
 #define OQ_TILES  128
 #define OQ_GROUND 64
@@ -3017,6 +3018,496 @@ TEST(a_summons_is_not_started_from_afar_when_its_spot_clears) {
     oq_end();
 }
 
+/* ── the pool and paid work, from the screen suite (#545) ─────────── */
+
+/* One tick the way a battle runs it: the pool summed from the units
+ * first (legacy:235842), the units, then the purse. */
+static void oq_pool_ticks(GameWorld *w, int n) {
+    for (int t = 0; t < n; t++) {
+        Units_RecomputeEconomy(w);
+        TAK_CmdQueue_Run();
+        Units_TickEngines();
+        Economy_Tick(&w->economy);
+    }
+}
+
+/* The death a lethal hit gives, for a unit with no script. */
+static void oq_kill(int h) {
+    Units_ScriptKill(h);
+    for (int t = 0; t < 900 && oq_unit(h)->alive != UNIT_ALIVE_DEAD; t++) oq_ticks(1);
+}
+
+/* The pool is the units that hold it. The original sums storage and
+ * income over a player's finished units every frame
+ * (legacy:235842-235982), so a building given away takes its share with
+ * it and one that dies takes it away. */
+TEST(the_mana_pool_follows_the_units_that_hold_it) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    /* The pool from units alone: each seat holds a barracks of store. */
+    Economy_AdjustCaps(&w->economy, 1, -1000000, 0.0f);
+    UnitDef *bd = (UnitDef *)Units_GetDef(OQ_BARRACKS);
+    bd->mogrium_storage = 500;
+    ASSERT(Units_Spawn(OQ_BARRACKS, 1, 0, OQ_CX - 300, OQ_CY) >= 0);
+    ASSERT(Units_Spawn(OQ_BARRACKS, 2, 1, OQ_CX + 300, OQ_CY) >= 0);
+    UnitDef *hd = (UnitDef *)Units_GetDef(OQ_HALL);
+    hd->mogrium_storage = 100;
+    hd->mogrium_income_per_sec = 1.0f;
+    oq_pool_ticks(w, 1);
+    int32_t cap1 = Economy_GetMaxMana(&w->economy, 1), cap2 = Economy_GetMaxMana(&w->economy, 2);
+    int32_t in1 = Economy_GetRegenRate(&w->economy, 1), in2 = Economy_GetRegenRate(&w->economy, 2);
+    int h = Units_Spawn(OQ_HALL, 1, 0, OQ_CX, OQ_CY);
+    ASSERT(h >= 0);
+    oq_pool_ticks(w, 1);
+    ASSERT_EQ_INT(cap1 + 100, Economy_GetMaxMana(&w->economy, 1));
+    ASSERT_EQ_INT(in1 + 1, Economy_GetRegenRate(&w->economy, 1));
+    Units_SetOwner(h, 2, 1);
+    oq_pool_ticks(w, 1);
+    ASSERT_EQ_INT(cap1, Economy_GetMaxMana(&w->economy, 1));
+    ASSERT_EQ_INT(cap2 + 100, Economy_GetMaxMana(&w->economy, 2));
+    ASSERT_EQ_INT(in2 + 1, Economy_GetRegenRate(&w->economy, 2));
+    oq_kill(h);
+    oq_pool_ticks(w, 2);
+    ASSERT_EQ_INT(cap1, Economy_GetMaxMana(&w->economy, 1));
+    ASSERT_EQ_INT(cap2, Economy_GetMaxMana(&w->economy, 2));
+    ASSERT_EQ_INT(in2, Economy_GetRegenRate(&w->economy, 2));
+    oq_end();
+}
+
+/* A monarch adds to its player's pool only what its death takes back:
+ * mogrium storage and income (legacy:226990-226996). Its maxmana is its
+ * own reserve, so an expendable monarch that dies leaves no cap behind,
+ * and a cap of nothing is 1, as the original floors it (legacy:235969). */
+TEST(a_dead_monarch_leaves_no_mana_in_the_pool) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    w->cfg.monarch_expendable = 1;
+    Economy_AdjustCaps(&w->economy, 1, -1000000, 0.0f);
+    UnitDef *kd = (UnitDef *)Units_GetDef(OQ_KING);
+    kd->commander = 1;
+    kd->max_mana = 400;
+    kd->mana_recharge_per_sec = 10.0f;
+    kd->mogrium_storage = 50;
+    int king = Units_Spawn(OQ_KING, 1, 0, OQ_CX, OQ_CY);
+    ASSERT(king >= 0);
+    oq_pool_ticks(w, 1);
+    ASSERT_EQ_INT(50, (int)Economy_GetMaxMana(&w->economy, 1));
+    Economy_EarnF(&w->economy, 1, 50.0f);
+    ASSERT_EQ_INT(50, (int)Economy_GetMana(&w->economy, 1));
+    oq_kill(king);
+    ASSERT_EQ_INT(UNIT_ALIVE_DEAD, oq_unit(king)->alive);
+    Units_RecomputeEconomy(w);
+    Economy_Tick(&w->economy);
+    ASSERT_EQ_INT(1, (int)Economy_GetMaxMana(&w->economy, 1));
+    ASSERT((int)Economy_GetMana(&w->economy, 1) <= 1);
+    oq_end();
+}
+
+/* A lodestone earns its income times the site's value only when it
+ * covers the whole site, and nothing when it does not
+ * (legacy:235900-235945). */
+TEST(a_lodestone_earns_from_the_whole_site_or_not_at_all) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    FeatureDef fd;
+    memset(&fd, 0, sizeof(fd));
+    strcpy(fd.name, "TestPad");
+    fd.footprint_x = 2;
+    fd.footprint_z = 2;
+    fd.sacred_site = 2.0f;
+    ASSERT_EQ_INT(1, Features_DebugSetDefs(&fd, 1));
+    const int tx = 60, tz = 60;
+    ASSERT(Features_AddInstance(w, 0, tx, tz, tx * 16 + 16, tz * 16 + 16, 0, -1) >= 0);
+    UnitDef *ld = (UnitDef *)Units_GetDef(OQ_HALL);
+    ld->footprint_x = 2;
+    ld->footprint_z = 2;
+    ld->mogrium_income_per_sec = 5.0f;
+    ASSERT_EQ_INT(0, Units_DebugSetYardmap(OQ_HALL, "SSSS"));
+    ASSERT_EQ_INT(1, ld->yardmap_sacred);
+    oq_pool_ticks(w, 1);
+    int32_t in1 = Economy_GetRegenRate(&w->economy, 1);
+    int32_t px = tx * 16 + 16, py = tz * 16 + 16;
+    int on = Units_Spawn(OQ_HALL, 1, 0, px, py);
+    ASSERT(on >= 0);
+    oq_pool_ticks(w, 1);
+    ASSERT_EQ_INT(in1 + 10, Economy_GetRegenRate(&w->economy, 1));
+    oq_kill(on);
+    oq_pool_ticks(w, 2);
+    ASSERT_EQ_INT(in1, Economy_GetRegenRate(&w->economy, 1));
+    /* Half off the site: no income at all. */
+    int half = Units_Spawn(OQ_HALL, 1, 0, px + 16, py);
+    ASSERT(half >= 0);
+    oq_pool_ticks(w, 1);
+    ASSERT_EQ_INT(in1, Economy_GetRegenRate(&w->economy, 1));
+    oq_end();
+}
+
+/* A caster's own mana starts empty and fills at its recharge rate: the
+ * original sets it to nothing when the unit is made (legacy:226669,
+ * Resource_Init at legacy:8602). */
+TEST(a_caster_starts_with_no_mana_of_its_own) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    UnitDef *kd = (UnitDef *)Units_GetDef(OQ_KING);
+    kd->max_mana = 400;
+    kd->mana_recharge_per_sec = 10.0f;
+    int king = Units_Spawn(OQ_KING, 1, 0, OQ_CX, OQ_CY);
+    ASSERT(king >= 0);
+    oq_ticks(1);
+    float cur = -1.0f, max = 0.0f;
+    ASSERT_EQ_INT(1, Units_GetMana(king, &cur, &max));
+    ASSERT(cur < 2.0f);
+    float start = cur;
+    oq_ticks(60);
+    ASSERT_EQ_INT(1, Units_GetMana(king, &cur, &max));
+    printf("(%.2f after a second, from %.2f) ", (double)cur, (double)start);
+    ASSERT(fabsf(cur - start - 10.0f) < 0.5f);
+    oq_end();
+}
+
+/* Finishing a building grows the cap and pays no mana: the original's
+ * construction step sets the health and stops (legacy:39499-39503),
+ * where ours also added the storage to what the player held. */
+TEST(finishing_a_building_raises_the_cap_and_not_the_mana) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    UnitDef *hd = (UnitDef *)Units_GetDef(OQ_HALL);
+    hd->mogrium_storage = 100;
+    /* A store to pay from while the hall goes up. */
+    UnitDef *bd = (UnitDef *)Units_GetDef(OQ_BARRACKS);
+    bd->mogrium_storage = 5000;
+    ASSERT(Units_Spawn(OQ_BARRACKS, 1, 0, OQ_CX - 300, OQ_CY) >= 0);
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 50, OQ_CY);
+    oq_pool_ticks(w, 1);
+    Economy_EarnF(&w->economy, 1, 5000.0f);
+    int frame = Units_BeginBuildingForUnit(b, OQ_HALL, OQ_CX, OQ_CY);
+    ASSERT(frame >= 0);
+    int32_t cap0 = Economy_GetMaxMana(&w->economy, 1);
+    float worst_jump = 0.0f;
+    int done = 0;
+    for (int i = 0; i < 20000 && !done; i++) {
+        float before = (float)Economy_GetMana(&w->economy, 1);
+        oq_pool_ticks(w, 1);
+        float jump = (float)Economy_GetMana(&w->economy, 1) - before;
+        if (jump > worst_jump) worst_jump = jump;
+        done = !oq_unit(frame)->under_construction;
+    }
+    ASSERT(done);
+    oq_pool_ticks(w, 1);
+    printf("(cap %d to %d, worst jump %.1f) ", cap0,
+           Economy_GetMaxMana(&w->economy, 1), (double)worst_jump);
+    ASSERT(worst_jump < 2.0f);
+    ASSERT_EQ_INT(cap0 + 100, Economy_GetMaxMana(&w->economy, 1));
+    oq_end();
+}
+
+/* Ticks until the frame's health rises above where it stood, which is
+ * the builder at work on it. */
+static int oq_work_starts(int frame) {
+    int hp0 = oq_unit(frame)->health;
+    for (int t = 0; t < 900; t++) {
+        oq_ticks(1);
+        if (oq_unit(frame)->health > hp0) return 1;
+    }
+    return 0;
+}
+
+/* A frame left alone holds for a ten second grace (legacy:9634), then
+ * loses half a build unit a frame at thirty frames a second
+ * (legacy:39534) and pays the mana back, and decays to nothing and
+ * leaves the field (legacy:9657). */
+TEST(a_frame_left_alone_waits_then_decays_and_pays_back) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    /* A long build, so five seconds of decay is a small part of it. */
+    ((UnitDef *)Units_GetDef(OQ_HALL))->buildtime = 1000.0f;
+    Economy_SpendAvailable(&w->economy, 1, 500000.0f);
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 50, OQ_CY);
+    int frame = Units_BeginBuildingForUnit(b, OQ_HALL, OQ_CX, OQ_CY);
+    ASSERT(frame >= 0);
+    ASSERT_EQ_INT(1, oq_work_starts(frame));
+    Units_SelectSingle(b);
+    Units_CommandStopSelected();
+    Units_SelectSingle(-1);
+    oq_ticks(1);
+    Units_SetHealthPercent(frame, 90);
+    int hp_before = oq_unit(frame)->health;
+    int32_t mana_before = Economy_GetMana(&w->economy, 1);
+    oq_ticks(589);
+    ASSERT_EQ_INT(hp_before, oq_unit(frame)->health);
+    oq_ticks(310);
+    /* Five seconds cost 75 build units of the whole. */
+    const Unit *u = oq_unit(frame);
+    float expect = (float)u->max_health * 75.0f / Units_GetDef(OQ_HALL)->buildtime;
+    if (expect > (float)hp_before) expect = (float)hp_before;
+    float lost = u->alive == UNIT_ALIVE_ACTIVE ? (float)(hp_before - u->health)
+                                               : (float)hp_before;
+    printf("(lost %.0f of %.0f expected) ", (double)lost, (double)expect);
+    ASSERT(lost > expect * 0.7f);
+    ASSERT(lost < expect * 1.3f);
+    ASSERT(Economy_GetMana(&w->economy, 1) > mana_before);
+    for (int i = 0; i < 40000 && oq_unit(frame)->alive == UNIT_ALIVE_ACTIVE; i++) oq_ticks(1);
+    ASSERT(oq_unit(frame)->alive != UNIT_ALIVE_ACTIVE);
+    oq_end();
+}
+
+/* An empty treasury slows a build, it never cancels one (#24). The
+ * original pays what it holds, scales that tick's progress by the share
+ * it could pay, and leaves the frame standing (legacy:39483-39496). A
+ * frame only rots once nobody is working on it. */
+TEST(a_starved_build_slows_but_never_rots) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 50, OQ_CY);
+    int frame = Units_BeginBuildingForUnit(b, OQ_HALL, OQ_CX, OQ_CY);
+    ASSERT(frame >= 0);
+    ASSERT_EQ_INT(1, oq_work_starts(frame));
+    Economy_SpendAvailable(&w->economy, 1, 1.0e9f);
+    int hp0 = oq_unit(frame)->health;
+    for (int i = 0; i < 1200 && oq_unit(frame)->alive == UNIT_ALIVE_ACTIVE; i++) oq_pool_ticks(w, 1);
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)oq_unit(frame)->alive);
+    ASSERT_EQ_INT(1, (int)oq_unit(frame)->under_construction);
+    ASSERT(oq_unit(frame)->health >= hp0);
+    /* Pay up and the same frame carries on. */
+    Economy_EarnF(&w->economy, 1, 100000.0f);
+    for (int i = 0; i < 900 && oq_unit(frame)->health <= hp0; i++) oq_pool_ticks(w, 1);
+    ASSERT(oq_unit(frame)->health > hp0);
+    oq_end();
+}
+
+/* Healing is paid for, over time, like anything else (#44). The original
+ * charges the target's cost spread over its build time, and the purse
+ * gates the worker's share: empty, the paid repair stops until it can
+ * pay again (legacy:39546-39562, legacy:236281-236286). */
+TEST(healing_spends_mana_over_time) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    Economy_SpendAvailable(&w->economy, 1, 500000.0f);
+    int s = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX, OQ_CY);
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX + 24, OQ_CY);
+    ASSERT(s >= 0 && b >= 0);
+    Units_SetHealthPercent(s, 40);
+    int hp0 = oq_unit(s)->health;
+    int32_t mana0 = Economy_GetMana(&w->economy, 1);
+    ASSERT_EQ_INT(1, Units_OrderRepair(b, s));
+    for (int i = 0; i < 1800 && Economy_GetMana(&w->economy, 1) >= mana0; i++) oq_pool_ticks(w, 1);
+    ASSERT(oq_unit(s)->health > hp0);
+    ASSERT(Economy_GetMana(&w->economy, 1) < mana0);
+    Economy_SpendAvailable(&w->economy, 1, 1.0e9f);
+    int hp_dry = oq_unit(s)->health;
+    oq_pool_ticks(w, 600);
+    /* What may carry on is the unit mending itself, which is free. */
+    const UnitDef *sd = Units_GetDef(OQ_SOLDIER);
+    float self_per_call = (sd->heal_time * 8.0f / 30.0f) / sd->buildtime *
+                          (float)oq_unit(s)->max_health;
+    int self_only = (int)(self_per_call * (600.0f / 16.0f)) + 2;
+    ASSERT(oq_unit(s)->health >= hp_dry);
+    ASSERT(oq_unit(s)->health <= hp_dry + self_only);
+    oq_end();
+}
+
+/* A repair is workertime over the target's buildtime, the build's own
+ * divisor (legacy:32674), not healtime. Standing in reach, the work
+ * starts at once and keeps that pace to full health. */
+TEST(a_builder_repairs_a_swordsman_in_its_build_time) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    UnitDef *sd = (UnitDef *)Units_GetDef(OQ_SOLDIER);
+    sd->buildtime = 1000.0f;
+    sd->heal_time = 5.0f;
+    const UnitDef *pd = Units_GetDef(OQ_BUILDER);
+    ASSERT_EQ_INT(0, pd->auras[UNIT_AURA_JOY].radius);
+    int s = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX, OQ_CY);
+    int p = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX + 24, OQ_CY);
+    ASSERT(s >= 0 && p >= 0);
+    int max_hp = oq_unit(s)->max_health;
+    Units_SetHealthPercent(s, 0);
+    ((Unit *)oq_unit(s))->health = 1;   /* test-only mutation */
+    /* The repair share, plus the free self repair the unit does itself. */
+    float repair_per_tick = (float)max_hp * pd->worker_time / (sd->buildtime * 60.0f);
+    float self_per_call = (sd->heal_time * 8.0f / 30.0f) / sd->buildtime * (float)max_hp;
+    float per_tick = repair_per_tick + self_per_call / 16.0f;
+    int expect_ticks = (int)((float)(max_hp - 1) / per_tick);
+    ASSERT(expect_ticks > 60 && expect_ticks < 60 * 20);
+    ASSERT_EQ_INT(1, Units_OrderRepair(p, s));
+    ASSERT_EQ_INT(UNIT_CMD_REPAIR, oq_unit(p)->cmd_kind);
+    ASSERT_EQ_INT(s, oq_unit(p)->target);
+    int ticks = 0;
+    while (ticks < 300 && oq_unit(s)->health < 6) { oq_ticks(1); ticks++; }
+    ASSERT(ticks > 0 && ticks <= 30);
+    /* The pace over a window where nothing clamps. */
+    int h0 = oq_unit(s)->health;
+    oq_ticks(160);
+    ticks += 160;
+    ASSERT(oq_unit(s)->health < max_hp);
+    ASSERT(fabsf((float)(oq_unit(s)->health - h0) -
+                 (160.0f * repair_per_tick + 10.0f * self_per_call)) <= 8.0f);
+    while (ticks < expect_ticks * 2 && oq_unit(s)->health < max_hp) { oq_ticks(1); ticks++; }
+    ASSERT_EQ_INT(max_hp, oq_unit(s)->health);
+    ASSERT(ticks > expect_ticks - expect_ticks / 8);
+    ASSERT(ticks < expect_ticks + expect_ticks / 8);
+    oq_end();
+}
+
+/* A barracks short of mana still trains, only slower: a trickle of a
+ * mana a second finishes the soldier, later than a full purse does. */
+TEST(a_starved_factory_still_builds_only_slower) {
+    int ticks[2] = { -1, -1 };
+    for (int pass = 0; pass < 2; pass++) {
+        GameWorld *w = oq_world();
+        ASSERT_NOT_NULL(w);
+        if (pass) Economy_SpendAvailable(&w->economy, 1, 1.0e9f);
+        int b = oq_barracks();
+        ASSERT(b >= 0);
+        ASSERT_EQ_INT(0, Units_FactoryEnqueue(b, OQ_SOLDIER));
+        for (int i = 0; i < 90000 && ticks[pass] < 0; i++) {
+            if (pass) Economy_EarnF(&w->economy, 1, 1.0f / 60.0f);
+            oq_ticks(1);
+            if (oq_count(OQ_SOLDIER) > 0) ticks[pass] = i + 1;
+        }
+        oq_end();
+    }
+    printf("(rich %d ticks, starved %d) ", ticks[0], ticks[1]);
+    ASSERT(ticks[0] > 0);
+    ASSERT(ticks[1] > 0);
+    ASSERT(ticks[1] > ticks[0] * 2);
+}
+
+/* A builder whose frame dies drops the order, walking to it or at work,
+ * as the original's build order does on a target it cannot resolve
+ * (legacy:12970-12974). A barracks whose product dies starts the next
+ * one in its queue, and at the unit limit the next one waits. */
+TEST(a_builder_whose_frame_dies_drops_the_order) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    int king = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 400, OQ_CY);
+    ASSERT(king >= 0);
+    /* Killed while the builder walks to it. */
+    int frame = Units_BeginBuildingForUnit(king, OQ_HALL, OQ_CX, OQ_CY);
+    ASSERT(frame >= 0);
+    oq_ticks(2);
+    ASSERT(oq_unit(king)->anim_state != UNIT_ANIM_BUILDING);
+    ASSERT_EQ_INT(1, Units_ScriptKill(frame));
+    oq_ticks(30);
+    ASSERT_EQ_INT(UNIT_CMD_NONE, oq_unit(king)->cmd_kind);
+    ASSERT_EQ_INT(-1, oq_unit(king)->build_target);
+    /* Killed while the builder works on it. */
+    frame = Units_BeginBuildingForUnit(king, OQ_HALL, OQ_CX, OQ_CY + 200);
+    ASSERT(frame >= 0);
+    int at_work = 0;
+    for (int t = 0; t < 60 * 30 && !at_work; t += 10) {
+        oq_ticks(10);
+        at_work = oq_unit(king)->anim_state == UNIT_ANIM_BUILDING;
+    }
+    ASSERT(at_work);
+    ASSERT_EQ_INT(1, Units_ScriptKill(frame));
+    oq_ticks(30);
+    ASSERT_EQ_INT(UNIT_CMD_NONE, oq_unit(king)->cmd_kind);
+    ASSERT_EQ_INT(-1, oq_unit(king)->build_target);
+    /* The barracks' first product dies, the second takes its place. */
+    int b = oq_barracks();
+    ASSERT(b >= 0);
+    ASSERT_EQ_INT(0, Units_FactoryEnqueue(b, OQ_SOLDIER));
+    ASSERT_EQ_INT(0, Units_FactoryEnqueue(b, OQ_SOLDIER));
+    ASSERT_EQ_INT(1, Units_FactoryQueueCount(b));
+    oq_ticks(2);
+    int product = oq_unit(b)->build_target;
+    ASSERT(product >= 0);
+    ASSERT_EQ_INT(1, Units_ScriptKill(product));
+    oq_ticks(30);
+    ASSERT_EQ_INT(0, Units_FactoryQueueCount(b));
+    ASSERT_EQ_INT(UNIT_CMD_BUILD, oq_unit(b)->cmd_kind);
+    int second = oq_unit(b)->build_target;
+    ASSERT(second >= 0);
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, oq_unit(second)->alive);
+    ASSERT_EQ_INT(1, oq_unit(second)->under_construction);
+    /* A product with no room keeps its place in the queue. */
+    w->cfg.units_per_side = 1;
+    ASSERT_EQ_INT(0, Units_FactoryEnqueue(b, OQ_SOLDIER));
+    ASSERT_EQ_INT(1, Units_FactoryQueueCount(b));
+    ASSERT_EQ_INT(1, Units_ScriptKill(second));
+    oq_ticks(30);
+    ASSERT_EQ_INT(1, Units_FactoryQueueCount(b));
+    ASSERT_EQ_INT(UNIT_CMD_NONE, oq_unit(b)->cmd_kind);
+    oq_end();
+}
+
+/* An ally's unit is not something to attack. The cursor over one is the
+ * select hand, not the sword, and a click on one sends no attack. */
+TEST(an_allied_unit_is_not_an_attack_target) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    /* Two seats on one team, and a third on its own. */
+    w->cfg.players[0].team = 1;
+    w->cfg.players[1].team = 1;
+    w->cfg.players[2].team = 2;
+    int mine = Units_Spawn(OQ_BOW, 1, 0, OQ_CX, OQ_CY);
+    int ally = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX + 60, OQ_CY);
+    int foe = Units_Spawn(OQ_SOLDIER, 3, 2, OQ_CX + 120, OQ_CY);
+    ASSERT(mine >= 0 && ally >= 0 && foe >= 0);
+    /* Holding fire, so only a click can send it at anyone. */
+    Units_DebugSetAggro(mine, UNIT_AGGRO_PASSIVE);
+    ASSERT_EQ_INT(0, Units_PlayersAreEnemies(1, 2));
+    ASSERT_EQ_INT(1, Units_PlayersAreEnemies(1, 3));
+    Units_SelectSingle(mine);
+    ASSERT_EQ_INT(HUD_CMD_ATTACK, InGame_HoverCursorOn(foe, OQ_CX + 120, OQ_CY));
+    ASSERT_EQ_INT(HUD_CUR_SELECT, InGame_HoverCursorOn(ally, OQ_CX + 60, OQ_CY));
+    InGame_WorldClickOn(OQ_CX + 60, OQ_CY, ally, 0);
+    oq_ticks(1);
+    printf("(after click cmd=%d target=%d) ", (int)oq_unit(mine)->cmd_kind,
+           (int)oq_unit(mine)->target);
+    ASSERT(oq_unit(mine)->cmd_kind != UNIT_CMD_ATTACK);
+    /* The ally is inspected instead, and the same click on the foe,
+     * with our archer selected again, is an attack. */
+    int n_sel = 0;
+    const int *sel = Units_GetSelection(&n_sel);
+    ASSERT_EQ_INT(1, n_sel);
+    ASSERT_EQ_INT(ally, sel[0]);
+    Units_SelectSingle(mine);
+    InGame_WorldClickOn(OQ_CX + 120, OQ_CY, foe, 0);
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_CMD_ATTACK, oq_unit(mine)->cmd_kind);
+    ASSERT_EQ_INT(foe, oq_unit(mine)->target);
+    oq_end();
+}
+
+/* The broom reaches a building of ours and nothing else. An ally's
+ * building, an enemy's building and a unit that walks, our own monarch
+ * here, are all refused, so the sweep cannot be used as a weapon that pays
+ * you the target's build cost. */
+TEST(the_sweep_takes_only_a_building_we_own) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    w->allied[1][2] = w->allied[2][1] = 1;
+    UnitDef *bd = (UnitDef *)Units_GetDef(OQ_BUILDER);
+    bd->cap_flags |= UNIT_CAP_RECLAIM;
+    ASSERT(Units_GetDef(OQ_KING)->max_velocity > 0.0f);
+    int bh = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX, OQ_CY);
+    ASSERT(bh >= 0);
+    static const int ring[4][2] = { {128, 0}, {-128, 0}, {0, 128}, {0, -128} };
+    static const int seats[4] = { 1, 2, 3, 1 };
+    static const int allowed[4] = { 1, 0, 0, 0 };
+    int probe[4], took[4] = { 0, 0, 0, 0 };
+    for (int k = 0; k < 4; k++) {
+        probe[k] = Units_Spawn(k == 3 ? OQ_KING : OQ_HALL, seats[k], seats[k] - 1,
+                               OQ_CX + ring[k][0], OQ_CY + ring[k][1]);
+        ASSERT(probe[k] >= 0);
+    }
+    for (int k = 0; k < 4; k++) {
+        Units_SelectSingle(bh);
+        Units_CommandStopSelected();
+        TAK_CmdQueue_Run();
+        HUD_SetCommandMode(HUD_CMD_CLEAR);
+        InGame_WorldClickOn(OQ_CX + ring[k][0], OQ_CY + ring[k][1], probe[k], 0);
+        TAK_CmdQueue_Run();
+        took[k] = oq_unit(bh)->cmd_kind == UNIT_CMD_RECLAIM && oq_unit(bh)->target == probe[k];
+        printf("(%d: cmd %d target %d) ", k, (int)oq_unit(bh)->cmd_kind,
+               (int)oq_unit(bh)->target);
+    }
+    for (int k = 0; k < 4; k++) ASSERT_EQ_INT(allowed[k], took[k]);
+    oq_end();
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     SDL_Init(0);
@@ -3116,5 +3607,18 @@ int main(int argc, char **argv) {
     RUN(a_building_waits_for_a_soldier_on_its_site);
     RUN(a_builder_whose_walk_ends_out_of_reach_drops_the_order);
     RUN(a_summons_is_not_started_from_afar_when_its_spot_clears);
+    RUN(the_mana_pool_follows_the_units_that_hold_it);
+    RUN(a_dead_monarch_leaves_no_mana_in_the_pool);
+    RUN(a_lodestone_earns_from_the_whole_site_or_not_at_all);
+    RUN(a_caster_starts_with_no_mana_of_its_own);
+    RUN(finishing_a_building_raises_the_cap_and_not_the_mana);
+    RUN(a_frame_left_alone_waits_then_decays_and_pays_back);
+    RUN(a_starved_build_slows_but_never_rots);
+    RUN(healing_spends_mana_over_time);
+    RUN(a_builder_repairs_a_swordsman_in_its_build_time);
+    RUN(a_starved_factory_still_builds_only_slower);
+    RUN(a_builder_whose_frame_dies_drops_the_order);
+    RUN(an_allied_unit_is_not_an_attack_target);
+    RUN(the_sweep_takes_only_a_building_we_own);
     TEST_REPORT();
 }
