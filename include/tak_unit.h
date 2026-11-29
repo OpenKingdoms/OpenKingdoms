@@ -339,8 +339,9 @@ typedef struct Projectile {
     char     hit_sound_class[24]; /* copied from the firing weapon */
     char     hit_sound[24];
     char     water_sound[24];
-    /* LOS beam: damage already applied at fire; this entry only holds
-     * the visual for ttl_ticks. src→dest is the drawn ray. */
+    /* LOS beam: holds the visual for ttl_ticks. Lightning hit at fire,
+     * src→world is its ray. A flame's front flies from src as a shot does,
+     * age_ticks counting its life, and both speeds are 0 once it ends. */
     uint8_t  is_beam;
     uint8_t  beam_rgb[3][3];      /* [inner|middle|outer][r,g,b] */
     uint8_t  beam_add;            /* drawn added. Drawing only, not saved. */
@@ -475,6 +476,10 @@ typedef struct ProjectileEffect {
     uint8_t  ground;
     /* The stable id of the unit it follows by its ground point, 0 for none. */
     uint32_t follow_id;
+    /* A flame of the breath in shot slot flame_beam - 1, 0 for none. */
+    int16_t  flame_beam;
+    /* Its sheet plays once over this many ticks, 0 by ticks_per_frame. */
+    uint16_t sheet_ticks;
 } ProjectileEffect;
 
 /* The light flash sizes, as a weapon's `lightmap` names them. */

@@ -316,8 +316,27 @@ piece on a line to its aim point and keeps that line
 (legacy:246851-246925, legacy:246927-247010). Lightning follows the
 same straight line (legacy:247147-247160). A flame walks its whole
 range through the test on its first frame to find where it stops
-(legacy:247535-247575). The mind control, stone and frost rays are
-straight shots.
+(legacy:247535-247575), which is where its drawn stream runs out. The
+engine runs the stream to the aim and cuts it where the front stops.
+The mind control, stone and frost rays are straight shots.
+
+A flame's harm is a front, not dealt when it is let go. It leaves the
+muzzle at `weaponvelocity` along the 3D line to its aim, one frame's
+travel on each frame after the first, and meets what is in its way like
+any other shot (legacy:247583-247598). It moves while the frame is short
+of its start plus `emittime` (legacy:247471), so for `emittime` less one
+frame, and then dies out harmless in the air. It goes no further once
+its caster is not alive (legacy:247524-247531). A unit that steps into
+its way cuts the drawn stream there.
+
+A flame's particles draw the sheet its subtype names: `flame`,
+`bluefire` or `dieselflame`. Each flies from the mouth to the stream's
+end at `weaponvelocity`, without its caster's motion, each component of
+its velocity scaled on its own by 0.95 to 1.05 (legacy:247601-247616),
+and every one lives the frames the stream takes to its end
+(legacy:247568-247573). Its sheet spans that flight with the last,
+nearly clear picture on arrival, so the bright stream ends short of the
+target, as in the original.
 
 Remote Effect spells and Wandering shots run no test on the way
 (legacy:249842-249950, legacy:249099-249160). So the 17 Remote Effect
