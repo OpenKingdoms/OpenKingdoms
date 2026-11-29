@@ -13,6 +13,7 @@
 #include "tak_command_emit.h"
 #include "tak_commands.h"
 #include "tak_music.h"
+#include "tak_net_match.h"
 #include "tak_settings.h"
 #include "tak_unit.h"
 #include "tak_view_shake.h"
@@ -50,6 +51,8 @@ static const ConsoleEntry g_table[] = {
     { "BurnOne",        CONSOLE_CMD_BURN_ONE,         CK_POWER },
     { "BurnAll",        CONSOLE_CMD_BURN_ALL,         CK_POWER },
     { "LotsaBlood",     CONSOLE_CMD_LOTSA_BLOOD,      CK_POWER },
+    { "AI",             CONSOLE_CMD_AI,               CK_POWER },
+    { "Control",        CONSOLE_CMD_CONTROL,          CK_POWER },
     { "Clock",          CONSOLE_CMD_CLOCK,            CK_OPEN  },
     { "Contour",        CONSOLE_CMD_CONTOUR,          CK_OPEN  },
     { "NoShake",        CONSOLE_CMD_NO_SHAKE,         CK_OPEN  },
@@ -103,6 +106,9 @@ int ConsoleCmd_Parse(const char *text, ConsoleCmdLine *out) {
             break;
         }
     }
+    /* A name in no table that is a unit's makes that unit. */
+    if (out->id == CONSOLE_CMD_UNKNOWN && Units_FindDefByName(out->tok[0]) >= 0)
+        out->id = CONSOLE_CMD_UNIT;
     return out->id;
 }
 
@@ -122,8 +128,18 @@ const char *ConsoleCmd_Name(int id) {
 }
 
 int ConsoleCmd_IsPowerCode(int id) {
+    if (id == CONSOLE_CMD_UNIT) return 1;
     const ConsoleEntry *e = entry_for(id);
     return e && e->kind == CK_POWER;
+}
+
+static int     g_pointer_on;
+static int32_t g_pointer_x, g_pointer_y;
+
+void ConsoleCmd_SetPointer(int over_world, int32_t world_x, int32_t world_y) {
+    g_pointer_on = over_world != 0;
+    g_pointer_x = world_x;
+    g_pointer_y = world_y;
 }
 
 /* ── the commands for every machine ─────────────────────────────── */
@@ -175,6 +191,46 @@ static ConsoleRun run_power(const ConsoleCmdLine *l) {
             int seat = seat_from_index(ConsoleCmd_Int(l, 1, 0));
             return seat < 0 ? CONSOLE_RAN_NOTHING
                             : send_code(TAK_CODE_VIEW, (unsigned)seat, 0);
+        }
+        case CONSOLE_CMD_AI: {
+            /* +AI PLAYER flips that player's computer on or off. In a
+             * match a human seat the computer takes counts as dropped. */
+            int seat = l->count == 2 ? seat_from_index(ConsoleCmd_Int(l, 1, 0)) : -1;
+            if (seat < 0) return CONSOLE_RAN_NOTHING;
+            if (TAK_Match_IsLive()) return CONSOLE_RAN_NOT_IN_MATCH;
+            return send_code(TAK_CODE_AI, (unsigned)seat, 0);
+        }
+        case CONSOLE_CMD_CONTROL: {
+            /* +Control PLAYER: this machine's orders go out as that
+             * player's. A match stamps each order with its sender's own
+             * seat, so only outside one. */
+            int seat = l->count == 2 ? seat_from_index(ConsoleCmd_Int(l, 1, 0)) : -1;
+            if (seat < 0) return CONSOLE_RAN_NOTHING;
+            if (TAK_Match_IsLive()) return CONSOLE_RAN_NOT_IN_MATCH;
+            Units_SetLocalPlayer(seat);
+            return CONSOLE_RAN_LOCAL;
+        }
+        case CONSOLE_CMD_UNIT: {
+            /* +UNITNAME PLAYER, the typist when left out, then a count of
+             * our own, one when left out. Under the pointer, or mid view
+             * when it is off the map. */
+            int def = Units_FindDefByName(l->tok[0]);
+            int seat = l->count > 3 ? -1
+                     : l->count > 1 ? seat_from_index(ConsoleCmd_Int(l, 1, 0))
+                     : Units_LocalPlayer();
+            int n = l->count > 2 ? ConsoleCmd_Int(l, 2, 1) : 1;
+            const GameWorld *w = World_Get();
+            if (def < 0 || def > 0xffff || n < 1 || n > TAK_CODE_UNIT_MAX ||
+                seat < 0 || !w)
+                return CONSOLE_RAN_NOTHING;
+            int32_t x = g_pointer_on ? g_pointer_x : w->cam_x + w->viewport_w / 2;
+            int32_t y = g_pointer_on ? g_pointer_y : w->cam_y + w->viewport_h / 2;
+            /* Onto the ground drawn there, as orders are (legacy:212277). */
+            Units_GroundUnderPoint(x, y, &x, &y);
+            uint16_t arg = (uint16_t)(TAK_CODE_UNIT | ((unsigned)n << 8));
+            return TAK_Cmd_EmitSeatAt(TAK_CMD_POWER_CODE, x, y, (uint32_t)seat,
+                                      (uint16_t)def, arg) < 0
+                 ? CONSOLE_RAN_NOTHING : CONSOLE_RAN_SENT;
         }
         case CONSOLE_CMD_MANA_ME:
         case CONSOLE_CMD_NO_MANA: {

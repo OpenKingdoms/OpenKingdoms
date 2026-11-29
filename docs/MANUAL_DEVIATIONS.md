@@ -1146,15 +1146,33 @@ pull request, not here.
     `+Gods`, `+BurnOne`, `+BurnAll` and `+LotsaBlood` need only the
     room's power codes, like the rest, and `+ShootAll`, beside
     `+GiveMana` in the open table, needs none.
+  - `+UNITNAME PLAYER`, `+AI PLAYER` and `+Control PLAYER` are power
+    codes too. The original takes them only with its developer mode on.
+  - `+UNITNAME` makes finished units of any type the battle allows,
+    where the original makes only those of the sides in the battle. They
+    stand on the ground under the pointer, or mid view when it is off
+    the map, each at the nearest spot no other unit holds. The batch
+    stops at the first with no such spot. A count after the player, up
+    to 100, is ours.
+  - `+AI` and `+Control` work only outside a match, and in one they
+    leave the typist a note. `+Control` changes the typing machine alone.
   - A refused power code leaves the typist a note, as do `+ShootAll`,
     `+Gods`, `+BurnOne`, `+BurnAll`, `+LotsaBlood`, `+Contour`,
     `+ShowRanges`, `+Logo` and `+NetStats`, which act on nothing here
     yet.
 - Why: in lockstep no machine may change the battle alone, so a power
   code is a command like a move order, and the room option that allows
-  it is checked where it runs.
+  it is checked where it runs. The engine has no developer mode, and
+  `+UNITNAME`, `+AI` and `+Control` together stage a battle scene from
+  typed lines. A match stamps each order with its sender's own seat, so
+  `+Control` cannot move one there, and it takes a human seat the
+  computer plays as a player who dropped out.
 - Citation: the command table, legacy:38938-38946. Manual §I Game
-  Options is silent on console commands.
+  Options is silent on console commands. The three developer codes were
+  tried in the original with its developer mode on, in November 2026.
+  `src/net/test_command_pipeline.c`,
+  `a_units_name_as_a_code_makes_that_unit` and
+  `the_ai_and_control_codes_change_who_plays_a_seat`.
 
 ## D-009: A save carries the command queue
 

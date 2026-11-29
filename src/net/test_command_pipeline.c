@@ -566,7 +566,8 @@ static void cp_code(uint8_t seat, unsigned code, unsigned param) {
 }
 
 /* The first word names the command whatever its case, the rest are
- * its arguments, and developer tooling is not in the table. */
+ * its arguments, and developer tooling D-008 leaves out is not in the
+ * table. */
 TEST(a_typed_line_names_its_command) {
     ConsoleCmdLine l;
     ASSERT_EQ_INT(CONSOLE_CMD_NOW_I_SEE, ConsoleCmd_Parse("NOWISEE", &l));
@@ -717,6 +718,190 @@ TEST(each_power_code_does_what_the_original_did) {
     ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
     ASSERT(w->console.share_pct[3] == 0.5f);
     ASSERT(w->console.share_pct[1] == ECONOMY_SHARE_PCT);
+    cp_end();
+}
+
+static int cp_find_owned(int def_idx, int seat);
+
+/* A unit's name typed as a command makes that unit where the command
+ * says, for the typist or a seat it names, and only where the room
+ * allows the codes. */
+TEST(a_units_name_as_a_code_makes_that_unit) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    ConsoleCmdLine l;
+    ASSERT_EQ_INT(CONSOLE_CMD_UNIT, ConsoleCmd_Parse(Units_GetDef(CP_DEF_WALKER)->unitname, &l));
+    ASSERT(ConsoleCmd_IsPowerCode(CONSOLE_CMD_UNIT));
+    ASSERT_EQ_INT(CONSOLE_CMD_UNKNOWN, ConsoleCmd_Parse("NOSUCHUNIT", &l));
+    ASSERT(TAK_ConsoleCodeNeedsRoom(TAK_CODE_UNIT));
+
+    cp_code(1, TAK_CODE_UNIT, 0);
+    g_cmd.build_type_id = CP_DEF_WALKER;
+    g_cmd.target_x = 800;
+    g_cmd.target_y = 900;
+    g_cmd.target_unit_id = 1;
+    /* The room has the codes off: nothing. */
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(-1, cp_find_owned(CP_DEF_WALKER, 1));
+    w->cfg.power_codes = 1;
+    /* No seat named: nothing, as the original takes none. */
+    g_cmd.target_unit_id = 0;
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    g_cmd.target_unit_id = 1;
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    int one = cp_find_owned(CP_DEF_WALKER, 1);
+    ASSERT(one >= 0);
+    ASSERT_EQ_INT(800, cp_unit(one)->world_x);
+    ASSERT_EQ_INT(900, cp_unit(one)->world_y);
+    /* Four for seat 2, in a square about the point. */
+    cp_code(1, TAK_CODE_UNIT, 4);
+    g_cmd.build_type_id = CP_DEF_WALKER;
+    g_cmd.target_x = 1600;
+    g_cmd.target_y = 1600;
+    g_cmd.target_unit_id = 2;
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    int count = 0, theirs = 0;
+    const Unit *units = Units_GetActive(&count);
+    for (int i = 0; i < count; i++)
+        if (units[i].alive == UNIT_ALIVE_ACTIVE && units[i].player_id == 2 &&
+            (int)units[i].def_idx == CP_DEF_WALKER) theirs++;
+    ASSERT_EQ_INT(4, theirs);
+    /* No such type, no such seat and more than the typed line allows
+     * are refused. */
+    g_cmd.build_type_id = 9999;
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    g_cmd.build_type_id = CP_DEF_WALKER;
+    g_cmd.target_unit_id = 99;
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    cp_code(1, TAK_CODE_UNIT, TAK_CODE_UNIT_MAX + 1);
+    g_cmd.build_type_id = CP_DEF_WALKER;
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    /* A seat that has resigned gets none. */
+    cp_code(1, TAK_CODE_UNIT, 0);
+    g_cmd.build_type_id = CP_DEF_WALKER;
+    g_cmd.target_unit_id = 3;
+    w->resigned[3] = 1;
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(-1, cp_find_owned(CP_DEF_WALKER, 3));
+    /* A building stands on the cell grid, as its build site would. */
+    cp_code(1, TAK_CODE_UNIT, 0);
+    g_cmd.build_type_id = CP_DEF_HALL;
+    g_cmd.target_x = 2405;
+    g_cmd.target_y = 2391;
+    g_cmd.target_unit_id = 1;
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    int hall = cp_find_owned(CP_DEF_HALL, 1);
+    ASSERT(hall >= 0);
+    int32_t hx = 2405, hy = 2391;
+    Units_SnapBuildSite(CP_DEF_HALL, &hx, &hy);
+    ASSERT_EQ_INT(hx, cp_unit(hall)->world_x);
+    ASSERT_EQ_INT(hy, cp_unit(hall)->world_y);
+    /* Typed, a line with no player is for the typist, and one with more
+     * than the player and the count does nothing. */
+    char typed[64];
+    const char *name = Units_GetDef(CP_DEF_WALKER)->unitname;
+    ConsoleCmd_SetPointer(1, 1200, 2400);
+    Units_SetLocalPlayer(2);
+    snprintf(typed, sizeof typed, "%s", name);
+    ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run(typed));
+    Units_SetLocalPlayer(1);
+    cp_tick();
+    int typed_one = -1;
+    units = Units_GetActive(&count);
+    for (int i = 0; i < count; i++)
+        if (units[i].alive == UNIT_ALIVE_ACTIVE && units[i].player_id == 2 &&
+            (int)units[i].def_idx == CP_DEF_WALKER && units[i].world_y > 2000) typed_one = i;
+    ASSERT(typed_one >= 0);
+    snprintf(typed, sizeof typed, "%s 0 2 9", name);
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run(typed));
+    ConsoleCmd_SetPointer(0, 0, 0);
+    cp_end();
+}
+
+/* +AI hands a seat to the computer and takes it back, and +Control
+ * points this machine's orders at another seat outside a match. */
+TEST(the_ai_and_control_codes_change_who_plays_a_seat) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    ConsoleCmdLine l;
+    ASSERT_EQ_INT(CONSOLE_CMD_AI, ConsoleCmd_Parse("ai 1", &l));
+    ASSERT_EQ_INT(CONSOLE_CMD_CONTROL, ConsoleCmd_Parse("Control 1", &l));
+    ASSERT(ConsoleCmd_IsPowerCode(CONSOLE_CMD_AI));
+    ASSERT(ConsoleCmd_IsPowerCode(CONSOLE_CMD_CONTROL));
+    ASSERT(TAK_ConsoleCodeNeedsRoom(TAK_CODE_AI));
+
+    cp_code(1, TAK_CODE_AI, 2);
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(TAK_SLOT_HUMAN, (int)w->cfg.players[1].kind);
+    w->cfg.power_codes = 1;
+    uint32_t before = TAK_SimHash();
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(TAK_SLOT_AI, (int)w->cfg.players[1].kind);
+    ASSERT(TAK_SimHash() != before);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(TAK_SLOT_HUMAN, (int)w->cfg.players[1].kind);
+    /* A closed seat and no seat have no computer to flip. */
+    cp_code(1, TAK_CODE_AI, 6);
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    cp_code(1, TAK_CODE_AI, 0);
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+
+    /* Typed: the player is numbered from 0 and has to be given. */
+    Units_SetLocalPlayer(1);
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("AI"));
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("AI 1 2"));
+    ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run("AI 1"));
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Control"));
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Control 6"));
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Control 1 2"));
+    ASSERT_EQ_INT(CONSOLE_RAN_LOCAL, ConsoleCmd_Run("Control 1"));
+    ASSERT_EQ_INT(2, Units_LocalPlayer());
+    Units_SetLocalPlayer(1);
+    w->cfg.power_codes = 0;
+    ASSERT_EQ_INT(CONSOLE_RAN_REFUSED, ConsoleCmd_Run("Control 1"));
+    ASSERT_EQ_INT(1, Units_LocalPlayer());
+    cp_end();
+}
+
+/* The square is spaced by the body the move class gives, not the unit
+ * file's own footprint, and a second batch at the same point goes round
+ * the first: no two units share a cell. */
+TEST(a_units_code_sets_bodies_apart_and_round_those_there) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    w->cfg.power_codes = 1;
+    /* A sword's unit file names its class and no footprint. */
+    UnitDef *d = (UnitDef *)Units_GetDef(CP_DEF_SQUAD2);
+    d->footprint_x = d->footprint_z = 0;
+    int batches[2] = { 30, 8 };
+    for (int b = 0; b < 2; b++) {
+        cp_code(1, TAK_CODE_UNIT, batches[b]);
+        g_cmd.target_unit_id = 1;
+        g_cmd.build_type_id = CP_DEF_SQUAD2;
+        g_cmd.target_x = 1600;
+        g_cmd.target_y = 1600;
+        ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    }
+    int count = 0;
+    const Unit *units = Units_GetActive(&count);
+    int made = 0;
+    for (int i = 0; i < count; i++)
+        if (units[i].alive == UNIT_ALIVE_ACTIVE) made++;
+    ASSERT_EQ_INT(38, made);
+    int shared = 0;
+    for (int i = 0; i < count; i++) {
+        if (units[i].alive != UNIT_ALIVE_ACTIVE) continue;
+        int ax = Occ_TileOf(units[i].world_x - 16), ay = Occ_TileOf(units[i].world_y - 16);
+        for (int j = i + 1; j < count; j++) {
+            if (units[j].alive != UNIT_ALIVE_ACTIVE) continue;
+            int bx = Occ_TileOf(units[j].world_x - 16), by = Occ_TileOf(units[j].world_y - 16);
+            if (ax < bx + 2 && bx < ax + 2 && ay < by + 2 && by < ay + 2) shared++;
+        }
+    }
+    ASSERT_EQ_INT(0, shared);
+    /* Free ground keeps the square: 2 cells and 8 px between centres. */
+    ASSERT_EQ_INT(40, units[1].world_x - units[0].world_x);
+    ASSERT_EQ_INT(units[0].world_y, units[1].world_y);
     cp_end();
 }
 
@@ -4780,6 +4965,9 @@ int main(int argc, char **argv) {
     RUN(a_typed_line_names_its_command);
     RUN(a_power_code_is_refused_unless_the_room_allows_it);
     RUN(each_power_code_does_what_the_original_did);
+    RUN(a_units_name_as_a_code_makes_that_unit);
+    RUN(the_ai_and_control_codes_change_who_plays_a_seat);
+    RUN(a_units_code_sets_bodies_apart_and_round_those_there);
     RUN(the_ending_codes_take_the_armies_they_name);
     RUN(the_ending_codes_take_a_transports_riders);
     RUN(the_ending_codes_call_the_battle_at_once);

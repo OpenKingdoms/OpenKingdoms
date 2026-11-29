@@ -10,7 +10,8 @@
  * (legacy:154470-154500). The original looks the first word up, case
  * blind, in three tables it registers at legacy:38938-38946: one any
  * player may use, one that needs the room's power codes, and developer
- * tooling, which is not here.
+ * tooling. The developer codes here are power codes (D-008), and so is
+ * +UNITNAME, which is in no table.
  *
  * Whatever changes the battle goes out as a TAK_CMD_POWER_CODE, so
  * every machine applies it on the same tick. The rest changes this
@@ -37,6 +38,9 @@ typedef enum ConsoleCmdId {
     CONSOLE_CMD_BURN_ONE,
     CONSOLE_CMD_BURN_ALL,
     CONSOLE_CMD_LOTSA_BLOOD,
+    /* From the developer table, as power codes here. */
+    CONSOLE_CMD_AI,
+    CONSOLE_CMD_CONTROL,
     /* Open to every room. */
     CONSOLE_CMD_CLOCK,
     CONSOLE_CMD_CONTOUR,
@@ -53,6 +57,9 @@ typedef enum ConsoleCmdId {
     CONSOLE_CMD_SHARE_MANA_LIMIT,
     CONSOLE_CMD_LOGO,
     CONSOLE_CMD_NET_STATS,
+    /* A unit's name typed as a command: +ARASWORD makes one. A power
+     * code, though it is in no table. */
+    CONSOLE_CMD_UNIT,
     CONSOLE_CMD_COUNT
 } ConsoleCmdId;
 
@@ -85,11 +92,17 @@ typedef enum ConsoleRun {
     CONSOLE_RAN_LOCAL,       /* changed something on this machine      */
     CONSOLE_RAN_SENT,        /* went out for every machine to apply    */
     CONSOLE_RAN_REFUSED,     /* a power code the room did not allow    */
-    CONSOLE_RAN_NOT_IN_YET   /* known, with nothing here to act on yet */
+    CONSOLE_RAN_NOT_IN_YET,  /* known, with nothing here to act on yet */
+    CONSOLE_RAN_NOT_IN_MATCH /* known, and kept out of a match         */
 } ConsoleRun;
 
 /* Run the line after its '+'. The caller echoes the line itself. */
 ConsoleRun ConsoleCmd_Run(const char *text);
+
+/* Where on the map the pointer is, for a command that acts there. The
+ * game screen says each frame. Off the map view the middle of the view
+ * is used. */
+void ConsoleCmd_SetPointer(int over_world, int32_t world_x, int32_t world_y);
 
 /* The settings a command keeps between battles, handed to the modules
  * that read them. Called when a battle starts. */

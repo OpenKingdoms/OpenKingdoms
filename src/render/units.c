@@ -7677,6 +7677,140 @@ int Units_CanSetDownAt(int def_idx, int32_t world_x, int32_t world_y) {
     return unit_spot_clear(Units_GetDef(def_idx), world_x, world_y, 0);
 }
 
+/* A body near enough to a free-spot search to refuse one of its spots. */
+typedef struct SpotBody {
+    int32_t x0, y0, x1, y1;
+} SpotBody;
+static SpotBody g_spot_near[TAK_MAX_UNITS];
+/* The near bodies bucketed by top-left corner, so a spot reads only those
+ * that can reach it. Any overlap refuses, so bucket order is no matter. */
+#define SPOT_GRID 256
+static int32_t g_spot_head[SPOT_GRID * SPOT_GRID];
+static int32_t g_spot_next[TAK_MAX_UNITS];
+static int16_t g_spot_ships[TAK_MAX_UNITS];
+static int32_t g_spot_ox, g_spot_oy, g_spot_maxw, g_spot_maxh;
+static int     g_spot_shift, g_spot_gw, g_spot_ships_n;
+
+static int spot_bucket(int32_t v) {
+    if (v < 0) return 0;
+    v >>= g_spot_shift;
+    return v < g_spot_gw ? (int)v : g_spot_gw - 1;
+}
+
+/* Whether def d's body centred on (x, y) holds no cell a near body holds,
+ * keeps its hull off near ships, and has ground its kind stands on. */
+static int spot_free(GameWorld *world, const UnitDef *d, const UnitDef *hd,
+                     int fx, int fz, int slope, int32_t x, int32_t y) {
+    int32_t x0 = x - fx * 8, x1 = x + fx * 8;
+    int32_t y0 = y - fz * 8, y1 = y + fz * 8;
+    if (x0 < 16 || y0 < 16 ||
+        x1 > world->map_pixels_w - 16 || y1 > world->map_pixels_h - 16)
+        return 0;
+    int c0 = spot_bucket(x0 - g_spot_maxw - g_spot_ox), c1 = spot_bucket(x1 - g_spot_ox);
+    int r0 = spot_bucket(y0 - g_spot_maxh - g_spot_oy), r1 = spot_bucket(y1 - g_spot_oy);
+    for (int r = r0; r <= r1; r++)
+        for (int c = c0; c <= c1; c++)
+            for (int32_t k = g_spot_head[r * g_spot_gw + c]; k >= 0; k = g_spot_next[k]) {
+                const SpotBody *b = &g_spot_near[k];
+                if (b->x0 < x1 && b->x1 > x0 && b->y0 < y1 && b->y1 > y0) return 0;
+            }
+    for (int k = 0; hd && k < g_spot_ships_n; k++) {
+        const Unit *o = &g_units[g_spot_ships[k]];
+        if (!ship_hulls_apart(hd, x, y, 3.14159265f, def_hull(o->def_idx),
+                              o->world_x, o->world_y, o->heading,
+                              UNIT_HULL_MARGIN))
+            return 0;
+    }
+    /* A flyer minds no ground, as its walk does not. */
+    if (d->can_fly) return 1;
+    return site_ground_clear(world, d, NULL, 0, fx, fz, slope, x0 + 8, y0 + 8);
+}
+
+int Units_NearestFreeSpot(int def_idx, int32_t x, int32_t y, int max_r,
+                          int32_t *out_x, int32_t *out_y) {
+    GameWorld *world = World_Get();
+    const UnitDef *d = Units_GetDef(def_idx);
+    if (!world || !d || max_r < 0) return 0;
+    /* A building keeps to the cell grid, as a build site does. */
+    int step = 8;
+    if (!build_def_walks(d)) {
+        Units_SnapBuildSite(def_idx, &x, &y);
+        step = 16;
+    }
+    int fx = 1, fz = 1;
+    unit_mobile_footprint(world, d, &fx, &fz);
+    const UnitDef *hd = def_hull(def_idx);
+    int hreach = hd ? hd->hull_fore_px + hd->hull_aft_px + hd->hull_half_beam_px : 0;
+    int slope = unit_effective_max_slope(d, unit_move_class(world, d));
+    if (slope <= 0) slope = 12;
+    /* Buckets of 32 px or more, the search box at most SPOT_GRID across. */
+    int32_t span = 2 * ((int32_t)max_r + 64);
+    g_spot_ox = x - max_r - 64;
+    g_spot_oy = y - max_r - 64;
+    g_spot_shift = 5;
+    while ((span >> g_spot_shift) + 1 > SPOT_GRID) g_spot_shift++;
+    g_spot_gw = (int)(span >> g_spot_shift) + 1;
+    for (int k = 0; k < g_spot_gw * g_spot_gw; k++) g_spot_head[k] = -1;
+    g_spot_maxw = g_spot_maxh = 0;
+    g_spot_ships_n = 0;
+    /* Every body that could touch a spot in reach, in handle order. */
+    int nn = 0;
+    for (int i = 0; i < g_unit_count; i++) {
+        const Unit *u = &g_units[i];
+        if (u->alive != UNIT_ALIVE_ACTIVE || u->carried_by >= 0) continue;
+        const UnitDef *ud = Units_GetDef(u->def_idx);
+        if (!ud || (ud->can_fly && !unit_is_mobile_occupant(u, ud))) continue;
+        int ufx = 1, ufz = 1;
+        if (unit_def_is_structure(ud)) {
+            ufx = ud->footprint_x > 0 ? ud->footprint_x : 1;
+            ufz = ud->footprint_z > 0 ? ud->footprint_z : 1;
+            if (u->facing & 1) { int t = ufx; ufx = ufz; ufz = t; }
+        } else {
+            unit_occ_fp(u, &ufx, &ufz);
+        }
+        const UnitDef *ohd = hd ? def_hull(u->def_idx) : NULL;
+        int reach = max_r + (ufx > ufz ? ufx : ufz) * 8 + (fx > fz ? fx : fz) * 8;
+        if (ohd) {
+            int hr = hreach + ohd->hull_fore_px + ohd->hull_aft_px +
+                     ohd->hull_half_beam_px + 4 + max_r;
+            if (hr > reach) reach = hr;
+        }
+        if (abs(u->world_x - x) > reach || abs(u->world_y - y) > reach) continue;
+        SpotBody *b = &g_spot_near[nn];
+        b->x0 = u->world_x - ufx * 8;
+        b->x1 = u->world_x + ufx * 8;
+        b->y0 = u->world_y - ufz * 8;
+        b->y1 = u->world_y + ufz * 8;
+        if (ufx * 16 > g_spot_maxw) g_spot_maxw = ufx * 16;
+        if (ufz * 16 > g_spot_maxh) g_spot_maxh = ufz * 16;
+        int cell = spot_bucket(b->y0 - g_spot_oy) * g_spot_gw + spot_bucket(b->x0 - g_spot_ox);
+        g_spot_next[nn] = g_spot_head[cell];
+        g_spot_head[cell] = nn;
+        if (ohd) g_spot_ships[g_spot_ships_n++] = (int16_t)i;
+        nn++;
+    }
+    /* Square rings outward a step at a time, each in a fixed order, until
+     * no ring left can hold a spot nearer than the best found. */
+    int64_t best = -1, lim = (int64_t)max_r * max_r;
+    for (int r = 0; r * step <= max_r; r++) {
+        int64_t inner = (int64_t)r * step * r * step;
+        if (best >= 0 && inner >= best) break;
+        for (int j = -r; j <= r; j++) {
+            int edge = j == -r || j == r;
+            for (int i = -r; i <= r; i += edge || r == 0 ? 1 : 2 * r) {
+                int64_t d2 = (int64_t)i * step * i * step + (int64_t)j * step * j * step;
+                if (d2 > lim || (best >= 0 && d2 >= best)) continue;
+                int32_t sx = x + i * step, sy = y + j * step;
+                if (!spot_free(world, d, hd, fx, fz, slope, sx, sy)) continue;
+                best = d2;
+                *out_x = sx;
+                *out_y = sy;
+            }
+        }
+    }
+    return best >= 0;
+}
+
 /* ── Build menu / canbuild enumeration ──────────────────────────── */
 
 int Units_BeginBuildingForUnit(int builder_handle,
@@ -10861,6 +10995,10 @@ static void unit_mobile_footprint(const GameWorld *w, const UnitDef *d,
     if (fz > 8) fz = 8;
     *out_fx = fx;
     *out_fz = fz;
+}
+
+void Units_DefMobileFootprint(int def_idx, int *out_fx, int *out_fz) {
+    unit_mobile_footprint(World_Get(), Units_GetDef(def_idx), out_fx, out_fz);
 }
 
 /* Resolved once per unit: the step test runs per probe and must not

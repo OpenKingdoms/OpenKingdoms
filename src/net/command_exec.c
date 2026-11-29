@@ -159,6 +159,67 @@ static int exec_console_code(const TAK_GameCommand *cmd, GameWorld *w) {
             return exec_unit_fraction(cmd->target_x, &c->share_limit[seat]);
         case TAK_CODE_SHARE_PCT:
             return exec_unit_fraction(cmd->target_x, &c->share_pct[seat]);
+        case TAK_CODE_AI: {
+            /* +AI: the computer leaves the seat or takes it, as when a
+             * player drops in or out. */
+            if (!exec_seat_valid(param) || w->resigned[param]) return 0;
+            PlayerSlot *slot = &w->cfg.players[param - 1];
+            if (slot->kind == TAK_SLOT_AI) {
+                slot->kind = TAK_SLOT_HUMAN;
+                Units_EndComputerFights((int)param);
+            } else if (slot->kind == TAK_SLOT_HUMAN) {
+                slot->kind = TAK_SLOT_AI;
+            } else {
+                return 0;
+            }
+            return 1;
+        }
+        case TAK_CODE_UNIT: {
+            /* +UNITNAME: finished units of that type at the point, for
+             * the seat named, set out in a square. */
+            int def = (int)cmd->build_type_id;
+            unsigned owner = cmd->target_unit_id;
+            int n = param ? (int)param : 1;
+            if (!Units_GetDef(def) || !exec_seat_valid(owner) ||
+                w->cfg.players[owner - 1].kind == TAK_SLOT_CLOSED ||
+                w->resigned[owner] || n > TAK_CODE_UNIT_MAX)
+                return 0;
+            int cols = 1;
+            while (cols * cols < n) cols++;
+            /* Spaced by the cells the unit blocks with, from its move
+             * class, and a ship's hull, which spawns lying north to south.
+             * A hull no longer than its beam is a circle of that radius. */
+            int fx = 1, fz = 1, fore = 0, aft = 0, beam = 0;
+            Units_DefMobileFootprint(def, &fx, &fz);
+            int32_t gap_x = (fx > fz ? fx : fz) * 16, gap_y = gap_x;
+            if (Units_DefHull(def, &fore, &aft, &beam)) {
+                int32_t len = fore + aft > 2 * beam ? fore + aft : 2 * beam;
+                if (2 * beam > gap_x) gap_x = 2 * beam;
+                if (len > gap_y) gap_y = len;
+            }
+            /* 8 px between bodies. */
+            gap_x += 8;
+            gap_y += 8;
+            int32_t gap = gap_x > gap_y ? gap_x : gap_y;
+            int made = 0;
+            for (int k = 0; k < n; k++) {
+                int64_t x = (int64_t)cmd->target_x + (k % cols) * gap_x - (cols - 1) * gap_x / 2;
+                int64_t y = (int64_t)cmd->target_y + (k / cols) * gap_y - (cols - 1) * gap_y / 2;
+                if (x < 16) x = 16;
+                if (y < 16) y = 16;
+                if (x > w->map_pixels_w - 16) x = w->map_pixels_w - 16;
+                if (y > w->map_pixels_h - 16) y = w->map_pixels_h - 16;
+                /* Round what stands there already. The first unit with no spot
+                 * ends the batch, so a point with no room costs one search. */
+                int32_t sx, sy;
+                if (!Units_NearestFreeSpot(def, (int32_t)x, (int32_t)y,
+                                           cols * gap + 128, &sx, &sy))
+                    break;
+                if (Units_Spawn(def, (int)owner, Units_PlayerColorIndex((int)owner),
+                                sx, sy) >= 0) made++;
+            }
+            return made > 0;
+        }
         default:
             return 0;
     }

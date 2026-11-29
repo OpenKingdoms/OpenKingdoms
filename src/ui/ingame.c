@@ -2564,6 +2564,8 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
          * view knows: a flyer up at its height in either view. */
         int hover_unit = over_world
                        ? ig_view()->pointer_to_unit(world, platform, mx, my) : -1;
+        /* A typed command that acts at a place acts under the pointer. */
+        ConsoleCmd_SetPointer(over_world, hover_x, hover_y);
         if (over_world && HUD_GetCommandMode() != 0) {
             int mode = HUD_GetCommandMode();
             int cid = InGame_CommandCursorOn(mode, hover_unit, hover_x, hover_y);

@@ -316,6 +316,11 @@ int Chat_Submit(uint32_t now_ms) {
             ConsoleCmdLine l;
             ConsoleCmd_Parse(s + 1, &l);
             snprintf(note, sizeof(note), "+%s is not in yet.", ConsoleCmd_Name(l.id));
+        } else if (ran == CONSOLE_RAN_NOT_IN_MATCH) {
+            ConsoleCmdLine l;
+            ConsoleCmd_Parse(s + 1, &l);
+            snprintf(note, sizeof(note), "+%s works only outside a match.",
+                     ConsoleCmd_Name(l.id));
         }
     }
 

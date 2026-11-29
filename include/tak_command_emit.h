@@ -57,6 +57,9 @@ int TAK_Cmd_EmitFormation(const int *handles, const int32_t *xy, int n,
  * sharing flags, a mana gift, resigning, a power code. */
 int TAK_Cmd_EmitSeat(uint8_t type,
                      int32_t target_x, uint16_t build_type_id, uint16_t arg);
+/* The same with a point on the map and a seat named in the command. */
+int TAK_Cmd_EmitSeatAt(uint8_t type, int32_t world_x, int32_t world_y,
+                       uint32_t named_seat, uint16_t build_type_id, uint16_t arg);
 
 /* While locked every emit is refused and nothing reaches the queue,
  * which is how a replay keeps the player to looking. */
