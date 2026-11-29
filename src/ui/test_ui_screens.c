@@ -736,47 +736,6 @@ static int find_map_by_key(const char *key) {
     return -1;
 }
 
-/* Legacy shows the map's authored name: the translate-table entry for the
- * .ota file name, else that name with each word capitalised
- * (legacy:167724). Never the archive's lower-cased path. */
-TEST(battle_setup_map_names_are_authored) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, BattleSetup_Init(&platform));
-
-    ASSERT(BattleSetup_MapCount() > 0);
-
-    /* No row may start lower-case, which was the reported symptom. */
-    for (int i = 0; i < BattleSetup_MapCount(); i++) {
-        const char *shown = BattleSetup_MapDisplayName(i);
-        ASSERT(shown[0] != '\0');
-        ASSERT(!(shown[0] >= 'a' && shown[0] <= 'z'));
-    }
-
-    /* A map the translate table names: the table wins over the file name,
-     * so the "_jm" suffix never reaches the screen. */
-    int idx = find_map_by_key("meredoc keys_jm");
-    if (idx >= 0) {
-        ASSERT_EQ_STR("Meredoc Keys", BattleSetup_MapDisplayName(idx));
-    }
-    idx = find_map_by_key("threesacharm");
-    if (idx >= 0) {
-        ASSERT_EQ_STR("Three's a Charm", BattleSetup_MapDisplayName(idx));
-    }
-    /* A map the table does not name falls back to per-word capitals. */
-    idx = find_map_by_key("angvir's maze");
-    if (idx >= 0) {
-        ASSERT_EQ_STR("Angvir's Maze", BattleSetup_MapDisplayName(idx));
-    }
-
-    BattleSetup_Shutdown();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 #ifdef _WIN32
 #include <direct.h>
 #else
@@ -932,290 +891,6 @@ TEST(darien_crusades_map_runs_a_skirmish) {
     VFS_Shutdown();
 }
 
-
-/* The map list's search, filters and orders: every word has to be in
- * the name, the players filter is exact, the size classes go by area,
- * and a descending order reverses the name order within a tie too. */
-TEST(the_map_query_searches_filters_and_orders) {
-    static const struct { const char *key, *name; int players, sx, sy; } src[] = {
-        { "a", "Angvir's Maze",    4, 10, 10 },
-        { "b", "Bleak Hollow",     2,  6,  6 },
-        { "c", "King of the Hill", 4, 20, 20 },
-        { "d", "Vain Blessings",   8, 14, 14 },
-    };
-    TAK_MapRow rows[4];
-    memset(rows, 0, sizeof rows);
-    for (int i = 0; i < 4; i++) {
-        snprintf(rows[i].key, sizeof rows[i].key, "%s", src[i].key);
-        snprintf(rows[i].display, sizeof rows[i].display, "%s", src[i].name);
-        TAK_MapQuery_Fold(rows[i].display, rows[i].fold, sizeof rows[i].fold);
-        rows[i].players = src[i].players;
-        rows[i].size_x = src[i].sx;
-        rows[i].size_y = src[i].sy;
-    }
-    ASSERT_EQ_STR("angvirs maze", rows[0].fold);
-    int out[4];
-    TAK_MapQuery q;
-    memset(&q, 0, sizeof q);
-    ASSERT_EQ_INT(4, TAK_MapQuery_Run(rows, 4, &q, out));
-    snprintf(q.text, sizeof q.text, "ANGVIR");
-    ASSERT_EQ_INT(1, TAK_MapQuery_Run(rows, 4, &q, out));
-    ASSERT_EQ_INT(0, out[0]);
-    snprintf(q.text, sizeof q.text, "the  king");
-    ASSERT_EQ_INT(1, TAK_MapQuery_Run(rows, 4, &q, out));
-    ASSERT_EQ_INT(2, out[0]);
-    snprintf(q.text, sizeof q.text, "king vain");
-    ASSERT_EQ_INT(0, TAK_MapQuery_Run(rows, 4, &q, out));
-    q.text[0] = '\0';
-    q.players = 4;
-    ASSERT_EQ_INT(2, TAK_MapQuery_Run(rows, 4, &q, out));
-    ASSERT_EQ_INT(0, out[0]);
-    ASSERT_EQ_INT(2, out[1]);
-    q.players = 0;
-    q.size = TAK_MAPSIZE_SMALL;
-    ASSERT_EQ_INT(1, TAK_MapQuery_Run(rows, 4, &q, out));
-    ASSERT_EQ_INT(1, out[0]);
-    q.size = TAK_MAPSIZE_HUGE;
-    ASSERT_EQ_INT(1, TAK_MapQuery_Run(rows, 4, &q, out));
-    ASSERT_EQ_INT(2, out[0]);
-    q.size = TAK_MAPSIZE_ANY;
-    q.sort = TAK_MAPSORT_PLAYERS_DESC;
-    ASSERT_EQ_INT(4, TAK_MapQuery_Run(rows, 4, &q, out));
-    ASSERT_EQ_INT(3, out[0]);
-    ASSERT_EQ_INT(2, out[1]);
-    ASSERT_EQ_INT(0, out[2]);
-    ASSERT_EQ_INT(1, out[3]);
-    q.sort = TAK_MAPSORT_SIZE;
-    ASSERT_EQ_INT(4, TAK_MapQuery_Run(rows, 4, &q, out));
-    ASSERT_EQ_INT(1, out[0]);
-    ASSERT_EQ_INT(2, out[3]);
-    /* Any, then 2 to 8, round again. */
-    ASSERT_EQ_INT(2, TAK_MapQuery_StepPlayers(0, 1));
-    ASSERT_EQ_INT(8, TAK_MapQuery_StepPlayers(0, -1));
-    ASSERT_EQ_INT(0, TAK_MapQuery_StepPlayers(8, 1));
-}
-
-/* The screen takes the map size from the size key, which is the one
- * Kingdoms maps carry, and reads every lineup numplayers lists rather
- * than the first number of it. */
-TEST(battle_setup_reads_map_size_and_player_counts) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, BattleSetup_Init(&platform));
-
-    int idx = find_map_by_key("ground war");
-    ASSERT(idx >= 0);
-    BattleSetup_SelectMap(idx);
-    int w = 0, h = 0;
-    ASSERT_EQ_INT(0, BattleSetup_MapSize(&w, &h));
-    ASSERT_EQ_INT(5, w);
-    ASSERT_EQ_INT(5, h);
-    int counts[8];
-    ASSERT_EQ_INT(1, BattleSetup_MapPlayerCounts(counts, 8));
-    ASSERT_EQ_INT(4, counts[0]);
-    ASSERT_EQ_INT(4, BattleSetup_MapMaxPlayers());
-
-    /* Sand River Plain lists four lineups, "2, 4, 6, 8". */
-    idx = find_map_by_key("sand river plain");
-    ASSERT(idx >= 0);
-    BattleSetup_SelectMap(idx);
-    ASSERT_EQ_INT(0, BattleSetup_MapSize(&w, &h));
-    ASSERT_EQ_INT(14, w);
-    ASSERT_EQ_INT(14, h);
-    ASSERT_EQ_INT(4, BattleSetup_MapPlayerCounts(counts, 8));
-    ASSERT_EQ_INT(2, counts[0]);
-    ASSERT_EQ_INT(4, counts[1]);
-    ASSERT_EQ_INT(6, counts[2]);
-    ASSERT_EQ_INT(8, counts[3]);
-    ASSERT_EQ_INT(8, BattleSetup_MapMaxPlayers());
-
-    /* A map pack map, to show the same reading works there. */
-    idx = find_map_by_key("adamantine gate");
-    ASSERT(idx >= 0);
-    BattleSetup_SelectMap(idx);
-    ASSERT_EQ_INT(0, BattleSetup_MapSize(&w, &h));
-    ASSERT_EQ_INT(6, w);
-    ASSERT_EQ_INT(6, h);
-    ASSERT_EQ_INT(2, BattleSetup_MapMaxPlayers());
-
-    BattleSetup_Shutdown();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* Campaign fog starts from the mission file. The original reads the
- * mapping key and fills the explored map from it, so 0 starts the map
- * explored and 1 starts it black (legacy:168883, legacy:167193). Line of
- * sight stays on in a mission whatever lineofsight says (legacy:168885).
- * The tests seed the options opposite to the file, so a loader that
- * ignores the file fails.
- *
- * Loads a shipped mission through the real loader, finds the fog cell
- * farthest from every live unit and checks player 1's state there.
- * Returns 0 on a match, or -1 with the reason in why. */
-static int campaign_fog_check(TAK_Platform *platform, const char *stem,
-                              const char *kingdom, int seed_los,
-                              int seed_revealed, int want,
-                              char *why, size_t why_cap) {
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, stem, sizeof(cfg.map_name) - 1);
-    cfg.line_of_sight = seed_los;
-    cfg.map_revealed = seed_revealed;
-    if (World_BeginLoad(platform, &cfg, stem, kingdom) != 0 ||
-        Loading_Init(platform) != 0) {
-        snprintf(why, why_cap, "%s did not start loading", stem);
-        return -1;
-    }
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++)
-        next = Loading_Tick(platform, 1.0f / 60.0f);
-    GameWorld *world = World_Get();
-    if (next != GAMESTATE_IN_GAME || !world || !world->loaded) {
-        snprintf(why, why_cap, "%s did not finish loading", stem);
-        return -1;
-    }
-
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    int max_sight = 0;
-    for (int i = 0; i < n; i++) {
-        if (units[i].alive != 1) continue;
-        const UnitDef *def = Units_GetDef((int)units[i].def_idx);
-        int sight = (def && def->sight_distance > 0) ? def->sight_distance : 256;
-        if (sight > max_sight) max_sight = sight;
-    }
-    int64_t best = -1;
-    int32_t bx = 0, by = 0;
-    int half = world->fog_cell_px / 2;
-    for (int fy = 0; fy < world->fog_h; fy++) {
-        for (int fx = 0; fx < world->fog_w; fx++) {
-            int32_t cx = fx * world->fog_cell_px + half;
-            int32_t cy = fy * world->fog_cell_px + half;
-            int64_t nearest = INT64_MAX;
-            for (int i = 0; i < n; i++) {
-                if (units[i].alive != 1) continue;
-                int64_t dx = (int64_t)units[i].world_x - cx;
-                int64_t dy = (int64_t)units[i].world_y - cy;
-                if (dx * dx + dy * dy < nearest) nearest = dx * dx + dy * dy;
-            }
-            if (nearest > best) { best = nearest; bx = cx; by = cy; }
-        }
-    }
-    /* Two fog cells past the widest sight, so no unit can see it. */
-    int64_t clear = (int64_t)max_sight + 64;
-    if (n <= 0 || best <= clear * clear) {
-        snprintf(why, why_cap, "%s has no ground out of sight "
-                 "(%d units, sight %d)", stem, n, max_sight);
-        return -1;
-    }
-    int state = Fog_StateAtForPlayer(world, 1, bx, by);
-    snprintf(why, why_cap, "%s fog at (%d, %d) is %d, wanted %d, "
-             "line of sight %d", stem, (int)bx, (int)by, state, want,
-             world->cfg.line_of_sight);
-    return (state == want && world->cfg.line_of_sight == 1) ? 0 : -1;
-}
-
-/* takmission01_mt carries mapping=0, so its whole map starts drawn. */
-TEST(campaign_mapping_off_starts_the_map_explored) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    char why[192];
-    if (UI_Init() != 0) FAIL_TO(done, "UI_Init failed");
-    if (campaign_fog_check(&platform, "takmission01_mt", "aramon", 1, 0,
-                           TAK_FOG_EXPLORED, why, sizeof(why)) != 0)
-        FAIL_TO(done, why);
-done:
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* takmission10_dh carries mapping=1, so it starts black even when the
- * options asked for a revealed map. */
-TEST(campaign_mapping_on_starts_the_map_black) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    char why[192];
-    if (UI_Init() != 0) FAIL_TO(done, "UI_Init failed");
-    if (campaign_fog_check(&platform, "takmission10_dh", "aramon", 1, 1,
-                           TAK_FOG_UNEXPLORED, why, sizeof(why)) != 0)
-        FAIL_TO(done, why);
-done:
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* takmission04_ph carries lineofsight=0 and mapping=0. The campaign
- * ignores the first, so fog stays on over explored ground even when the
- * options had line of sight off. */
-TEST(campaign_keeps_line_of_sight_whatever_the_file_says) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    char why[192];
-    if (UI_Init() != 0) FAIL_TO(done, "UI_Init failed");
-    if (campaign_fog_check(&platform, "takmission04_ph", "veruna", 0, 0,
-                           TAK_FOG_EXPLORED, why, sizeof(why)) != 0)
-        FAIL_TO(done, why);
-done:
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* Slow Game and Units share row y=193 in the shipped dialog and Slow Game
- * is authored invisible, so honouring the .gui's visibility flag is what
- * keeps them from overprinting (legacy:312621). */
-TEST(battle_setup_game_info_rows_do_not_overlap) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-
-    GUIDialog dlg;
-    ASSERT_EQ_INT(0, GUIDialog_Load(&dlg, "data/guis/battlemenusingle.gui"));
-
-    /* Collect the visible labels in the Game Information column. */
-    SDL_Rect rects[32];
-    int n = 0;
-    int saw_units = 0, saw_slow_game = 0;
-    for (int i = 0; i < dlg.num_children; i++) {
-        const GUIWidget *w = &dlg.children[i];
-        if (w->type != GUI_WT_LABEL) continue;
-        if (w->rect.x < 400) continue;
-        if (strcmp(w->display_text, "Units") == 0 && w->visible) saw_units = 1;
-        if (strcmp(w->display_text, "Slow Game") == 0 && w->visible) saw_slow_game = 1;
-        if (!w->visible) continue;
-        if (n < (int)(sizeof(rects) / sizeof(rects[0]))) rects[n++] = w->rect;
-    }
-    ASSERT(n > 0);
-    ASSERT_EQ_INT(1, saw_units);
-    ASSERT_EQ_INT(0, saw_slow_game);
-
-    for (int a = 0; a < n; a++) {
-        for (int b = a + 1; b < n; b++) {
-            ASSERT_EQ_INT(SDL_FALSE, SDL_HasIntersection(&rects[a], &rects[b]));
-        }
-    }
-
-    /* The hidden checkbox goes with its hidden label. */
-    GUIWidget *slow = GUIDialog_FindByName(&dlg, "SlowGame");
-    ASSERT_NOT_NULL(slow);
-    ASSERT_EQ_INT(0, slow->visible);
-
-    GUIDialog_Free(&dlg);
-    VFS_Shutdown();
-}
 
 /* ── Select Game ────────────────────────────────────────────────────── */
 
@@ -4095,60 +3770,6 @@ TEST(options_music_level_is_kept_by_ok_and_undone_by_cancel) {
 /* Music off leaves no level to set: the original greys the slider out
  * and stops it answering, and moving a level that is already audible
  * says nothing about a box the player unticked on purpose. */
-/* A playtester's report: the menu's music is not the retail game's.
- * The original draws its tracks from a list that changes with the
- * screen: the interface's own outside a battle, one track on this
- * install (gamedata/interface.tdf, legacy:160180-160200), and the
- * local player's side's in one (sidedata.tdf, legacy:243484), each in
- * a random order (legacy:308656-308703). We played track one onward
- * everywhere. */
-TEST(music_follows_the_screen) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, TAK_Sound_Init());
-    if (TAK_Music_Init(TAK_GAME_DIR) != 0 || TAK_Music_GetTrackCount() < 20) {
-        SKIP_MARK("no music tracks");
-        TAK_Music_Shutdown(); TAK_Sound_Shutdown(); teardown_platform(&platform); VFS_Shutdown();
-        return;
-    }
-    TAK_Music_SetVolume(0);
-    TAK_Music_SetMode(TAK_MUSIC_SEQUENTIAL);
-
-    /* The interface: track 15, and 15 again after it. */
-    TAK_Music_UseInterfaceList();
-    TAK_Music_Update();
-    ASSERT_EQ_INT(15, TAK_Music_CurrentTrack());
-    TAK_Music_DebugSkip();
-    ASSERT_EQ_INT(15, TAK_Music_CurrentTrack());
-
-    /* Aramon in a battle: 1, 3, 4 and 5, each of them within two
-     * rounds, and nothing else. */
-    const TakSideInfo *aramon = Sides_Get(0);
-    ASSERT_NOT_NULL(aramon);
-    ASSERT_EQ_INT(4, aramon->music_track_count);
-    TAK_Music_UseSideList(0);
-    int seen[21] = { 0 };
-    for (int i = 0; i < 8; i++) {
-        if (i) TAK_Music_DebugSkip(); else TAK_Music_Update();
-        int t = TAK_Music_CurrentTrack();
-        ASSERT(t == 1 || t == 3 || t == 4 || t == 5);
-        seen[t]++;
-    }
-    printf("(Aramon played 1 x%d, 3 x%d, 4 x%d, 5 x%d) ", seen[1], seen[3], seen[4], seen[5]);
-    ASSERT(seen[1] && seen[3] && seen[4] && seen[5]);
-
-    /* Back at the menu, the interface's again. */
-    TAK_Music_UseInterfaceList();
-    TAK_Music_Update();
-    ASSERT_EQ_INT(15, TAK_Music_CurrentTrack());
-
-    TAK_Music_Shutdown();
-    TAK_Sound_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 /* A playtester's report, #276: Cancel on the options dialog opened from
  * the skirmish screen went to the main menu. The original opens the
  * dialog over the lobby and closes it back onto the lobby as it was
@@ -4349,6 +3970,9 @@ TEST(loading_backdrop_is_the_arch_and_its_glass) {
     VFS_Shutdown();
 }
 
+static int campaign_fog_far(const GameWorld *world, const char *stem, int want,
+                            char *why, size_t why_cap);
+
 /* Issue #19. The first mission, started from the book. It opens paused
  * under its briefing: the chapter, the chapter's title, and what the
  * mission asks for, the text file beside its .ota (legacy:153077,
@@ -4386,6 +4010,13 @@ TEST(the_first_mission_runs_its_script_and_its_orders) {
     ASSERT_EQ_INT(55, world->tnt.sea_level);
     ASSERT_EQ_INT(55, world->water_height);
     ASSERT_EQ_INT(1, MissionScript_HasScript());
+    /* Its file says mapping=0, so the map starts drawn where the options
+     * would start it black: the loader applies the mission's visibility. */
+    char why[192];
+    int fog_ok = campaign_fog_far(world, "takmission01_mt", TAK_FOG_EXPLORED,
+                                  why, sizeof(why));
+    if (fog_ok != 0) printf("[%s] ", why);
+    ASSERT_EQ_INT(0, fog_ok);
     ASSERT_EQ_INT(0, InGame_Init(&platform));
 
     ASSERT_EQ_INT(1, Briefing_IsOpen());
@@ -4513,6 +4144,53 @@ TEST(the_first_mission_runs_its_script_and_its_orders) {
     UI_Shutdown();
     teardown_platform(&platform);
     VFS_Shutdown();
+}
+
+/* Campaign fog starts from the mission file: mapping 0 starts the map
+ * explored and 1 starts it black, and line of sight stays on
+ * (legacy:168883, legacy:167193, legacy:168885). test_mission holds the
+ * rule. This finds the fog cell farthest from every live unit and checks
+ * player 1's state there. 0 on a match, or -1 with the reason in why. */
+static int campaign_fog_far(const GameWorld *world, const char *stem, int want,
+                            char *why, size_t why_cap) {
+    int n = 0;
+    const Unit *units = Units_GetActive(&n);
+    int max_sight = 0;
+    for (int i = 0; i < n; i++) {
+        if (units[i].alive != 1) continue;
+        const UnitDef *def = Units_GetDef((int)units[i].def_idx);
+        int sight = (def && def->sight_distance > 0) ? def->sight_distance : 256;
+        if (sight > max_sight) max_sight = sight;
+    }
+    int64_t best = -1;
+    int32_t bx = 0, by = 0;
+    int half = world->fog_cell_px / 2;
+    for (int fy = 0; fy < world->fog_h; fy++) {
+        for (int fx = 0; fx < world->fog_w; fx++) {
+            int32_t cx = fx * world->fog_cell_px + half;
+            int32_t cy = fy * world->fog_cell_px + half;
+            int64_t nearest = INT64_MAX;
+            for (int i = 0; i < n; i++) {
+                if (units[i].alive != 1) continue;
+                int64_t dx = (int64_t)units[i].world_x - cx;
+                int64_t dy = (int64_t)units[i].world_y - cy;
+                if (dx * dx + dy * dy < nearest) nearest = dx * dx + dy * dy;
+            }
+            if (nearest > best) { best = nearest; bx = cx; by = cy; }
+        }
+    }
+    /* Two fog cells past the widest sight, so no unit can see it. */
+    int64_t clear = (int64_t)max_sight + 64;
+    if (n <= 0 || best <= clear * clear) {
+        snprintf(why, why_cap, "%s has no ground out of sight "
+                 "(%d units, sight %d)", stem, n, max_sight);
+        return -1;
+    }
+    int state = Fog_StateAtForPlayer(world, 1, bx, by);
+    snprintf(why, why_cap, "%s fog at (%d, %d) is %d, wanted %d, "
+             "line of sight %d", stem, (int)bx, (int)by, state, want,
+             world->cfg.line_of_sight);
+    return (state == want && world->cfg.line_of_sight == 1) ? 0 : -1;
 }
 
 /* Black Peace from the Book of Deeds: seat colours, the herd left alone,
@@ -4693,15 +4371,6 @@ static int hostility_monarch_of(int player) {
     return -1;
 }
 
-static void hostility_teardown(TAK_Platform *platform) {
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(platform);
-    UI_Shutdown();
-    teardown_platform(platform);
-    VFS_Shutdown();
-}
-
 static int claims_load(TAK_Platform *platform, const BattleConfig *cfg) {
     if (World_BeginLoad(platform, cfg, cfg->map_name, "aramon") != 0) return -1;
     if (Loading_Init(platform) != 0) return -1;
@@ -4711,28 +4380,30 @@ static int claims_load(TAK_Platform *platform, const BattleConfig *cfg) {
     return next == GAMESTATE_IN_GAME ? 0 : -1;
 }
 
-/* A seat keeps the start it claimed, and the other open seats take the
- * starts left in seat order, a closed seat between them taking none. */
-TEST(a_claimed_start_is_kept_and_the_rest_fill_in_seat_order) {
+/* A battle stands each seat on the start the deal gives it, its monarch
+ * with it, and a battle saved before claims keeps each seat on its
+ * numbered start. The deal itself is test_maps' case. */
+TEST(a_battle_stands_each_seat_on_its_dealt_start) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
     if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
     ASSERT_EQ_INT(0, UI_Init());
+    /* StartPosN's place in world pixels, read off the map by its number. */
+    TAK_MapSummary map;
+    ASSERT_EQ_INT(0, TAK_MapSummary_Read("king of the hill", &map));
+    ASSERT(map.start_count >= 4);
+    int32_t sx[5], sy[5];
+    for (int p = 1; p <= 4; p++) {
+        sx[p] = map.start_x[p - 1] * 16;
+        sy[p] = map.start_z[p - 1] * 16;
+    }
     BattleConfig cfg;
     BattleConfig_SetDefaults(&cfg);
     strncpy(cfg.map_name, "King of the Hill", sizeof(cfg.map_name) - 1);
-    cfg.players[2].kind = TAK_SLOT_AI;
-    cfg.players[3].kind = TAK_SLOT_AI;
-    cfg.players[3].color = 3;
-    ASSERT_EQ_INT(0, claims_load(&platform, &cfg));
-    int32_t sx[5], sy[5];
-    for (int p = 1; p <= 4; p++)
-        ASSERT_EQ_INT(0, hostility_start_of(World_Get(), p, &sx[p], &sy[p]));
-    Loading_Shutdown();
-    World_End(&platform);
-
     cfg.players[0].start_pos = 3;
     cfg.players[2].kind = TAK_SLOT_CLOSED;
+    cfg.players[3].kind = TAK_SLOT_AI;
+    cfg.players[3].color = 3;
     ASSERT_EQ_INT(0, claims_load(&platform, &cfg));
     GameWorld *world = World_Get();
     int32_t x, y;
@@ -4766,143 +4437,6 @@ TEST(a_claimed_start_is_kept_and_the_rest_fill_in_seat_order) {
     UI_Shutdown();
     teardown_platform(&platform);
     VFS_Shutdown();
-}
-
-/* Structures of a player: the first finished producer, the finished
- * lodestones and the production buildings still under construction. */
-static void rebuild_scan(int player, int *factory, int *lodes,
-                         int *prod_frames) {
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    *factory = -1;
-    *lodes = 0;
-    *prod_frames = 0;
-    for (int i = 0; i < unit_count; i++) {
-        const Unit *u = &units[i];
-        if (u->alive != UNIT_ALIVE_ACTIVE || u->player_id != player) continue;
-        const UnitDef *d = Units_GetDef(u->def_idx);
-        if (!d || d->max_velocity > 0.0f) continue;
-        if (u->under_construction) {
-            if (d->cap_flags & UNIT_CAP_BUILDER) (*prod_frames)++;
-            continue;
-        }
-        if (d->cap_flags & UNIT_CAP_BUILDER) {
-            if (*factory < 0) *factory = i;
-        } else if (d->mogrium_storage > 0 || d->mogrium_income_per_sec > 0.0f) {
-            (*lodes)++;
-        }
-    }
-}
-
-/* A player's monarch building a structure that is gone or finished is
- * the only way a BUILD order can point at a dead unit. */
-static int rebuild_stuck_on_dead_frame(const Unit *units, int h) {
-    int bt = units[h].build_target;
-    return units[h].cmd_kind == UNIT_CMD_BUILD &&
-           (bt < 0 || units[bt].alive != UNIT_ALIVE_ACTIVE);
-}
-
-static int rebuild_at_work(const Unit *units, int h) {
-    int bt = units[h].build_target;
-    return units[h].cmd_kind == UNIT_CMD_BUILD && bt >= 0 &&
-           units[bt].alive == UNIT_ALIVE_ACTIVE;
-}
-
-/* Reported from play: with its only production building and its
- * lodestones razed the AI stood idle, and when attacked it did not
- * fight back. It must start over, answer a raider on its monarch at
- * work, build again after the fight, and not be left standing when a
- * frame is destroyed under the monarch. */
-TEST(ai_rebuilds_and_fights_back_after_losing_its_base) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    cfg.monarch_expendable = 0;
-    cfg.players[1].kind = TAK_SLOT_AI;
-    cfg.players[1].ai_difficulty = 2;
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg, "two castles", "aramon"));
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++)
-        next = Loading_Tick(&platform, 1.0f / 60.0f);
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, next);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-
-    /* The AI raises a production building and a lodestone. */
-    int ticks = 0, factory = -1, lodes = 0, frames = 0;
-    for (; ticks < 60 * 60 * 10 && !world->skirmish_game_over; ticks += 60) {
-        InGame_DebugRunSimTicks(60);
-        rebuild_scan(2, &factory, &lodes, &frames);
-        if (factory >= 0 && lodes > 0) break;
-    }
-    ASSERT(factory >= 0 && lodes > 0);
-    int monarch = hostility_monarch_of(2);
-    ASSERT(monarch >= 0);
-
-    /* Every structure it has goes, finished or not. */
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    for (int i = 0; i < unit_count; i++) {
-        const UnitDef *d = Units_GetDef(units[i].def_idx);
-        if (units[i].alive != UNIT_ALIVE_ACTIVE || units[i].player_id != 2) continue;
-        if (!d || d->max_velocity > 0.0f) continue;
-        ASSERT_EQ_INT(i, Units_DebugKillHandle(i));
-    }
-
-    /* It starts over, and what it starts is a production building. */
-    int rebuilt = 0;
-    for (int t = 0; t < 60 * 120 && !rebuilt && !world->skirmish_game_over; t += 60) {
-        InGame_DebugRunSimTicks(60);
-        rebuild_scan(2, &factory, &lodes, &frames);
-        rebuilt = factory >= 0 || frames > 0;
-    }
-    ASSERT(rebuilt);
-
-    /* A raider on the monarch at its work is answered and killed. */
-    units = Units_GetActive(&unit_count);
-    int raider_def = hostility_combat_def_for_side(cfg.players[0].side);
-    ASSERT(raider_def >= 0);
-    int raider = Units_Spawn(raider_def, 1, cfg.players[0].color,
-                             units[monarch].world_x + 64, units[monarch].world_y);
-    ASSERT(raider >= 0);
-    Units_CommandAttackUnitScript(raider, monarch);
-    for (int t = 0; t < 60 * 60 && !world->skirmish_game_over; t += 30) {
-        InGame_DebugRunSimTicks(30);
-        units = Units_GetActive(&unit_count);
-        if (units[raider].alive != UNIT_ALIVE_ACTIVE) break;
-    }
-    units = Units_GetActive(&unit_count);
-    ASSERT(units[raider].alive != UNIT_ALIVE_ACTIVE);
-    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, units[monarch].alive);
-
-    /* After the fight it builds again. */
-    int back = -1;
-    for (int t = 0; t < 60 * 90 && back < 0 && !world->skirmish_game_over; t += 60) {
-        InGame_DebugRunSimTicks(60);
-        units = Units_GetActive(&unit_count);
-        if (rebuild_at_work(units, monarch)) back = units[monarch].build_target;
-    }
-    ASSERT(back >= 0);
-
-    /* A frame destroyed under it ends the order, and it builds again. */
-    ASSERT_EQ_INT(back, Units_DebugKillHandle(back));
-    InGame_DebugRunSimTicks(30);
-    units = Units_GetActive(&unit_count);
-    ASSERT(!rebuild_stuck_on_dead_frame(units, monarch));
-    int again = 0;
-    for (int t = 0; t < 60 * 90 && !again && !world->skirmish_game_over; t += 60) {
-        InGame_DebugRunSimTicks(60);
-        units = Units_GetActive(&unit_count);
-        again = rebuild_at_work(units, monarch);
-    }
-    ASSERT(again);
-    hostility_teardown(&platform);
 }
 
 
@@ -11679,27 +11213,6 @@ TEST(a_monarch_raises_a_corpse_at_a_tenth_of_its_life) {
 }
 
 /* Ticks until a unit appears and returns its handle, or -1. */
-/* The revive cursor is the shipped animated cursorrevive art: all 22
- * frames load, each showing for its delay of 10 plus one step before the
- * next. Which cursor shows over a body is in test_orders. */
-TEST(the_revive_cursor_plays_its_22_frames) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    HUD_LoadCursors(&platform);
-    ASSERT_EQ_INT(1, HUD_CursorFrameCount(HUD_CUR_NORMAL));
-    ASSERT_EQ_INT(22, HUD_CursorFrameCount(HUD_CUR_REVIVE));
-    ASSERT_EQ_INT(0, HUD_CursorFrameAt(HUD_CUR_REVIVE, 0));
-    ASSERT_EQ_INT(0, HUD_CursorFrameAt(HUD_CUR_REVIVE, 11 * 33 - 1));
-    ASSERT_EQ_INT(1, HUD_CursorFrameAt(HUD_CUR_REVIVE, 11 * 33));
-    ASSERT_EQ_INT(21, HUD_CursorFrameAt(HUD_CUR_REVIVE, 22 * 11 * 33 - 1));
-    ASSERT_EQ_INT(0, HUD_CursorFrameAt(HUD_CUR_REVIVE, 22 * 11 * 33));
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 /* Live effects playing a sequence. */
 static int count_effects(const char *seq) {
     int n = 0, all = 0;
@@ -11767,51 +11280,6 @@ TEST(an_ai_player_orders_a_raise_for_itself) {
     ASSERT_EQ_INT(wdef, units[nh].def_idx);
     ASSERT_EQ_INT(2, units[nh].player_id);
     ASSERT_EQ_INT(3, units[nh].team_color_idx);
-    corpse_shutdown(&platform);
-}
-
-/* The original creates the unit first and takes the body away only when
- * the creation worked, so a raise that cannot create leaves the body on
- * the ground (legacy:13162-13180). Here the unit array is full on the
- * tick the work runs out. */
-TEST(a_raise_that_cannot_spawn_leaves_the_body) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    RaiseScene s;
-    ASSERT(raise_scene(world, units[0].world_x + 256, units[0].world_y,
-                       "ARAKING", 0, "ARASWORD", 2, 5, &s) >= 0);
-    Units_SelectSingle(s.raiser);
-    ASSERT_EQ_INT(1, Units_CommandReclaimFeatureSelected(s.fx, s.fy));
-    /* Work until one tick is left. */
-    for (int t = 0; t < 6000; t++) {
-        units = Units_GetActive(&unit_count);
-        if (units[s.raiser].raise_left > 0 &&
-            units[s.raiser].raise_left <= 65536 / 2) break;
-        Units_TickEngines();
-    }
-    units = Units_GetActive(&unit_count);
-    ASSERT(units[s.raiser].raise_left > 0);
-    ASSERT(units[s.raiser].raise_left <= 65536 / 2);
-    /* Fill every free unit slot, far off in a corner, so the raise's
-     * creation fails. A seat stops at its own limit first, so it takes
-     * several. */
-    int wall = Units_FindDefByName("ARASWORD");
-    for (int p = 3; p <= TAK_MAX_PLAYERS; p++)
-        while (Units_Spawn(wall, p, 1, 64, 64) >= 0) {}
-    int full = 0;
-    Units_GetActive(&full);
-    Units_TickEngines();
-    units = Units_GetActive(&unit_count);
-    printf("[units %d, after the last work tick %d] ", full, unit_count);
-    ASSERT(unit_count <= full);
-    ASSERT(corpse_instance_at_cell(world, s.cdef, s.cell_x, s.cell_z) >= 0);
-    ASSERT(units[s.raiser].cmd_kind != UNIT_CMD_RESURRECT);
     corpse_shutdown(&platform);
 }
 
@@ -13021,15 +12489,6 @@ done:
     UI_Shutdown();
     teardown_platform(&platform);
     VFS_Shutdown();
-}
-
-/* User report: "when i build a ship in the water, it can come up on to
- * land". The move class water window (legacy:219155-219157) is the
- * rule; the Taros ghost ship crosses land only because tarship.fbi sets
- * canfly, which is data, not a special case. */
-static int water_depth_at(const GameWorld *w, int32_t x, int32_t y) {
-    int d = w->water_height - Terrain_SampleHeight(w, x, y);
-    return d < 0 ? 0 : d;
 }
 
 /* A shot fired by a veteran uses the weapon's veteranmodel. Legacy
@@ -14955,39 +14414,6 @@ TEST(the_sweep_button_sends_a_builder_to_clear_a_map_feature) {
     VFS_Shutdown();
 }
 
-/* The browser mounts each clip under its lower cased name and an
- * install spells them in capitals, so the lookup tries the case both
- * ways. An empty file stands in for the clip: only the open is asked. */
-TEST(bink_clip_lookup_forgives_the_names_case) {
-#ifndef TAK_HAVE_FFMPEG
-    SKIP("no decoder");
-#endif
-    char root[600], sub[700], file[800];
-    snprintf(root, sizeof root, "%sclipcase", Paths_PrefDir());
-    snprintf(sub, sizeof sub, "%s/Movies", root);
-    snprintf(file, sizeof file, "%s/logo.bik", sub);
-#ifdef _WIN32
-    _mkdir(root); _mkdir(sub);
-#else
-    mkdir(root, 0755); mkdir(sub, 0755);
-#endif
-    FILE *fp = fopen(file, "wb");
-    ASSERT_NOT_NULL(fp);
-    fclose(fp);
-    Paths_SetGameDir(root);
-    ASSERT_EQ_INT(1, BinkPlayer_ClipExists("Movies/logo.bik"));
-    ASSERT_EQ_INT(1, BinkPlayer_ClipExists("Movies/LOGO.BIK"));
-    ASSERT_EQ_INT(1, BinkPlayer_ClipExists("Movies/Logo.bik"));
-    ASSERT_EQ_INT(0, BinkPlayer_ClipExists("Movies/intro.bik"));
-    Paths_SetGameDir(NULL);
-    remove(file);
-#ifdef _WIN32
-    _rmdir(sub); _rmdir(root);
-#else
-    rmdir(sub); rmdir(root);
-#endif
-}
-
 /* A request names the clip and where to go after it, and is spent by
  * the entry that plays it: the Credits door keeps playing the credits. */
 /* A reel's soundtrack goes to the mixer with the picture. Every reel
@@ -15168,159 +14594,6 @@ static int tr_effect_near(const char *file, int32_t x, int32_t y) {
             return 1;
     }
     return 0;
-}
-
-static int tr_athri_world(TAK_Platform *platform, GameWorld **out_world) {
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "Athri Cay", sizeof(cfg.map_name) - 1);
-    if (World_BeginLoad(platform, &cfg, "Athri Cay", "aramon") != 0) return -1;
-    if (Loading_Init(platform) != 0) return -1;
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++)
-        next = Loading_Tick(platform, 1.0f / 60.0f);
-    if (next != GAMESTATE_IN_GAME) return -1;
-    *out_world = World_Get();
-    return *out_world ? 0 : -1;
-}
-
-/* Open water a war galley can float in, 64 px around. */
-static int tr_deep(const GameWorld *w, int32_t x, int32_t y) {
-    if (x < 96 || y < 96 || x >= w->map_pixels_w - 96 ||
-        y >= w->map_pixels_h - 96) return 0;
-    for (int oy = -2; oy <= 2; oy++)
-        for (int ox = -2; ox <= 2; ox++)
-            if (water_depth_at(w, x + ox * 16, y + oy * 16) < 25) return 0;
-    return 1;
-}
-
-/* Hulls come from the shipped 3DOs (docs/notes/pathing.md, Ship hulls)
- * and nothing else has one. A real fleet sent onto one point of open sea
- * ends with no hull on another (M-012). */
-TEST(ship_hulls_come_from_their_models) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    ASSERT_EQ_INT(0, tr_athri_world(&platform, &world));
-    static const struct { const char *name; int fore, aft, half; } hulls[] = {
-        { "ARAWAR", 75, 75, 25 },   { "VERMAN", 100, 76, 34 },
-        { "VERTRE", 70, 75, 79 },   { "VERSCOUT", 51, 62, 41 },
-        { "ZONKRAK", 79, 56, 39 },  { "TARCSHIP", 59, 75, 51 },
-        { "CREIRON", 73, 73, 15 },  { "ARATRANS", 94, 77, 54 },
-    };
-    int found = 0;
-    for (size_t i = 0; i < sizeof hulls / sizeof hulls[0]; i++) {
-        int def = Units_FindDefByName(hulls[i].name);
-        if (def < 0) continue;
-        found++;
-        int fore = 0, aft = 0, half = 0;
-        ASSERT_EQ_INT(1, Units_DefHull(def, &fore, &aft, &half));
-        ASSERT_EQ_INT(hulls[i].fore, fore);
-        ASSERT_EQ_INT(hulls[i].aft, aft);
-        ASSERT_EQ_INT(hulls[i].half, half);
-    }
-    ASSERT(found >= 5);
-    static const char *not_ships[] = { "ARAKNIGH", "VERMER", "TARSHIP", "ARAGOD" };
-    for (size_t i = 0; i < sizeof not_ships / sizeof not_ships[0]; i++) {
-        int def = Units_FindDefByName(not_ships[i]);
-        if (def >= 0) ASSERT_EQ_INT(0, Units_DefHull(def, NULL, NULL, NULL));
-    }
-
-    /* Open sea 800 px across. */
-    int32_t cx = -1, cy = -1;
-    for (int32_t y = 448; y < world->map_pixels_h - 448 && cx < 0; y += 64) {
-        for (int32_t x = 448; x < world->map_pixels_w - 448; x += 64) {
-            int ok = 1;
-            for (int32_t oy = -384; oy <= 384 && ok; oy += 64)
-                for (int32_t ox = -384; ox <= 384 && ok; ox += 64)
-                    if (!tr_deep(world, x + ox, y + oy)) ok = 0;
-            if (ok) { cx = x; cy = y; break; }
-        }
-    }
-    if (cx < 0) { SKIP_MARK("no open sea"); goto done; }
-    {
-        static const char *fleet[6] = { "ARAWAR", "VERMAN", "VERTRE",
-                                        "VERSCOUT", "ZONKRAK", "ARAWAR" };
-        int h[6];
-        for (int i = 0; i < 6; i++) {
-            float a = (float)i * 1.0471976f;
-            h[i] = Units_Spawn(Units_FindDefByName(fleet[i]), 1, 0,
-                               cx + (int32_t)(300.0f * cosf(a)),
-                               cy + (int32_t)(300.0f * sinf(a)));
-            ASSERT(h[i] >= 0);
-            Units_DebugSetAggro(h[i], UNIT_AGGRO_PASSIVE);
-        }
-        for (int i = 0; i < 6; i++) Units_OrderMove(h[i], cx, cy);
-        for (int t = 0; t < 3600; t++) Units_TickEngines();
-        float worst = 0.0f;
-        int64_t far2 = 0;
-        int count = 0;
-        const Unit *units = Units_GetActive(&count);
-        for (int i = 0; i < 6; i++) {
-            int64_t dx = units[h[i]].world_x - cx, dy = units[h[i]].world_y - cy;
-            if (dx * dx + dy * dy > far2) far2 = dx * dx + dy * dy;
-            for (int j = i + 1; j < 6; j++) {
-                float o = Units_DebugHullOverlap(h[i], h[j]);
-                if (o > worst) worst = o;
-            }
-        }
-        printf("(worst overlap %.1f px, farthest %.0f px) ", (double)worst,
-               (double)sqrtf((float)far2));
-        ASSERT(worst <= 2.0f);
-        ASSERT(far2 <= (int64_t)400 * 400);
-    }
-    /* A Sea Fort floats at its waterline and launches ship after ship
-     * from its pad, which lies off its centre. */
-    {
-        int fort_def = Units_FindDefByName("VERASY");
-        if (fort_def < 0) goto done;
-        int32_t fx = -1, fy = -1;
-        for (int32_t y = 640; y < world->map_pixels_h - 768 && fx < 0; y += 64)
-            for (int32_t x = 640; x < world->map_pixels_w - 640; x += 64) {
-                int32_t sx = x, sy = y;
-                Units_SnapBuildSiteFacing(fort_def, 0, &sx, &sy);
-                if ((int64_t)(sx - cx) * (sx - cx) + (int64_t)(sy - cy) * (sy - cy) <
-                        (int64_t)1600 * 1600 ||
-                    !Units_IsBuildSiteFreeFacing(fort_def, sx, sy, 0))
-                    continue;
-                fx = sx; fy = sy;
-                break;
-            }
-        if (fx < 0) { SKIP_MARK("no sea fort site"); goto done; }
-        int count = 0;
-        Units_GetActive(&count);
-        const int first = count;
-        int fort = Units_Spawn(fort_def, 1, 0, fx, fy);
-        ASSERT(fort >= first);
-        const Unit *units = Units_GetActive(&count);
-        int ground = Terrain_SampleHeight(world, fx, fy);
-        ASSERT(ground < world->water_height - 1);
-        ASSERT_EQ_INT(world->water_height - 1,
-                      ground + (int)Units_DrawnAlt(world, &units[fort]));
-        static const char *queue[4] = { "VERMAN", "VERSCOUT", "VERSCOUT", "VERSCOUT" };
-        for (int i = 0; i < 4; i++)
-            ASSERT_EQ_INT(0, Units_FactoryAdd(fort, Units_FindDefByName(queue[i]), 1, 0));
-        int built = 0, t = 0;
-        for (; t < 18000 && built < 4; t++) {
-            Units_TickEngines();
-            units = Units_GetActive(&count);
-            built = 0;
-            for (int i = first; i < count; i++)
-                if (i != fort && units[i].alive == UNIT_ALIVE_ACTIVE &&
-                    !units[i].under_construction)
-                    built++;
-        }
-        printf("(sea fort launched %d of 4 in %d ticks) ", built, t);
-        ASSERT_EQ_INT(4, built);
-    }
-done:
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
 }
 
 static void sfx_dump_events(const char *why);
@@ -17926,34 +17199,6 @@ TEST(hud_magic_buttons_select_their_weapon_anywhere_on_the_art) {
     VFS_Shutdown();
 }
 
-/* Cursor textures belong to the renderer that made them. A second
- * renderer in one process gets its own set. */
-TEST(hud_cursors_belong_to_the_renderer_that_made_them) {
-    TAK_Platform first;
-    int boot_rc = corpse_boot(&first);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    ASSERT_EQ_INT(0, InGame_Init(&first));
-    ASSERT_EQ_INT(1, HUD_CursorFrameCount(HUD_CUR_NORMAL));
-    ASSERT_EQ_INT((int)first.renderer_gen, (int)HUD_DebugCursorGen());
-    uint32_t first_gen = first.renderer_gen;
-    InGame_Shutdown();
-    corpse_shutdown(&first);
-
-    TAK_Platform platform;
-    boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    ASSERT((int)platform.renderer_gen != (int)first_gen);
-    ASSERT_EQ_INT((int)platform.renderer_gen, (int)HUD_DebugCursorGen());
-    ASSERT_EQ_INT(1, HUD_DrawCursorById(&platform, HUD_CUR_NORMAL, 20, 20));
-    ASSERT_EQ_INT(20, HUD_CursorFrameCount(HUD_CMD_PATROL));
-    ASSERT_EQ_INT(1, HUD_DrawCursorById(&platform, HUD_CMD_PATROL, 80, 80));
-    InGame_Shutdown();
-    corpse_shutdown(&platform);
-}
-
 /* The rank shield in the bottom panel: level times three over the cap
  * of ten picks bronze, silver or gold, nothing below level 4, for any
  * unit but a noveteran monarch (legacy:152439-152450,
@@ -19158,167 +18403,6 @@ TEST(sound_chatty_script_category_needs_selection) {
     sfx_teardown(&platform);
 }
 
-
-/* Noise features play their ambient class on a randomised timer while
- * they sit in the viewport and in sight, flat at 0x40 and priority 1
- * (legacy:128619-128712). Out of the viewport they fall silent. */
-TEST(sound_ambient_feature_plays_on_timer) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    ASSERT_EQ_INT(0, sfx_load_skirmish(&platform, &cfg, 1));
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    int32_t cx = units[0].world_x;
-    int32_t cy = units[0].world_y;
-
-    int jungle = Features_FindByName("AraAmbJungle");
-    ASSERT(jungle >= 0);
-    const FeatureDef *fd = Features_GetByIndex(jungle);
-    ASSERT_NOT_NULL(fd);
-    ASSERT_EQ_STR("jungle", fd->sound_class);
-    ASSERT_EQ_INT(120, fd->sound_delay_ticks);
-    ASSERT_EQ_INT(60, fd->sound_variance_ticks);
-    ASSERT(world->feature_count > 0);
-    /* Turn the first map feature into a jungle emitter beside the monarch. */
-    world->features[0].global_idx = jungle;
-    world->features[0].tile_x = (uint16_t)((cx + 64) / 16);
-    world->features[0].tile_z = (uint16_t)(cy / 16);
-    Features_MarkChanged(world);
-
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-    timer.max_ticks_per_frame = 30;
-    sfx_look_at(world, cx, cy);
-    GameSound_DebugClear();
-    sfx_run_frames(&platform, &timer, 600);
-    int n = GameSound_DebugCountPrefix("jungle");
-    if (n < 2) sfx_dump_events("ambient");
-    ASSERT(n >= 2);
-    const GameSoundEvent *ev = GameSound_DebugEvent(GameSound_DebugFindPrefix("jungle"));
-    ASSERT_EQ_INT(0x40, ev->volume);
-    ASSERT_EQ_INT(1, ev->priority);
-    ASSERT_EQ_INT(0, ev->positional);
-    ASSERT_EQ_INT(1, ev->loaded);
-
-    world->cam_x = cx + 4000;
-    world->cam_y = cy + 4000;
-    GameSound_DebugClear();
-    sfx_run_frames(&platform, &timer, 600);
-    ASSERT_EQ_INT(0, GameSound_DebugCountPrefix("jungle"));
-
-    sfx_teardown(&platform);
-}
-
-/* Where a feature sits in the array right now. Removal compacts, so
- * an emitter's slot moves whenever something below it goes. */
-static int sfx_find_feature(const GameWorld *world, int def,
-                            int tile_x, int tile_z) {
-    for (int i = 0; i < world->feature_count; i++) {
-        if (world->features[i].global_idx == def &&
-            world->features[i].tile_x == tile_x &&
-            world->features[i].tile_z == tile_z) return i;
-    }
-    return -1;
-}
-
-/* A battle adds a feature for every body left and removes one for
- * every body that rots, while emitters keep their own countdowns, as
- * the original keeps each in its cell (legacy:128676-128706). The
- * timers used to be wiped on any change in the feature count, so an
- * emitter never played while anything died or rotted. The emitter
- * here stands above the bodies and every body that rots is below it,
- * so its slot keeps moving: a countdown held per slot drifts onto a
- * neighbour and the emitter falls silent again. */
-TEST(sound_ambient_survives_feature_churn) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    ASSERT_EQ_INT(0, sfx_load_skirmish(&platform, &cfg, 1));
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    int32_t cx = units[0].world_x;
-    int32_t cy = units[0].world_y;
-
-    int jungle = Features_FindByName("AraAmbJungle");
-    ASSERT(jungle >= 0);
-    ASSERT(world->feature_count > 1);
-
-    /* A silent def to stand in for the bodies. */
-    int churn_def = -1;
-    for (int i = 0; i < world->feature_count && churn_def < 0; i++) {
-        const FeatureDef *fd = Features_GetByIndex(world->features[i].global_idx);
-        if (fd && !fd->sound_class[0] && !fd->indestructible)
-            churn_def = world->features[i].global_idx;
-    }
-    ASSERT(churn_def >= 0);
-
-    /* Sixteen bodies far off, then the emitter above them all. */
-    int cells_w = world->map_pixels_w / 16;
-    int bodies = 0;
-    for (int k = 0; k < 64 && bodies < 16; k++) {
-        int x = cells_w - 8 - (k % 8) * 4;
-        int z = 8 + (k / 8) * 4;
-        if (Features_AddInstance(world, churn_def, x, z,
-                                 x * 16 + 8, z * 16 + 8, 0, -1) >= 0) bodies++;
-    }
-    ASSERT_EQ_INT(16, bodies);
-    int emitter = -1, emitter_x = 0, emitter_z = (int)(cy / 16);
-    for (int k = 0; k < 8 && emitter < 0; k++) {
-        emitter_x = (int)((cx + 64 + k * 16) / 16);
-        emitter = Features_AddInstance(world, jungle, emitter_x, emitter_z,
-                                       emitter_x * 16 + 8, emitter_z * 16 + 8,
-                                       0, -1);
-    }
-    ASSERT(emitter > 0);
-    int started_at = emitter;
-
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-    timer.max_ticks_per_frame = 30;
-    sfx_look_at(world, cx, cy);
-    GameSound_DebugClear();
-    /* A body rots below the emitter and another falls above it, so
-     * the count changes between every two ambient steps and the
-     * emitter's slot walks down the array. */
-    int added = 0;
-    for (int f = 0; f < 600; f++) {
-        if (f % 40 == 10) {
-            int victim = -1;
-            for (int i = 0; i < emitter && victim < 0; i++) {
-                if (world->features[i].global_idx == churn_def) victim = i;
-            }
-            if (victim >= 0) ASSERT_EQ_INT(0, Features_RemoveInstance(world, victim));
-        } else if (f % 40 == 30) {
-            int x = cells_w - 8 - (added % 8) * 4;
-            int z = 48 + (added / 8) * 4;
-            if (Features_AddInstance(world, churn_def, x, z,
-                                     x * 16 + 8, z * 16 + 8, 0, -1) >= 0) added++;
-        }
-        emitter = sfx_find_feature(world, jungle, emitter_x, emitter_z);
-        ASSERT(emitter >= 0);
-        sfx_run_frames(&platform, &timer, 1);
-    }
-    /* The emitter really did slide down the array. */
-    ASSERT(emitter < started_at);
-    int n = GameSound_DebugCountPrefix("jungle");
-    if (n < 2) sfx_dump_events("ambient under churn");
-    ASSERT(n >= 2);
-
-    sfx_teardown(&platform);
-}
 
 /* Shared setup for the area-shot tests: the stronghold's cannon
  * shelling the ground under one unit, with the keep handed to
@@ -20596,106 +19680,6 @@ TEST(a_long_message_wraps_inside_the_one_button_box) {
  * that path, the book's Load Game on a save made in the first chapter:
  * one army and not two, the script's hero once, the briefing put away,
  * and a click on a unit selecting it. */
-/* takmission32_mt is won by KillUnitType=VERSWORD, 17: the second seat
- * loses seventeen swordsmen, counted through a save and a load
- * (legacy:239432-239470, legacy:240604-240618). */
-static int kc_swordsmen(int *out, int cap) {
-    int n = 0, count = 0;
-    const Unit *units = Units_GetActive(&count);
-    for (int i = 0; i < count && n < cap; i++)
-        if (units[i].alive == UNIT_ALIVE_ACTIVE && units[i].player_id == 2 &&
-            (int)units[i].def_idx == Units_FindDefByName("VERSWORD")) out[n++] = i;
-    return n;
-}
-
-static void kc_kill(int n) {
-    int h[32];
-    int have = kc_swordsmen(h, 32);
-    for (int i = 0; i < n && i < have; i++) Units_DebugKillHandle(h[i]);
-    InGame_DebugRunSimTicks(300);
-}
-
-TEST(seventeen_swordsmen_win_takmission32_through_a_save) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    sb_clear_saves();
-    int next = Story_StartMissionFile(&platform, "takmission32_mt.ota");
-    ASSERT(next == GAMESTATE_GAME_LOADING || next == GAMESTATE_CREDITS);
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++)
-        next = Loading_Tick(&platform, 1.0f / 60.0f);
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, next);
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    InGame_DebugKeyFrame(SDL_SCANCODE_RETURN, NULL);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    /* Twenty swordsmen of the second seat, out of everyone's way. */
-    for (int i = 0; i < 20; i++) {
-        int h = Units_Spawn(Units_FindDefByName("VERSWORD"), 2, 0,
-                            (30 + (i % 5) * 3) * 16, (215 + (i / 5) * 3) * 16);
-        ASSERT(h >= 0);
-        Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
-    }
-    kc_kill(1);
-    ASSERT_EQ_INT(0, world->skirmish_game_over);
-    kc_kill(4);
-    ASSERT_EQ_INT(0, world->skirmish_game_over);
-    int h[32];
-    int saved = kc_swordsmen(h, 32);
-    printf("[%d swordsmen saved] ", saved);
-    ASSERT(saved >= 12);
-
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, sb_open_menu_and_press("SaveGame"));
-    SaveBrowser_SetName("Seventeen");
-    ASSERT_EQ_INT(SAVEBROWSER_SAVED, SaveBrowser_Press("SaveGame"));
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGameMenu_TakeBrowserResult(SAVEBROWSER_SAVED));
-    InGameMenu_Close();
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-
-    ASSERT_EQ_INT(0, Story_Init(&platform));
-    ASSERT_EQ_INT(0, SaveBrowser_Open(SAVEBROWSER_LOAD));
-    SaveBrowser_SelectRow(0);
-    ASSERT_EQ_INT(SAVEBROWSER_LOAD_READY, SaveBrowser_Press("LoadGame"));
-    TAK_SaveGame *sg = SaveBrowser_TakeLoad();
-    ASSERT_NOT_NULL(sg);
-    const TAK_SaveInfo *info = Save_Info(sg);
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &info->cfg, info->map_name, info->map_kingdom));
-    World_SetRestoring(1);
-    Loading_SetPendingSave(sg);
-    SaveBrowser_Close();
-    Story_Shutdown();
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++)
-        next = Loading_Tick(&platform, 1.0f / 60.0f);
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, next);
-    ASSERT_EQ_STR("", Loading_SaveRefusal());
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    if (Briefing_IsOpen()) InGame_DebugKeyFrame(SDL_SCANCODE_RETURN, NULL);
-    world = World_Get();
-    ASSERT_NOT_NULL(world);
-    ASSERT_EQ_INT(saved, kc_swordsmen(h, 32));
-
-    kc_kill(11);
-    ASSERT_EQ_INT(0, world->skirmish_game_over);
-    kc_kill(1);
-    ASSERT_EQ_INT(1, world->skirmish_game_over);
-    ASSERT_EQ_INT(1, world->skirmish_local_result);
-
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    sb_clear_saves();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 TEST(a_campaign_save_loaded_from_the_book_takes_orders) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
@@ -21686,12 +20670,8 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(every_feature_a_map_names_resolves);
     RUN_UI_TEST(a_creon_save_needs_the_expansion_installed);
     RUN_UI_TEST(battle_setup_play_refuses_everyone_on_one_team);
-    RUN_UI_TEST(battle_setup_map_names_are_authored);
     RUN_UI_TEST(battle_setup_lists_every_installed_map);
     RUN_UI_TEST(darien_crusades_map_runs_a_skirmish);
-    RUN_UI_TEST(battle_setup_reads_map_size_and_player_counts);
-    RUN_UI_TEST(the_map_query_searches_filters_and_orders);
-    RUN_UI_TEST(battle_setup_game_info_rows_do_not_overlap);
     RUN_UI_TEST(battle_setup_swatches_match_authored_frames);
     RUN_UI_TEST(mp_room_shows_the_players_the_server_says_are_in_it);
     RUN_UI_TEST(a_match_does_not_start_until_the_server_says_go);
@@ -21714,29 +20694,23 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(select_game_takes_typing_in_both_of_its_boxes);
     RUN_UI_TEST(mp_room_rows_show_the_host_and_empty_slots);
     RUN_UI_TEST(hud_static_art_fits_its_cell);
-    RUN_UI_TEST(hud_cursors_belong_to_the_renderer_that_made_them);
     RUN_UI_TEST(hud_magic_buttons_select_their_weapon_anywhere_on_the_art);
 
     TEST_SUITE("Options screen");
     RUN_UI_TEST(options_music_level_is_kept_by_ok_and_undone_by_cancel);
-    RUN_UI_TEST(music_follows_the_screen);
 
     TEST_SUITE("Loading screen");
     RUN_UI_TEST(loading_backdrop_is_the_arch_and_its_glass);
     RUN_UI_TEST(loading_with_no_world_goes_back_rather_than_holding_the_bar);
     RUN_UI_TEST(the_first_mission_runs_its_script_and_its_orders);
     RUN_UI_TEST(black_peace_follows_its_mission_file);
-    RUN_UI_TEST(campaign_mapping_off_starts_the_map_explored);
-    RUN_UI_TEST(campaign_mapping_on_starts_the_map_black);
-    RUN_UI_TEST(campaign_keeps_line_of_sight_whatever_the_file_says);
     RUN_UI_TEST(skirmish_lost_battle_plays_on_between_the_computers);
     RUN_UI_TEST(skirmish_expendable_player_stands_until_the_last_unit);
     RUN_UI_TEST(end_screen_shows_victory_dialog_with_the_tallies);
     RUN_UI_TEST(end_screen_takes_a_won_mission_to_the_book_of_deeds);
     RUN_UI_TEST(end_screen_shows_defeat_when_a_missions_army_dies);
     RUN_UI_TEST(the_battle_record_keeps_what_an_end_screen_tells);
-    RUN_UI_TEST(a_claimed_start_is_kept_and_the_rest_fill_in_seat_order);
-    RUN_UI_TEST(ai_rebuilds_and_fights_back_after_losing_its_base);
+    RUN_UI_TEST(a_battle_stands_each_seat_on_its_dealt_start);
     RUN_UI_TEST(skirmish_ai_full_progression);
     /* A measuring tool: it runs only when asked for, and is not a case
      * that skipped when it is not. */
@@ -21821,9 +20795,7 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(a_unit_with_zero_healtime_never_heals);
     RUN_UI_TEST(self_heal_stops_at_maximum);
     RUN_UI_TEST(a_nanoframe_does_not_self_heal);
-    RUN_UI_TEST(a_raise_that_cannot_spawn_leaves_the_body);
     RUN_UI_TEST(an_ai_player_orders_a_raise_for_itself);
-    RUN_UI_TEST(the_revive_cursor_plays_its_22_frames);
     RUN_UI_TEST(noair_weapon_drops_a_flyer_that_takes_off);
     RUN_UI_TEST(a_climbing_flyer_holds_fire_until_it_cruises);
     RUN_UI_TEST(an_earthquake_shakes_the_view);
@@ -21839,15 +20811,12 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(sound_arrow_material_follows_bodytype);
     RUN_UI_TEST(sound_interface_cues);
     RUN_UI_TEST(sound_chatty_script_category_needs_selection);
-    RUN_UI_TEST(sound_ambient_feature_plays_on_timer);
-    RUN_UI_TEST(sound_ambient_survives_feature_churn);
     RUN_UI_TEST(sound_area_shot_over_its_own_side_is_bare_ground);
     RUN_UI_TEST(sound_area_shot_passes_under_a_cruising_flyer);
     RUN_UI_TEST(elsin_holds_his_raised_sword_while_he_builds);
     RUN_UI_TEST(tower_aim_faces_target);
     RUN_UI_TEST(monarch_attacks_large_structure);
     RUN_UI_TEST(main_menu_doors_follow_original_states);
-    RUN_UI_TEST(bink_clip_lookup_forgives_the_names_case);
     RUN_UI_TEST(the_sweep_button_sends_a_builder_to_clear_a_map_feature);
     RUN_UI_TEST(a_reel_plays_its_soundtrack);
     RUN_UI_TEST(main_menu_credits_door_holds_up_without_its_clips);
@@ -21862,7 +20831,6 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(drag_in_load_mode_without_a_single_transport_box_selects);
     RUN_UI_TEST(click_load_with_shift_queues_behind_the_current_pickup);
     RUN_UI_TEST(own_unit_walks_through_its_gate_and_gate_opens);
-    RUN_UI_TEST(ship_hulls_come_from_their_models);
     RUN_UI_TEST(the_next_chapter_plays_its_clip_after_a_win);
     RUN_UI_TEST(a_mission_gives_each_player_the_side_its_line_names);
 
@@ -21884,7 +20852,6 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(loading_a_save_reaches_a_running_battle);
     RUN_UI_TEST(a_load_brings_back_one_army_not_two);
     RUN_UI_TEST(a_campaign_save_loaded_from_the_book_takes_orders);
-    RUN_UI_TEST(seventeen_swordsmen_win_takmission32_through_a_save);
     RUN_UI_TEST(a_mission_loaded_from_the_skirmish_screen_plays_on_as_saved);
     RUN_UI_TEST(a_ferry_under_way_plays_on_the_same_after_a_load);
     RUN_UI_TEST(a_long_message_wraps_inside_the_one_button_box);

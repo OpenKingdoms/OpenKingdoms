@@ -1,7 +1,8 @@
 /*
  * test_sound.c: the parts of the sound layer that need no device and
  * no game data: the viewport volume and pan rule, channel stealing,
- * and the debug recorder tests lean on.
+ * and the debug recorder tests lean on. The music lists open whatever
+ * device miniaudio finds, its null one on a machine with none.
  */
 
 #include "test_framework.h"
@@ -10,6 +11,8 @@
 #include "tak_game_sound.h"
 #include "tak_memory.h"
 #include "tak_hpi.h"
+#include "tak_music.h"
+#include "tak_sides.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -378,6 +381,94 @@ TEST(sources_carry_no_double_encoded_utf8) {
     ASSERT(r.path[0] == '\0');
 }
 
+/* ── music lists, from the screen suite (#545) ── */
+
+#define MUSIC_TEST_ROOT "test_sound_music"
+
+static int write_text(const char *path, const char *text) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    fputs(text, f);
+    return fclose(f) == 0 ? 0 : -1;
+}
+
+static void music_test_cleanup(void) {
+    char path[128];
+    for (int t = 1; t <= 20; t++) {
+        snprintf(path, sizeof path, MUSIC_TEST_ROOT "/Music/track%d.wav", t);
+        remove(path);
+    }
+    remove(MUSIC_TEST_ROOT "/gamedata/interface.tdf");
+    remove(MUSIC_TEST_ROOT "/gamedata/sidedata.tdf");
+    tsnd_rmdir(MUSIC_TEST_ROOT "/Music");
+    tsnd_rmdir(MUSIC_TEST_ROOT "/gamedata");
+    tsnd_rmdir(MUSIC_TEST_ROOT);
+}
+
+/* A playtester's report: the menu's music is not the retail game's. The
+ * interface's list plays outside a battle (legacy:160180-160200), the side's
+ * in one (legacy:243484), each in a random order (legacy:308656-308703). */
+TEST(music_follows_the_screen) {
+    tsnd_mkdir(MUSIC_TEST_ROOT);
+    tsnd_mkdir(MUSIC_TEST_ROOT "/Music");
+    tsnd_mkdir(MUSIC_TEST_ROOT "/gamedata");
+    char path[128];
+    for (int t = 1; t <= 20; t++) {
+        snprintf(path, sizeof path, MUSIC_TEST_ROOT "/Music/track%d.wav", t);
+        ASSERT_EQ_INT(0, write_silent_wav(path, 2205));
+    }
+    ASSERT_EQ_INT(0, write_text(MUSIC_TEST_ROOT "/gamedata/interface.tdf",
+                                "[InterfaceMusic]\n{\n\tmusictracks=15;\n}\n"));
+    ASSERT_EQ_INT(0, write_text(MUSIC_TEST_ROOT "/gamedata/sidedata.tdf",
+                                "[SIDE0]\n{\n\tname=ARAMON;\n\tmusictracks=1 3 4 5;\n}\n"
+                                "[SIDE1]\n{\n\tname=VERUNA;\n\tmusictracks=2 6;\n}\n"));
+    ASSERT_EQ_INT(0, VFS_Init(MUSIC_TEST_ROOT, MUSIC_TEST_ROOT));
+    int sound = TAK_Sound_Init();
+    int music = sound == 0 ? TAK_Music_Init(MUSIC_TEST_ROOT) : -1;
+    int tracks = TAK_Music_GetTrackCount();
+    int menu[3] = { 0 }, side_count = -1, battle[8] = { 0 };
+    if (music == 0) {
+        TAK_Music_SetVolume(0);
+        TAK_Music_SetMode(TAK_MUSIC_SEQUENTIAL);
+        /* The interface: track 15, and 15 again after it. */
+        TAK_Music_UseInterfaceList();
+        TAK_Music_Update();
+        menu[0] = TAK_Music_CurrentTrack();
+        TAK_Music_DebugSkip();
+        menu[1] = TAK_Music_CurrentTrack();
+        /* Aramon in a battle: two rounds of its four. */
+        const TakSideInfo *aramon = Sides_Get(0);
+        side_count = aramon ? aramon->music_track_count : -1;
+        TAK_Music_UseSideList(0);
+        for (int i = 0; i < 8; i++) {
+            if (i) TAK_Music_DebugSkip(); else TAK_Music_Update();
+            battle[i] = TAK_Music_CurrentTrack();
+        }
+        /* Back at the menu, the interface's again. */
+        TAK_Music_UseInterfaceList();
+        TAK_Music_Update();
+        menu[2] = TAK_Music_CurrentTrack();
+        TAK_Music_Shutdown();
+    }
+    if (sound == 0) TAK_Sound_Shutdown();
+    VFS_Shutdown();
+    music_test_cleanup();
+
+    ASSERT_EQ_INT(0, sound);
+    ASSERT_EQ_INT(0, music);
+    ASSERT_EQ_INT(20, tracks);
+    for (int i = 0; i < 3; i++) ASSERT_EQ_INT(15, menu[i]);
+    ASSERT_EQ_INT(4, side_count);
+    int seen[21] = { 0 };
+    for (int i = 0; i < 8; i++) {
+        int t = battle[i];
+        ASSERT(t == 1 || t == 3 || t == 4 || t == 5);
+        seen[t]++;
+    }
+    printf("(Aramon played 1 x%d, 3 x%d, 4 x%d, 5 x%d) ", seen[1], seen[3], seen[4], seen[5]);
+    ASSERT(seen[1] && seen[3] && seen[4] && seen[5]);
+}
+
 int main(void) {
     TEST_SUITE("sound");
     tak_mem_init();
@@ -389,5 +480,6 @@ int main(void) {
     RUN(wav_cache_keeps_every_name);
     RUN(wav_cache_drops_what_it_cannot_keep);
     RUN(sources_carry_no_double_encoded_utf8);
+    RUN(music_follows_the_screen);
     TEST_REPORT();
 }

@@ -7,7 +7,11 @@
 #include "test_framework.h"
 #include "test_hpi_builder.h"
 #include "tak_maps.h"
+#include "tak_map_browser.h"
 #include "tak_map_share.h"
+#include "tak_battle_config.h"
+#include "tak_font.h"
+#include "tak_translate.h"
 #include "tak_net_protocol.h"
 #include "tak_hpi.h"
 #include "tak_memory.h"
@@ -435,6 +439,251 @@ TEST(a_map_name_that_cannot_be_a_plain_file_name_is_refused) {
     ASSERT_EQ_INT(1, TAK_MapShare_NameOk(longest));
 }
 
+/* ── The skirmish map list, from the screen suite (#545) ── */
+
+/* map_browser.c draws with these, and no case here draws. */
+void Font_DrawString(Font *f, SDL_Surface *dst, int x, int y, const char *s) {}
+int Font_MeasureString(Font *f, const char *s) { return 0; }
+int Font_CenterY(Font *f, int cell_y, int cell_h) { return cell_y; }
+
+static const char *PACK2_KMP = "test_maps_tmp/Maps/Adamantine Gate.kmp";
+
+static const TAK_MapRow *row_by_key(const TAK_MapBrowser *b, const char *key) {
+    for (int i = 0; i < b->count; i++)
+        if (tak_stricmp(b->rows[i].key, key) == 0) return &b->rows[i];
+    return NULL;
+}
+
+/* The shipped table's form: one section per .ota base name. */
+static const char NAMES_TDF[] =
+    "[meredoc keys_jm]\n{\nEnglish = Meredoc Keys;\nGerman = Meredoc-Inseln;\n}\n"
+    "[threesacharm]\n{\nEnglish = Three's a Charm;\n}\n";
+
+/* Legacy shows the map's authored name: the translate-table entry for the
+ * .ota file name, else that name with each word capitalised
+ * (legacy:167724). Never the archive's lower-cased path. */
+TEST(battle_setup_map_names_are_authored) {
+    fixture_begin();
+    TestHPIEntry base[] = {
+        { "maps/Meredoc Keys_jm.ota", "[GlobalHeader]", 100, 0 },
+        { "maps/ThreesACharm.ota", "[GlobalHeader]", 100, 0 },
+        { "maps/Angvir's Maze.ota", "[GlobalHeader]", 100, 0 },
+        { "english/translate/maps.tdf", NAMES_TDF, 100, 0 },
+    };
+    int w = test_write_hpi(BASE_HPI, base, 4);
+    if (w != 0) { fixture_end(); ASSERT_EQ_INT(0, w); return; }
+
+    int rc = VFS_Init(GAME_DIR, NULL);
+    TranslateTable tt;
+    memset(&tt, 0, sizeof(tt));
+    Translate_Load(&tt, "english/translate/maps.tdf");
+    TAK_MapBrowser b;
+    memset(&b, 0, sizeof(b));
+    int load_rc = MapBrowser_Load(&b, &tt);
+    int count = b.count, lower = 0;
+    for (int i = 0; i < b.count; i++) {
+        const char *shown = b.rows[i].display;
+        if (shown[0] == '\0' || (shown[0] >= 'a' && shown[0] <= 'z')) lower++;
+    }
+    char meredoc[128] = "", charm[128] = "", maze[128] = "";
+    const TAK_MapRow *r = row_by_key(&b, "meredoc keys_jm");
+    if (r) snprintf(meredoc, sizeof(meredoc), "%s", r->display);
+    if ((r = row_by_key(&b, "threesacharm")) != NULL)
+        snprintf(charm, sizeof(charm), "%s", r->display);
+    if ((r = row_by_key(&b, "angvir's maze")) != NULL)
+        snprintf(maze, sizeof(maze), "%s", r->display);
+    MapBrowser_Free(&b);
+    Translate_Free(&tt);
+    fixture_end();
+
+    ASSERT_EQ_INT(0, rc);
+    ASSERT_EQ_INT(0, load_rc);
+    ASSERT_EQ_INT(3, count);
+    /* No row may start lower-case, which was the reported symptom. */
+    ASSERT_EQ_INT(0, lower);
+    /* The table wins over the file name, so "_jm" never reaches the screen. */
+    ASSERT_EQ_STR("Meredoc Keys", meredoc);
+    ASSERT_EQ_STR("Three's a Charm", charm);
+    /* A map the table does not name falls back to per-word capitals. */
+    ASSERT_EQ_STR("Angvir's Maze", maze);
+}
+
+/* The map list's search, filters and orders: every word has to be in
+ * the name, the players filter is exact, the size classes go by area,
+ * and a descending order reverses the name order within a tie too. */
+TEST(the_map_query_searches_filters_and_orders) {
+    static const struct { const char *key, *name; int players, sx, sy; } src[] = {
+        { "a", "Angvir's Maze",    4, 10, 10 },
+        { "b", "Bleak Hollow",     2,  6,  6 },
+        { "c", "King of the Hill", 4, 20, 20 },
+        { "d", "Vain Blessings",   8, 14, 14 },
+    };
+    TAK_MapRow rows[4];
+    memset(rows, 0, sizeof rows);
+    for (int i = 0; i < 4; i++) {
+        snprintf(rows[i].key, sizeof rows[i].key, "%s", src[i].key);
+        snprintf(rows[i].display, sizeof rows[i].display, "%s", src[i].name);
+        TAK_MapQuery_Fold(rows[i].display, rows[i].fold, sizeof rows[i].fold);
+        rows[i].players = src[i].players;
+        rows[i].size_x = src[i].sx;
+        rows[i].size_y = src[i].sy;
+    }
+    ASSERT_EQ_STR("angvirs maze", rows[0].fold);
+    int out[4];
+    TAK_MapQuery q;
+    memset(&q, 0, sizeof q);
+    ASSERT_EQ_INT(4, TAK_MapQuery_Run(rows, 4, &q, out));
+    snprintf(q.text, sizeof q.text, "ANGVIR");
+    ASSERT_EQ_INT(1, TAK_MapQuery_Run(rows, 4, &q, out));
+    ASSERT_EQ_INT(0, out[0]);
+    snprintf(q.text, sizeof q.text, "the  king");
+    ASSERT_EQ_INT(1, TAK_MapQuery_Run(rows, 4, &q, out));
+    ASSERT_EQ_INT(2, out[0]);
+    snprintf(q.text, sizeof q.text, "king vain");
+    ASSERT_EQ_INT(0, TAK_MapQuery_Run(rows, 4, &q, out));
+    q.text[0] = '\0';
+    q.players = 4;
+    ASSERT_EQ_INT(2, TAK_MapQuery_Run(rows, 4, &q, out));
+    ASSERT_EQ_INT(0, out[0]);
+    ASSERT_EQ_INT(2, out[1]);
+    q.players = 0;
+    q.size = TAK_MAPSIZE_SMALL;
+    ASSERT_EQ_INT(1, TAK_MapQuery_Run(rows, 4, &q, out));
+    ASSERT_EQ_INT(1, out[0]);
+    q.size = TAK_MAPSIZE_HUGE;
+    ASSERT_EQ_INT(1, TAK_MapQuery_Run(rows, 4, &q, out));
+    ASSERT_EQ_INT(2, out[0]);
+    q.size = TAK_MAPSIZE_ANY;
+    q.sort = TAK_MAPSORT_PLAYERS_DESC;
+    ASSERT_EQ_INT(4, TAK_MapQuery_Run(rows, 4, &q, out));
+    ASSERT_EQ_INT(3, out[0]);
+    ASSERT_EQ_INT(2, out[1]);
+    ASSERT_EQ_INT(0, out[2]);
+    ASSERT_EQ_INT(1, out[3]);
+    q.sort = TAK_MAPSORT_SIZE;
+    ASSERT_EQ_INT(4, TAK_MapQuery_Run(rows, 4, &q, out));
+    ASSERT_EQ_INT(1, out[0]);
+    ASSERT_EQ_INT(2, out[3]);
+    /* Any, then 2 to 8, round again. */
+    ASSERT_EQ_INT(2, TAK_MapQuery_StepPlayers(0, 1));
+    ASSERT_EQ_INT(8, TAK_MapQuery_StepPlayers(0, -1));
+    ASSERT_EQ_INT(0, TAK_MapQuery_StepPlayers(8, 1));
+}
+
+/* The size key is the one Kingdoms maps carry, so TA's SizeX and SizeY
+ * are left alone, and numplayers is read for every lineup it lists
+ * rather than the first number of it (legacy:168888). */
+TEST(the_map_summary_reads_size_and_every_lineup) {
+    fixture_begin();
+    TestHPIEntry base[] = {
+        { "maps/Ground War.ota",
+          "[GlobalHeader]\n{\nnumplayers=4;\nsize=5 x 5;\nSizeX=9;\nSizeY=9;\n}\n", 100, 0 },
+        /* Four lineups, "2, 4, 6, 8". */
+        { "maps/Sand River Plain.ota",
+          "[GlobalHeader]\n{\nnumplayers=2, 4, 6, 8;\nsize=14 x 14;\n}\n", 100, 0 },
+    };
+    /* A map pack map, to show the same reading works there. */
+    TestHPIEntry pack[] = {
+        { "kmap/Adamantine Gate.ota",
+          "[GlobalHeader]\n{\nnumplayers=2;\nsize=6 x 6;\n}\n", 100, 0 },
+    };
+    int w = test_write_hpi(BASE_HPI, base, 2);
+    w |= test_write_hpi(PACK2_KMP, pack, 1);
+    if (w != 0) { remove(PACK2_KMP); fixture_end(); ASSERT_EQ_INT(0, w); return; }
+
+    int rc = VFS_Init(GAME_DIR, NULL);
+    TAK_MapSummary war, sand, gate;
+    int war_rc = TAK_MapSummary_Read("ground war", &war);
+    int sand_rc = TAK_MapSummary_Read("sand river plain", &sand);
+    int gate_rc = TAK_MapSummary_Read("adamantine gate", &gate);
+    /* The list's players filter and size order read the same numbers. */
+    TAK_MapBrowser b;
+    memset(&b, 0, sizeof(b));
+    MapBrowser_Load(&b, NULL);
+    const TAK_MapRow *row = row_by_key(&b, "sand river plain");
+    int row_players = row ? row->players : -1, row_x = row ? row->size_x : -1;
+    MapBrowser_Free(&b);
+    VFS_Shutdown();
+    remove(PACK2_KMP);
+    fixture_end();
+
+    ASSERT_EQ_INT(0, rc);
+    ASSERT_EQ_INT(0, war_rc);
+    ASSERT_EQ_INT(5, war.size_x);
+    ASSERT_EQ_INT(5, war.size_y);
+    ASSERT_EQ_INT(4, war.max_players);
+    ASSERT_EQ_INT(0, sand_rc);
+    ASSERT_EQ_INT(14, sand.size_x);
+    ASSERT_EQ_INT(14, sand.size_y);
+    ASSERT_EQ_INT(8, sand.max_players);
+    ASSERT_EQ_INT(8, row_players);
+    ASSERT_EQ_INT(14, row_x);
+    ASSERT_EQ_INT(0, gate_rc);
+    ASSERT_EQ_INT(6, gate.size_x);
+    ASSERT_EQ_INT(6, gate.size_y);
+    ASSERT_EQ_INT(2, gate.max_players);
+}
+
+/* Four starts written out of number order, as shipped maps write them. */
+static const char HILL_OTA[] =
+    "[GlobalHeader]\n{\nnumplayers=4;\nsize=8 x 8;\n[Map Data]\n{\n[specials]\n{\n"
+    "[special0]\n{\nspecialwhat=StartPos3;\nXPos=30;\nZPos=200;\n}\n"
+    "[special1]\n{\nspecialwhat=StartPos1;\nXPos=10;\nZPos=10;\n}\n"
+    "[special2]\n{\nspecialwhat=StartPos4;\nXPos=200;\nZPos=200;\n}\n"
+    "[special3]\n{\nspecialwhat=StartPos2;\nXPos=200;\nZPos=12;\n}\n"
+    "}\n}\n}\n";
+
+/* A seat keeps the start it claimed, and the other open seats take the
+ * starts left in seat order, a closed seat between them taking none. */
+TEST(a_claimed_start_is_kept_and_the_rest_fill_in_seat_order) {
+    fixture_begin();
+    TestHPIEntry base[] = { { "maps/King of the Hill.ota", HILL_OTA, 100, 0 } };
+    int w = test_write_hpi(BASE_HPI, base, 1);
+    if (w != 0) { fixture_end(); ASSERT_EQ_INT(0, w); return; }
+    int rc = VFS_Init(GAME_DIR, NULL);
+    TAK_MapSummary map;
+    int read_rc = TAK_MapSummary_Read("king of the hill", &map);
+    fixture_end();
+    ASSERT_EQ_INT(0, rc);
+    ASSERT_EQ_INT(0, read_rc);
+    /* A seat's start_pos counts StartPosN by its number. */
+    ASSERT_EQ_INT(4, map.start_count);
+    ASSERT_EQ_INT(10, map.start_x[0]);
+    ASSERT_EQ_INT(200, map.start_x[1]);
+    ASSERT_EQ_INT(30, map.start_x[2]);
+    ASSERT_EQ_INT(200, map.start_z[3]);
+
+    BattleConfig cfg;
+    BattleConfig_SetDefaults(&cfg);
+    cfg.players[2].kind = TAK_SLOT_AI;
+    cfg.players[3].kind = TAK_SLOT_AI;
+    cfg.players[3].color = 3;
+    int dealt[TAK_MAX_PLAYERS];
+    BattleConfig_AssignStarts(&cfg, map.start_count, dealt);
+    for (int s = 0; s < 4; s++) ASSERT_EQ_INT(s, dealt[s]);
+
+    /* The first seat claims StartPos3 and the third seat closes. */
+    cfg.players[0].start_pos = 3;
+    cfg.players[2].kind = TAK_SLOT_CLOSED;
+    BattleConfig_AssignStarts(&cfg, map.start_count, dealt);
+    ASSERT_EQ_INT(30, map.start_x[dealt[0]]);
+    ASSERT_EQ_INT(200, map.start_z[dealt[0]]);
+    ASSERT_EQ_INT(10, map.start_x[dealt[1]]);
+    ASSERT_EQ_INT(10, map.start_z[dealt[1]]);
+    ASSERT_EQ_INT(-1, dealt[2]);
+    ASSERT_EQ_INT(200, map.start_x[dealt[3]]);
+    ASSERT_EQ_INT(12, map.start_z[dealt[3]]);
+    /* The lobby's picture marks the same deal, the claim as a claim. */
+    TAK_StartMarks marks;
+    StartMarks_FromConfig(&marks, &map, &cfg);
+    ASSERT_EQ_INT(0, marks.colour[2]);
+    ASSERT_EQ_INT(1, marks.claimed[2]);
+    ASSERT_EQ_INT(1, marks.colour[0]);
+    ASSERT_EQ_INT(0, marks.claimed[0]);
+    ASSERT_EQ_INT(3, marks.colour[1]);
+    ASSERT_EQ_INT(-1, marks.colour[3]);
+}
+
 int main(void) {
     tak_mem_init();
     TEST_SUITE("Map sources");
@@ -447,5 +696,10 @@ int main(void) {
     RUN(a_received_map_is_kept_as_a_pack_and_read_from_it);
     RUN(only_a_map_a_player_made_is_offered);
     RUN(a_map_name_that_cannot_be_a_plain_file_name_is_refused);
+    TEST_SUITE("The skirmish map list");
+    RUN(battle_setup_map_names_are_authored);
+    RUN(the_map_query_searches_filters_and_orders);
+    RUN(the_map_summary_reads_size_and_every_lineup);
+    RUN(a_claimed_start_is_kept_and_the_rest_fill_in_seat_order);
     TEST_REPORT();
 }
