@@ -247,6 +247,7 @@ typedef struct UnitWeapon {
     int32_t burst_rate_ticks; /* burstrate converted to 60Hz ticks */
     int32_t spray_angle;      /* sprayangle authored angular spread */
     int32_t reload_ticks;     /* ticks (60 Hz); converted from FBI's seconds */
+    int32_t switch_reload_ticks; /* switchreloadtime, else reload_ticks: the wait a switch to this slot sets */
     int32_t damage;           /* HP per hit (default damage; categories ignored for MVP) */
     int32_t damage_scale_count;
     UnitDamageScale damage_scales[TAK_DAMAGE_CATEGORY_MAX];
@@ -295,6 +296,9 @@ typedef struct UnitWeapon {
     int16_t hover_attack_dist;
     int16_t hover_attack_alt;
     uint8_t drop_key;
+    /* A Guided weapon's own turnrate, how fast its shot turns onto its
+     * target, in degrees a second. 0 flies straight. */
+    uint16_t turn_rate;
     /* Button icon JPEG names (no extension, no path) — resolve to
      * `data/anims/weaponpic/<lowercased>.jpg`. The legacy engine reads
      * these `buttonimage*` fields from the inline [WEAPONn] section
@@ -338,8 +342,9 @@ typedef struct Projectile {
     char     hit_sound_class[24]; /* copied from the firing weapon */
     char     hit_sound[24];
     char     water_sound[24];
-    /* LOS beam: damage already applied at fire; this entry only holds
-     * the visual for ttl_ticks. src→dest is the drawn ray. */
+    /* LOS beam: holds the visual for ttl_ticks. Lightning hit at fire,
+     * src→world is its ray. A flame's front flies from src as a shot does,
+     * age_ticks counting its life, and both speeds are 0 once it ends. */
     uint8_t  is_beam;
     uint8_t  beam_rgb[3][3];      /* [inner|middle|outer][r,g,b] */
     uint8_t  beam_add;            /* drawn added. Drawing only, not saved. */
@@ -386,6 +391,8 @@ typedef struct Projectile {
     uint32_t wander_seed;
     int32_t  wander_left, wander_turn, wander_every;
     int16_t  wander_art[3];       /* start, loop, end sprite slots      */
+    /* A guided shot's turn onto its target, its weapon's turn_rate. */
+    uint16_t turn_rate;
 } Projectile;
 
 /* The phases of a Wandering shot: one frame waiting on its caster, its
@@ -474,6 +481,10 @@ typedef struct ProjectileEffect {
     uint8_t  ground;
     /* The stable id of the unit it follows by its ground point, 0 for none. */
     uint32_t follow_id;
+    /* A flame of the breath in shot slot flame_beam - 1, 0 for none. */
+    int16_t  flame_beam;
+    /* Its sheet plays once over this many ticks, 0 by ticks_per_frame. */
+    uint16_t sheet_ticks;
 } ProjectileEffect;
 
 /* The light flash sizes, as a weapon's `lightmap` names them. */
@@ -2037,6 +2048,9 @@ int               Units_BoardAtOnce(int rider, int carrier);
 int               Units_OrderStop(int handle);
 int               Units_OrderSetAggro(int handle, int aggro_mode);
 int               Units_OrderSetWeaponSlot(int handle, int slot);
+/* A weapon button or the computer's pick: a change of slot also starts
+ * the new slot's switch reload. */
+int               Units_OrderSwitchWeapon(int handle, int slot);
 /* The sweep cursor, one unit at a time. Each unit makes its own
  * choice between raising a body and clearing it. target_handle is the
  * unit under the click, or -1: it is taken only once the cell holds

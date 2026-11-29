@@ -217,8 +217,12 @@
  * a scripted map in a match plays its start units and rules. 88: every
  * builder of a group told to build takes the order. 89: a computer cut
  * off by water crosses past waders, with its fleet and safer flights.
- * 90: a type's totalallowed and a mission's maxunits cap the units made. */
-#define TAK_ENGINE_BUILD_ID           90
+ * 90: a type's totalallowed and a mission's maxunits cap the units made.
+ * 91: a switch to a different weapon starts that weapon's reload. 92: a
+ * flame's harm is a front at weaponvelocity that meets what is in its way
+ * and dies out when its emittime is spent. 93: a Guided shot turns after
+ * its target at its weapon's turnrate. */
+#define TAK_ENGINE_BUILD_ID           93
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u

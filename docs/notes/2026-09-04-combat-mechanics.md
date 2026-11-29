@@ -104,7 +104,7 @@ The weapon record, by TDF key (legacy:249668-250434):
 | `minrange` | Minimum range |
 | `reloadtime` | Seconds in the file, kept in frames |
 | `switchreloadtime` | Reload applied on switching to this slot |
-| `turnrate` | Turret turn rate |
+| `turnrate` | Turret turn rate, and how fast a Guided shot turns after its target |
 | `burst`, `burstrate` | Shots in a burst, and the gap between them |
 | `sprayangle` | Spread of a burst |
 | `randomdecay` | Read, meaning not established |
@@ -249,6 +249,14 @@ never answers fire after two seconds, see D-042.
 How `burst`, `burstrate` and `sprayangle` act inside each type's
 launch (legacy:246400-249100) is not established.
 
+Any switch to a different weapon, by its button, by the computer or by
+the walk down to a cheaper spell, sets that weapon's reload to its
+`switchreloadtime` (legacy:233962-233972), which is its `reloadtime`
+when the file gives none (legacy:249716-249722). No shipped weapon sets
+it. A press of the weapon in hand does nothing. The special weapon
+command matches nothing in the original and nothing sends it, so it
+changes the slot without a reload.
+
 ### Which weapons fire
 
 A unit without `weaponswitching` fires every weapon. The original
@@ -303,13 +311,41 @@ authored 300 tall, as the largest trees and rocks are, stops shots at
 
 The ballistic shell runs the test on every step of its arc
 (legacy:246642-246690). A straight shot, which is a Line of Sight
-weapon with no special subtype or a Guided one, leaves the QueryWeapon
-piece on a line to its aim point and keeps that line
-(legacy:246851-246925, legacy:246927-247010). Lightning follows the
-same straight line (legacy:247147-247160). A flame walks its whole
+weapon with no special subtype or a Guided one without a `turnrate`,
+leaves the QueryWeapon piece on a line to its aim point and keeps that
+line (legacy:246851-246925, legacy:246927-247010). A Guided one with a
+`turnrate` turns after its target, below. Lightning follows the same
+straight line (legacy:247147-247160). A flame walks its whole
 range through the test on its first frame to find where it stops
-(legacy:247535-247575). The mind control, stone and frost rays are
-straight shots.
+(legacy:247535-247575), which is where its drawn stream runs out. The
+engine runs the stream to the aim and cuts it where the front stops.
+The mind control, stone and frost rays are straight shots.
+
+A flame's harm is a front, not dealt when it is let go. It leaves the
+muzzle at `weaponvelocity` along the 3D line to its aim, one frame's
+travel on each frame after the first, and meets what is in its way like
+any other shot (legacy:247583-247598). It moves while the frame is short
+of its start plus `emittime` (legacy:247471), so for `emittime` less one
+frame, and then dies out harmless in the air. It goes no further once
+its caster is not alive (legacy:247524-247531). A unit that steps into
+its way cuts the drawn stream there.
+
+A flame's particles draw the sheet its subtype names: `flame`,
+`bluefire` or `dieselflame`. Each flies from the mouth to the stream's
+end at `weaponvelocity`, without its caster's motion, each component of
+its velocity scaled on its own by 0.95 to 1.05 (legacy:247601-247616),
+and every one lives the frames the stream takes to its end
+(legacy:247568-247573). Its sheet spans that flight with the last,
+nearly clear picture on arrival, so the bright stream ends short of the
+target, as in the original.
+
+A Guided weapon may set its own `turnrate`, read in degrees a second
+(legacy:248001-248010). Eighteen Guided blocks set one, most at 180.
+Each frame its shot turns toward a live target by at most that much,
+and straight onto it when less is left, then moves as a straight shot
+does (legacy:248046-248093). Once its target is gone it flies straight
+on. The engine turns the heading at the rate and aims the climb at the
+target at once.
 
 Remote Effect spells and Wandering shots run no test on the way
 (legacy:249842-249950, legacy:249099-249160). So the 17 Remote Effect

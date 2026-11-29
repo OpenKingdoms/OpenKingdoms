@@ -425,6 +425,11 @@ static uint32_t hash_projectiles(uint32_t h) {
         h = TAK_HashI32(h, p[i].path_flags);
         /* What its blast does to scenery. */
         if (p[i].blast_flags) h = TAK_HashI32(h, 0x200 | p[i].blast_flags);
+        /* How fast a guided shot turns onto its target. */
+        if (p[i].turn_rate) {
+            h = TAK_HashI32(h, 0x400);
+            h = TAK_HashI32(h, p[i].turn_rate);
+        }
         h = TAK_HashI32(h, p[i].dest_x);
         h = TAK_HashI32(h, p[i].dest_y);
         h = TAK_HashI32(h, p[i].is_beam);
