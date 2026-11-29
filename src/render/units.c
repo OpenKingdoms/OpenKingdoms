@@ -6053,6 +6053,23 @@ int Units_OrderSetWeaponSlot(int handle, int slot) {
     return 1;
 }
 
+/* A switch to a different weapon sets its reload to the weapon's switch
+ * reload, on a unit that switches (legacy:233962-233972). */
+static void switch_reload(Unit *u, const UnitDef *d, int from) {
+    int slot = u->weapon_slot;
+    if (slot != from && d && (d->cap_flags & UNIT_CAP_W_SWITCH))
+        u->weapon_state[slot].cooldown_ticks = d->weapons[slot].switch_reload_ticks;
+}
+
+int Units_OrderSwitchWeapon(int handle, int slot) {
+    Unit *u = order_unit(handle);
+    if (!u) return 0;
+    int from = u->weapon_slot;
+    if (!Units_OrderSetWeaponSlot(handle, slot)) return 0;
+    switch_reload(u, Units_GetDef(u->def_idx), from);
+    return 1;
+}
+
 /* Every wrapper below walks the local player's selection and calls one
  * of the primitives above. A selection is presentation, so nothing in
  * the simulation reads one. */
@@ -9365,6 +9382,11 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         float reload_secs = TDF_ReadFloat(tdf, "reloadtime", 1.0f);
         if (reload_secs < 0.05f) reload_secs = 0.05f;
         w->reload_ticks   = (int32_t)(reload_secs * 60.0f + 0.5f);
+        /* reloadtime when absent (legacy:249716-249722). No shipped
+         * weapon sets it, so it is read in seconds like reloadtime. */
+        float switch_secs = TDF_ReadFloat(tdf, "switchreloadtime", -1.0f);
+        w->switch_reload_ticks = switch_secs < 0.0f ? w->reload_ticks
+                               : (int32_t)(switch_secs * 60.0f + 0.5f);
         w->mana_per_shot  = TDF_ReadInt(tdf, "manapershot", 0);
         /* `weaponvelocity` is world px/sec — same unit system as
          * `range` (both consumed unscaled; decomp stores raw :249987).
@@ -16991,6 +17013,7 @@ static float caster_mana_available(const Unit *u, const UnitDef *def) {
  * from the current slot and commits the switch to the unit
  * (legacy:245905-245913, legacy:233957-233975), so the range check, the
  * aim and the magic button row all follow the slot that really fires.
+ * Like any switch it starts the new weapon's reload.
  * The walk is one way: mana coming back does not re-arm the dearer
  * spell, only the player or the AI picker does (legacy:19055-19082). */
 static void caster_weapon_fallback(Unit *u, const UnitDef *def) {
@@ -17005,7 +17028,9 @@ static void caster_weapon_fallback(Unit *u, const UnitDef *def) {
         if (mana >= (float)cost) break;
         slot--;
     }
+    int from = u->weapon_slot;
     u->weapon_slot = (uint8_t)slot;
+    switch_reload(u, def, from);
 }
 
 /* Free self repair (legacy:236281-236286). Every unit and building with

@@ -16666,23 +16666,26 @@ TEST(caster_short_of_mana_drops_to_a_spell_it_can_pay_for) {
 
     /* What was reported: with the dearest spell selected and only
      * enough mana for the cheapest, the Acolyte stood there. It throws
-     * the spell it can pay for instead. */
+     * the spell it can pay for instead, once the walk down's switch
+     * reload has run out. The reserve paying c0 is the cast. */
     int prey = Units_Spawn(prey_def, 2, 1, ax + 500, ay);
     ASSERT(prey >= 0);
     ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(priest, 2));
     ASSERT_EQ_INT(1, Units_OrderAttack(priest, prey));
     Units_DebugSetMana(priest, (float)c0);
-    int hp0 = Units_GetActive(&n)[prey].health;
-    ASSERT(hp0 > 0);
-    int hit = 0;
-    for (int i = 0; i < 900 && !hit; i++) {
+    float mana = Units_GetActive(&n)[priest].mana;
+    int wait = 0, cast = -1;
+    for (int i = 0; i < 900 && cast < 0; i++) {
         timer.accumulator = timer.sim_dt;
         ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
         units = Units_GetActive(&n);
-        if (units[prey].alive != UNIT_ALIVE_ACTIVE ||
-            units[prey].health < hp0) hit = 1;
+        if (i == 0) wait = units[priest].weapon_state[0].cooldown_ticks;
+        if (units[priest].mana < mana - (float)c0 / 2.0f) cast = i;
+        mana = units[priest].mana;
     }
-    ASSERT(hit);
+    printf("(cast %d ticks after the order, %d of reload left) ", cast, wait);
+    ASSERT(wait > 0);
+    ASSERT(cast >= wait);
     ASSERT_EQ_INT(0, (int)Units_GetActive(&n)[priest].weapon_slot);
 
     InGame_Shutdown();
