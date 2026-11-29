@@ -5800,6 +5800,110 @@ static int test_ai_a_group_that_wins_holds_or_presses_on(void) {
     return 0;
 }
 
+/* ── losing a base, from the screen suite (#545) ── */
+
+/* Reported from play: with its base razed the AI stood idle and did not
+ * fight back. It starts over, answers a raider and builds again after the
+ * fight and after a frame dies, the mock doing units.c's share. */
+static int test_ai_rebuilds_and_fights_back_after_losing_its_base(void) {
+    GameWorld w;
+    setup_ai_progression_fixture(&w);
+    w.cfg.players[0].kind = TAK_SLOT_HUMAN;
+    w.cfg.players[0].team = 1;
+    g_mock_mana = 0;
+    g_mock_max_mana = 1000;
+    g_defs[0].num_weapons = 1;
+    g_defs[0].sight_distance = 232;
+    g_defs[0].weapons[0].range = 250;
+    /* The lodestone takes a sacred pad, and the wreck left on it blocks it. */
+    g_defs[1].yardmap_sacred = 1;
+    g_defs[1].footprint_x = 2;
+    g_defs[1].footprint_z = 2;
+    g_sacred_registered = 1;
+    g_sacred_def.sacred_site = 2.0f;
+    static struct MapFeature pad;
+    memset(&pad, 0, sizeof pad);
+    pad.tile_x = 20;
+    pad.tile_z = 20;
+    w.features = &pad;
+    w.feature_count = 1;
+    g_site_blocked_def = 1;
+    /* Its castle and its lodestone, both razed. */
+    for (int k = 1; k <= 2; k++) {
+        g_units[k].alive = UNIT_ALIVE_DEAD;
+        g_units[k].player_id = 2;
+        g_units[k].def_idx = (uint16_t)(k == 1 ? 2 : 1);
+        g_units[k].build_target = -1;
+        g_units[k].target = -1;
+    }
+    g_unit_count = 3;
+
+    /* It starts over, starved, and what it starts is a production
+     * building (legacy:17201, :235975-235983). */
+    TAK_AI_TickSkirmish(&w);
+    ASSERT_EQ_INT(1, g_begin_calls);
+    ASSERT_EQ_INT(0, g_last_builder);
+    ASSERT_EQ_INT(2, g_last_build_def);
+    ASSERT_EQ_INT(UNIT_CMD_BUILD, g_units[0].cmd_kind);
+
+    /* A raider hits the monarch on its way to work: the build is dropped
+     * so the return fire answers, and the freeze keeps the build think
+     * off the fight (legacy:15087-15100, :17257). */
+    int raider = 3;
+    g_units[raider].alive = UNIT_ALIVE_ACTIVE;
+    g_units[raider].player_id = 1;
+    g_units[raider].def_idx = 3;
+    g_units[raider].world_x = g_units[0].world_x + 64;
+    g_units[raider].world_y = g_units[0].world_y;
+    g_units[raider].build_target = -1;
+    g_units[raider].target = -1;
+    g_units[raider].stable_id = 301;
+    g_unit_count = 4;
+    TAK_AI_NotifyDamage(0, raider);
+    ASSERT_EQ_INT(1, g_stop_calls);
+    ASSERT_EQ_INT(UNIT_CMD_NONE, g_units[0].cmd_kind);
+    ASSERT_EQ_INT(-1, g_units[0].build_target);
+    g_units[0].cmd_kind = UNIT_CMD_ATTACK;
+    g_units[0].target = (int16_t)raider;
+    w.skirmish_elapsed_ticks = 120;
+    TAK_AI_TickSkirmish(&w);
+    ASSERT_EQ_INT(1, g_begin_calls);
+    ASSERT_EQ_INT(UNIT_CMD_ATTACK, g_units[0].cmd_kind);
+    ASSERT_EQ_INT(raider, g_units[0].target);
+
+    /* The raider is killed, and once the freeze is over it builds again. */
+    g_units[raider].alive = UNIT_ALIVE_DEAD;
+    g_units[0].cmd_kind = UNIT_CMD_NONE;
+    g_units[0].target = -1;
+    w.skirmish_elapsed_ticks = 120 + 1860;
+    TAK_AI_TickSkirmish(&w);
+    ASSERT_EQ_INT(2, g_begin_calls);
+    ASSERT_EQ_INT(2, g_last_build_def);
+    int frame = g_units[0].build_target;
+    ASSERT_TRUE(frame >= 0 && frame < MOCK_UNITS);
+    g_units[frame].alive = UNIT_ALIVE_ACTIVE;
+    g_units[frame].player_id = 2;
+    g_units[frame].def_idx = 2;
+    g_units[frame].under_construction = 1;
+    g_units[frame].build_target = -1;
+    g_units[frame].target = -1;
+    g_unit_count = frame + 1;
+
+    /* The frame is destroyed under it, the order ends, and it builds
+     * again where a standing frame would have held it. */
+    g_units[frame].alive = UNIT_ALIVE_DEAD;
+    g_units[0].cmd_kind = UNIT_CMD_NONE;
+    g_units[0].build_target = -1;
+    w.skirmish_elapsed_ticks = 120 + 1920;
+    TAK_AI_TickSkirmish(&w);
+    ASSERT_EQ_INT(3, g_begin_calls);
+    ASSERT_EQ_INT(2, g_last_build_def);
+    ASSERT_EQ_INT(UNIT_CMD_BUILD, g_units[0].cmd_kind);
+    w.features = NULL;
+    w.feature_count = 0;
+    return 0;
+}
+
 int main(void) {
     /* These cases step the AI at whole seconds and expect every seat. */
     TAK_AI_DebugSetStagger(0);
@@ -5926,6 +6030,7 @@ int main(void) {
     if (test_htn_group_holds_or_presses_on() != 0) return 1;
     if (test_ai_settles_the_far_pads_with_cover() != 0) return 1;
     if (test_ai_a_group_that_wins_holds_or_presses_on() != 0) return 1;
+    if (test_ai_rebuilds_and_fights_back_after_losing_its_base() != 0) return 1;
 
     puts("test_ai: ok");
     return 0;

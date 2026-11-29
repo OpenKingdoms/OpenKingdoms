@@ -1323,6 +1323,10 @@ add_executable(test_maps
     game/map_share.c
     game/shipped_maps.c
     game/map_fingerprint.c
+    ui/map_browser.c
+    ui/translate.c
+    core/battle_config.c
+    core/parser/tdf_parser.c
     core/sha256.c
     core/hpi/hpi.c
     core/hpi/hpi_vfs.c
@@ -1337,6 +1341,8 @@ target_include_directories(test_maps PRIVATE
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/third_party
 )
+target_compile_definitions(test_maps PRIVATE SDL_MAIN_HANDLED)
+target_link_libraries(test_maps PRIVATE SDL2::SDL2)
 
 # ── Game loop timer tests ───────────────────────────────────────────────────
 add_executable(test_gameloop
@@ -1410,6 +1416,9 @@ add_executable(test_sound
     sound/soundclass.c
     sound/game_sound.c
     sound/fallen_cue.c
+    sound/music.c
+    game/sides.c
+    core/dataset.c
     core/parser/tdf_parser.c
     core/hpi/hpi_vfs.c
     core/hpi/hpi.c

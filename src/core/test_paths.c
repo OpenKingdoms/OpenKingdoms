@@ -15,6 +15,11 @@
 #  include <direct.h>
 #endif
 
+/* The clip lookup, from the player's build with no decoder. The lookup
+ * is the same either way, and CI has no decoder. */
+#undef TAK_HAVE_FFMPEG
+#include "../render/bink_player.c"
+
 #define ASSERT(x) do { \
     if (!(x)) { \
         fprintf(stderr, "ASSERT failed at %s:%d: %s\n", __FILE__, __LINE__, #x); \
@@ -279,6 +284,31 @@ static int test_game_dir_search(void) {
     return 0;
 }
 
+/* ── clip names, from the screen suite (#545) ── */
+
+/* The browser mounts each clip under its lower cased name and an
+ * install spells them in capitals, so the lookup tries the case both
+ * ways. An empty file stands in for the clip: only the open is asked. */
+static int test_bink_clip_lookup_forgives_the_names_case(void) {
+    scratch_mkdir("test_paths_scratch");
+    scratch_mkdir("test_paths_scratch/clipcase");
+    scratch_mkdir("test_paths_scratch/clipcase/Movies");
+    ASSERT(scratch_touch("test_paths_scratch/clipcase/Movies/logo.bik") == 0);
+    Paths_SetGameDir("test_paths_scratch/clipcase");
+    char path[1024];
+    int lower = find_clip("Movies/logo.bik", path, sizeof path);
+    int upper = find_clip("Movies/LOGO.BIK", path, sizeof path);
+    int mixed = find_clip("Movies/Logo.bik", path, sizeof path);
+    int other = find_clip("Movies/intro.bik", path, sizeof path);
+    Paths_SetGameDir(NULL);
+    remove("test_paths_scratch/clipcase/Movies/logo.bik");
+    ASSERT(lower == 1);
+    ASSERT(upper == 1);
+    ASSERT(mixed == 1);
+    ASSERT(other == 0);
+    return 0;
+}
+
 int main(void) {
     struct { const char *name; int (*fn)(void); } cases[] = {
         { "override_forward_slashes",     test_override_forward_slashes },
@@ -293,6 +323,8 @@ int main(void) {
         { "config_dir_from_environment",  test_config_dir_from_environment },
         { "test_build_keeps_off_prefs",   test_test_build_never_reaches_player_prefs },
         { "game_dir_search",              test_game_dir_search },
+        { "bink_clip_lookup_forgives_the_names_case",
+          test_bink_clip_lookup_forgives_the_names_case },
     };
     int failed = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
