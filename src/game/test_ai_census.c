@@ -281,7 +281,7 @@ int Units_FindByStableId(uint32_t stable_id) {
         if (g_units[i].stable_id == stable_id && g_units[i].alive >= 1) return i;
     return -1;
 }
-int Units_OrderSetWeaponSlot(int handle, int slot) { (void)handle; (void)slot; return 0; }
+int Units_OrderSwitchWeapon(int handle, int slot) { (void)handle; (void)slot; return 0; }
 int Units_ComputeWeaponDamageForCategory(const UnitWeapon *wp, const char *category) {
     (void)category;
     return wp ? wp->damage : 0;

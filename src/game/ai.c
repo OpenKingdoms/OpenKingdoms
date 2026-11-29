@@ -6530,7 +6530,7 @@ static void ai_pick_arms(const GameWorld *world, const Unit *units, int unit_cou
     else if (task == AI_TASK_ARM_SPECIAL) slot = 2;
     else if (task == AI_TASK_LET_GO && ai_rand(10) == 0) slot = 0;
     if (slot == held || slot >= def->num_weapons) return;
-    if (!Units_OrderSetWeaponSlot(i, slot)) return;
+    if (!Units_OrderSwitchWeapon(i, slot)) return;
     if (slot == 1) g_ai_counts[p][TAK_AI_COUNT_ARMED_SECONDARY]++;
     if (slot == 2) g_ai_counts[p][TAK_AI_COUNT_ARMED_SPECIAL]++;
     if (ai_trace())

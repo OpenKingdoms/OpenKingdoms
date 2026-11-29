@@ -680,9 +680,10 @@ A flame is a Line of Sight weapon with `subtype = fire`, and the data
 also names `bluefire` and `dieselflame`. Its block carries only
 `emittime` and `range`, no art and no colours. The original's flame
 reads `emittime` and nothing else and emits one particle a frame from
-the muzzle toward the strike point, its velocity jittered a tenth
-either way. Every dragon, the Taros knight, mage and spout and the Zhon
-drake breathe this way, eight units in all. The six that fly hold their
+the muzzle toward the strike point, each component of its velocity
+scaled on its own by 0.95 to 1.05 (see the combat mechanics note).
+Every dragon, the Taros knight, mage and spout and the Zhon drake
+breathe this way, eight units in all. The six that fly hold their
 `QueryWeapon` piece, the head, 158 to 219 px up. TARSPOUT's sits 7 px
 up, and TARMAGE's `QueryWeapon` names its staff piece, whose origin is
 authored at the mage's feet. The engine starts a flame no lower than
