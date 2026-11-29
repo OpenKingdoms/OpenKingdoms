@@ -769,6 +769,46 @@ TEST(battle_setup_lists_every_installed_map) {
     ASSERT_EQ_INT(-1, find_map_by_key("takmission23_ph"));
     ASSERT_EQ_INT(-1, find_map_by_key("takx01_dh"));
 
+    /* No row starts lower case: the authored name, never the archive's
+     * lower-cased path (legacy:167724). */
+    for (int i = 0; i < BattleSetup_MapCount(); i++) {
+        const char *name = BattleSetup_MapDisplayName(i);
+        ASSERT(name[0] != '\0');
+        ASSERT(!(name[0] >= 'a' && name[0] <= 'z'));
+    }
+
+    /* The screen's own reader takes the size key and every lineup
+     * numplayers lists, not the first number of it. */
+    int idx = find_map_by_key("ground war");
+    ASSERT(idx >= 0);
+    BattleSetup_SelectMap(idx);
+    int mw = 0, mh = 0, counts[8];
+    ASSERT_EQ_INT(0, BattleSetup_MapSize(&mw, &mh));
+    ASSERT_EQ_INT(5, mw);
+    ASSERT_EQ_INT(5, mh);
+    ASSERT_EQ_INT(1, BattleSetup_MapPlayerCounts(counts, 8));
+    ASSERT_EQ_INT(4, counts[0]);
+    ASSERT_EQ_INT(4, BattleSetup_MapMaxPlayers());
+    idx = find_map_by_key("sand river plain");
+    ASSERT(idx >= 0);
+    BattleSetup_SelectMap(idx);
+    ASSERT_EQ_INT(0, BattleSetup_MapSize(&mw, &mh));
+    ASSERT_EQ_INT(14, mw);
+    ASSERT_EQ_INT(14, mh);
+    ASSERT_EQ_INT(4, BattleSetup_MapPlayerCounts(counts, 8));
+    ASSERT_EQ_INT(2, counts[0]);
+    ASSERT_EQ_INT(4, counts[1]);
+    ASSERT_EQ_INT(6, counts[2]);
+    ASSERT_EQ_INT(8, counts[3]);
+    ASSERT_EQ_INT(8, BattleSetup_MapMaxPlayers());
+    idx = find_map_by_key("adamantine gate");
+    ASSERT(idx >= 0);
+    BattleSetup_SelectMap(idx);
+    ASSERT_EQ_INT(0, BattleSetup_MapSize(&mw, &mh));
+    ASSERT_EQ_INT(6, mw);
+    ASSERT_EQ_INT(6, mh);
+    ASSERT_EQ_INT(2, BattleSetup_MapMaxPlayers());
+
     /* The list keys pick a map the way a click on its row does and keep
      * it in view, as the original's list box takes them
      * (legacy:319494-319530). */
@@ -3767,9 +3807,6 @@ TEST(options_music_level_is_kept_by_ok_and_undone_by_cancel) {
     VFS_Shutdown();
 }
 
-/* Music off leaves no level to set: the original greys the slider out
- * and stops it answering, and moving a level that is already audible
- * says nothing about a box the player unticked on purpose. */
 /* A playtester's report, #276: Cancel on the options dialog opened from
  * the skirmish screen went to the main menu. The original opens the
  * dialog over the lobby and closes it back onto the lobby as it was
@@ -10707,6 +10744,7 @@ static int raise_new_slot(void) {
     return -1;
 }
 
+/* Ticks until a unit appears and returns its handle, or -1. */
 static int raise_until_spawn(int max_ticks) {
     raise_mark_alive();
     for (int t = 0; t < max_ticks; t++) {
@@ -11212,7 +11250,6 @@ TEST(a_monarch_raises_a_corpse_at_a_tenth_of_its_life) {
     corpse_shutdown(&platform);
 }
 
-/* Ticks until a unit appears and returns its handle, or -1. */
 /* Live effects playing a sequence. */
 static int count_effects(const char *seq) {
     int n = 0, all = 0;
@@ -11223,7 +11260,6 @@ static int count_effects(const char *seq) {
     }
     return all;
 }
-
 
 /* An AI gives the raise order through the same entry points as the
  * player, naming itself as the commanding player. Its king raises a body
@@ -14594,6 +14630,82 @@ static int tr_effect_near(const char *file, int32_t x, int32_t y) {
             return 1;
     }
     return 0;
+}
+
+static int tr_athri_world(TAK_Platform *platform, GameWorld **out_world) {
+    BattleConfig cfg;
+    BattleConfig_SetDefaults(&cfg);
+    strncpy(cfg.map_name, "Athri Cay", sizeof(cfg.map_name) - 1);
+    if (World_BeginLoad(platform, &cfg, "Athri Cay", "aramon") != 0) return -1;
+    if (Loading_Init(platform) != 0) return -1;
+    int next = GAMESTATE_GAME_LOADING;
+    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++)
+        next = Loading_Tick(platform, 1.0f / 60.0f);
+    if (next != GAMESTATE_IN_GAME) return -1;
+    *out_world = World_Get();
+    return *out_world ? 0 : -1;
+}
+
+/* A Sea Fort floats at its waterline and launches ship after ship from
+ * the pad its script names, which lies off its centre. */
+TEST(a_sea_fort_floats_and_launches_from_its_pad) {
+    if (setup_vfs() != 0) SKIP("no data dir");
+    TAK_Platform platform;
+    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
+    ASSERT_EQ_INT(0, UI_Init());
+    GameWorld *world = NULL;
+    ASSERT_EQ_INT(0, tr_athri_world(&platform, &world));
+    {
+        int fort_def = Units_FindDefByName("VERASY");
+        if (fort_def < 0) { SKIP_MARK("no Sea Fort"); goto done; }
+        int32_t fx = -1, fy = -1;
+        for (int32_t y = 640; y < world->map_pixels_h - 768 && fx < 0; y += 64)
+            for (int32_t x = 640; x < world->map_pixels_w - 640; x += 64) {
+                int32_t sx = x, sy = y;
+                Units_SnapBuildSiteFacing(fort_def, 0, &sx, &sy);
+                if (!Units_IsBuildSiteFreeFacing(fort_def, sx, sy, 0)) continue;
+                fx = sx; fy = sy;
+                break;
+            }
+        if (fx < 0) { SKIP_MARK("no sea fort site"); goto done; }
+        int count = 0;
+        Units_GetActive(&count);
+        const int first = count;
+        int fort = Units_Spawn(fort_def, 1, 0, fx, fy);
+        ASSERT(fort >= first);
+        const Unit *units = Units_GetActive(&count);
+        int ground = Terrain_SampleHeight(world, fx, fy);
+        ASSERT(ground < world->water_height - 1);
+        ASSERT_EQ_INT(world->water_height - 1,
+                      ground + (int)Units_DrawnAlt(world, &units[fort]));
+        static const char *queue[4] = { "VERMAN", "VERSCOUT", "VERSCOUT", "VERSCOUT" };
+        for (int i = 0; i < 4; i++)
+            ASSERT_EQ_INT(0, Units_FactoryAdd(fort, Units_FindDefByName(queue[i]), 1, 0));
+        int built = 0, t = 0, seen = -1;
+        int32_t px = 0, py = 0;
+        for (; t < 18000 && built < 4; t++) {
+            Units_TickEngines();
+            units = Units_GetActive(&count);
+            built = 0;
+            for (int i = first; i < count; i++) {
+                if (i == fort || units[i].alive != UNIT_ALIVE_ACTIVE) continue;
+                if (seen < 0) { seen = i; px = units[i].world_x; py = units[i].world_y; }
+                if (!units[i].under_construction) built++;
+            }
+        }
+        printf("(sea fort at %d,%d, first hull at %d,%d, launched %d of 4 in %d ticks) ",
+               fx, fy, px, py, built, t);
+        ASSERT_EQ_INT(4, built);
+        /* The first hull was framed on the pad, not on the yard's centre. */
+        ASSERT(seen >= 0);
+        ASSERT((int64_t)(px - fx) * (px - fx) + (int64_t)(py - fy) * (py - fy) >= 32 * 32);
+    }
+done:
+    Loading_Shutdown();
+    World_End(&platform);
+    UI_Shutdown();
+    teardown_platform(&platform);
+    VFS_Shutdown();
 }
 
 static void sfx_dump_events(const char *why);
@@ -20831,6 +20943,7 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(drag_in_load_mode_without_a_single_transport_box_selects);
     RUN_UI_TEST(click_load_with_shift_queues_behind_the_current_pickup);
     RUN_UI_TEST(own_unit_walks_through_its_gate_and_gate_opens);
+    RUN_UI_TEST(a_sea_fort_floats_and_launches_from_its_pad);
     RUN_UI_TEST(the_next_chapter_plays_its_clip_after_a_win);
     RUN_UI_TEST(a_mission_gives_each_player_the_side_its_line_names);
 

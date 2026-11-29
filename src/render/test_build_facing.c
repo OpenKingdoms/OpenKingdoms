@@ -1251,6 +1251,47 @@ TEST(a_ship_hull_is_read_off_its_model) {
     ASSERT_EQ_INT(0, dock);
 }
 
+/* ── a battle's kills on a mission's kill key, from the screen suite (#545) ── */
+
+/* A unit's record ending tells the mission's kill keys (legacy:227277-227286),
+ * so KillUnitType=TESTSWORD, 3 is won when the third swordsman of the second
+ * seat dies in the battle, and not before (legacy:240604-240618). */
+TEST(a_kill_key_counts_the_kills_of_a_battle) {
+    GameWorld *w = bf_world();
+    ASSERT_NOT_NULL(w);
+    MissionObjective *o = (MissionObjective *)tak_calloc(1, sizeof(*o));
+    ASSERT_NOT_NULL(o);
+    o->type = MISSION_OBJ_KILL_UNIT_TYPE;
+    o->role = MISSION_ROLE_VICTORY;
+    strncpy(o->key, "KillUnitType", sizeof(o->key) - 1);
+    strncpy(o->text, "TESTSWORD", sizeof(o->text) - 1);
+    o->a = 3;
+    w->mission.objectives = o;   /* World_End frees it */
+    w->mission.objective_count = 1;
+    w->mission.victory_count = 1;
+    int h[3];
+    for (int i = 0; i < 3; i++) {
+        h[i] = Units_Spawn(BF_WALKER, 2, 1, BF_CX + i * 64, BF_CY);
+        ASSERT(h[i] >= 0);
+        Units_DebugSetAggro(h[i], UNIT_AGGRO_PASSIVE);
+    }
+    for (int i = 0; i < 3; i++) {
+        ASSERT_EQ_INT(i, o->kills);
+        ASSERT_EQ_INT(0, Mission_VictoryMet(&w->mission, NULL, 0, 1, 0));
+        ASSERT_EQ_INT(1, Units_ScriptKill(h[i]));
+        int gone = 0;
+        for (int t = 0; t < 600 && !gone; t++) {
+            Units_TickEngines();
+            gone = !bf_unit(h[i]) || bf_unit(h[i])->alive == UNIT_ALIVE_DEAD;
+        }
+        ASSERT(gone);
+    }
+    printf("(%d of %d killed) ", o->kills, o->a);
+    ASSERT_EQ_INT(3, o->kills);
+    ASSERT_EQ_INT(1, Mission_VictoryMet(&w->mission, NULL, 0, 1, 0));
+    bf_end();
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     TEST_SUITE("Buildings placed turned");
@@ -1289,5 +1330,6 @@ int main(int argc, char **argv) {
     RUN(a_raise_that_cannot_spawn_leaves_the_body);
     RUN(sound_ambient_feature_plays_on_timer);
     RUN(a_ship_hull_is_read_off_its_model);
+    RUN(a_kill_key_counts_the_kills_of_a_battle);
     TEST_REPORT();
 }

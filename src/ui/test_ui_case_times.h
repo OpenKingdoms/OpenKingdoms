@@ -71,6 +71,7 @@ static const UiCaseTime g_ui_case_times[] = {
     { "skirmish_ai_full_progression", 704 },
     { "a_reel_plays_its_soundtrack", 676 },
     { "weapon_art_resolves_per_weapon", 670 },
+    { "a_sea_fort_floats_and_launches_from_its_pad", 670 },
     { "outside_a_match_the_sim_hashes_nothing", 667 },
     { "the_game_options_are_kept_for_the_next_battle", 666 },
     { "tech_tree_all_builder_menus_resolve", 636 },

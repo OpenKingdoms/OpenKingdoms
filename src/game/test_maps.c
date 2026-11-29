@@ -571,9 +571,9 @@ TEST(the_map_query_searches_filters_and_orders) {
 }
 
 /* The size key is the one Kingdoms maps carry, so TA's SizeX and SizeY
- * are left alone, and numplayers is read for every lineup it lists
- * rather than the first number of it (legacy:168888). */
-TEST(the_map_summary_reads_size_and_every_lineup) {
+ * are left alone, and the most players is the largest lineup numplayers
+ * lists rather than the first number of it (legacy:168888). */
+TEST(the_map_summary_reads_size_and_the_largest_lineup) {
     fixture_begin();
     TestHPIEntry base[] = {
         { "maps/Ground War.ota",
@@ -699,7 +699,7 @@ int main(void) {
     TEST_SUITE("The skirmish map list");
     RUN(battle_setup_map_names_are_authored);
     RUN(the_map_query_searches_filters_and_orders);
-    RUN(the_map_summary_reads_size_and_every_lineup);
+    RUN(the_map_summary_reads_size_and_the_largest_lineup);
     RUN(a_claimed_start_is_kept_and_the_rest_fill_in_seat_order);
     TEST_REPORT();
 }

@@ -115,6 +115,7 @@ ui = [
   ["the_simulation_stops_while_the_menu_is_open", 1],
   ["minimap_left_button_gives_the_field_order_over_a_unit", 1],
   ["a_nanoframe_does_not_self_heal", 1],
+  ["a_sea_fort_floats_and_launches_from_its_pad", 1],
 ]
 
 [[tier1]]
