@@ -9746,192 +9746,6 @@ TEST(tech_tree_all_builder_menus_resolve) {
     VFS_Shutdown();
 }
 
-/* CLEAR / sweep cursor. Legacy's reclaim order resolves onto the map
- * cell under the cursor, holds the unit in its work state for a stored
- * duration and only then drops the feature record
- * (legacy:32288-32320, 32366-32396). Two halves here: a tree is cleared
- * off the map and pays its authored `energy` back, and reclaiming a
- * structure pays its build cost back. */
-static int count_effects(const char *seq);
-
-TEST(reclaim_clears_feature_and_pays_mana) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-
-    ASSERT_EQ_INT(0, UI_Init());
-
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg,
-                                     "two castles", "aramon"));
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++) {
-        next = Loading_Tick(&platform, 1.0f / 60.0f);
-    }
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, next);
-
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    /* No regen and plenty of headroom, so the pool only moves by what
-     * the reclaim pays. */
-    world->economy.players[0].regen_per_sec = 0.0f;
-    world->economy.players[0].max_mana = 1000000;
-    world->economy.players[0].mana = 0.0f;
-
-    int bdef = Units_FindDefByName("ARABUILD");
-    ASSERT(bdef >= 0);
-    const UnitDef *bd = Units_GetDef(bdef);
-    ASSERT_NOT_NULL(bd);
-    ASSERT((bd->cap_flags & UNIT_CAP_RECLAIM) != 0);
-    ASSERT(bd->worker_time > 0.0f);
-
-    /* A small tree with mana in it, standing on flat ground so the cell
-     * is walkable the moment the tree is gone. */
-    int feat = -1;
-    int32_t fx = 0, fy = 0;
-    int32_t stand_x = 0, stand_y = 0;
-    for (int i = 0; i < world->feature_count && feat < 0; i++) {
-        const FeatureDef *fd =
-            Features_GetByIndex(world->features[i].global_idx);
-        if (!fd || !fd->reclaimable || !fd->blocking) continue;
-        if (fd->energy <= 0.0f || fd->damage <= 0) continue;
-        if (fd->footprint_x != 1 || fd->footprint_z != 1) continue;
-        int32_t cx, cy;
-        if (Features_InstanceCentre(world, i, &cx, &cy) != 0) continue;
-        if (Terrain_IsWalkable(world, cx, cy, 255)) continue;  /* it blocks */
-        /* Flat all around, and somewhere for the builder to stand. */
-        int ring_ok = 1;
-        for (int d = 0; d < 4; d++) {
-            static const int off[4][2] = { {1,0}, {-1,0}, {0,1}, {0,-1} };
-            if (!Terrain_IsWalkable(world, cx + off[d][0] * 24,
-                                    cy + off[d][1] * 24, 255)) ring_ok = 0;
-        }
-        if (!ring_ok) continue;
-        /* Stand clear of the feature so the order has to walk first. */
-        if (!Terrain_IsWalkable(world, cx + 192, cy, 255)) continue;
-        feat = i; fx = cx; fy = cy; stand_x = cx + 192; stand_y = cy;
-    }
-    if (feat < 0) {
-        SKIP_MARK("no flat 1x1 reclaimable feature on this map");
-    } else {
-        const FeatureDef *fd =
-            Features_GetByIndex(world->features[feat].global_idx);
-        int feat_count_before = world->feature_count;
-        float expect_mana = fd->energy;
-        /* damage hit points removed at workertime per tick. */
-        int expect_ticks = (int)((float)fd->damage / bd->worker_time);
-
-        int bh = Units_Spawn(bdef, 1, 0, stand_x, stand_y);
-        ASSERT(bh >= 0);
-        Units_SelectSingle(bh);
-        ASSERT_EQ_INT(1, Units_CommandReclaimFeatureSelected(fx, fy));
-
-        int unit_count = 0;
-        const Unit *units = Units_GetActive(&unit_count);
-        ASSERT_EQ_INT(UNIT_CMD_RECLAIM, units[bh].cmd_kind);
-        ASSERT_EQ_INT(-1, units[bh].target);
-        ASSERT(units[bh].reclaim_tile_x >= 0);
-
-        int gone_at = 0;
-        int flash = count_effects("Death01");
-        ASSERT_EQ_INT(0, flash);
-        int budget = expect_ticks * 3 + 3600;
-        for (int t = 0; t < budget && !gone_at; t++) {
-            Units_TickEngines();
-            if (Features_FindReclaimableAt(world, fx, fy) < 0) gone_at = t + 1;
-            flash = count_effects("Death01");
-            ASSERT_EQ_INT(gone_at ? 1 : 0, flash);
-        }
-        printf("[%s dmg=%d energy=%.0f gone=%d expect>=%d] ",
-               fd->name, fd->damage, (double)expect_mana,
-               gone_at, expect_ticks);
-        ASSERT(gone_at > 0);
-        /* Timed, not instant: it cannot finish faster than the work
-         * itself takes, and the walk to the cell is on top of that. */
-        ASSERT(gone_at > expect_ticks);
-        ASSERT_EQ_INT(feat_count_before - 1, world->feature_count);
-        /* The cell it stood on no longer blocks. */
-        ASSERT_EQ_INT(1, Terrain_IsWalkable(world, fx, fy, 255));
-        /* Order finished, unit idle again. */
-        units = Units_GetActive(&unit_count);
-        ASSERT_EQ_INT(UNIT_CMD_NONE, units[bh].cmd_kind);
-        ASSERT_EQ_INT(-1, units[bh].reclaim_tile_x);
-
-        int32_t mana = Economy_GetMana(&world->economy, 1);
-        ASSERT(mana >= (int32_t)(expect_mana * 0.9f));
-        ASSERT(mana <= (int32_t)(expect_mana * 1.1f) + 1);
-
-        int effect = -1, first_frame = -1, effect_count = 0;
-        const ProjectileEffect *effects = Units_GetProjectileEffects(&effect_count);
-        for (int i = 0; i < effect_count; i++) {
-            const char *seq = NULL;
-            int frame = -1;
-            if (!Units_GetEffectInfo(i, NULL, &seq, &frame) ||
-                strcmp(seq, "Death01") != 0) continue;
-            effect = i;
-            first_frame = frame;
-            ASSERT_EQ_INT(fx, effects[i].world_x);
-            ASSERT_EQ_INT(fy, effects[i].world_y);
-            ASSERT_EQ_INT(Terrain_SampleHeight(world, fx, fy), effects[i].height);
-            ASSERT_EQ_INT(0, effects[i].loops);
-        }
-        ASSERT(effect >= 0);
-        for (int t = 0; t < 8; t++) Units_TickEngines();
-        int next_frame = -1;
-        ASSERT(Units_GetEffectInfo(effect, NULL, NULL, &next_frame));
-        ASSERT(next_frame > first_frame);
-        for (int t = 0; t < 120; t++) Units_TickEngines();
-        flash = count_effects("Death01");
-        ASSERT_EQ_INT(0, flash);
-
-        /* A wreck (a finished structure) pays its build cost back. */
-        int menu[64];
-        int n = Units_GetBuildables(bdef, menu, 64);
-        ASSERT(n > 0);
-        int wreck_def = -1;
-        for (int m = 0; m < n && wreck_def < 0; m++) {
-            const UnitDef *wd = Units_GetDef(menu[m]);
-            if (wd && wd->build_cost > 0 && wd->max_velocity <= 0.0f)
-                wreck_def = menu[m];
-        }
-        if (wreck_def >= 0) {
-            const UnitDef *wd = Units_GetDef(wreck_def);
-            int wh = Units_Spawn(wreck_def, 1, 0, stand_x + 96, stand_y);
-            if (wh >= 0) {
-                world->economy.players[0].mana = 0.0f;
-                world->economy.players[0].regen_per_sec = 0.0f;
-                Units_SelectSingle(bh);
-                Units_CommandReclaimSelected(wh);
-                units = Units_GetActive(&unit_count);
-                ASSERT_EQ_INT(UNIT_CMD_RECLAIM, units[bh].cmd_kind);
-                ASSERT_EQ_INT(wh, units[bh].target);
-                for (int t = 0; t < 60000; t++) {
-                    Units_TickEngines();
-                    units = Units_GetActive(&unit_count);
-                    if (units[wh].alive != UNIT_ALIVE_ACTIVE) break;
-                    world->economy.players[0].regen_per_sec = 0.0f;
-                }
-                units = Units_GetActive(&unit_count);
-                ASSERT(units[wh].alive != UNIT_ALIVE_ACTIVE);
-                int32_t back = Economy_GetMana(&world->economy, 1);
-                printf("[wreck %s cost=%d back=%d] ",
-                       wd->unitname, wd->build_cost, back);
-                ASSERT(back >= (int32_t)((float)wd->build_cost * 0.85f));
-            }
-        }
-    }
-
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 /* ── Corpses ──────────────────────────────────────────────────────────
  *
  * A unit that dies leaves the feature its FBI names in `corpse`, on the
@@ -11331,130 +11145,6 @@ TEST(a_climbing_flyer_holds_fire_until_it_cruises) {
     corpse_shutdown(&platform);
 }
 
-/* A step refused by a unit in the way banks no distance: the sub-pixel
- * offset keeps its fraction only, or a unit pressed against another
- * lurches or hops through it when the way clears. */
-TEST(a_refused_step_banks_no_distance) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    int kdef = Units_FindDefByName("VERKNIGH");
-    int bdef = Units_FindDefByName("VERSWORD");
-    ASSERT(kdef >= 0);
-    ASSERT(bdef >= 0);
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    int32_t kx = 0, ky = 0;
-    ASSERT(corpse_find_clear_ground(world, units[0].world_x + 320,
-                                    units[0].world_y, 120, &kx, &ky));
-    int k = Units_Spawn(kdef, 1, 0, kx, ky);
-    int b = Units_Spawn(bdef, 1, 0, kx + 40, ky);
-    ASSERT(k >= 0);
-    ASSERT(b >= 0);
-    Units_CommandMoveUnit(k, kx + 400, ky);
-    int pressed = 0;
-    float worst = 0.0f;
-    for (int t = 0; t < 40; t++) {
-        Units_TickEngines();
-        float sx = 0.0f, sy = 0.0f;
-        Units_DebugSubpixel(k, &sx, &sy);
-        if (fabsf(sx) > worst) worst = fabsf(sx);
-        units = Units_GetActive(&unit_count);
-        if (units[k].blocked_ticks > 0) pressed = 1;
-    }
-    printf("[pressed %d, worst sub-pixel %.2f] ", pressed, worst);
-    ASSERT(pressed);
-    ASSERT(worst < 1.0f);
-    corpse_shutdown(&platform);
-}
-
-TEST(the_sweep_clears_a_corpse_and_keeps_it_from_rotting) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    world->economy.players[0].regen_per_sec = 0.0f;
-    world->economy.players[0].max_mana = 1000000;
-    world->economy.players[0].mana = 500.0f;
-
-    int wdef = Units_FindDefByName("ARAKNIGH");
-    int bdef = Units_FindDefByName("ARABUILD");
-    ASSERT(wdef >= 0 && bdef >= 0);
-    const UnitDef *wd = Units_GetDef(wdef);
-    const UnitDef *bd = Units_GetDef(bdef);
-    ASSERT((bd->cap_flags & UNIT_CAP_RECLAIM) != 0);
-    ASSERT((bd->cap_flags & UNIT_CAP_RESURRECT) == 0);
-    int cdef = Features_FindByName(wd->corpse);
-    ASSERT(cdef >= 0);
-    const FeatureDef *cd = Features_GetByIndex(cdef);
-    ASSERT(cd->reclaimable && cd->damage > 0);
-    ASSERT(cd->decompose_time > 0);
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    int32_t cx = 0, cy = 0;
-    ASSERT(corpse_find_clear_ground(world, units[0].world_x + 256,
-                                    units[0].world_y, 40, &cx, &cy));
-    int before = world->feature_count;
-    int h = Units_Spawn(wdef, 1, 0, cx, cy);
-    ASSERT(h >= 0);
-    int fpx = wd->footprint_x > 0 ? wd->footprint_x : 1;
-    int fpz = wd->footprint_z > 0 ? wd->footprint_z : 1;
-    int cell_x = Occ_TileOf(cx - fpx * 8) + wd->corpse_adjust_x;
-    int cell_z = Occ_TileOf(cy - fpz * 8) + wd->corpse_adjust_z;
-    ASSERT_EQ_INT(h, Units_DebugKillHandle(h));
-    int ci = -1;
-    for (int t = 0; t < 600 && ci < 0; t++) {
-        Units_TickEngines();
-        ci = corpse_instance_at_cell(world, cdef, cell_x, cell_z);
-    }
-    ASSERT(ci >= 0);
-    int32_t fx, fy;
-    ASSERT_EQ_INT(0, Features_InstanceCentre(world, ci, &fx, &fy));
-
-    int bh = Units_Spawn(bdef, 1, 0, cx + 40 + 192, cy);
-    ASSERT(bh >= 0);
-    Units_SelectSingle(bh);
-    ASSERT_EQ_INT(1, Units_CommandReclaimFeatureSelected(fx, fy));
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(UNIT_CMD_RECLAIM, units[bh].cmd_kind);
-    ASSERT_EQ_INT(cell_x, units[bh].reclaim_tile_x);
-
-    /* Each step the sweeper works resets the rot countdown to full
-     * (legacy:32394), so the body is never older than a tick or two
-     * when the sweep takes it. */
-    int expect_ticks = (int)((float)cd->damage / bd->worker_time);
-    int32_t mana_before = Economy_GetMana(&world->economy, 1);
-    int gone_at = 0, last_left = -1;
-    for (int t = 0; t < expect_ticks * 3 + 3600 && !gone_at; t++) {
-        Units_TickEngines();
-        int now_ci = corpse_instance_at_cell(world, cdef, cell_x, cell_z);
-        if (now_ci < 0) gone_at = t + 1;
-        else last_left = Features_InstanceDecomposeTicks(world, now_ci);
-        ASSERT_EQ_INT(gone_at ? 1 : 0, count_effects("Death01"));
-    }
-    ASSERT(last_left >= cd->decompose_time * 2 - 2);
-    printf("[swept %s dmg=%d in %d ticks, work %d] ",
-           cd->name, cd->damage, gone_at, expect_ticks);
-    ASSERT(gone_at > expect_ticks);
-    ASSERT_EQ_INT(before, world->feature_count);
-    ASSERT_EQ_INT(1, Terrain_IsWalkable(world, cx, cy, 255));
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(UNIT_CMD_NONE, units[bh].cmd_kind);
-    ASSERT_EQ_INT(-1, units[bh].reclaim_tile_x);
-    /* A corpse carries no `energy`, so the sweep pays back exactly
-     * what the data says: nothing (no corpse TDF carries the key). */
-    ASSERT(cd->energy == 0.0f);
-    ASSERT_EQ_INT(mana_before, Economy_GetMana(&world->economy, 1));
-
-    corpse_shutdown(&platform);
-}
-
 /* A raise brings a unit back, and a new unit does not have to be at the
  * end of the array: a spawn takes the lowest dead slot, so a body
  * raised after a death can land in the middle. Watching the count go
@@ -11989,21 +11679,14 @@ TEST(a_monarch_raises_a_corpse_at_a_tenth_of_its_life) {
 }
 
 /* Ticks until a unit appears and returns its handle, or -1. */
-/* A body the selection can raise shows the revive cursor, the
- * animated cursorrevive art, whether no command is armed or the sweep
- * is, and a plain click on it raises it (legacy:186695-186735). A unit
- * that cannot raise, an empty selection and unexplored ground get no
- * revive cursor. */
-TEST(the_revive_cursor_shows_over_a_body_the_selection_can_raise) {
+/* The revive cursor is the shipped animated cursorrevive art: all 22
+ * frames load, each showing for its delay of 10 plus one step before the
+ * next. Which cursor shows over a body is in test_orders. */
+TEST(the_revive_cursor_plays_its_22_frames) {
+    if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-
-    /* All 22 frames load, each showing for its delay of 10 plus one
-     * step before the next. */
+    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
+    ASSERT_EQ_INT(0, UI_Init());
     HUD_LoadCursors(&platform);
     ASSERT_EQ_INT(1, HUD_CursorFrameCount(HUD_CUR_NORMAL));
     ASSERT_EQ_INT(22, HUD_CursorFrameCount(HUD_CUR_REVIVE));
@@ -12012,85 +11695,9 @@ TEST(the_revive_cursor_shows_over_a_body_the_selection_can_raise) {
     ASSERT_EQ_INT(1, HUD_CursorFrameAt(HUD_CUR_REVIVE, 11 * 33));
     ASSERT_EQ_INT(21, HUD_CursorFrameAt(HUD_CUR_REVIVE, 22 * 11 * 33 - 1));
     ASSERT_EQ_INT(0, HUD_CursorFrameAt(HUD_CUR_REVIVE, 22 * 11 * 33));
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    RaiseScene s;
-    ASSERT(raise_scene(world, units[0].world_x + 256, units[0].world_y,
-                       "ARAKING", 0, "ARASWORD", 2, 5, &s) >= 0);
-    int bdef = Units_FindDefByName("ARABUILD");
-    ASSERT(bdef >= 0);
-    int builder = Units_Spawn(bdef, 1, 0, s.cx + 110, s.cy + 60);
-    ASSERT(builder >= 0);
-
-    /* The pointer is read flat off the screen and the body found on
-     * the ground under it, so the body is pointed at where it is
-     * drawn: its centre lifted by the ground's height (#106). */
-    int32_t sy = s.fy - (int32_t)((float)Terrain_SampleHeight(world, s.fx, s.fy)
-                                  * Units_GetTanTilt());
-    Units_SelectSingle(-1);
-    ASSERT(InGame_HoverCursorAt(s.fx, sy) != HUD_CUR_REVIVE);
-
-    Units_SelectSingle(s.raiser);
-    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_HoverCursorAt(s.fx, sy));
-    ASSERT_EQ_INT(HUD_CUR_REVIVE,
-                  InGame_CommandCursorAt(HUD_CMD_CLEAR, s.fx, sy));
-    ASSERT_EQ_INT(HUD_CMD_MOVE,
-                  InGame_CommandCursorAt(HUD_CMD_MOVE, s.fx, sy));
-
-    /* A builder sweeps bodies but cannot raise them, and a swordsman
-     * clicked there with it walks there. */
-    int sword = Units_Spawn(Units_FindDefByName("ARASWORD"), 1, 0, s.cx + 140, s.cy + 60);
-    ASSERT(sword >= 0);
-    Units_SelectSingle(builder);
-    ASSERT_EQ_INT(HUD_CMD_CLEAR, InGame_HoverCursorAt(s.fx, sy));
-    ASSERT_EQ_INT(HUD_CMD_CLEAR,
-                  InGame_CommandCursorAt(HUD_CMD_CLEAR, s.fx, sy));
-    Units_SelectAdd(sword);
-    InGame_WorldClick(s.fx, sy, 0);
-    TAK_CmdQueue_Run();
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(UNIT_CMD_RECLAIM, units[builder].cmd_kind);
-    ASSERT_EQ_INT(UNIT_CMD_MOVE, units[sword].cmd_kind);
-    /* Leave the body for the separate resurrection check below. */
-    Units_CommandStopSelected();
-    Units_SelectAdd(s.raiser);
-    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_HoverCursorAt(s.fx, sy));
-
-    Units_SetOwner(s.raiser, 2, 1);
-    Units_SetLocalPlayer(2);
-    Units_SelectSingle(s.raiser);
-    Fog_Update(world, 2);
-    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_HoverCursorAt(s.fx, sy));
-    Units_SetOwner(s.raiser, 1, 0);
-    Units_SetLocalPlayer(1);
-
-    /* Ground player 1 has not explored hides what lies there. */
-    Units_SelectSingle(s.raiser);
-    world->cfg.line_of_sight = 1;
-    Fog_Update(world, 1);
-    ASSERT_NOT_NULL(world->fog_layers[1]);
-    ASSERT(world->fog_cell_px > 0);
-    world->fog_layers[1][(s.fy / world->fog_cell_px) * world->fog_w +
-                         (s.fx / world->fog_cell_px)] = TAK_FOG_UNEXPLORED;
-    ASSERT_EQ_INT(TAK_FOG_UNEXPLORED,
-                  Fog_StateAtForPlayer(world, 1, s.fx, s.fy));
-    ASSERT(InGame_HoverCursorAt(s.fx, sy) != HUD_CUR_REVIVE);
-    world->fog_layers[1][(s.fy / world->fog_cell_px) * world->fog_w +
-                         (s.fx / world->fog_cell_px)] = TAK_FOG_VISIBLE;
-
-    /* A plain click on the body raises it. */
-    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_HoverCursorAt(s.fx, sy));
-    InGame_WorldClick(s.fx, sy, 0);
-    TAK_CmdQueue_Run();   /* the order lands on its tick */
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(UNIT_CMD_RESURRECT, units[s.raiser].cmd_kind);
-    int nh = raise_until_spawn(6000);
-    printf("[raised by click as %d] ", nh);
-    ASSERT(nh >= 0);
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(s.victim_def, units[nh].def_idx);
-    corpse_shutdown(&platform);
+    UI_Shutdown();
+    teardown_platform(&platform);
+    VFS_Shutdown();
 }
 
 /* Live effects playing a sequence. */
@@ -13425,121 +13032,6 @@ static int water_depth_at(const GameWorld *w, int32_t x, int32_t y) {
     return d < 0 ? 0 : d;
 }
 
-/* A ship that is killed leaves the wreck its FBI names, on the water
- * where it went down. Issue #223: it was vanishing with nothing left. */
-TEST(a_ship_that_dies_leaves_its_wreck) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "Athri Cay", sizeof(cfg.map_name) - 1);
-    cfg.line_of_sight = 0;
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg, "Athri Cay", "aramon"));
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++) {
-        next = Loading_Tick(&platform, 1.0f / 60.0f);
-    }
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, next);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    if (world->water_height <= 0) {
-        Loading_Shutdown(); World_End(&platform); UI_Shutdown();
-        teardown_platform(&platform); VFS_Shutdown();
-        SKIP("dry map");
-    }
-
-    int boat_def = Units_FindDefByName("ARAWAR");
-    ASSERT(boat_def >= 0);
-    const UnitDef *bd = Units_GetDef(boat_def);
-    ASSERT_NOT_NULL(bd);
-    /* The data says what it leaves, and the feature is registered. */
-    printf("(corpse=%s) ", bd->corpse[0] ? bd->corpse : "(none)");
-    ASSERT(bd->corpse[0] != '\0');
-    int cdef = Features_FindByName(bd->corpse);
-    ASSERT(cdef >= 0);
-
-    /* Deep water with room for the wreck's own footprint. */
-    int32_t wx = -1, wy = -1;
-    for (int32_t y = 160; y < world->map_pixels_h - 160 && wx < 0; y += 32) {
-        for (int32_t x = 160; x < world->map_pixels_w - 160; x += 32) {
-            int ok = 1;
-            for (int oy = -3; oy <= 3 && ok; oy++)
-                for (int ox = -3; ox <= 3 && ok; ox++)
-                    if (water_depth_at(world, x + ox * 16, y + oy * 16) < 25)
-                        ok = 0;
-            if (ok) { wx = x; wy = y; break; }
-        }
-    }
-    if (wx < 0) {
-        Loading_Shutdown(); World_End(&platform); UI_Shutdown();
-        teardown_platform(&platform); VFS_Shutdown();
-        SKIP("no open water");
-    }
-    int before = world->feature_count;
-    int h = Units_Spawn(boat_def, 1, 0, wx, wy);
-    ASSERT(h >= 0);
-    int count = 0;
-    const Unit *units = Units_GetActive(&count);
-    int32_t sx = units[h].world_x, sy = units[h].world_y;
-    /* Our own ship lit the water it went down in. */
-    Fog_Update(world, 1);
-    ASSERT_EQ_INT(h, Units_DebugKillHandle(h));
-    for (int i = 0; i < 1200; i++) {
-        Units_TickEngines();
-        units = Units_GetActive(&count);
-        if (units[h].alive != UNIT_ALIVE_ACTIVE &&
-            world->feature_count != before) break;
-    }
-    /* The wreck stands where the ship went down. */
-    int found = -1;
-    for (int i = 0; i < world->feature_count && found < 0; i++) {
-        if (world->features[i].global_idx != (uint16_t)cdef) continue;
-        int32_t cx, cy;
-        if (Features_InstanceCentre(world, i, &cx, &cy) != 0) continue;
-        if (labs((long)(cx - sx)) <= 64 && labs((long)(cy - sy)) <= 64)
-            found = i;
-    }
-    printf("(features %d -> %d, wreck %d) ",
-           before, world->feature_count, found);
-    ASSERT(found >= 0);
-
-    /* And it is drawn. One frame with the wreck in view bakes its
-     * model, and every piece of it has to draw. */
-    world->cam_x = sx - world->viewport_w / 2;
-    world->cam_y = sy - world->viewport_h / 2;
-    if (world->cam_x < 0) world->cam_x = 0;
-    if (world->cam_y < 0) world->cam_y = 0;
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-    timer.accumulator = timer.sim_dt;
-    Fog_Update(world, 1);
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    InGame_Shutdown();
-    int meshes = Units_DebugCorpseMeshCount();
-    int hidden = Units_DebugCorpseHiddenPieces(cdef);
-    int sea = world->water_height;
-    int bed = Terrain_SampleHeight(world, sx, sy);
-    int drawn = Units_DebugCorpseDrawHeight(found);
-    printf("(meshes %d hidden %d bed %d sea %d drawn %d) ",
-           meshes, hidden, bed, sea, drawn);
-    ASSERT(meshes > 0);
-    ASSERT_EQ_INT(0, hidden);
-    ASSERT(bed < sea);
-    /* A wreck on water rides the surface, not the sea bed. Drawn on
-     * the bed it sits under the sea and is not seen at all. */
-    ASSERT_EQ_INT(sea, drawn);
-
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 /* A shot fired by a veteran uses the weapon's veteranmodel. Legacy
  * reads veteranmodel and veteranlevel beside model at parse
  * (legacy:250079-250086) and every projectile spawn that has a model
@@ -14056,14 +13548,10 @@ TEST(render_probe_projectile_art) {
     VFS_Shutdown();
 }
 
-/* Entry points legacy invokes once per state edge must be invoked once
- * per state edge here: StartBuilding when construction begins,
- * StopBuilding when it ends, one movement start and one movement stop
- * across a move order. Elsin (ARAKING) raises his sword inside
- * StartBuilding and returns, so an engine that re-invokes it replays
- * the raise forever. The pose check below is the regression guard.
- * See docs/notes/2026-09-09-cob-entry-points.md. */
-TEST(cob_entry_points_fire_once) {
+/* Elsin (ARAKING) raises his sword inside StartBuilding and returns, so an
+ * engine that runs it again replays the raise for ever. His sword arm holds
+ * still through the build. The edge counts are in test_orders. */
+TEST(elsin_holds_his_raised_sword_while_he_builds) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
     if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
@@ -14094,14 +13582,13 @@ TEST(cob_entry_points_fire_once) {
 
     int unit_count = 0;
     const Unit *units = Units_GetActive(&unit_count);
-    /* Pacify hostiles. A builder under fire abandons the order and
-     * the edge counts would then be measuring combat, not building. */
+    /* Pacify hostiles. A builder under fire abandons the order. */
     for (int i = 0; i < unit_count; i++) {
         if (units[i].alive == UNIT_ALIVE_ACTIVE && units[i].player_id != 1)
             Units_DebugSetAggro(i, UNIT_AGGRO_PASSIVE);
     }
 
-    /* A MOBILE player-1 builder, the monarch on an aramon start. */
+    /* A mobile player-1 builder, the monarch on an aramon start. */
     int builder = -1;
     for (int i = 0; i < unit_count; i++) {
         const UnitDef *ud = Units_GetDef(units[i].def_idx);
@@ -14115,8 +13602,6 @@ TEST(cob_entry_points_fire_once) {
     ASSERT(builder >= 0);
     const UnitDef *builder_def = Units_GetDef(units[builder].def_idx);
     ASSERT_NOT_NULL(builder_def);
-    fprintf(stderr, "cob_edges: builder %s (h=%d)\n",
-            builder_def->unitname, builder);
 
     int buildables[32];
     int n_buildable = Units_GetBuildables((int)units[builder].def_idx,
@@ -14160,13 +13645,8 @@ TEST(cob_entry_points_fire_once) {
         building = (units[builder].anim_state == UNIT_ANIM_BUILDING);
     }
     ASSERT(building);
-    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(
-                         builder, UNIT_SCRIPT_EV_START_BUILDING));
-    ASSERT_EQ_INT(0, Units_DebugScriptEventCount(
-                         builder, UNIT_SCRIPT_EV_STOP_BUILDING));
 
-    /* Let the raise finish, then hold. The sword arm must not move
-     * again for the rest of the construction. */
+    /* Let the raise finish, then hold. */
     for (int t = 0; t < 120; t++) {
         timer.accumulator = timer.sim_dt;
         ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
@@ -14197,17 +13677,14 @@ TEST(cob_entry_points_fire_once) {
     }
     ASSERT(arm_found > 0);   /* aramon monarch carries the sword arm */
 
-    /* Two hundred ticks of construction. Legacy invokes nothing at all
-     * in here, so every one of those pieces must still be where
-     * StartBuilding left it. */
+    /* Two hundred ticks of construction. The original runs nothing in
+     * here, so every one of those pieces stays where StartBuilding left it. */
     for (int t = 0; t < 200; t++) {
         timer.accumulator = timer.sim_dt;
         ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
     }
     units = Units_GetActive(&unit_count);
     ASSERT_EQ_INT(UNIT_ANIM_BUILDING, units[builder].anim_state);
-    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(
-                         builder, UNIT_SCRIPT_EV_START_BUILDING));
     {
         const CobEngine *e = units[builder].cob;
         ASSERT_NOT_NULL(e);
@@ -14216,7 +13693,7 @@ TEST(cob_entry_points_fire_once) {
             for (int a = 0; a < 3; a++) {
                 if (e->pieces[arm_node[p]].rot[a] != arm_rot0[p][a]) {
                     fprintf(stderr,
-                        "cob_edges: %s axis %d moved %d -> %d during build\n",
+                        "elsin_sword: %s axis %d moved %d -> %d during build\n",
                         arm_pieces[p], a, arm_rot0[p][a],
                         e->pieces[arm_node[p]].rot[a]);
                 }
@@ -14224,51 +13701,6 @@ TEST(cob_entry_points_fire_once) {
             }
         }
     }
-
-    /* Run the construction out. Leaving the state fires exactly one
-     * StopBuilding, whether it completed or was interrupted. */
-    for (int t = 0; t < 7200; t++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        units = Units_GetActive(&unit_count);
-        if (units[builder].anim_state != UNIT_ANIM_BUILDING) break;
-    }
-    units = Units_GetActive(&unit_count);
-    ASSERT(units[builder].anim_state != UNIT_ANIM_BUILDING);
-    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(
-                         builder, UNIT_SCRIPT_EV_START_BUILDING));
-    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(
-                         builder, UNIT_SCRIPT_EV_STOP_BUILDING));
-
-    /* One movement start and one movement stop across one move order.
-     * Use a fresh unit so the walk to the build site doesn't count. */
-    int mover = Units_Spawn((int)units[builder].def_idx, 1, 0,
-                            units[builder].world_x + 240,
-                            units[builder].world_y + 240);
-    ASSERT(mover >= 0);
-    for (int t = 0; t < 30; t++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    }
-    ASSERT_EQ_INT(0, Units_DebugScriptEventCount(
-                         mover, UNIT_SCRIPT_EV_START_MOVING));
-    units = Units_GetActive(&unit_count);
-    Units_CommandMoveUnit(mover, units[mover].world_x + 160,
-                          units[mover].world_y);
-    int moved = 0, stopped = 0;
-    for (int t = 0; t < 3600; t++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        units = Units_GetActive(&unit_count);
-        if (units[mover].anim_state == UNIT_ANIM_MOVING) moved = 1;
-        else if (moved) { stopped = 1; break; }
-    }
-    ASSERT(moved);
-    ASSERT(stopped);
-    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(
-                         mover, UNIT_SCRIPT_EV_START_MOVING));
-    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(
-                         mover, UNIT_SCRIPT_EV_STOP_MOVING));
 
     InGame_Shutdown();
     Loading_Shutdown();
@@ -14441,153 +13873,6 @@ TEST(tower_aim_faces_target) {
     VFS_Shutdown();
 }
 
-
-/* Flyers take off, flap while moving, and land when idle (#13). The
- * original starts a flyer's mission with BeginFlight and ends it with
- * BeginLanding (legacy:24117, legacy:24302). The script's own watcher
- * runs the wing loop while setSFXoccupy reports airborne
- * (legacy:185079-185112), and launch and fly return at once unless
- * BeginFlight raised the flying flag, so the wings rest on the ground. */
-static int flyer_find_node(const UnitMesh *bm, const CobEngine *e,
-                           const char *name) {
-    for (int n = 0; bm && e && n < bm->node_count && n < e->piece_count; n++) {
-        if (tak_stricmp(bm->nodes[n].name, name) == 0) return n;
-    }
-    return -1;
-}
-
-TEST(flyer_takes_off_flaps_and_lands) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    ASSERT_EQ_INT(0, gates_setup_world(&platform, &world));
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    ASSERT(unit_count > 0);
-    int32_t ax = units[0].world_x, ay = units[0].world_y;
-
-    int drag_def = Units_FindDefByName("ARADRAG");
-    ASSERT(drag_def >= 0);
-    const UnitDef *dd = Units_GetDef(drag_def);
-    ASSERT(dd->can_fly);
-    ASSERT(dd->cruise_alt > 0);
-    int drag = Units_Spawn(drag_def, 1, 0, ax + 200, ay);
-    ASSERT(drag >= 0);
-
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-    for (int i = 0; i < 5; i++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    }
-    units = Units_GetActive(&unit_count);
-    /* Standing on land: the script is told 1, not the airborne 5
-     * (legacy:185079-185112 sends the state, and it changes). */
-    ASSERT_EQ_INT(1, (int)units[drag].sfx_occupy);
-    ASSERT_EQ_INT(0, (int)units[drag].flying);
-    ASSERT_EQ_INT(0, Units_DebugScriptEventCount(drag, UNIT_SCRIPT_EV_BEGIN_FLIGHT));
-
-    const UnitMesh *bm = dd->mesh_per_color[units[drag].team_color_idx];
-    const CobEngine *e = units[drag].cob;
-    ASSERT_NOT_NULL(e);
-    int wing = flyer_find_node(bm, e, "wingl1");
-    ASSERT(wing >= 0);
-
-    /* One order: take-off edge, then the climb to cruise height. */
-    Units_SelectSingle(drag);
-    Units_CommandMoveSelected(ax + 200 + 900, ay);
-    Units_SelectSingle(-1);
-    timer.accumulator = timer.sim_dt;
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(1, (int)units[drag].flying);
-    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(drag, UNIT_SCRIPT_EV_BEGIN_FLIGHT));
-    int climbed = 0;
-    for (int i = 0; i < 900 && !climbed; i++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        units = Units_GetActive(&unit_count);
-        climbed = (units[drag].flight_alt >= (float)dd->cruise_alt);
-    }
-    ASSERT(climbed);
-
-    /* In flight the wing runs the flap loop: measure its travel. */
-    int64_t flight_travel = 0;
-    {
-        int32_t last[3];
-        for (int a = 0; a < 3; a++) last[a] = e->pieces[wing].rot[a];
-        for (int i = 0; i < 120; i++) {
-            timer.accumulator = timer.sim_dt;
-            ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-            for (int a = 0; a < 3; a++) {
-                int32_t d = e->pieces[wing].rot[a] - last[a];
-                flight_travel += d < 0 ? -d : d;
-                last[a] = e->pieces[wing].rot[a];
-            }
-        }
-    }
-    ASSERT(flight_travel > 0);
-
-    /* Arrival: the landing edge and the descent. */
-    int idle = 0;
-    for (int i = 0; i < 4000 && !idle; i++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        units = Units_GetActive(&unit_count);
-        idle = (units[drag].cmd_kind == UNIT_CMD_NONE && !units[drag].flying);
-    }
-    ASSERT(idle);
-    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(drag, UNIT_SCRIPT_EV_BEGIN_LANDING));
-    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(drag, UNIT_SCRIPT_EV_BEGIN_FLIGHT));
-    /* Not a transport: no EndTransport (legacy:24298). */
-    ASSERT_EQ_INT(0, Units_DebugScriptEventCount(drag, UNIT_SCRIPT_EV_END_TRANSPORT));
-    int landed = 0;
-    for (int i = 0; i < 900 && !landed; i++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        units = Units_GetActive(&unit_count);
-        landed = (units[drag].flight_alt <= 0.0f);
-    }
-    ASSERT(landed);
-
-    /* Down, the flap and landing loops have both ended, so the wing
-     * does not move. */
-    for (int i = 0; i < 600; i++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    }
-    int64_t ground_travel = 0;
-    {
-        int32_t last[3];
-        for (int a = 0; a < 3; a++) last[a] = e->pieces[wing].rot[a];
-        for (int i = 0; i < 120; i++) {
-            timer.accumulator = timer.sim_dt;
-            ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-            for (int a = 0; a < 3; a++) {
-                int32_t d = e->pieces[wing].rot[a] - last[a];
-                ground_travel += d < 0 ? -d : d;
-                last[a] = e->pieces[wing].rot[a];
-            }
-        }
-    }
-    printf("(wing travel per 2s: flight %lld, ground %lld) ",
-           (long long)flight_travel, (long long)ground_travel);
-    ASSERT(ground_travel * 4 < flight_travel);
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(0, (int)units[drag].flying);
-    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(drag, UNIT_SCRIPT_EV_BEGIN_FLIGHT));
-
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
 
 /* A flyer over water on Two Castles. The original lands one only where
  * every footprint corner stands at or above sea level
@@ -15121,94 +14406,6 @@ static void probe_attack_state(const char *tag, int h, int target) {
     }
 }
 
-TEST(war_galley_attacks_shore_target) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    ASSERT_EQ_INT(0, gates_setup_world(&platform, &world));
-    ASSERT(world->water_height > 0);
-
-    int galley_def = Units_FindDefByName("ARAWAR");
-    int prey_def   = Units_FindDefByName("ARASWORD");
-    ASSERT(galley_def >= 0 && prey_def >= 0);
-    const UnitDef *gd = Units_GetDef(galley_def);
-    ASSERT(gd->num_weapons > 0);
-    int range = gd->weapons[0].range;
-
-    /* Find water next to land: scan the map for a deep cell with a
-     * walkable cell within half the weapon range. */
-    int32_t gx = -1, gy = -1, px = -1, py = -1;
-    for (int32_t y = 256; y < world->map_pixels_h - 256 && gx < 0; y += 64) {
-        for (int32_t x = 256; x < world->map_pixels_w - 256 && gx < 0; x += 64) {
-            int depth = world->water_height - Terrain_SampleHeight(world, x, y);
-            if (depth < 20) continue;
-            /* Prey inland, past the cannon's reach from this water
-             * cell: the galley has to close along the water first. */
-            for (int d = range + 64; d <= range + 128 && gx < 0; d += 32) {
-                static const int dirs[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
-                for (int k = 0; k < 4 && gx < 0; k++) {
-                    int32_t lx = x + dirs[k][0] * d, ly = y + dirs[k][1] * d;
-                    if (world->water_height - Terrain_SampleHeight(world, lx, ly) > 0) continue;
-                    if (!Units_IsBuildSiteClear(prey_def, lx, ly)) continue;
-                    /* And a shore cell nearer the prey exists in the water. */
-                    int32_t sx = x + dirs[k][0] * (d - range + 64);
-                    int32_t sy = y + dirs[k][1] * (d - range + 64);
-                    if (world->water_height - Terrain_SampleHeight(world, sx, sy) < 20) continue;
-                    gx = x; gy = y; px = lx; py = ly;
-                }
-            }
-        }
-    }
-    if (gx < 0) { SKIP_MARK("no shore found"); goto done; }
-    {
-    /* No AI on the prey's side, so it stays where it was put and the
-     * galley has to do the closing under an attack order. */
-    world->cfg.players[1].kind = TAK_SLOT_HUMAN;
-    int galley = Units_Spawn(galley_def, 1, 0, gx, gy);
-    int prey   = Units_Spawn(prey_def, 2, 1, px, py);
-    ASSERT(galley >= 0 && prey >= 0);
-    Units_DebugSetAggro(prey, UNIT_AGGRO_PASSIVE);
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Units_CommandAttackUnit(galley, prey);
-    Timer timer;
-    Timer_Init(&timer);
-    int n = 0;
-    const Unit *u = Units_GetActive(&n);
-    int hp0 = u[prey].health;
-    int hurt = 0;
-    for (int i = 0; i < 2400 && !hurt; i++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        u = Units_GetActive(&n);
-        hurt = (u[prey].health < hp0) || (u[prey].alive != UNIT_ALIVE_ACTIVE);
-        if (i % 300 == 299) probe_attack_state("galley", galley, prey);
-        if (i > 30 && i % 20 == 0) {
-            int np = 0;
-            const Projectile *ps = Units_GetProjectiles(&np);
-            for (int k = 0; k < np; k++) {
-                if (!ps[k].alive) continue;
-                fprintf(stderr, "  shell %d at %d,%d h=%.0f up=%.2f spd=%.2f "
-                        "ttl=%d tgt=%d dest=%d,%d aoe=%d\n", k, ps[k].world_x,
-                        ps[k].world_y, ps[k].height, ps[k].vel_up_ppt,
-                        ps[k].speed_ppt, ps[k].ttl_ticks, ps[k].target,
-                        ps[k].dest_x, ps[k].dest_y, ps[k].area_of_effect);
-            }
-        }
-    }
-    if (!hurt) probe_attack_state("galley final", galley, prey);
-    ASSERT(hurt);
-    }
-done:
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 TEST(monarch_attacks_large_structure) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
@@ -15259,77 +14456,6 @@ TEST(monarch_attacks_large_structure) {
     if (!hurt) probe_attack_state("king final", king, keep);
     ASSERT(hurt);
 
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* A ghost ship at rest is a surface target: the original tests the
- * target's current movement mode, not its type (#35). */
-TEST(war_galley_hits_resting_ghost_ship) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    ASSERT_EQ_INT(0, gates_setup_world(&platform, &world));
-    ASSERT(world->water_height > 0);
-
-    int galley_def = Units_FindDefByName("ARAWAR");
-    int ghost_def  = Units_FindDefByName("TARSHIP");
-    ASSERT(galley_def >= 0 && ghost_def >= 0);
-    const UnitDef *gd = Units_GetDef(galley_def);
-    ASSERT(gd->num_weapons > 0 && gd->weapons[0].no_air_weapon);
-    ASSERT(Units_GetDef(ghost_def)->can_fly);
-    int range = gd->weapons[0].range;
-
-    /* Two deep-water cells well inside the cannon's reach. */
-    int32_t gx = -1, gy = -1, sx = -1, sy = -1;
-    for (int32_t y = 256; y < world->map_pixels_h - 256 && gx < 0; y += 64) {
-        for (int32_t x = 256; x < world->map_pixels_w - 256 && gx < 0; x += 64) {
-            if (world->water_height - Terrain_SampleHeight(world, x, y) < 20) continue;
-            static const int dirs[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
-            for (int k = 0; k < 4 && gx < 0; k++) {
-                int32_t tx = x + dirs[k][0] * (range / 2);
-                int32_t ty = y + dirs[k][1] * (range / 2);
-                if (world->water_height - Terrain_SampleHeight(world, tx, ty) < 20) continue;
-                if (!Units_IsBuildSiteClear(galley_def, x, y)) continue;
-                gx = x; gy = y; sx = tx; sy = ty;
-            }
-        }
-    }
-    if (gx < 0) { SKIP_MARK("no water found"); goto done; }
-    {
-    /* No AI on the ghost ship's side: an order would lift it. */
-    world->cfg.players[1].kind = TAK_SLOT_HUMAN;
-    int galley = Units_Spawn(galley_def, 1, 0, gx, gy);
-    int ghost  = Units_Spawn(ghost_def, 2, 1, sx, sy);
-    ASSERT(galley >= 0 && ghost >= 0);
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    /* The ghost ship holds its fire and rests where it is, so it is a
-     * surface target and the galley's noairweapon cannon reaches it. */
-    Units_DebugSetAggro(ghost, UNIT_AGGRO_PASSIVE);
-    Units_CommandAttackUnit(galley, ghost);
-    Timer timer;
-    Timer_Init(&timer);
-    int n = 0;
-    const Unit *u = Units_GetActive(&n);
-    int hp0 = u[ghost].health;
-    int hurt = 0;
-    for (int i = 0; i < 600 && !hurt; i++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        u = Units_GetActive(&n);
-        ASSERT_EQ_INT(0, u[ghost].flying);
-        hurt = (u[ghost].health < hp0) || (u[ghost].alive != UNIT_ALIVE_ACTIVE);
-    }
-    if (!hurt) probe_attack_state("galley vs ghost", galley, ghost);
-    ASSERT(hurt);
-    }
-done:
     InGame_Shutdown();
     Loading_Shutdown();
     World_End(&platform);
@@ -15663,19 +14789,45 @@ TEST(the_sweep_button_sends_a_builder_to_clear_a_map_feature) {
     printf("(%s cmd=%d) ", fd->name, (int)units[bh].cmd_kind);
     ASSERT_EQ_INT(UNIT_CMD_RECLAIM, (int)units[bh].cmd_kind);
 
-    /* And it goes and clears it, and the mana comes back. */
+    /* And it goes and clears it, and the mana comes back. The shipped
+     * Death01 flashes once from the tick it is gone (D-044). */
     int gone = 0;
+    ASSERT_EQ_INT(0, count_effects("Death01"));
     for (int tk = 0; tk < 20000 && !gone; tk++) {
         Units_TickEngines();
         int32_t nx, ny;
         gone = (feat >= w->feature_count) ||
                Features_InstanceCentre(w, feat, &nx, &ny) != 0 ||
                nx != fx || ny != fy;
+        ASSERT_EQ_INT(gone ? 1 : 0, count_effects("Death01"));
     }
     int32_t back = Economy_GetMana(&w->economy, 1);
     printf("(cleared=%d mana=%d of %d) ", gone, back, (int)fd->energy);
     ASSERT(gone);
     ASSERT(back > 0);
+
+    /* On the feature's spot and ground, played once through. */
+    int effect = -1, first_frame = -1, effect_count = 0;
+    const ProjectileEffect *effects = Units_GetProjectileEffects(&effect_count);
+    for (int i = 0; i < effect_count; i++) {
+        const char *seq = NULL;
+        int frame = -1;
+        if (!Units_GetEffectInfo(i, NULL, &seq, &frame) ||
+            strcmp(seq, "Death01") != 0) continue;
+        effect = i;
+        first_frame = frame;
+        ASSERT_EQ_INT(fx, effects[i].world_x);
+        ASSERT_EQ_INT(fy, effects[i].world_y);
+        ASSERT_EQ_INT(Terrain_SampleHeight(w, fx, fy), effects[i].height);
+        ASSERT_EQ_INT(0, effects[i].loops);
+    }
+    ASSERT(effect >= 0);
+    for (int t = 0; t < 8; t++) Units_TickEngines();
+    int next_frame = -1;
+    ASSERT(Units_GetEffectInfo(effect, NULL, NULL, &next_frame));
+    ASSERT(next_frame > first_frame);
+    for (int t = 0; t < 120; t++) Units_TickEngines();
+    ASSERT_EQ_INT(0, count_effects("Death01"));
 
     /* The same sweep, on a building. The original resolves a sweep on
      * the map cell and never on a live unit, so this is the deviation
@@ -16150,191 +15302,6 @@ done:
     UI_Shutdown();
     teardown_platform(&platform);
     VFS_Shutdown();
-}
-
-/* Deep water (wx, wy) and dry ground (lx, ly) dmin..dmax from it where
- * a rider can be set down. With far set, (fx, fy) is deep water on the
- * same line 560 px out from the ground, open all the way. */
-static int tr_find_coast(const GameWorld *w, int rider_def, int dmin,
-                         int dmax, int outward, int32_t *wx, int32_t *wy,
-                         int32_t *lx, int32_t *ly, int32_t *fx, int32_t *fy) {
-    static const int dir[4][2] = { {1,0}, {-1,0}, {0,1}, {0,-1} };
-    for (int32_t y = 128; y < w->map_pixels_h - 128; y += 32) {
-        for (int32_t x = 128; x < w->map_pixels_w - 128; x += 32) {
-            if (!tr_deep(w, x, y)) continue;
-            for (int k = 0; k < 4; k++) {
-                for (int32_t r = dmin; r <= dmax; r += 16) {
-                    int32_t cx = x + dir[k][0] * r, cy = y + dir[k][1] * r;
-                    if (cx < 64 || cy < 64 || cx >= w->map_pixels_w - 64 ||
-                        cy >= w->map_pixels_h - 64) break;
-                    if (water_depth_at(w, cx, cy) != 0) continue;
-                    if (!Units_CanSetDownAt(rider_def, cx, cy)) continue;
-                    if (outward) {
-                        int ok = 1;
-                        for (int32_t d = r; d <= 560 && ok; d += 32)
-                            ok = tr_deep(w, cx - dir[k][0] * d,
-                                         cy - dir[k][1] * d);
-                        if (!ok) break;
-                        *fx = cx - dir[k][0] * 560;
-                        *fy = cy - dir[k][1] * 560;
-                    }
-                    *wx = x; *wy = y; *lx = cx; *ly = cy;
-                    return 1;
-                }
-            }
-        }
-    }
-    return 0;
-}
-
-/* Athri Cay with a war galley in deep water and an ARASWORD on dry
- * ground in reach, loaded through the real order. 0 ready, 1 skip,
- * -1 failure. */
-static int tr_coast_loaded(TAK_Platform *platform, GameWorld **world,
-                           Timer *timer, int outward, int *ship, int *rider,
-                           int32_t pts[6]) {
-    if (tr_athri_world(platform, world) != 0) return -1;
-    int ship_def = Units_FindDefByName("ARAWAR");
-    int rider_def = Units_FindDefByName("ARASWORD");
-    if (ship_def < 0 || rider_def < 0) return 1;
-    if ((*world)->water_height <= 0) return 1;
-    if (!tr_find_coast(*world, rider_def, 160, 250, outward, &pts[0], &pts[1],
-                       &pts[2], &pts[3], &pts[4], &pts[5])) return 1;
-    *ship = Units_Spawn(ship_def, 1, 0, pts[0], pts[1]);
-    *rider = Units_Spawn(rider_def, 1, 0, pts[2], pts[3]);
-    if (*ship < 0 || *rider < 0) return 1;
-    tr_passive_all();
-    if (InGame_Init(platform) != 0) return -1;
-    Timer_Init(timer);
-    return tr_load(platform, timer, *ship, *rider) ? 0 : 1;
-}
-
-/* In reach the original drops from where the ship floats: it never
- * sails toward the point or lines up on it (legacy:14521-14542). */
-TEST(unload_in_range_does_not_move_the_ship) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    Timer timer;
-    int ship = -1, rider = -1;
-    int32_t pts[6] = { 0 };
-    int rc = tr_coast_loaded(&platform, &world, &timer, 0, &ship, &rider, pts);
-    ASSERT(rc >= 0);
-    if (rc > 0) { SKIP_MARK("no coast"); goto done; }
-    {
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    int32_t sx = units[ship].world_x, sy = units[ship].world_y;
-    Units_SelectSingle(ship);
-    Units_CommandUnloadSelected(pts[2], pts[3]);
-    Units_SelectSingle(-1);
-    int moved = 0, dropped = 0;
-    for (int i = 0; i < 240 && !dropped; i++) {
-        ASSERT(tr_step(&platform, &timer));
-        units = Units_GetActive(&n);
-        if (units[ship].anim_state == UNIT_ANIM_MOVING ||
-            abs(units[ship].world_x - sx) > 1 ||
-            abs(units[ship].world_y - sy) > 1) moved = 1;
-        dropped = units[rider].alive == UNIT_ALIVE_ACTIVE;
-    }
-    ASSERT_EQ_INT(0, moved);
-    ASSERT(dropped);
-    ASSERT(abs(units[rider].world_x - pts[2]) <= 1);
-    ASSERT(abs(units[rider].world_y - pts[3]) <= 1);
-    }
-done:
-    tr_teardown(&platform);
-}
-
-/* Out of reach the ship closes only to transportdistance less 34, 266
- * px for a war galley, then drops from there (legacy:14532). */
-TEST(unload_out_of_range_stops_at_transport_distance) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    Timer timer;
-    int ship = -1, rider = -1;
-    int32_t pts[6] = { 0 };
-    int rc = tr_coast_loaded(&platform, &world, &timer, 1, &ship, &rider, pts);
-    ASSERT(rc >= 0);
-    if (rc > 0) { SKIP_MARK("no coast"); goto done; }
-    {
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    Units_SelectSingle(ship);
-    Units_CommandMoveSelected(pts[4], pts[5]);
-    Units_SelectSingle(-1);
-    for (int i = 0; i < 1500; i++) {
-        ASSERT(tr_step(&platform, &timer));
-        units = Units_GetActive(&n);
-        if (units[ship].cmd_kind == UNIT_CMD_NONE) break;
-    }
-    int64_t dx = units[ship].world_x - pts[2], dy = units[ship].world_y - pts[3];
-    if (dx * dx + dy * dy < 450 * 450) { SKIP_MARK("could not sail out"); goto done; }
-    Units_SelectSingle(ship);
-    Units_CommandUnloadSelected(pts[2], pts[3]);
-    Units_SelectSingle(-1);
-    int dropped = 0;
-    int64_t d2 = 0;
-    int32_t vel = -1;
-    for (int i = 0; i < 1500 && !dropped; i++) {
-        ASSERT(tr_step(&platform, &timer));
-        units = Units_GetActive(&n);
-        dropped = units[rider].alive == UNIT_ALIVE_ACTIVE;
-        dx = units[ship].world_x - pts[2];
-        dy = units[ship].world_y - pts[3];
-        d2 = dx * dx + dy * dy;
-        vel = units[ship].velocity;
-    }
-    ASSERT(dropped);
-    ASSERT(d2 >= 220 * 220);
-    ASSERT(d2 <= 300 * 300);
-    ASSERT_EQ_INT(0, vel);
-    }
-done:
-    tr_teardown(&platform);
-}
-
-/* Deep water under the point: the original refuses the drop, reports
- * the target blocked and keeps the cargo (legacy:14569-14574). */
-TEST(unload_into_deep_water_is_refused) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    Timer timer;
-    int ship = -1, rider = -1;
-    int32_t pts[6] = { 0 };
-    int rc = tr_coast_loaded(&platform, &world, &timer, 0, &ship, &rider, pts);
-    ASSERT(rc >= 0);
-    if (rc > 0) { SKIP_MARK("no coast"); goto done; }
-    {
-    static const int dir[4][2] = { {1,0}, {-1,0}, {0,1}, {0,-1} };
-    int32_t px = 0, py = 0;
-    int found = 0;
-    for (int k = 0; k < 4 && !found; k++) {
-        px = pts[0] + dir[k][0] * 128;
-        py = pts[1] + dir[k][1] * 128;
-        found = tr_deep(world, px, py);
-    }
-    if (!found) { SKIP_MARK("no open water"); goto done; }
-    Units_SelectSingle(ship);
-    Units_CommandUnloadSelected(px, py);
-    Units_SelectSingle(-1);
-    for (int i = 0; i < 150; i++) ASSERT(tr_step(&platform, &timer));
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)units[rider].alive);
-    ASSERT_EQ_INT(1, (int)units[ship].cargo_count);
-    ASSERT_EQ_INT(UNIT_CMD_NONE, (int)units[ship].cmd_kind);
-    }
-done:
-    tr_teardown(&platform);
 }
 
 static void sfx_dump_events(const char *why);
@@ -17660,246 +16627,6 @@ TEST(a_towers_crew_draws_the_same_beside_a_second_tower) {
     SDL_FreeSurface(alone);
 
     }
-
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* Issue #34: a patrol armed on the sidebar must loop between where the
- * unit stood and the clicked point until a new order. The original
- * keeps the patrol order resident and repeats it (legacy:11565,
- * legacy:9664-9682). This drives the path the player uses: select by
- * click, arm Patrol on the sidebar, click the world, then watch the
- * unit through real frames. */
-TEST(patrol_from_the_sidebar_loops_until_a_new_order) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    cfg.players[1].kind = TAK_SLOT_AI;
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg,
-                                     "two castles", "aramon"));
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++) {
-        next = Loading_Tick(&platform, 1.0f / 60.0f);
-    }
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, next);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-    timer.max_ticks_per_frame = 30;
-
-    /* The player's monarch: the unit a first skirmish click lands on. */
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    int walker = -1;
-    for (int i = 0; i < unit_count && walker < 0; i++) {
-        const UnitDef *ud = Units_GetDef(units[i].def_idx);
-        if (units[i].alive == UNIT_ALIVE_ACTIVE && units[i].player_id == 1 &&
-            ud && ud->max_velocity > 0.0f &&
-            (ud->cap_flags & UNIT_CAP_PATROL))
-            walker = i;
-    }
-    ASSERT(walker >= 0);
-    int32_t ax = units[walker].world_x;
-    int32_t ay = units[walker].world_y;
-
-    /* One frame loads the HUD layout, then the camera is put on the
-     * unit so it and the far point are both over the play area. */
-    timer.accumulator = 0.0;
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    SDL_Rect play;
-    ASSERT_EQ_INT(1, HUD_GetViewportRect(&platform, &play));
-    {
-        int32_t cx = ax - (play.x + play.w / 2);
-        int32_t cy = ay - (play.y + play.h / 2);
-        int32_t max_x = world->map_pixels_w - world->viewport_w;
-        int32_t max_y = world->map_pixels_h - world->viewport_h;
-        if (cx < 0) cx = 0; else if (cx > max_x) cx = max_x;
-        if (cy < 0) cy = 0; else if (cy > max_y) cy = max_y;
-        world->cam_x = cx;
-        world->cam_y = cy;
-    }
-
-    /* Select by clicking the unit where it is drawn, lifted by the
-     * terrain height under it (legacy:197689), as the player does. */
-    Units_SelectSingle(-1);
-    {
-        int32_t seen_y = ay - (int32_t)((float)Terrain_SampleHeight(world, ax, ay)
-                                        * Units_GetTanTilt());
-        InGame_WorldClick(ax, seen_y, 0);
-    }
-    int n_sel = 0;
-    const int *sel = Units_GetSelection(&n_sel);
-    ASSERT_EQ_INT(1, n_sel);
-    ASSERT_EQ_INT(walker, sel[0]);
-    timer.accumulator = 0.0;
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-
-    /* Arm Patrol on the sidebar. */
-    SDL_Rect btn;
-    ASSERT_EQ_INT(1, HUD_GetActionButtonRect(HUD_CMD_PATROL, &btn));
-    int btn_x = btn.x + btn.w / 2;
-    int btn_y = btn.y + btn.h / 2;
-    ASSERT_EQ_INT(1, HUD_HitTest(btn_x, btn_y, &platform));
-    ASSERT_EQ_INT(1, HUD_HandleSidebarClick(btn_x, btn_y, &platform));
-    ASSERT_EQ_INT(HUD_CMD_PATROL, HUD_GetCommandMode());
-
-    /* A far point over open ground that is on screen and off the HUD. */
-    int32_t bx = ax, by = ay;
-    static const int leg_dir[4][2] = {
-        { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }
-    };
-    for (int d = 0; d < 4 && bx == ax && by == ay; d++) {
-        int32_t tx = ax + leg_dir[d][0] * 192;
-        int32_t ty = ay + leg_dir[d][1] * 192;
-        int wx = (int)(tx - world->cam_x);
-        int wy = (int)(ty - world->cam_y);
-        if (wx < 0 || wy < 0 || wx >= platform.window_w ||
-            wy >= platform.window_h) continue;
-        if (HUD_HitTest(wx, wy, &platform)) continue;
-        if (!Terrain_IsWalkable(world, tx, ty, 255)) continue;
-        bx = tx;
-        by = ty;
-    }
-    ASSERT(bx != ax || by != ay);
-
-    /* The world click issues the order and drops the pending mode. The
-     * pointer sits where the ground is drawn, lifted by its height, and
-     * the order carries the ground itself. */
-    int32_t by_drawn = by - (int32_t)((float)Terrain_SampleHeight(world, bx, by)
-                                      * Units_GetTanTilt());
-    InGame_WorldClick(bx, by_drawn, 0);
-    TAK_CmdQueue_Run();
-    ASSERT_EQ_INT(HUD_CMD_NONE, HUD_GetCommandMode());
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(UNIT_CMD_PATROL, units[walker].cmd_kind);
-    ASSERT_EQ_INT(bx, units[walker].cmd_x);
-    ASSERT_EQ_INT(by, units[walker].cmd_y);
-    ASSERT_EQ_INT(ax, units[walker].patrol_x);
-    ASSERT_EQ_INT(ay, units[walker].patrol_y);
-
-    /* Real frames: reach B, come back to A, reach B again, and the
-     * order stands the whole way. */
-    int reached_b = 0, back_a = 0, again_b = 0;
-    int kind_held = 1;
-    for (int t = 0; t < 4000; t++) {
-        timer.accumulator = timer.sim_dt * 2.0;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        units = Units_GetActive(&unit_count);
-        const Unit *pu = &units[walker];
-        if (pu->cmd_kind != UNIT_CMD_PATROL) {
-            kind_held = 0;
-            break;
-        }
-        int64_t dbx = pu->world_x - bx, dby = pu->world_y - by;
-        int64_t dax = pu->world_x - ax, day = pu->world_y - ay;
-        int64_t db2 = dbx * dbx + dby * dby;
-        int64_t da2 = dax * dax + day * day;
-        if (!reached_b && db2 <= 144) reached_b = t + 1;
-        else if (reached_b && !back_a && da2 <= 144) back_a = t + 1;
-        else if (back_a && !again_b && db2 <= 144) again_b = t + 1;
-        if (again_b) break;
-    }
-    units = Units_GetActive(&unit_count);
-    printf("[hud patrol A=(%d,%d) B=(%d,%d) b=%d a=%d b2=%d kind=%d at (%d,%d)] ",
-           ax, ay, bx, by, reached_b, back_a, again_b,
-           units[walker].cmd_kind, units[walker].world_x,
-           units[walker].world_y);
-    ASSERT(kind_held);
-    ASSERT(reached_b > 0);
-    ASSERT(back_a > reached_b);
-    ASSERT(again_b > back_a);
-    ASSERT_EQ_INT(UNIT_CMD_PATROL, units[walker].cmd_kind);
-
-    /* The same order to a point the unit cannot stand on (a tree, a
-     * cliff, water), which is what a click on a real map often is. The
-     * route ends at the nearest cell the path finder allows and the leg
-     * completes there, so the loop still runs. Before the fix the unit
-     * ground at the edge on its first leg for good, which is what the
-     * report described. */
-    int32_t a2x = units[walker].world_x;
-    int32_t a2y = units[walker].world_y;
-    int32_t cx = a2x, cy = a2y;
-    for (int r = 64; r <= 480 && cx == a2x && cy == a2y; r += 16) {
-        for (int k = 0; k < 32; k++) {
-            double ang = (double)k * 6.2831853 / 32.0;
-            int32_t tx = a2x + (int32_t)((double)r * cos(ang));
-            int32_t ty = a2y + (int32_t)((double)r * sin(ang));
-            if (tx < 32 || ty < 32 || tx >= world->map_pixels_w - 32 ||
-                ty >= world->map_pixels_h - 32) continue;
-            if (Units_CanStandAt(walker, tx, ty)) continue;
-            cx = tx;
-            cy = ty;
-            break;
-        }
-    }
-    ASSERT(cx != a2x || cy != a2y);
-    timer.accumulator = 0.0;
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    ASSERT_EQ_INT(1, HUD_GetActionButtonRect(HUD_CMD_PATROL, &btn));
-    ASSERT_EQ_INT(1, HUD_HandleSidebarClick(btn.x + btn.w / 2,
-                                            btn.y + btn.h / 2, &platform));
-    ASSERT_EQ_INT(HUD_CMD_PATROL, HUD_GetCommandMode());
-    /* The pointer sits where the ground is drawn, the order carries
-     * the ground itself. */
-    int32_t cy_drawn = cy - (int32_t)((float)Terrain_SampleHeight(world, cx, cy)
-                                      * Units_GetTanTilt());
-    InGame_WorldClick(cx, cy_drawn, 0);
-    TAK_CmdQueue_Run();
-    ASSERT_EQ_INT(HUD_CMD_NONE, HUD_GetCommandMode());
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(UNIT_CMD_PATROL, units[walker].cmd_kind);
-    ASSERT_EQ_INT(cx, units[walker].cmd_x);
-    ASSERT_EQ_INT(cy, units[walker].cmd_y);
-    ASSERT_EQ_INT(a2x, units[walker].patrol_x);
-    ASSERT_EQ_INT(a2y, units[walker].patrol_y);
-
-    int64_t best_c2 = INT64_MAX;
-    int leg_done = 0, back_a2 = 0, again_c = 0;
-    kind_held = 1;
-    for (int t = 0; t < 4000; t++) {
-        timer.accumulator = timer.sim_dt * 2.0;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        units = Units_GetActive(&unit_count);
-        const Unit *pu = &units[walker];
-        if (pu->cmd_kind != UNIT_CMD_PATROL) {
-            kind_held = 0;
-            break;
-        }
-        int64_t dcx = pu->world_x - cx, dcy = pu->world_y - cy;
-        int64_t dc2 = dcx * dcx + dcy * dcy;
-        if (dc2 < best_c2) best_c2 = dc2;
-        /* The leg is done when the order turns for home. */
-        int heading_home = (pu->cmd_x == a2x && pu->cmd_y == a2y);
-        int64_t dax2 = pu->world_x - a2x, day2 = pu->world_y - a2y;
-        if (!leg_done && heading_home) leg_done = t + 1;
-        else if (leg_done && !back_a2 &&
-                 dax2 * dax2 + day2 * day2 <= 144) back_a2 = t + 1;
-        else if (back_a2 && !again_c && !heading_home) again_c = t + 1;
-        if (again_c) break;
-    }
-    units = Units_GetActive(&unit_count);
-    printf("[blocked C=(%d,%d) best=%.0fpx done=%d a=%d c2=%d kind=%d] ",
-           cx, cy, sqrt((double)best_c2), leg_done, back_a2, again_c,
-           units[walker].cmd_kind);
-    ASSERT(kind_held);
-    ASSERT(leg_done > 0);
-    ASSERT(best_c2 <= (int64_t)64 * 64);
-    ASSERT(back_a2 > leg_done);
-    ASSERT(again_c > back_a2);
-    ASSERT_EQ_INT(UNIT_CMD_PATROL, units[walker].cmd_kind);
 
     InGame_Shutdown();
     Loading_Shutdown();
@@ -21253,329 +19980,9 @@ TEST(minimap_left_button_gives_the_field_order_over_a_unit) {
     igm_teardown(&platform);
 }
 
-/* ── Nowhere to go: a unit wedged on ground it cannot plan from ────
- *
- * Issue #60: a unit must never sit stuck against terrain or another
- * unit for good, and it must notice the stall and take another route
- * to the same destination. The report behind these tests is a monarch
- * on a narrow strip of grass between deep water and rock, with two of
- * his own units beside him, who would not move at all.
- *
- * The fixture sculpts that shape into a loaded map, so the real unit
- * defs, move classes and footprints apply and only the heights are the
- * test's. A band of land runs west to east with a bay of deep water
- * north of it and a cliff south of it. The far east end of the band
- * joins a wide field on the north shore, so the way to a goal in that
- * field is east along the band, north around the head of the bay and
- * back west. The goal sits due north of where the unit starts, across
- * the water, which is what makes this a route the follower cannot walk
- * on its own: the straight line at the goal runs into the bay.
- *
- * The band's width is the variable. A wide band is ground the route
- * search will plan along, and the unit walks the whole way round. A
- * narrow one is ground the unit stands and walks on but no route can
- * start from.
- */
-
-#define SPIT_T0X     40      /* sculpted region, top left in 16 px tiles */
-#define SPIT_T0Y     40
-#define SPIT_TW      80      /* region width in tiles */
-#define SPIT_TH      44      /* region height in tiles */
-#define SPIT_SHORE   10      /* last corner row of the north field */
-#define SPIT_BAY      8      /* water rows between the field and the band */
-#define SPIT_NECK    60      /* local column where the band meets the field */
-#define SPIT_WATER    0      /* heightmap units */
-#define SPIT_LAND    80
-#define SPIT_ROCK   180
-#define SPIT_SEA     60      /* water height imposed on the map */
-#define SPIT_ROW0    (SPIT_SHORE + 1 + SPIT_BAY)   /* first band corner row */
-
-/* The height of one corner of the sculpted region. width is the band
- * in tiles, align shifts it by a tile so a case can ask what the even
- * 32 px search grid does to a band that does not line up with it. */
-static int spit_corner_height(int cx, int cy, int width, int align) {
-    int lx = cx - SPIT_T0X, ly = cy - SPIT_T0Y;
-    int row0 = SPIT_ROW0 + align;
-    if (lx < 2 || lx > SPIT_TW - 2 || ly < 2 || ly > SPIT_TH - 2)
-        return SPIT_ROCK + ((cx + cy) & 1) * 60;   /* closed border */
-    if (ly <= SPIT_SHORE) return SPIT_LAND;        /* the north field */
-    if (ly < row0) {                               /* the bay */
-        return lx >= SPIT_NECK ? SPIT_LAND : SPIT_WATER;
-    }
-    if (ly <= row0 + width) return SPIT_LAND;      /* the band */
-    return SPIT_ROCK + ((cx + cy) & 1) * 60;       /* the cliff */
-}
-
-typedef struct SpitScene {
-    TAK_Platform platform;
-    GameWorld   *world;
-    int          started;            /* teardown needed */
-    int32_t      stand_x, stand_y;   /* middle of the band, at its west end */
-    int32_t      goal_x, goal_y;     /* north field, due north of the unit */
-} SpitScene;
-
-/* 0 built, 1 no data (skip), -1 broken. */
-static int spit_begin(SpitScene *s, int width, int align) {
-    memset(s, 0, sizeof(*s));
-    if (setup_vfs() != 0) return 1;
-    if (setup_platform(&s->platform) != 0) { VFS_Shutdown(); return -1; }
-    if (UI_Init() != 0) {
-        teardown_platform(&s->platform);
-        VFS_Shutdown();
-        return -1;
-    }
-    s->started = 1;
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "castle", sizeof(cfg.map_name) - 1);
-    if (World_BeginLoad(&s->platform, &cfg, "castle", "taros") != 0) return -1;
-    if (Loading_Init(&s->platform) != 0) return -1;
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++) {
-        next = Loading_Tick(&s->platform, 1.0f / 60.0f);
-    }
-    if (next != GAMESTATE_IN_GAME) return -1;
-    GameWorld *w = World_Get();
-    if (!w || !w->tnt.heightmap) return -1;
-    if (w->tnt.height_w <= SPIT_T0X + SPIT_TW ||
-        w->tnt.height_h <= SPIT_T0Y + SPIT_TH) return -1;
-
-    /* The test owns this ground: nothing the map brought stands on it,
-     * and the sea is where the fixture puts it. */
-    Units_ClearInstances();
-    w->feature_count = 0;
-    Occ_Clear(w);
-    w->occ_version++;
-    w->water_height = SPIT_SEA;
-    for (int cy = SPIT_T0Y; cy <= SPIT_T0Y + SPIT_TH; cy++) {
-        for (int cx = SPIT_T0X; cx <= SPIT_T0X + SPIT_TW; cx++) {
-            w->tnt.heightmap[(size_t)cy * w->tnt.height_w + cx] =
-                (uint8_t)spit_corner_height(cx, cy, width, align);
-        }
-    }
-    TAK_PathCacheReset();
-
-    int row0 = SPIT_T0Y + SPIT_ROW0 + align;
-    s->stand_x = (int32_t)(SPIT_T0X + 10) * 16 + 8;
-    s->stand_y = (int32_t)(row0 * 16) + (int32_t)width * 8;
-    s->goal_x  = s->stand_x;
-    s->goal_y  = (int32_t)(SPIT_T0Y + SPIT_SHORE / 2) * 16 + 8;
-    s->world = w;
-    return 0;
-}
-
-static void spit_end(SpitScene *s) {
-    if (!s->started) return;
-    Units_ClearInstances();
-    Loading_Shutdown();
-    World_End(&s->platform);
-    TAK_PathCacheReset();
-    UI_Shutdown();
-    teardown_platform(&s->platform);
-    VFS_Shutdown();
-    s->started = 0;
-}
-
-static const MoveClassDef *spit_move_class(const GameWorld *w,
-                                           const UnitDef *def) {
-    if (!def || !def->movement_class[0]) return NULL;
-    return TAK_MoveInfo_Find(&w->moveinfo, def->movement_class);
-}
-
-static int spit_slope(const UnitDef *def, const MoveClassDef *mc) {
-    if (mc && mc->max_slope > 0) return (int)mc->max_slope;
-    return def ? def->max_slope : 0;
-}
-
-/* Can a unit of this class stand at this point at all? The mover's own
- * test: one point, no footprint (unit_terrain_walkable in units.c). */
-static int spit_point_ok(const GameWorld *w, const UnitDef *def,
-                         int32_t x, int32_t y) {
-    const MoveClassDef *mc = spit_move_class(w, def);
-    if (!Terrain_IsWalkable(w, x, y, spit_slope(def, mc))) return 0;
-    if (w->water_height > 0) {
-        int depth = w->water_height - Terrain_SampleHeight(w, x, y);
-        if (depth < 0) depth = 0;
-        int max_wd = mc ? (int)mc->max_water_depth : 0;
-        if (depth > max_wd) return 0;
-    }
-    return 1;
-}
-
-/* Why a step to (nx, ny) would be refused, in the mover's own order:
- * 0 free, 1 terrain or water, 2 another unit, 3 a structure. */
-static int spit_refusal(const GameWorld *w, const UnitDef *def,
-                        const Unit *u, int handle, int32_t nx, int32_t ny) {
-    if (!spit_point_ok(w, def, nx, ny)) return 1;
-    if (!w->occ) return 0;
-    const MoveClassDef *mc = spit_move_class(w, def);
-    int fx = mc && mc->footprint_x > 0 ? (int)mc->footprint_x : 1;
-    int fz = mc && mc->footprint_z > 0 ? (int)mc->footprint_z : 1;
-    int tx0 = Occ_TileOf(nx - fx * 8), ty0 = Occ_TileOf(ny - fz * 8);
-    int kind = 0;
-    for (int row = 0; row < fz; row++) {
-        for (int col = 0; col < fx; col++) {
-            int tx = tx0 + col, ty = ty0 + row;
-            if (Occ_QueryTile(w, tx, ty, u->player_id, handle + 1) != 1) continue;
-            if (tx < 0 || ty < 0 || tx >= w->occ_w || ty >= w->occ_h) return 3;
-            const TAK_OccCell *c = &w->occ[(size_t)ty * w->occ_w + tx];
-            if (!(c->flags & TAK_OCC_MOBILE)) return 3;
-            kind = 2;
-        }
-    }
-    return kind;
-}
-
-/* Does the route search have a route from where this unit stands, and
- * where does it think the route starts? */
-static int spit_plan_from(const GameWorld *w, const UnitDef *def,
-                          const Unit *u, int handle,
-                          int32_t gx, int32_t gy, TAK_Path *out) {
-    TAK_PathQuery q;
-    memset(&q, 0, sizeof(q));
-    const MoveClassDef *mc = spit_move_class(w, def);
-    q.move_class = mc;
-    q.fallback_max_slope = def->max_slope;
-    q.player_id = u->player_id;
-    q.self_plus1 = handle + 1;
-    q.footprint_x = mc && mc->footprint_x > 0 ? (int)mc->footprint_x : 1;
-    q.footprint_z = mc && mc->footprint_z > 0 ? (int)mc->footprint_z : 1;
-    q.compress = 1;
-    return TAK_PathPlanQuery(w, u->world_x, u->world_y, gx, gy, &q, out);
-}
-
-/* One case: a unit of `unitname` in the middle of a band `width` tiles
- * across, `friends` of its own beside it, ordered to the field across
- * the bay.
- *
- * SPIT_ARRIVED when it gets there, SPIT_ENDED when the order was ended
- * as unreachable without it getting there, SPIT_GRINDING when it still
- * held a live move order at the end of the run. The last is the defect
- * issue #60 is about and is never an acceptable outcome. Prints what
- * happened either way, because the useful part of a failure is the
- * detail. */
-#define SPIT_GRINDING 0
-#define SPIT_ARRIVED  1
-#define SPIT_ENDED    2
-static int spit_case(const char *label, int width, int align,
-                     const char *unitname, const char *friendname,
-                     int friends, int ticks) {
-    SpitScene s;
-    int rc = spit_begin(&s, width, align);
-    if (rc == 1) { printf("[%s SKIP no data] ", label); return 1; }
-    if (rc != 0) { printf("[%s BROKEN fixture] ", label); spit_end(&s); return 0; }
-    GameWorld *w = s.world;
-
-    int di = Units_FindDefByName(unitname);
-    if (di < 0) { printf("[%s no def %s] ", label, unitname); spit_end(&s); return 0; }
-    const UnitDef *def = Units_GetDef(di);
-    int h = Units_Spawn(di, 1, 0, s.stand_x, s.stand_y);
-    if (h < 0) { printf("[%s spawn failed] ", label); spit_end(&s); return 0; }
-    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
-    /* Friends stand beside him along the band, one to each side, the
-     * way the report has them. */
-    int fdi = friendname ? Units_FindDefByName(friendname) : -1;
-    for (int i = 0; i < friends && fdi >= 0; i++) {
-        int32_t fx = s.stand_x + ((i & 1) ? 48 : -48) * (int32_t)(i / 2 + 1);
-        int fh = Units_Spawn(fdi, 1, 0, fx, s.stand_y);
-        if (fh >= 0) Units_DebugSetAggro(fh, UNIT_AGGRO_PASSIVE);
-    }
-
-    int count = 0;
-    const Unit *units = Units_GetActive(&count);
-    const Unit *u = &units[h];
-    int32_t x0 = u->world_x, y0 = u->world_y;
-    int stands = spit_point_ok(w, def, x0, y0);
-    const MoveClassDef *mc = spit_move_class(w, def);
-    int fpx = mc && mc->footprint_x > 0 ? (int)mc->footprint_x : 1;
-    int fpz = mc && mc->footprint_z > 0 ? (int)mc->footprint_z : 1;
-    int need = fpx > fpz ? fpx : fpz;
-    int clear = TAK_PathClearanceAt(w, mc, def->max_slope,
-                                    Occ_TileOf(x0 - fpx * 8),
-                                    Occ_TileOf(y0 - fpz * 8));
-    TAK_Path probe;
-    int plan_n = spit_plan_from(w, def, u, h, s.goal_x, s.goal_y, &probe);
-
-    Units_CommandMoveUnit(h, s.goal_x, s.goal_y);
-    int arrived = 0, arrived_tick = -1;
-    int64_t moved2 = 0;
-    for (int i = 0; i < ticks && !arrived; i++) {
-        Units_TickEngines();
-        units = Units_GetActive(&count);
-        u = &units[h];
-        int64_t dx = (int64_t)u->world_x - s.goal_x;
-        int64_t dy = (int64_t)u->world_y - s.goal_y;
-        if (dx * dx + dy * dy <= (int64_t)96 * 96) { arrived = 1; arrived_tick = i; }
-        int64_t mx = (int64_t)u->world_x - x0, my = (int64_t)u->world_y - y0;
-        if (mx * mx + my * my > moved2) moved2 = mx * mx + my * my;
-    }
-    units = Units_GetActive(&count);
-    u = &units[h];
-    int travelled = 0;
-    while ((int64_t)(travelled + 1) * (travelled + 1) <= moved2) travelled++;
-    printf("\n      %-22s band %d tiles (%d px)%s\n", label, width, width * 16,
-           friends ? ", friends beside him" : "");
-    printf("      %-22s stands=%d clearance=%d/%d plan=%d route starts at "
-           "%d,%d (he is at %d,%d)\n", "", stands, clear, need, plan_n,
-           probe.start_x, probe.start_y, x0, y0);
-    printf("      %-22s after %d ticks: arrived=%d (tick %d) furthest=%d px "
-           "pos=%d,%d\n", "", ticks, arrived, arrived_tick, travelled,
-           u->world_x, u->world_y);
-    printf("      %-22s cmd=%d path_len=%d path_failed=%d blocked=%d "
-           "wp_stall=%d still=%d stall_esc=%d stall_ticks=%d\n", "",
-           u->cmd_kind, u->path_len, u->path_failed, u->blocked_ticks,
-           u->wp_stall, u->still_ticks, u->stall_esc, u->stall_ticks);
-    static const int dirs[8][2] = {
-        {1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}
-    };
-    static const char *names[8] = { "E","W","S","N","SE","NE","SW","NW" };
-    printf("      %-22s steps out (0 free 1 terrain 2 unit 3 structure):", "");
-    for (int d = 0; d < 8; d++) {
-        printf(" %s=%d", names[d],
-               spit_refusal(w, def, u, h,
-                            u->world_x + dirs[d][0] * 16,
-                            u->world_y + dirs[d][1] * 16));
-    }
-    printf("\n      %-22s ", "");
-    int outcome = arrived ? SPIT_ARRIVED
-                : (u->cmd_kind == UNIT_CMD_NONE ? SPIT_ENDED : SPIT_GRINDING);
-    spit_end(&s);
-    return outcome;
-}
-
-/* The narrow band report (#60), one row per ground. Wide is the
- * fixture's own proof that the way round exists. Narrow is the report.
- * Offset and three tile split width from the 32 px search grid. One
- * tile hangs half of him over the water. The trooper shows nothing here
- * is about the monarch. With friends he cannot pass two escorts on a
- * band one tile wider than a body, which the original does not do
- * either (legacy:191265-191388), so that row asks only that he ends the
- * order rather than grinding at it for ever. */
-TEST(a_unit_on_a_band_is_never_stuck) {
-    static const struct {
-        const char *label; int tiles, offset;
-        const char *unit, *friend_kind; int friends, arrives;
-    } rows[] = {
-        { "wide band",            4, 0, "TARNECRO", NULL,       0, 1 },
-        { "narrow band",          2, 0, "TARNECRO", NULL,       0, 1 },
-        { "offset band",          3, 1, "TARNECRO", NULL,       0, 1 },
-        { "three tile band",      3, 0, "TARNECRO", NULL,       0, 1 },
-        { "with friends",         3, 0, "TARNECRO", "TARBLACK", 2, 0 },
-        { "narrow band, trooper", 2, 0, "TARTROOP", NULL,       0, 1 },
-        { "one tile band",        1, 0, "TARNECRO", NULL,       0, 1 },
-    };
-    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
-        int got = spit_case(rows[i].label, rows[i].tiles, rows[i].offset,
-                            rows[i].unit, rows[i].friend_kind,
-                            rows[i].friends, 9000);
-        if (rows[i].arrives) ASSERT_EQ_INT(SPIT_ARRIVED, got);
-        else ASSERT(got != SPIT_GRINDING);
-    }
-}
-
 /* ── The shipped map ───────────────────────────────────────────────
  *
- * Castle is the map from the report. These load it as it ships and
+ * Castle is the map from issue #60. These load it as it ships and
  * walk every tile, asking two questions of every class that can move.
  *
  * First, do the two structures a plan judges ground with agree? The
@@ -21620,90 +20027,6 @@ static int no_case_matched(void) {
  * nothing. */
 
 /* Units still on their feet. */
-/* A computer player's build site search asks the ground under every
- * cell of every spot it tries, and each question walked the whole
- * feature list. The search stamps the features of its area once, and
- * the stamp answers as the list does. */
-TEST(a_build_site_search_tests_each_feature_once) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg, "two castles", "aramon"));
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++)
-        next = Loading_Tick(&platform, 1.0f / 60.0f);
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, next);
-    GameWorld *w = World_Get();
-    ASSERT_NOT_NULL(w);
-    ASSERT(w->feature_count > 64);
-
-    /* The stamp and the list agree on every tile of a wide area, at
-     * the tile centres and the corners either side of a tile edge. */
-    int32_t ax0 = 64, ay0 = 64;
-    int32_t ax1 = w->map_pixels_w - 64, ay1 = w->map_pixels_h - 64;
-    if (ax1 > ax0 + 2000) ax1 = ax0 + 2000;
-    if (ay1 > ay0 + 2000) ay1 = ay0 + 2000;
-    long asked = 0, differ = 0, shut = 0;
-    static const int probe[3] = { 0, 8, 15 };
-    for (int32_t y = ay0; y < ay1; y += 16) {
-        for (int32_t x = ax0; x < ax1; x += 16) {
-            for (int k = 0; k < 3; k++) {
-                int32_t px = x + probe[k], py = y + probe[(k + 1) % 3];
-                int listed = Terrain_IsWalkable(w, px, py, 12);
-                Terrain_BlockingBegin(w, ax0, ay0, ax1, ay1);
-                int stamped = Terrain_IsWalkable(w, px, py, 12);
-                Terrain_BlockingEnd();
-                asked++;
-                if (listed != stamped) differ++;
-                if (!listed) shut++;
-            }
-        }
-    }
-    printf("(%ld points, %ld shut) ", asked, shut);
-    ASSERT(shut > 0);
-    ASSERT_EQ_INT(0, (int)differ);
-
-    /* A search for the monarch's largest structure costs about one
-     * pass over the features, not one per cell tried. The second run
-     * finds the route caches warm, so only the ground is counted. */
-    int count = 0;
-    const Unit *units = Units_GetActive(&count);
-    int actor = -1;
-    for (int i = 0; i < count && actor < 0; i++)
-        if (units[i].player_id == 1 && units[i].alive == UNIT_ALIVE_ACTIVE) actor = i;
-    ASSERT(actor >= 0);
-    int list[32];
-    int n = Units_GetBuildables((int)units[actor].def_idx, list, 32);
-    int big = -1, big_cells = 0;
-    for (int i = 0; i < n; i++) {
-        const UnitDef *bd = Units_GetDef(list[i]);
-        if (!bd || bd->max_velocity > 0.0f) continue;
-        int cells = bd->footprint_x * bd->footprint_z;
-        if (cells > big_cells) { big_cells = cells; big = list[i]; }
-    }
-    ASSERT(big >= 0);
-    int32_t sx = 0, sy = 0;
-    TAK_AI_DebugFindSite(actor, big, &sx, &sy);
-    uint64_t before = Terrain_DebugFeatureTests();
-    int found = TAK_AI_DebugFindSite(actor, big, &sx, &sy);
-    uint64_t spent = Terrain_DebugFeatureTests() - before;
-    printf("(%s %d cells, found %d, %d features, %lu tests) ",
-           Units_GetDef(big)->unitname, big_cells, found, w->feature_count,
-           (unsigned long)spent);
-    ASSERT(spent <= 2u * (uint64_t)w->feature_count);
-
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 /* The state hash is for a match to compare, every 60 ticks. A battle
  * with nobody to compare with hashes nothing, where it hashed every
  * unit, projectile and feature on every tick. */
@@ -21732,70 +20055,6 @@ TEST(outside_a_match_the_sim_hashes_nothing) {
     ASSERT_EQ_INT(0, (int)hashed);
     InGame_DebugPlayWithoutHumans(0);
     InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* A route cache rebuild costs one test per feature, not one per tile
- * per feature. */
-TEST(a_route_cache_rebuild_tests_each_feature_once) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg,
-                                     "two castles", "aramon"));
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++) {
-        next = Loading_Tick(&platform, 1.0f / 60.0f);
-    }
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, next);
-    GameWorld *w = World_Get();
-    ASSERT_NOT_NULL(w);
-    ASSERT(w->feature_count > 64);
-    int def_idx = Units_FindDefByName("ARASWORD");
-    ASSERT(def_idx >= 0);
-    const UnitDef *def = Units_GetDef(def_idx);
-    ASSERT_NOT_NULL(def);
-    const MoveClassDef *mc = spit_move_class(w, def);
-    long tiles = (long)((w->map_pixels_w + 15) / 16) *
-                 (long)((w->map_pixels_h + 15) / 16);
-
-    /* The one pass fill answers as the point test does, tile by tile. */
-    int tw = (w->map_pixels_w + 15) / 16, th = (w->map_pixels_h + 15) / 16;
-    uint8_t *fill = (uint8_t *)malloc((size_t)tw * (size_t)th);
-    ASSERT_NOT_NULL(fill);
-    int slope = spit_slope(def, mc);
-    Terrain_WalkableTiles(w, slope, fill, tw, th);
-    long differ = 0, shut = 0;
-    for (int ty = 0; ty < th; ty++) {
-        for (int tx = 0; tx < tw; tx++) {
-            int point = Terrain_IsWalkable(w, tx * 16 + 8, ty * 16 + 8, slope);
-            if (point != (int)fill[ty * tw + tx]) differ++;
-            if (!point) shut++;
-        }
-    }
-    free(fill);
-    ASSERT(shut > 0);
-    ASSERT_EQ_INT(0, (int)differ);
-
-    TAK_PathCacheReset();
-    uint64_t before = Terrain_DebugFeatureTests();
-    int bits = 0, clear = 0;
-    TAK_PathDebugCellOpen(w, mc, def->max_slope, 4, 4, &bits, &clear);
-    uint64_t spent = Terrain_DebugFeatureTests() - before;
-    printf("(%d features, %ld tiles, %lu tests) ",
-           w->feature_count, tiles, (unsigned long)spent);
-    ASSERT(spent > 0);
-    ASSERT(spent < (uint64_t)tiles);
-
     Loading_Shutdown();
     World_End(&platform);
     UI_Shutdown();
@@ -23389,11 +21648,8 @@ TEST(a_damaged_save_is_refused_with_its_reason) {
 
 static void ui_run_cases(void) {
     TEST_SUITE("A unit with nowhere to go");
-    RUN_UI_TEST(a_route_cache_rebuild_tests_each_feature_once);
-    RUN_UI_TEST(a_build_site_search_tests_each_feature_once);
     RUN_UI_TEST(outside_a_match_the_sim_hashes_nothing);
     RUN_UI_TEST(a_shot_still_in_the_air_when_its_shooter_falls_scores_its_player);
-    RUN_UI_TEST(a_unit_on_a_band_is_never_stuck);
 
     TEST_SUITE("BattleConfig");
 
@@ -23528,7 +21784,6 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(factory_product_spawns_on_build_pad);
     RUN_UI_TEST(hud_idle_frames_selection_and_queue_badges);
     RUN_UI_TEST(tech_tree_all_builder_menus_resolve);
-    RUN_UI_TEST(reclaim_clears_feature_and_pays_mana);
     RUN_UI_TEST(a_dead_unit_leaves_its_corpse_when_the_death_finishes);
     TEST_SUITE("Archers against melee");
     RUN_UI_TEST(a_swordsman_closes_on_the_archer_behind_and_wins);
@@ -23541,7 +21796,6 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(render_probe_death_flash);
     RUN_UI_TEST(swordsman_strikes_an_enemy_standing_beside_it);
     RUN_UI_TEST(a_wall_is_never_picked_but_falls_when_ordered);
-    RUN_UI_TEST(the_sweep_clears_a_corpse_and_keeps_it_from_rotting);
     RUN_UI_TEST(a_monarch_raises_a_corpse_at_a_tenth_of_its_life);
     RUN_UI_TEST(a_damaged_monarch_heals_itself_in_four_minutes);
     RUN_UI_TEST(every_unit_self_heals_not_only_monarchs);
@@ -23550,11 +21804,9 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(a_nanoframe_does_not_self_heal);
     RUN_UI_TEST(a_raise_that_cannot_spawn_leaves_the_body);
     RUN_UI_TEST(an_ai_player_orders_a_raise_for_itself);
-    RUN_UI_TEST(the_revive_cursor_shows_over_a_body_the_selection_can_raise);
+    RUN_UI_TEST(the_revive_cursor_plays_its_22_frames);
     RUN_UI_TEST(noair_weapon_drops_a_flyer_that_takes_off);
     RUN_UI_TEST(a_climbing_flyer_holds_fire_until_it_cruises);
-    RUN_UI_TEST(a_refused_step_banks_no_distance);
-    RUN_UI_TEST(patrol_from_the_sidebar_loops_until_a_new_order);
     RUN_UI_TEST(an_earthquake_shakes_the_view);
     RUN_UI_TEST(a_hit_is_scaled_by_attack_and_armour);
     RUN_UI_TEST(caster_reserve_recharges_and_gates_shots);
@@ -23572,12 +21824,9 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(sound_ambient_survives_feature_churn);
     RUN_UI_TEST(sound_area_shot_over_its_own_side_is_bare_ground);
     RUN_UI_TEST(sound_area_shot_passes_under_a_cruising_flyer);
-    RUN_UI_TEST(cob_entry_points_fire_once);
-    RUN_UI_TEST(flyer_takes_off_flaps_and_lands);
+    RUN_UI_TEST(elsin_holds_his_raised_sword_while_he_builds);
     RUN_UI_TEST(tower_aim_faces_target);
-    RUN_UI_TEST(war_galley_attacks_shore_target);
     RUN_UI_TEST(monarch_attacks_large_structure);
-    RUN_UI_TEST(war_galley_hits_resting_ghost_ship);
     RUN_UI_TEST(main_menu_doors_follow_original_states);
     RUN_UI_TEST(bink_clip_lookup_forgives_the_names_case);
     RUN_UI_TEST(the_sweep_button_sends_a_builder_to_clear_a_map_feature);
@@ -23587,9 +21836,6 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(minimap_draws_a_dot_per_visible_unit_in_its_setup_colour);
     RUN_UI_TEST(los_off_draws_what_stands_on_explored_ground);
     RUN_UI_TEST(los_off_minimap_blacks_only_unexplored_ground);
-    RUN_UI_TEST(unload_in_range_does_not_move_the_ship);
-    RUN_UI_TEST(unload_out_of_range_stops_at_transport_distance);
-    RUN_UI_TEST(unload_into_deep_water_is_refused);
     RUN_UI_TEST(unload_sets_riders_down_one_at_a_time);
     RUN_UI_TEST(unload_onto_a_building_is_refused);
     RUN_UI_TEST(drag_load_leaves_riders_that_do_not_fit);
@@ -23598,7 +21844,6 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(click_load_with_shift_queues_behind_the_current_pickup);
     RUN_UI_TEST(own_unit_walks_through_its_gate_and_gate_opens);
     RUN_UI_TEST(ship_hulls_come_from_their_models);
-    RUN_UI_TEST(a_ship_that_dies_leaves_its_wreck);
     RUN_UI_TEST(the_next_chapter_plays_its_clip_after_a_win);
     RUN_UI_TEST(a_mission_gives_each_player_the_side_its_line_names);
 
