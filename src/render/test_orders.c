@@ -547,10 +547,24 @@ TEST(a_shift_build_starts_when_the_one_before_is_done) {
     oq_end();
 }
 
+static int32_t oq_drawn_y(GameWorld *w, int32_t x, int32_t y, float up);
+
+/* Ticks until the walker is within 12 px of a point, or 0. */
+static int oq_reach(int h, int32_t x, int32_t y, int max) {
+    for (int t = 1; t <= max; t++) {
+        oq_ticks(1);
+        if (oq_unit(h)->cmd_kind != UNIT_CMD_PATROL) return 0;
+        if (oq_dist(h, x, y) <= 12) return t;
+    }
+    return 0;
+}
+
 /* Patrol points given with Shift make one route, walked round and round
- * through the point it started from. */
+ * through its start. A plain patrol click loops from the unit's spot, even
+ * to a point it cannot stand on (#34, legacy:11565, legacy:9664-9682). */
 TEST(shift_patrol_points_make_one_route) {
-    ASSERT_NOT_NULL(oq_world());
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
     int s = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX, OQ_CY);
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_PATROL, s, OQ_CX + 160, OQ_CY, -1, -1, 0));
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_PATROL, s, OQ_CX + 160, OQ_CY + 160, -1, -1,
@@ -579,6 +593,79 @@ TEST(shift_patrol_points_make_one_route) {
                                 TAK_CMD_ARG_QUEUE));
     ASSERT_EQ_INT(UNIT_MOVE_LEGS_MAX + 2, Units_OrdersOf(s, NULL, 0));
     ASSERT(UNIT_MOVE_LEGS_MAX >= 32);
+    Units_DebugRemove(s);
+
+    /* Selected by a click where it is drawn, then Patrol armed and the
+     * ground clicked where it is drawn. The order carries the ground. */
+    const int32_t ax = OQ_CX - 400, ay = OQ_CY + 300, bx = ax + 192, by = ay;
+    int p = Units_Spawn(OQ_SOLDIER, 1, 0, ax, ay);
+    ASSERT(p >= 0);
+    Units_SelectSingle(-1);
+    InGame_WorldClick(ax, oq_drawn_y(w, ax, ay, 0.0f), 0);
+    int n_sel = 0;
+    const int *sel = Units_GetSelection(&n_sel);
+    ASSERT_EQ_INT(1, n_sel);
+    ASSERT_EQ_INT(p, sel[0]);
+    HUD_SetCommandMode(HUD_CMD_PATROL);
+    InGame_WorldClick(bx, oq_drawn_y(w, bx, by, 0.0f), 0);
+    ASSERT_EQ_INT(HUD_CMD_NONE, HUD_GetCommandMode());
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_CMD_PATROL, (int)oq_unit(p)->cmd_kind);
+    ASSERT_EQ_INT(bx, oq_unit(p)->cmd_x);
+    ASSERT_EQ_INT(by, oq_unit(p)->cmd_y);
+    ASSERT_EQ_INT(ax, oq_unit(p)->patrol_x);
+    ASSERT_EQ_INT(ay, oq_unit(p)->patrol_y);
+    /* Out, back and out again, the order standing the whole way. */
+    int to_b = oq_reach(p, bx, by, 2000);
+    int to_a = to_b ? oq_reach(p, ax, ay, 2000) : 0;
+    int again = to_a ? oq_reach(p, bx, by, 2000) : 0;
+    printf("(patrol legs %d %d %d) ", to_b, to_a, again);
+    ASSERT(to_b > 0 && to_a > 0 && again > 0);
+    ASSERT_EQ_INT(UNIT_CMD_PATROL, (int)oq_unit(p)->cmd_kind);
+
+    /* To a rock it cannot stand on, the leg ends at the nearest cell the
+     * route allows and the loop runs on from there. */
+    FeatureDef rock;
+    memset(&rock, 0, sizeof rock);
+    strncpy(rock.name, "TESTROCK", sizeof(rock.name) - 1);
+    rock.footprint_x = 4;
+    rock.footprint_z = 4;
+    rock.blocking = 1;
+    ASSERT_EQ_INT(1, Features_DebugSetDefs(&rock, 1));
+    const int32_t a2x = oq_unit(p)->world_x, a2y = oq_unit(p)->world_y;
+    const int rx = a2x / 16 + 8, rz = a2y / 16 - 2;
+    const int32_t cx = rx * 16 + 32, cy = rz * 16 + 32;
+    ASSERT(Features_AddInstance(w, 0, rx, rz, cx, cy, 0, -1) >= 0);
+    ASSERT_EQ_INT(0, Units_CanStandAt(p, cx, cy));
+    Units_SelectSingle(p);
+    HUD_SetCommandMode(HUD_CMD_PATROL);
+    InGame_WorldClick(cx, oq_drawn_y(w, cx, cy, 0.0f), 0);
+    ASSERT_EQ_INT(HUD_CMD_NONE, HUD_GetCommandMode());
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_CMD_PATROL, (int)oq_unit(p)->cmd_kind);
+    ASSERT_EQ_INT(cx, oq_unit(p)->cmd_x);
+    ASSERT_EQ_INT(cy, oq_unit(p)->cmd_y);
+    ASSERT_EQ_INT(a2x, oq_unit(p)->patrol_x);
+    ASSERT_EQ_INT(a2y, oq_unit(p)->patrol_y);
+    int best = 1 << 30, leg_done = 0, home = 0, out_again = 0;
+    for (int t = 1; t <= 4000 && !out_again; t++) {
+        oq_ticks(1);
+        const Unit *u = oq_unit(p);
+        if (u->cmd_kind != UNIT_CMD_PATROL) break;
+        int d = oq_dist(p, cx, cy);
+        if (d < best) best = d;
+        int heading_home = u->cmd_x == a2x && u->cmd_y == a2y;
+        if (!leg_done && heading_home) leg_done = t;
+        else if (leg_done && !home && oq_dist(p, a2x, a2y) <= 12) home = t;
+        else if (home && !heading_home) out_again = t;
+    }
+    printf("(rock leg done %d at best %d px, home %d, out again %d) ",
+           leg_done, best, home, out_again);
+    ASSERT(leg_done > 0);
+    ASSERT(best <= 64);
+    ASSERT(home > leg_done);
+    ASSERT(out_again > home);
+    ASSERT_EQ_INT(UNIT_CMD_PATROL, (int)oq_unit(p)->cmd_kind);
     oq_end();
 }
 
@@ -770,8 +857,6 @@ TEST(soldiers_with_no_orders_step_off_to_spots_of_their_own) {
     ASSERT_EQ_INT(0, close);
     ASSERT_EQ_INT(0, on_pad);
 }
-
-static int32_t oq_drawn_y(GameWorld *w, int32_t x, int32_t y, float up);
 
 /* A drag with the broom clears every tree in the box, one after the
  * other, and leaves the one outside it (legacy:238755-238767,
@@ -2034,6 +2119,24 @@ TEST(only_a_weapon_that_can_take_a_flyer_attacks_it) {
     sel = Units_GetSelection(&n);
     ASSERT_EQ_INT(1, n);
     ASSERT_EQ_INT(mine, sel[0]);
+
+    /* A flyer at rest is a surface target, as the original tests the
+     * target's movement mode and not its type (#35). The cannon's shots
+     * land on one set down and holding its fire. */
+    int rest = Units_Spawn(OQ_FLYER, 2, 1, OQ_CX - 160, OQ_CY + 400);
+    ASSERT(rest >= 0);
+    Units_DebugSetAggro(rest, UNIT_AGGRO_PASSIVE);
+    Units_DebugSetAggro(bow, UNIT_AGGRO_PASSIVE);   /* only the cannon shoots */
+    ASSERT_EQ_INT(0, (int)oq_unit(rest)->flying);
+    ASSERT_EQ_INT(1, Units_OrderAttack(can, rest));
+    int hp0 = oq_unit(rest)->health, hurt = 0;
+    for (int t = 0; t < 600 && !hurt; t++) {
+        oq_ticks(1);
+        ASSERT_EQ_INT(0, (int)oq_unit(rest)->flying);
+        hurt = oq_unit(rest)->health < hp0 || oq_unit(rest)->alive != UNIT_ALIVE_ACTIVE;
+    }
+    printf("(resting flyer hit %d, cannon cmd %d) ", hurt, (int)oq_unit(can)->cmd_kind);
+    ASSERT(hurt);
     oq_end();
 }
 
@@ -3508,6 +3611,322 @@ TEST(the_sweep_takes_only_a_building_we_own) {
     oq_end();
 }
 
+/* ── sweeps, bodies and script edges, from the screen suite (#545) ── */
+
+enum { OQ_TREE = 0, OQ_BODY };
+
+/* A tree that blocks and holds mana, and the soldier's body, which
+ * blocks, can be swept or raised and rots in rot frames (0 never). */
+static void oq_sweep_defs(int rot) {
+    FeatureDef fd[2];
+    memset(fd, 0, sizeof fd);
+    strncpy(fd[OQ_TREE].name, "TESTTREE", sizeof(fd[0].name) - 1);
+    strncpy(fd[OQ_BODY].name, "TESTSWORD_dead", sizeof(fd[0].name) - 1);
+    for (int k = 0; k < 2; k++) {
+        fd[k].footprint_x = 1;
+        fd[k].footprint_z = 1;
+        fd[k].blocking = 1;
+        fd[k].reclaimable = 1;
+    }
+    fd[OQ_TREE].damage = 6000;
+    fd[OQ_TREE].energy = 250.0f;
+    fd[OQ_BODY].damage = 12000;
+    fd[OQ_BODY].resurrectable = 1;
+    fd[OQ_BODY].decompose_time = rot;
+    Features_DebugSetDefs(fd, 2);
+    UnitDef *sd = (UnitDef *)Units_GetDef(OQ_SOLDIER);
+    strncpy(sd->corpse, "TESTSWORD_dead", sizeof(sd->corpse) - 1);
+    ((UnitDef *)Units_GetDef(OQ_BUILDER))->cap_flags |= UNIT_CAP_RECLAIM;
+}
+
+/* Whatever feature stands on a cell, or -1. */
+static int oq_feature_on(const GameWorld *w, int cell_x, int cell_z) {
+    for (int i = 0; i < w->feature_count; i++)
+        if ((int)w->features[i].tile_x == cell_x && (int)w->features[i].tile_z == cell_z)
+            return i;
+    return -1;
+}
+
+/* A soldier of the player's killed where it stands, its body left. */
+static int oq_body(int player, int32_t x, int32_t y) {
+    int h = Units_Spawn(OQ_SOLDIER, player, player - 1, x, y);
+    return h >= 0 ? Units_DebugLeaveCorpse(h) : -1;
+}
+
+/* A sweep works off a feature's damage at workertime a tick, paying its
+ * energy back, then drops it and opens the cell (legacy:32288-32320,
+ * legacy:32366-32396, legacy:127332). Our own building pays its cost (D-015). */
+TEST(reclaim_clears_feature_and_pays_mana) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    oq_sweep_defs(0);
+    const int tx = 60, tz = 60;
+    const int32_t fx = tx * 16 + 8, fy = tz * 16 + 8;
+    ASSERT(Features_AddInstance(w, OQ_TREE, tx, tz, fx, fy, 0, -1) >= 0);
+    ASSERT_EQ_INT(0, Terrain_IsWalkable(w, fx, fy, 255));
+    /* An empty purse, so it holds only what the sweep pays. */
+    Economy_SpendAvailable(&w->economy, 1, 1.0e9f);
+    ASSERT_EQ_INT(0, Economy_GetMana(&w->economy, 1));
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, fx + 192, fy);
+    ASSERT(b >= 0);
+    Units_SelectSingle(b);
+    ASSERT_EQ_INT(1, Units_CommandReclaimFeatureSelected(fx, fy));
+    ASSERT_EQ_INT(UNIT_CMD_RECLAIM, oq_unit(b)->cmd_kind);
+    ASSERT_EQ_INT(-1, oq_unit(b)->target);
+    ASSERT_EQ_INT(tx, oq_unit(b)->reclaim_tile_x);
+    /* 6000 hit points at 60 a tick once it stands at the tree. */
+    const FeatureDef *fd = Features_GetByIndex(OQ_TREE);
+    const int work = (int)((float)fd->damage / Units_GetDef(OQ_BUILDER)->worker_time);
+    int before = w->feature_count, at = 0, gone = 0;
+    for (int t = 1; t <= 3000 && !gone; t++) {
+        oq_ticks(1);
+        if (!at && oq_unit(b)->anim_state == UNIT_ANIM_BUILDING) at = t;
+        if (Features_FindReclaimableAt(w, fx, fy) < 0) gone = t;
+    }
+    int32_t mana = Economy_GetMana(&w->economy, 1);
+    printf("(at work %d, gone %d, work %d ticks, paid %d) ", at, gone, work, mana);
+    ASSERT(at > 0);
+    ASSERT(gone - at >= work - 1);
+    ASSERT(gone - at <= work + 1);
+    ASSERT_EQ_INT(before - 1, w->feature_count);
+    ASSERT_EQ_INT(-1, oq_feature_on(w, tx, tz));
+    ASSERT_EQ_INT(1, Terrain_IsWalkable(w, fx, fy, 255));
+    ASSERT_EQ_INT(UNIT_CMD_NONE, oq_unit(b)->cmd_kind);
+    ASSERT_EQ_INT(-1, oq_unit(b)->reclaim_tile_x);
+    ASSERT(mana >= (int32_t)(fd->energy * 0.9f));
+    ASSERT(mana <= (int32_t)(fd->energy * 1.1f) + 1);
+
+    /* A hall of ours, swept, gives its build cost back. */
+    ((UnitDef *)Units_GetDef(OQ_HALL))->build_cost = 400;
+    int hall = Units_Spawn(OQ_HALL, 1, 0, fx + 8, fy + 96);
+    ASSERT(hall >= 0);
+    Economy_SpendAvailable(&w->economy, 1, 1.0e9f);
+    Units_SelectSingle(b);
+    Units_CommandReclaimSelected(hall);
+    ASSERT_EQ_INT(UNIT_CMD_RECLAIM, oq_unit(b)->cmd_kind);
+    ASSERT_EQ_INT(hall, oq_unit(b)->target);
+    for (int t = 0; t < 6000 && oq_unit(hall)->alive == UNIT_ALIVE_ACTIVE; t++) oq_ticks(1);
+    ASSERT(oq_unit(hall)->alive != UNIT_ALIVE_ACTIVE);
+    int32_t back = Economy_GetMana(&w->economy, 1);
+    printf("(hall gave %d of 400) ", back);
+    ASSERT(back >= 340);
+    ASSERT(back <= 401);
+    oq_end();
+}
+
+/* A live unit none of the three named, or -1: the one a raise made. */
+static int oq_other_unit(int a, int b, int c) {
+    int count = 0;
+    const Unit *units = Units_GetActive(&count);
+    for (int i = 0; i < count; i++)
+        if (units[i].alive == UNIT_ALIVE_ACTIVE && i != a && i != b && i != c) return i;
+    return -1;
+}
+
+/* Each step a sweeper works on a body restarts its rot countdown
+ * (legacy:32394), so a body that would rot before the work is done is
+ * fresh when the sweep takes it. A body has no energy and pays nothing. */
+TEST(the_sweep_clears_a_corpse_and_keeps_it_from_rotting) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    /* 320 ticks to rot: longer than the walk, shorter than walk and work. */
+    const int rot = 160;
+    oq_sweep_defs(rot);
+    /* Room in the purse, so a payment would show. */
+    Economy_SpendAvailable(&w->economy, 1, 500000.0f);
+    const int tx = 60, tz = 60;
+    const int32_t cx = tx * 16 + 8, cy = tz * 16 + 8;
+    ASSERT(oq_body(1, cx, cy) >= 0);
+    /* A second body nobody touches, the clock the sweep has to beat. */
+    ASSERT(oq_body(1, cx, cy + 400) >= 0);
+    int ci = oq_feature_on(w, tx, tz);
+    ASSERT(ci >= 0);
+    ASSERT_EQ_INT(OQ_BODY, (int)w->features[ci].global_idx);
+    int32_t fx = 0, fy = 0;
+    ASSERT_EQ_INT(0, Features_InstanceCentre(w, ci, &fx, &fy));
+    ASSERT_EQ_INT(0, Terrain_IsWalkable(w, cx, cy, 255));
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, cx + 192, cy);
+    ASSERT(b >= 0);
+    Units_SelectSingle(b);
+    ASSERT_EQ_INT(1, Units_CommandReclaimFeatureSelected(fx, fy));
+    ASSERT_EQ_INT(UNIT_CMD_RECLAIM, oq_unit(b)->cmd_kind);
+    ASSERT_EQ_INT(tx, oq_unit(b)->reclaim_tile_x);
+    const int work = (int)((float)Features_GetByIndex(OQ_BODY)->damage /
+                           Units_GetDef(OQ_BUILDER)->worker_time);
+    int32_t mana0 = Economy_GetMana(&w->economy, 1);
+    int at = 0, gone = 0, left = -1, lone_rots = 0;
+    for (int t = 1; t <= 3000 && !gone; t++) {
+        oq_ticks(1);
+        if (!at && oq_unit(b)->anim_state == UNIT_ANIM_BUILDING) at = t;
+        int now = oq_feature_on(w, tx, tz);
+        if (now < 0) gone = t;
+        else left = Features_InstanceDecomposeTicks(w, now);
+        int lone = oq_feature_on(w, tx, tz + 25);
+        if (!lone_rots && (lone < 0 || Features_InstanceSinkTicks(w, lone) > 0))
+            lone_rots = t;
+    }
+    printf("(at work %d, swept %d, work %d, the other rots at %d, %d left) ",
+           at, gone, work, lone_rots, left);
+    /* Swept, not raised: nobody stands up from the body. */
+    ASSERT_EQ_INT(-1, oq_other_unit(b, -1, -1));
+    ASSERT(at > 0);
+    ASSERT(gone - at >= work - 1);
+    ASSERT(lone_rots > at && lone_rots < gone);
+    ASSERT(left >= rot * 2 - 2);
+    ASSERT_EQ_INT(1, Terrain_IsWalkable(w, cx, cy, 255));
+    ASSERT_EQ_INT(UNIT_CMD_NONE, oq_unit(b)->cmd_kind);
+    ASSERT_EQ_INT(-1, oq_unit(b)->reclaim_tile_x);
+    ASSERT_EQ_INT(mana0, Economy_GetMana(&w->economy, 1));
+    oq_end();
+}
+
+/* A body the selection can raise shows the revive cursor, the sweep armed
+ * or not, and a plain click raises it (legacy:186695-186735). A unit that
+ * cannot raise, no selection or unexplored ground shows none. */
+TEST(the_revive_cursor_shows_over_a_body_the_selection_can_raise) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    oq_sweep_defs(0);
+    UnitDef *kd = (UnitDef *)Units_GetDef(OQ_KING);
+    kd->cap_flags |= UNIT_CAP_RESURRECT;
+    kd->worker_time = 60.0f;
+    kd->build_distance = 32;
+    const int32_t cx = 60 * 16 + 8, cy = 60 * 16 + 8;
+    int raiser = Units_Spawn(OQ_KING, 1, 0, cx + 110, cy);
+    int ci = oq_body(2, cx, cy);
+    int builder = Units_Spawn(OQ_BUILDER, 1, 0, cx + 110, cy + 60);
+    int sword = Units_Spawn(OQ_SOLDIER, 1, 0, cx + 140, cy + 60);
+    ASSERT(raiser >= 0 && ci >= 0 && builder >= 0 && sword >= 0);
+    int32_t fx = 0, fy = 0;
+    ASSERT_EQ_INT(0, Features_InstanceCentre(w, ci, &fx, &fy));
+    /* The body is pointed at where it is drawn, lifted by the ground (#106). */
+    const int32_t sy = oq_drawn_y(w, fx, fy, 0.0f);
+    Units_SelectSingle(-1);
+    ASSERT(InGame_HoverCursorAt(fx, sy) != HUD_CUR_REVIVE);
+    Units_SelectSingle(raiser);
+    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_HoverCursorAt(fx, sy));
+    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_CommandCursorAt(HUD_CMD_CLEAR, fx, sy));
+    ASSERT_EQ_INT(HUD_CMD_MOVE, InGame_CommandCursorAt(HUD_CMD_MOVE, fx, sy));
+
+    /* A builder sweeps bodies but cannot raise them, and a soldier
+     * clicked there with it walks there. */
+    Units_SelectSingle(builder);
+    ASSERT_EQ_INT(HUD_CMD_CLEAR, InGame_HoverCursorAt(fx, sy));
+    ASSERT_EQ_INT(HUD_CMD_CLEAR, InGame_CommandCursorAt(HUD_CMD_CLEAR, fx, sy));
+    Units_SelectAdd(sword);
+    InGame_WorldClick(fx, sy, 0);
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_CMD_RECLAIM, oq_unit(builder)->cmd_kind);
+    ASSERT_EQ_INT(UNIT_CMD_MOVE, oq_unit(sword)->cmd_kind);
+    Units_CommandStopSelected();
+    oq_ticks(1);
+    Units_SelectAdd(raiser);
+    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_HoverCursorAt(fx, sy));
+
+    /* A raiser of the body's own side sees it the same way. */
+    Units_SetOwner(raiser, 2, 1);
+    Units_SetLocalPlayer(2);
+    Units_SelectSingle(raiser);
+    Fog_Update(w, 2);
+    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_HoverCursorAt(fx, sy));
+    Units_SetOwner(raiser, 1, 0);
+    Units_SetLocalPlayer(1);
+
+    /* Ground player 1 has not explored hides what lies there. */
+    Units_SelectSingle(raiser);
+    w->cfg.line_of_sight = 1;
+    ASSERT_EQ_INT(0, Fog_Init(w));
+    Fog_Update(w, 1);
+    ASSERT_NOT_NULL(w->fog_layers[1]);
+    ASSERT(w->fog_cell_px > 0);
+    uint8_t *cell = &w->fog_layers[1][(fy / w->fog_cell_px) * w->fog_w + fx / w->fog_cell_px];
+    *cell = TAK_FOG_UNEXPLORED;
+    ASSERT_EQ_INT(TAK_FOG_UNEXPLORED, Fog_StateAtForPlayer(w, 1, fx, fy));
+    ASSERT(InGame_HoverCursorAt(fx, sy) != HUD_CUR_REVIVE);
+    *cell = TAK_FOG_VISIBLE;
+
+    /* A plain click on the body raises it. */
+    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_HoverCursorAt(fx, sy));
+    InGame_WorldClick(fx, sy, 0);
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_CMD_RESURRECT, oq_unit(raiser)->cmd_kind);
+    int raised = -1;
+    for (int t = 0; t < 6000 && raised < 0; t++) {
+        oq_ticks(1);
+        raised = oq_other_unit(raiser, builder, sword);
+    }
+    printf("(raised by click as %d) ", raised);
+    ASSERT(raised >= 0);
+    ASSERT_EQ_INT(OQ_SOLDIER, (int)oq_unit(raised)->def_idx);
+    ASSERT_EQ_INT(1, (int)oq_unit(raised)->player_id);
+    oq_end();
+}
+
+/* Edge entry points run once per edge on a script that has them
+ * (docs/notes/2026-09-09-cob-entry-points.md): StartBuilding (legacy:9435),
+ * StopBuilding (legacy:236408, legacy:9290), StartMoving and StopMoving. */
+TEST(cob_entry_points_fire_once) {
+    ASSERT_NOT_NULL(oq_world());
+    /* Each entry point returns at once, so its thread ends before the next tick. */
+    static const uint32_t ret[] = { 0x10065000u };
+    static const char *const edges[] = { "StartBuilding", "StopBuilding",
+                                          "StartMoving", "StopMoving" };
+    static const uint32_t at[] = { 0, 0, 0, 0 };
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(OQ_BUILDER, ret, 1, edges, at, 4));
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(OQ_SOLDIER, ret, 1, edges, at, 4));
+    /* A long build, so a second StartBuilding would have room to fire. */
+    ((UnitDef *)Units_GetDef(OQ_HALL))->buildtime = 1000.0f;
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 200, OQ_CY);
+    ASSERT(b >= 0);
+    ASSERT_NOT_NULL(oq_unit(b)->cob);
+    int frame = Units_BeginBuildingForUnit(b, OQ_HALL, OQ_CX, OQ_CY);
+    ASSERT(frame >= 0);
+    /* Nothing while it walks to the site. */
+    int building = 0, walk = 0;
+    for (int t = 0; t < 2400 && !building; t++) {
+        oq_ticks(1);
+        building = oq_unit(b)->anim_state == UNIT_ANIM_BUILDING;
+        if (!building) {
+            walk = t + 1;
+            ASSERT_EQ_INT(0, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_START_BUILDING));
+        }
+    }
+    ASSERT(building);
+    ASSERT(walk > 60);
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_START_BUILDING));
+    ASSERT_EQ_INT(0, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_STOP_BUILDING));
+    oq_ticks(320);
+    ASSERT_EQ_INT(UNIT_ANIM_BUILDING, (int)oq_unit(b)->anim_state);
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_START_BUILDING));
+    ASSERT_EQ_INT(0, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_STOP_BUILDING));
+    /* Run it out: leaving the state fires one StopBuilding. */
+    for (int t = 0; t < 7200 && oq_unit(b)->anim_state == UNIT_ANIM_BUILDING; t++)
+        oq_ticks(1);
+    ASSERT(oq_unit(b)->anim_state != UNIT_ANIM_BUILDING);
+    ASSERT_EQ_INT(0, (int)oq_unit(frame)->under_construction);
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_START_BUILDING));
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_STOP_BUILDING));
+
+    /* A fresh walker, so the walk to the site does not count. */
+    int m = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 240, OQ_CY + 240);
+    ASSERT(m >= 0);
+    ASSERT_NOT_NULL(oq_unit(m)->cob);
+    oq_ticks(30);
+    ASSERT_EQ_INT(0, Units_DebugScriptEventCount(m, UNIT_SCRIPT_EV_START_MOVING));
+    Units_CommandMoveUnit(m, OQ_CX + 400, OQ_CY + 240);
+    int moved = 0, stopped = 0;
+    for (int t = 0; t < 3600 && !stopped; t++) {
+        oq_ticks(1);
+        if (oq_unit(m)->anim_state == UNIT_ANIM_MOVING) moved = 1;
+        else if (moved) stopped = 1;
+    }
+    ASSERT(moved);
+    ASSERT(stopped);
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(m, UNIT_SCRIPT_EV_START_MOVING));
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(m, UNIT_SCRIPT_EV_STOP_MOVING));
+    oq_end();
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     SDL_Init(0);
@@ -3620,5 +4039,9 @@ int main(int argc, char **argv) {
     RUN(a_builder_whose_frame_dies_drops_the_order);
     RUN(an_allied_unit_is_not_an_attack_target);
     RUN(the_sweep_takes_only_a_building_we_own);
+    RUN(reclaim_clears_feature_and_pays_mana);
+    RUN(the_sweep_clears_a_corpse_and_keeps_it_from_rotting);
+    RUN(the_revive_cursor_shows_over_a_body_the_selection_can_raise);
+    RUN(cob_entry_points_fire_once);
     TEST_REPORT();
 }
