@@ -343,9 +343,6 @@ static void ui_report_shards(void) {
         goto label; \
     } while (0)
 
-/* Room for any transport's pickup list in the tests. */
-#define UNIT_LOAD_QUEUE_CAP_TEST 64
-
 /* mainmenu.gui button order: the snort sits fourth. */
 #define MENU_CREDITS_DOOR 3
 
@@ -11261,64 +11258,6 @@ static int count_effects(const char *seq) {
     return all;
 }
 
-/* An AI gives the raise order through the same entry points as the
- * player, naming itself as the commanding player. Its king raises a body
- * for player 2 in its own colour, and player 1 cannot order that king. */
-TEST(an_ai_player_orders_a_raise_for_itself) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    int kdef = Units_FindDefByName("ARAKING");
-    int wdef = Units_FindDefByName("ARASWORD");
-    ASSERT(kdef >= 0 && wdef >= 0);
-    const UnitDef *wd = Units_GetDef(wdef);
-    int cdef = Features_FindByName(wd->corpse);
-    ASSERT(cdef >= 0);
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    /* Player 1's army stands still, so nothing fights the raiser. */
-    for (int i = 0; i < unit_count; i++)
-        if (units[i].alive == 1 && units[i].player_id == 1)
-            Units_DebugSetAggro(i, UNIT_AGGRO_PASSIVE);
-    int32_t cx = 0, cy = 0;
-    ASSERT(corpse_find_clear_ground(world, units[0].world_x + 256,
-                                    units[0].world_y, 40, &cx, &cy));
-    int king = Units_Spawn(kdef, 2, 3, cx + 110, cy);
-    int h = Units_Spawn(wdef, 2, 3, cx, cy);
-    ASSERT(king >= 0 && h >= 0);
-    Units_DebugSetAggro(king, UNIT_AGGRO_PASSIVE);
-    int fpx = wd->footprint_x > 0 ? wd->footprint_x : 1;
-    int fpz = wd->footprint_z > 0 ? wd->footprint_z : 1;
-    int cell_x = Occ_TileOf(cx - fpx * 8) + wd->corpse_adjust_x;
-    int cell_z = Occ_TileOf(cy - fpz * 8) + wd->corpse_adjust_z;
-    ASSERT_EQ_INT(h, Units_DebugKillHandle(h));
-    int ci = -1;
-    for (int t = 0; t < 600 && ci < 0; t++) {
-        Units_TickEngines();
-        ci = corpse_instance_at_cell(world, cdef, cell_x, cell_z);
-    }
-    ASSERT(ci >= 0);
-    int32_t fx = 0, fy = 0;
-    Features_InstanceCentre(world, ci, &fx, &fy);
-
-    int hs[1] = { king };
-    ASSERT_EQ_INT(0, Units_CommandResurrectFeatureFor(1, hs, 1, fx, fy));
-    ASSERT_EQ_INT(1, Units_CommandResurrectFeatureFor(2, hs, 1, fx, fy));
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(UNIT_CMD_RESURRECT, units[king].cmd_kind);
-    int nh = raise_until_spawn(6000);
-    printf("[raised for player 2 as %d] ", nh);
-    ASSERT(nh >= 0);
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(wdef, units[nh].def_idx);
-    ASSERT_EQ_INT(2, units[nh].player_id);
-    ASSERT_EQ_INT(3, units[nh].team_color_idx);
-    corpse_shutdown(&platform);
-}
-
 /* ── Shadows ──────────────────────────────────────────────────────────
  *
  * The original drops a shadow on the ground under every finished unit
@@ -13652,223 +13591,67 @@ TEST(every_flyer_kind_keeps_off_the_water) {
     fw_teardown(&platform);
 }
 
-/* A caster's own mana (#14): the reserve starts full, every mana-costing
- * shot draws from it (legacy:17214, legacy:245908), it refills by
- * manarechargerate per second (legacy:8709), and an empty reserve holds
- * fire until it has enough again. The player's pool is untouched. */
-TEST(caster_reserve_recharges_and_gates_shots) {
+/* The sidebar gauges (#14): the selected caster's own reserve and its
+ * health, and the crystal ball at the player's pool fraction
+ * (legacy:152158, legacy:152266). The reserve's rules are in
+ * test_command_pipeline. */
+TEST(the_sidebar_gauges_show_a_casters_reserve_and_the_pool) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
     if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
     ASSERT_EQ_INT(0, UI_Init());
     GameWorld *world = NULL;
     ASSERT_EQ_INT(0, gates_setup_world(&platform, &world));
-
     int unit_count = 0;
     const Unit *units = Units_GetActive(&unit_count);
     ASSERT(unit_count > 0);
-    int32_t ax = units[0].world_x, ay = units[0].world_y;
-
     int mage_def = Units_FindDefByName("VERMAGE");
-    int prey_def = Units_FindDefByName("ARASWORD");
-    ASSERT(mage_def >= 0 && prey_def >= 0);
-    const UnitDef *md = Units_GetDef(mage_def);
-    ASSERT(md->max_mana > 0);
-    ASSERT(md->mana_recharge_per_sec > 0.0f);
-    ASSERT(md->num_weapons >= 1);
-    /* The costed weapon is not always the first slot. */
-    int slot = -1;
-    for (int w = 0; w < md->num_weapons && slot < 0; w++)
-        if (md->weapons[w].mana_per_shot > 0) slot = w;
-    ASSERT(slot >= 0);
-    int cost = md->weapons[slot].mana_per_shot;
-
-    int mage = Units_Spawn(mage_def, 1, 0, ax + 300, ay);
+    ASSERT(mage_def >= 0);
+    int mage = Units_Spawn(mage_def, 1, 0, units[0].world_x + 300, units[0].world_y);
     ASSERT(mage >= 0);
-    Units_SelectSingle(mage);
-    Units_CommandSetWeaponSlotSelected(slot);
-    Units_SelectSingle(-1);
     ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-    for (int i = 0; i < 3; i++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    }
+    /* Part of each, so no gauge passes by sitting at its full default. */
     float cur = 0.0f, max = 0.0f;
     ASSERT_EQ_INT(1, Units_GetMana(mage, &cur, &max));
-    ASSERT_EQ_INT(md->max_mana, (int)max);
-    /* Three ticks of recharge from empty. */
-    ASSERT(cur < md->mana_recharge_per_sec * 3.0f / 60.0f + 0.5f);
-    fill_mana(mage);
-    ASSERT_EQ_INT(1, Units_GetMana(mage, &cur, &max));
-    ASSERT_EQ_INT(md->max_mana, (int)(cur + 0.5f));
-
-    /* Empty it: the mage cannot fire, and the reserve only climbs.
-     * The prey's seat is not played for this case: a lone swordsman
-     * beside a mage and a monarch is outmatched, and a seat that is
-     * thinking calls it home out of the mage's range (A-007). */
-    world->cfg.players[1].kind = TAK_SLOT_HUMAN;
-    int prey = Units_Spawn(prey_def, 2, 1, ax + 300 + 120, ay);
-    ASSERT(prey >= 0);
-    int32_t pool_before = Economy_GetMana(&world->economy, 1);
-    Units_DebugSetMana(mage, 0.0f);
-    float last = 0.0f;
-    for (int i = 0; i < 300; i++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        ASSERT_EQ_INT(1, Units_GetMana(mage, &cur, &max));
-        ASSERT(cur >= last);
-        last = cur;
-    }
-    float expect = md->mana_recharge_per_sec * 5.0f;   /* 300 ticks */
-    ASSERT(cur > expect - 3.0f && cur < expect + 3.0f);
-
-    /* Full again: a shot lands and the reserve pays for it. The
-     * empty reserve dropped the mage to its free Primary, and a
-     * refill does not undo that, so pick the costed slot again. The
-     * free Primary may have felled the first swordsman, so a second
-     * one stands in reach. */
-    int prey2 = Units_Spawn(prey_def, 2, 1, ax + 300 + 120, ay + 32);
-    ASSERT(prey2 >= 0);
-    Units_DebugSetMana(mage, max);
-    ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(mage, slot));
-    int fired = 0;
-    for (int i = 0; i < 900 && !fired; i++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        ASSERT_EQ_INT(1, Units_GetMana(mage, &cur, &max));
-        if (cur < max - (float)cost * 0.5f) fired = 1;
-    }
-    ASSERT(fired);
-    ASSERT(cur <= max - (float)cost + 2.0f);
-    /* The sidebar gauges: the mage's own reserve after the shot, and
-     * the crystal ball at the player's pool fraction. */
+    Units_DebugSetMana(mage, max * 0.4f);
+    Units_SetHealthPercent(mage, 70);
+    int32_t pool = Economy_GetMana(&world->economy, 1);
+    if (pool > 1) { ASSERT_EQ_INT(1, Economy_TrySpend(&world->economy, 1, pool / 2)); }
     Units_SelectSingle(mage);
+    Timer timer;
+    Timer_Init(&timer);
     timer.accumulator = 0.0;
     ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
     float g_hp = 0.0f, g_mana = 0.0f, g_pool = 0.0f;
     HUD_GetGaugeFractions(&g_hp, &g_mana, &g_pool);
+    ASSERT_EQ_INT(1, Units_GetMana(mage, &cur, &max));
     ASSERT(g_mana > 0.0f && g_mana < 1.0f);
     ASSERT(g_mana < cur / max + 0.02f && g_mana > cur / max - 0.02f);
-    {
-        int hp = 0, hp_max = 1;
-        Units_GetSelectedHealth(&hp, &hp_max);
-        float want_hp = hp_max > 0 ? (float)hp / (float)hp_max : 0.0f;
-        ASSERT(g_hp < want_hp + 0.02f && g_hp > want_hp - 0.02f);
-    }
-    {
-        int32_t pool = Economy_GetMana(&world->economy, 1);
-        int32_t pool_max = Economy_GetMaxMana(&world->economy, 1);
-        ASSERT(pool_max > 0);
-        float want = (float)pool / (float)pool_max;
-        ASSERT(g_pool < want + 0.02f && g_pool > want - 0.02f);
-    }
-    Units_SelectSingle(-1);
-    /* The player's pool never paid; regen alone moved it up. */
-    ASSERT(Economy_GetMana(&world->economy, 1) >= pool_before);
-
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* Issue #234. A caster short of mana for the slot it has selected drops
- * to the next slot down that it can pay for and fires that one. The
- * original walks the same way down from the current slot and commits
- * the switch to the unit (legacy:245905-245913, legacy:233957-233975),
- * so the magic button row follows on its own (legacy:151820-151900).
- * The Acolyte is the plainest of the shipped casters: three spells at
- * 250, 600 and 750 mana out of a reserve of 1000. */
-TEST(caster_short_of_mana_drops_to_a_spell_it_can_pay_for) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    ASSERT_EQ_INT(0, gates_setup_world(&platform, &world));
-
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    ASSERT(n > 0);
-    int32_t ax = units[0].world_x, ay = units[0].world_y;
-
-    int pri_def = Units_FindDefByName("ARAPRIES");
-    int prey_def = Units_FindDefByName("ARASWORD");
-    ASSERT(pri_def >= 0 && prey_def >= 0);
-    const UnitDef *pd = Units_GetDef(pri_def);
-    ASSERT_NOT_NULL(pd);
-    ASSERT_EQ_INT(3, pd->num_weapons);
-    ASSERT(pd->cap_flags & UNIT_CAP_W_SWITCH);
-    int c0 = (int)pd->weapons[0].mana_per_shot;
-    int c1 = (int)pd->weapons[1].mana_per_shot;
-    int c2 = (int)pd->weapons[2].mana_per_shot;
-    ASSERT(c0 > 0 && c0 < c1 && c1 < c2);
-    ASSERT(pd->max_mana >= c2);
-
-    int priest = Units_Spawn(pri_def, 1, 0, ax + 300, ay);
-    ASSERT(priest >= 0);
-    fill_mana(priest);
-    ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(priest, 2));
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-    /* The first tick fills the reserve, which covers every spell. */
-    timer.accumulator = timer.sim_dt;
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    ASSERT_EQ_INT(2, (int)Units_GetActive(&n)[priest].weapon_slot);
-
-    /* Enough for the second spell and not the third: one step down. */
-    Units_DebugSetMana(priest, (float)c1);
-    timer.accumulator = timer.sim_dt;
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    ASSERT_EQ_INT(1, (int)Units_GetActive(&n)[priest].weapon_slot);
-
-    /* The button row shows the slot that is really armed, the dearer
-     * one greyed out. */
-    Units_SelectSingle(priest);
-    timer.accumulator = 0.0;
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    ASSERT_EQ_INT(1, Units_GetSelectedWeaponSlot());
-    ASSERT_EQ_INT(2, HUD_WeaponButtonState(0));
-    ASSERT_EQ_INT(1, HUD_WeaponButtonState(1));
-    ASSERT_EQ_INT(0, HUD_WeaponButtonState(2));
+    int hp = 0, hp_max = 1;
+    Units_GetSelectedHealth(&hp, &hp_max);
+    float want_hp = hp_max > 0 ? (float)hp / (float)hp_max : 0.0f;
+    ASSERT(want_hp < 0.9f);
+    ASSERT(g_hp < want_hp + 0.02f && g_hp > want_hp - 0.02f);
+    pool = Economy_GetMana(&world->economy, 1);
+    int32_t pool_max = Economy_GetMaxMana(&world->economy, 1);
+    ASSERT(pool_max > 0);
+    float want = (float)pool / (float)pool_max;
+    ASSERT(want < 0.9f);
+    ASSERT(g_pool < want + 0.02f && g_pool > want - 0.02f);
     Units_SelectSingle(-1);
 
-    /* Enough for the cheapest only: the walk passes the middle spell
-     * as well and stops at the Primary. */
-    ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(priest, 2));
-    Units_DebugSetMana(priest, (float)c0);
-    timer.accumulator = timer.sim_dt;
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    ASSERT_EQ_INT(0, (int)Units_GetActive(&n)[priest].weapon_slot);
-
-    /* What was reported: with the dearest spell selected and only
-     * enough mana for the cheapest, the Acolyte stood there. It throws
-     * the spell it can pay for instead, once the walk down's switch
-     * reload has run out. The reserve paying c0 is the cast. */
-    int prey = Units_Spawn(prey_def, 2, 1, ax + 500, ay);
-    ASSERT(prey >= 0);
-    ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(priest, 2));
-    ASSERT_EQ_INT(1, Units_OrderAttack(priest, prey));
-    Units_DebugSetMana(priest, (float)c0);
-    float mana = Units_GetActive(&n)[priest].mana;
-    int wait = 0, cast = -1;
-    for (int i = 0; i < 900 && cast < 0; i++) {
+    /* A shake moves only the drawn view: whatever the draw did, the
+     * camera is where it was. The shake itself is test_line_of_fire's. */
+    int32_t cam_x = world->cam_x, cam_y = world->cam_y;
+    ViewShake_Start(3, 60);
+    for (int f = 0; f < 10; f++) {
         timer.accumulator = timer.sim_dt;
         ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        units = Units_GetActive(&n);
-        if (i == 0) wait = units[priest].weapon_state[0].cooldown_ticks;
-        if (units[priest].mana < mana - (float)c0 / 2.0f) cast = i;
-        mana = units[priest].mana;
+        ASSERT_EQ_INT(cam_x, world->cam_x);
+        ASSERT_EQ_INT(cam_y, world->cam_y);
     }
-    printf("(cast %d ticks after the order, %d of reload left) ", cast, wait);
-    ASSERT(wait > 0);
-    ASSERT(cast >= wait);
-    ASSERT_EQ_INT(0, (int)Units_GetActive(&n)[priest].weapon_slot);
+    ASSERT_EQ_INT(1, ViewShake_Active());
+    ViewShake_Reset();
 
     InGame_Shutdown();
     Loading_Shutdown();
@@ -14602,22 +14385,6 @@ static int tr_castles(TAK_Platform *platform, GameWorld **world,
     return 0;
 }
 
-/* A box round where the given units are drawn, pad px each way. */
-static void tr_box(const GameWorld *w, const int *h, int n, int pad,
-                   int32_t box[4]) {
-    int count = 0;
-    const Unit *u = Units_GetActive(&count);
-    box[0] = box[1] = INT32_MAX;
-    box[2] = box[3] = INT32_MIN;
-    for (int i = 0; i < n; i++) {
-        int32_t x = u[h[i]].world_x, y = tr_drawn_y(w, &u[h[i]]);
-        if (x - pad < box[0]) box[0] = x - pad;
-        if (y - pad < box[1]) box[1] = y - pad;
-        if (x + pad > box[2]) box[2] = x + pad;
-        if (y + pad > box[3]) box[3] = y + pad;
-    }
-}
-
 /* A live effect of the named art within 2 px of (x, y). */
 static int tr_effect_near(const char *file, int32_t x, int32_t y) {
     int n = 0;
@@ -14833,264 +14600,6 @@ done:
     tr_teardown(&platform);
 }
 
-/* A structure on the point: the retry that lets movers through still
- * fails, so the order ends with the cargo aboard (legacy:14569-14574,
- * :218806-218811). */
-TEST(unload_onto_a_building_is_refused) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    Timer timer;
-    static const int32_t off[1][2] = { { 48, 0 } };
-    int carrier = -1, riders[1] = { -1 };
-    int32_t cx = 0, cy = 0;
-    int rc = tr_castles(&platform, &world, &timer, "ARAWAR", 1, off,
-                        &carrier, riders, &cx, &cy);
-    ASSERT(rc >= 0);
-    if (rc > 0) { SKIP_MARK("no room"); goto done; }
-    {
-    int tower_def = Units_FindDefByName("ARAAT");
-    ASSERT(tower_def >= 0);
-    static const int dir[8][2] = {
-        {1,0}, {0,1}, {-1,0}, {0,-1}, {1,1}, {-1,1}, {1,-1}, {-1,-1}
-    };
-    int32_t tx = 0, ty = 0;
-    int found = 0;
-    for (int r = 112; r <= 224 && !found; r += 16) {
-        for (int k = 0; k < 8 && !found; k++) {
-            tx = cx + dir[k][0] * r;
-            ty = cy + dir[k][1] * r;
-            found = Units_IsBuildSiteClear(tower_def, tx, ty);
-        }
-    }
-    if (!found) { SKIP_MARK("no tower site"); goto done; }
-    int tower = Units_Spawn(tower_def, 1, 0, tx, ty);
-    ASSERT(tower >= 0);
-    tr_passive_all();
-    if (!tr_load(&platform, &timer, carrier, riders[0])) {
-        SKIP_MARK("load failed"); goto done;
-    }
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    ASSERT_EQ_INT(0, (int)units[tower].under_construction);
-    Units_SelectSingle(carrier);
-    Units_CommandUnloadSelected(units[tower].world_x, units[tower].world_y);
-    Units_SelectSingle(-1);
-    for (int i = 0; i < 120; i++) ASSERT(tr_step(&platform, &timer));
-    units = Units_GetActive(&n);
-    ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)units[riders[0]].alive);
-    ASSERT_EQ_INT(1, (int)units[carrier].cargo_count);
-    ASSERT_EQ_INT(UNIT_CMD_NONE, (int)units[carrier].cmd_kind);
-    }
-done:
-    tr_teardown(&platform);
-}
-
-/* No room is held for queued pickups: every unit that fits on its own
- * is queued, and those that no longer fit once the hold is full give up
- * where they stand (legacy:10519, :14391-14394). */
-TEST(drag_load_leaves_riders_that_do_not_fit) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    Timer timer;
-    static const int32_t off[6][2] = {
-        { 64, -24 }, { 104, -24 }, { 144, -24 },
-        { 64,  24 }, { 104,  24 }, { 144,  24 }
-    };
-    int carrier = -1, riders[6] = { -1, -1, -1, -1, -1, -1 };
-    int32_t cx = 0, cy = 0;
-    int rc = tr_castles(&platform, &world, &timer, "VERSCOUT", 6, off,
-                        &carrier, riders, &cx, &cy);
-    ASSERT(rc >= 0);
-    if (rc > 0) { SKIP_MARK("no VERSCOUT or no room"); goto done; }
-    {
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    int cap = Units_GetDef(units[carrier].def_idx)->transport_capacity;
-    if (cap < 1 || cap > 4) { SKIP_MARK("capacity %d", cap); goto done; }
-    int m = cap + 2;
-    Units_SelectSingle(carrier);
-    HUD_SetCommandMode(HUD_CMD_LOAD);
-    int32_t box[4];
-    tr_box(world, riders, m, 20, box);
-    InGame_WorldDrag(box[0], box[1], box[2], box[3], 0);
-    TAK_CmdQueue_Run();
-    int16_t q[UNIT_LOAD_QUEUE_CAP_TEST];
-    ASSERT_EQ_INT(m, Units_GetLoadQueue(carrier, q, UNIT_LOAD_QUEUE_CAP_TEST));
-    for (int i = 0; i < 2400; i++) {
-        ASSERT(tr_step(&platform, &timer));
-        units = Units_GetActive(&n);
-        if (units[carrier].cmd_kind != UNIT_CMD_LOAD) break;
-    }
-    ASSERT_EQ_INT(cap, (int)units[carrier].cargo_count);
-    for (int r = 0; r < m; r++) {
-        if (r < cap) {
-            ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)units[riders[r]].alive);
-        } else {
-            ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)units[riders[r]].alive);
-            ASSERT_EQ_INT(UNIT_CMD_NONE, (int)units[riders[r]].cmd_kind);
-            ASSERT_EQ_INT(-1, (int)units[riders[r]].carried_by);
-        }
-    }
-    ASSERT_EQ_INT(0, Units_GetLoadQueue(carrier, q, UNIT_LOAD_QUEUE_CAP_TEST));
-    ASSERT_EQ_INT(UNIT_CMD_NONE, (int)units[carrier].cmd_kind);
-    }
-done:
-    tr_teardown(&platform);
-}
-
-/* Shift appends to the pickup list without repeating a unit already on
- * it and keeps Load armed. A plain drag replaces the list
- * (legacy:181670-181671, :181726-181735, :243768-243771). */
-TEST(shift_drag_in_load_mode_appends_and_keeps_the_mode) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    Timer timer;
-    static const int32_t off[3][2] = { { 64, 0 }, { 104, 0 }, { 144, 0 } };
-    int carrier = -1, riders[3] = { -1, -1, -1 };
-    int32_t cx = 0, cy = 0;
-    int rc = tr_castles(&platform, &world, &timer, "ARAWAR", 3, off,
-                        &carrier, riders, &cx, &cy);
-    ASSERT(rc >= 0);
-    if (rc > 0) { SKIP_MARK("no room"); goto done; }
-    {
-    int16_t q[UNIT_LOAD_QUEUE_CAP_TEST];
-    int32_t box[4];
-    Units_SelectSingle(carrier);
-    HUD_SetCommandMode(HUD_CMD_LOAD);
-    tr_box(world, &riders[0], 1, 12, box);
-    InGame_WorldDrag(box[0], box[1], box[2], box[3], 0);
-    TAK_CmdQueue_Run();
-    ASSERT_EQ_INT(1, Units_GetLoadQueue(carrier, q, UNIT_LOAD_QUEUE_CAP_TEST));
-    ASSERT_EQ_INT(riders[0], q[0]);
-    ASSERT_EQ_INT(HUD_CMD_NONE, HUD_GetCommandMode());
-
-    HUD_SetCommandMode(HUD_CMD_LOAD);
-    tr_box(world, &riders[0], 2, 12, box);
-    InGame_WorldDrag(box[0], box[1], box[2], box[3], 1);
-    TAK_CmdQueue_Run();
-    ASSERT_EQ_INT(2, Units_GetLoadQueue(carrier, q, UNIT_LOAD_QUEUE_CAP_TEST));
-    ASSERT_EQ_INT(riders[0], q[0]);
-    ASSERT_EQ_INT(riders[1], q[1]);
-    ASSERT_EQ_INT(HUD_CMD_LOAD, HUD_GetCommandMode());
-
-    tr_box(world, &riders[2], 1, 12, box);
-    InGame_WorldDrag(box[0], box[1], box[2], box[3], 0);
-    TAK_CmdQueue_Run();
-    ASSERT_EQ_INT(1, Units_GetLoadQueue(carrier, q, UNIT_LOAD_QUEUE_CAP_TEST));
-    ASSERT_EQ_INT(riders[2], q[0]);
-    ASSERT_EQ_INT(HUD_CMD_NONE, HUD_GetCommandMode());
-    }
-done:
-    tr_teardown(&platform);
-}
-
-/* Load armed without exactly one transport selected: the drag is an
- * ordinary box select (legacy:186096-186128, :243594-243615). */
-TEST(drag_in_load_mode_without_a_single_transport_box_selects) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    Timer timer;
-    static const int32_t off[3][2] = { { 64, 0 }, { 104, 0 }, { 144, 0 } };
-    int carrier = -1, riders[3] = { -1, -1, -1 };
-    int32_t cx = 0, cy = 0;
-    int rc = tr_castles(&platform, &world, &timer, "ARAWAR", 3, off,
-                        &carrier, riders, &cx, &cy);
-    ASSERT(rc >= 0);
-    if (rc > 0) { SKIP_MARK("no room"); goto done; }
-    {
-    int second = Units_Spawn(Units_FindDefByName("ARAWAR"), 1, 0, cx, cy + 128);
-    ASSERT(second >= 0);
-    Units_SelectSingle(carrier);
-    Units_SelectAdd(second);
-    HUD_SetCommandMode(HUD_CMD_LOAD);
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    /* A box select tests where units stand and the pickup where they are
-     * drawn, so this box takes in both. */
-    int32_t box[4];
-    tr_box(world, riders, 3, 20, box);
-    for (int r = 0; r < 3; r++) {
-        int32_t y = units[riders[r]].world_y;
-        if (y - 20 < box[1]) box[1] = y - 20;
-        if (y + 20 > box[3]) box[3] = y + 20;
-    }
-    InGame_WorldDrag(box[0], box[1], box[2], box[3], 0);
-    TAK_CmdQueue_Run();
-    int nsel = 0;
-    const int *sel = Units_GetSelection(&nsel);
-    ASSERT_EQ_INT(3, nsel);
-    units = Units_GetActive(&n);
-    for (int r = 0; r < 3; r++) {
-        int in = 0;
-        for (int s = 0; s < nsel; s++) if (sel[s] == riders[r]) in = 1;
-        ASSERT(in);
-        ASSERT(units[riders[r]].cmd_kind != UNIT_CMD_BOARD);
-    }
-    int16_t q[UNIT_LOAD_QUEUE_CAP_TEST];
-    ASSERT_EQ_INT(0, Units_GetLoadQueue(carrier, q, UNIT_LOAD_QUEUE_CAP_TEST));
-    ASSERT_EQ_INT(0, Units_GetLoadQueue(second, q, UNIT_LOAD_QUEUE_CAP_TEST));
-    }
-done:
-    tr_teardown(&platform);
-}
-
-/* A click with Shift queues behind the pickups already listed, and in
- * Load mode keeps the mode (legacy:238520, :243644-243646). */
-TEST(click_load_with_shift_queues_behind_the_current_pickup) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    Timer timer;
-    static const int32_t off[3][2] = { { 64, 0 }, { 104, 0 }, { 144, 0 } };
-    int carrier = -1, riders[3] = { -1, -1, -1 };
-    int32_t cx = 0, cy = 0;
-    int rc = tr_castles(&platform, &world, &timer, "ARAWAR", 3, off,
-                        &carrier, riders, &cx, &cy);
-    ASSERT(rc >= 0);
-    if (rc > 0) { SKIP_MARK("no room"); goto done; }
-    {
-    int16_t q[UNIT_LOAD_QUEUE_CAP_TEST];
-    Units_SelectSingle(carrier);
-    Units_CommandLoadSelected(riders[0], 0);
-    Units_CommandLoadSelected(riders[1], 1);
-    ASSERT_EQ_INT(2, Units_GetLoadQueue(carrier, q, UNIT_LOAD_QUEUE_CAP_TEST));
-    ASSERT_EQ_INT(riders[0], q[0]);
-    ASSERT_EQ_INT(riders[1], q[1]);
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    HUD_SetCommandMode(HUD_CMD_LOAD);
-    InGame_WorldClick(units[riders[2]].world_x,
-                      tr_drawn_y(world, &units[riders[2]]), 1);
-    TAK_CmdQueue_Run();
-    ASSERT_EQ_INT(3, Units_GetLoadQueue(carrier, q, UNIT_LOAD_QUEUE_CAP_TEST));
-    ASSERT_EQ_INT(riders[2], q[2]);
-    ASSERT_EQ_INT(HUD_CMD_LOAD, HUD_GetCommandMode());
-    HUD_ClearCommandMode();
-    for (int i = 0; i < 900 && units[carrier].cargo_count < 3; i++) {
-        ASSERT(tr_step(&platform, &timer));
-        units = Units_GetActive(&n);
-    }
-    for (int r = 0; r < 3; r++)
-        ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)units[riders[r]].alive);
-    }
-done:
-    tr_teardown(&platform);
-}
-
 /* Radar blip size, from the first blip shape the corner radar uses. */
 #define MINIMAP_TEST_DOT_PX 4
 
@@ -15174,22 +14683,6 @@ static int minimap_find_spot(TAK_Platform *platform, const GameWorld *world,
         }
     }
     return 0;
-}
-
-/* The setup screen, the room, the end screen and the unit art all use
- * the ten authored colours in frame order. The minimap has to agree. */
-TEST(minimap_draws_a_dot_per_visible_unit_in_its_setup_colour) {
-    for (int i = 0; i < TAK_PLAYER_COLOR_COUNT; i++) {
-        const TakPlayerColor *c = BattleConfig_PlayerColor(i);
-        uint32_t want = (uint32_t)c->r | ((uint32_t)c->g << 8) |
-                        ((uint32_t)c->b << 16) | (0xFFu << 24);
-        uint32_t got = Units_GetTeamColorRGBA(i);
-        if (got != want) {
-            printf("[%d %s want %08x got %08x] ", i, c->name,
-                   (unsigned)want, (unsigned)got);
-        }
-        ASSERT_EQ_INT(1, got == want);
-    }
 }
 
 /* Most of the pixels around (x, y) are what `ok` says. A unit's dot
@@ -16886,60 +16379,6 @@ TEST(a_beaten_seat_looking_around_keeps_the_battles_hash) {
     ASSERT_EQ_INT(0, watch.unsent);
 }
 
-/* Monarch Expendable on: the original keeps a player in the battle
- * while any unit of theirs remains, a lone lodestone included, because
- * the verdict reads the live-unit count the unit records maintain
- * (legacy:226969, legacy:227378, legacy:240018). Defeat comes with the
- * last unit. */
-TEST(skirmish_expendable_player_stands_until_the_last_unit) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    cfg.monarch_expendable = 1;
-    GameWorld *world = NULL;
-    ASSERT_EQ_INT(0, end_load_skirmish(&platform, &cfg, &world));
-
-    int local_monarch = end_find_monarch(1);
-    ASSERT(local_monarch >= 0);
-    int lode_def = Units_FindDefByName("ARALODE");
-    ASSERT(lode_def >= 0);
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    int lode = Units_Spawn(lode_def, 1, cfg.players[0].color,
-                           units[local_monarch].world_x + 96,
-                           units[local_monarch].world_y + 96);
-    ASSERT(lode >= 0);
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-
-    ASSERT_EQ_INT(local_monarch, Units_DebugKillHandle(local_monarch));
-    ASSERT_EQ_INT(0, world->stats[1].eliminated);
-    InGame_DebugRunSimTicks(240);
-    ASSERT_EQ_INT(0, world->skirmish_game_over);
-    units = Units_GetActive(&n);
-    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, units[lode].alive);
-
-    ASSERT_EQ_INT(lode, Units_DebugKillHandle(lode));
-    for (int t = 0; t < 40 && !world->skirmish_game_over; t++) {
-        InGame_DebugRunSimTicks(30);
-    }
-    ASSERT_EQ_INT(1, world->skirmish_game_over);
-    ASSERT_EQ_INT(-1, world->skirmish_local_result);
-    ASSERT_EQ_STR("Defeat", world->skirmish_end_reason);
-    ASSERT_EQ_INT(0, end_units_left(1));
-
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 /* Destroying a frame that is still being built earns the killer and
  * its player nothing: no rank, no tally, no kill and no score. A
  * finished kill still does (legacy:227307-227326). */
@@ -17567,178 +17006,6 @@ static void end_expect_row(int slot, const char *column, int value) {
 /* A won duel: the kill, the tallies, the banner, then the authored
  * victory dialog for the local side with the numbers the game kept,
  * and Main Menu leaving with its own sound. */
-/* A Creon victory opens victorycre.gui with the CreTeam badge. Both hang
- * off the side's prefix in sidedata (legacy:153773, legacy:153975), so
- * in the tree's own layout a loose base sidedata must not hide Iron
- * Plague's SIDE7. */
-/* The record behind a remastered end screen: the first blood with its
- * damage and its champion, a spell, a troop trained by kind, the enemy
- * monarch slain and its kingdom fallen, the mana totals and a sample
- * every 5 s. */
-TEST(the_battle_record_keeps_what_an_end_screen_tells) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    cfg.monarch_expendable = 0;
-    GameWorld *world = NULL;
-    ASSERT_EQ_INT(0, end_load_skirmish(&platform, &cfg, &world));
-    const BattleRecord *rec = &world->record;
-    ASSERT_EQ_INT(0, rec->samples);
-    ASSERT_EQ_INT(0, rec->event_count);
-
-    int local_monarch = end_find_monarch(1);
-    int ai_monarch = end_find_monarch(2);
-    ASSERT(local_monarch >= 0 && ai_monarch >= 0);
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    int32_t cx = units[local_monarch].world_x, cy = units[local_monarch].world_y;
-    int king_def = units[local_monarch].def_idx;
-    int sword_def = Units_FindDefByName("ARASWORD");
-    ASSERT(sword_def >= 0);
-
-    /* First blood: the monarch fells a sword at 1% health. */
-    int prey = Units_Spawn(sword_def, 2, cfg.players[1].color, cx + 40, cy);
-    ASSERT(prey >= 0);
-    Units_SetHealthPercent(prey, 1);
-    units = Units_GetActive(&n);
-    int prey_hp = units[prey].health;
-    ASSERT(prey_hp > 0);
-    Units_CommandAttackUnit(local_monarch, prey);
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-    timer.max_ticks_per_frame = 30;
-    for (int f = 0; f < 200; f++) {
-        units = Units_GetActive(&n);
-        if (units[prey].alive != UNIT_ALIVE_ACTIVE) break;
-        timer.accumulator = timer.sim_dt * 30.0;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    }
-    units = Units_GetActive(&n);
-    ASSERT(units[prey].alive != UNIT_ALIVE_ACTIVE);
-    ASSERT_EQ_INT(1, world->stats[1].kills);
-    /* What the sword had left when the blow fell, after it mended a
-     * little, and no more. */
-    ASSERT(rec->players[1].damage_dealt >= prey_hp);
-    ASSERT(rec->players[1].damage_dealt <= Units_GetDef(sword_def)->max_health / 10);
-    ASSERT_EQ_INT(rec->players[1].damage_dealt, rec->players[2].damage_taken);
-    ASSERT(rec->event_count >= 1);
-    ASSERT_EQ_INT(BATTLE_EVENT_FIRST_BLOOD, rec->events[0].kind);
-    ASSERT_EQ_INT(1, rec->events[0].player);
-    ASSERT_EQ_INT(2, rec->events[0].other);
-    ASSERT_EQ_INT(king_def, rec->events[0].def);
-    ASSERT_EQ_INT(sword_def, rec->events[0].other_def);
-    ASSERT(rec->events[0].tick > 0);
-    ASSERT_EQ_INT(units[local_monarch].stable_id, rec->players[1].best_id);
-    ASSERT_EQ_INT(king_def, rec->players[1].best_def);
-    ASSERT_EQ_INT(1, rec->players[1].best_kills);
-    ASSERT_EQ_INT(Units_GetDef(sword_def)->kill_xp_value, rec->players[1].best_xp);
-    ASSERT_EQ_INT(300, rec->every);
-    ASSERT(rec->samples >= 1);
-    /* The monarch stands in the army but is worth nothing: no one buys it. */
-    ASSERT_EQ_INT(1, BattleRecord_SeriesRow(1, BATTLE_SERIES_ARMY)[0]);
-    ASSERT_EQ_INT(0, BattleRecord_SeriesRow(1, BATTLE_SERIES_WORTH)[0]);
-
-    /* A spell: the monarch's second weapon costs 200 mana a shot. */
-    ASSERT(Units_GetDef(king_def)->weapons[1].mana_per_shot > 0);
-    int mark = Units_Spawn(sword_def, 2, cfg.players[1].color, cx + 60, cy + 40);
-    ASSERT(mark >= 0);
-    ASSERT_EQ_INT(0, rec->players[1].spells_cast);
-    ASSERT_EQ_INT(1, Units_DebugFireAt(local_monarch, 1, mark));
-    ASSERT_EQ_INT(1, rec->players[1].spells_cast);
-
-    /* A castle placed whole is not raised. The troop it trains is
-     * trained, and counted by its kind. */
-    int castle_def = Units_FindDefByName("TARCASTL");
-    int troop_def = Units_FindDefByName("TARTROOP");
-    ASSERT(castle_def >= 0 && troop_def >= 0);
-    int castle = Units_Spawn(castle_def, 1, 0, cx - 400, cy);
-    ASSERT(castle >= 0);
-    Economy_AdjustCaps(&world->economy, 1, 100000, 500.0f);
-    Economy_Earn(&world->economy, 1, 100000);
-    ASSERT_EQ_INT(0, Units_FactoryEnqueue(castle, troop_def));
-    int troop = factory_frame_up(castle);
-    ASSERT(troop >= 0);
-    units = Units_GetActive(&n);
-    for (int f = 0; f < 400; f++) {
-        units = Units_GetActive(&n);
-        if (!units[troop].under_construction) break;
-        timer.accumulator = timer.sim_dt * 30.0;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    }
-    units = Units_GetActive(&n);
-    ASSERT_EQ_INT(0, (int)units[troop].under_construction);
-    ASSERT_EQ_INT(1, rec->players[1].units_trained);
-    ASSERT_EQ_INT(0, rec->players[1].buildings_raised);
-    ASSERT_EQ_INT(1, rec->players[1].kind_count);
-    ASSERT_EQ_INT(troop_def, rec->players[1].kinds[0].def);
-    ASSERT_EQ_INT(1, rec->players[1].kinds[0].count);
-
-    /* The mana the pool took in and paid out. */
-    ASSERT(world->economy.players[0].earned_total > 0.0);
-    ASSERT(world->economy.players[0].spent_total > 0.0);
-
-    /* A sample every 5 s, the kills and the totals among them. The
-     * next one sees the troop. */
-    int before = rec->samples;
-    for (int f = 0; f < 20 && rec->samples == before; f++) {
-        timer.accumulator = timer.sim_dt * 30.0;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-    }
-    int k = rec->samples;
-    ASSERT_EQ_INT(before + 1, k);
-    ASSERT(k >= 2);
-    ASSERT(world->skirmish_elapsed_ticks >= (k - 1) * rec->every);
-    ASSERT(world->skirmish_elapsed_ticks < k * rec->every);
-    ASSERT(BattleRecord_SeriesRow(1, BATTLE_SERIES_KILLS)[k - 1] >= 1);
-    ASSERT(BattleRecord_SeriesRow(1, BATTLE_SERIES_KILLS)[k - 1] <= world->stats[1].kills);
-    ASSERT(BattleRecord_SeriesRow(1, BATTLE_SERIES_GATHERED)[k - 1] > 0);
-    ASSERT(BattleRecord_SeriesRow(1, BATTLE_SERIES_ARMY)[k - 1] >= 2);
-    ASSERT(BattleRecord_SeriesRow(1, BATTLE_SERIES_WORTH)[k - 1] >=
-           Units_GetDef(troop_def)->build_cost);
-    ASSERT(BattleRecord_SeriesRow(2, BATTLE_SERIES_ARMY)[0] >= 1);
-    int32_t now[BATTLE_SERIES_COUNT];
-    BattleRecord_SampleNow(world, 1, now);
-    ASSERT_EQ_INT(world->stats[1].kills, now[BATTLE_SERIES_KILLS]);
-    ASSERT_EQ_INT(world->stats[1].units_built, now[BATTLE_SERIES_BUILT]);
-
-    /* The enemy monarch falls to a sword of ours: slain, and its
-     * kingdom fallen with its army. */
-    units = Units_GetActive(&n);
-    int ax = units[ai_monarch].world_x, ay = units[ai_monarch].world_y;
-    int blade = Units_Spawn(sword_def, 1, cfg.players[0].color, ax + 40, ay);
-    ASSERT(blade >= 0);
-    Units_SetHealthPercent(ai_monarch, 1);
-    ASSERT_EQ_INT(1, Units_DebugFireAt(blade, 0, ai_monarch));
-    ASSERT(end_run_frames(&platform, world, &timer, 20) >= 0);
-    ASSERT_EQ_INT(1, world->skirmish_local_result);
-    int slain = -1, fell = -1;
-    for (int i = 0; i < rec->event_count; i++) {
-        if (rec->events[i].kind == BATTLE_EVENT_MONARCH_SLAIN) slain = i;
-        if (rec->events[i].kind == BATTLE_EVENT_FELL) fell = i;
-    }
-    ASSERT(slain >= 0 && fell > slain);
-    ASSERT_EQ_INT(2, rec->events[slain].player);
-    ASSERT_EQ_INT(1, rec->events[slain].other);
-    ASSERT_EQ_INT(sword_def, rec->events[slain].other_def);
-    ASSERT_EQ_INT(2, rec->events[fell].player);
-    ASSERT(rec->events[fell].tick >= rec->events[slain].tick);
-    ASSERT(rec->events[fell].tick - rec->events[slain].tick <= 60);
-    ASSERT_EQ_INT(rec->events[fell].tick, rec->players[2].fell_tick);
-    ASSERT_EQ_INT(0, rec->players[1].fell_tick);
-
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-}
-
 TEST(end_screen_shows_victory_dialog_with_the_tallies) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
@@ -18472,49 +17739,6 @@ TEST(sound_interface_cues) {
     sfx_teardown(&platform);
 }
 
-/* Script sounds in the chatty categories (below 2) play only while
- * the unit is selected (legacy:223769-223772). The Aramon god stamps
- * its feet at category 1 as it walks. */
-TEST(sound_chatty_script_category_needs_selection) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    ASSERT_EQ_INT(0, sfx_load_skirmish(&platform, &cfg, 1));
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    int32_t cx = units[0].world_x;
-    int32_t cy = units[0].world_y;
-    int god_def = Units_FindDefByName("ARAGOD");
-    ASSERT(god_def >= 0);
-    int god = Units_Spawn(god_def, 1, 0, cx + 200, cy + 300);
-    ASSERT(god >= 0);
-
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-    timer.max_ticks_per_frame = 30;
-    sfx_look_at(world, cx + 200, cy + 300);
-
-    Units_SelectSingle(god);
-    Units_CommandMoveSelected(cx + 200, cy + 900);
-    GameSound_DebugClear();
-    sfx_run_frames(&platform, &timer, 240);
-    ASSERT(GameSound_DebugCountPrefix("BOOL_STEP") > 0);
-    ASSERT_EQ_INT(1, GameSound_DebugEvent(GameSound_DebugFindPrefix("BOOL_STEP"))->priority);
-
-    Units_SelectSingle(-1);
-    GameSound_DebugClear();
-    sfx_run_frames(&platform, &timer, 240);
-    ASSERT_EQ_INT(0, GameSound_DebugCountPrefix("BOOL_STEP"));
-
-    sfx_teardown(&platform);
-}
-
 
 /* Shared setup for the area-shot tests: the stronghold's cannon
  * shelling the ground under one unit, with the keep handed to
@@ -19242,41 +18466,6 @@ static int no_case_matched(void) {
  * nothing. */
 
 /* Units still on their feet. */
-/* The state hash is for a match to compare, every 60 ticks. A battle
- * with nobody to compare with hashes nothing, where it hashed every
- * unit, projectile and feature on every tick. */
-TEST(outside_a_match_the_sim_hashes_nothing) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    cfg.players[0].kind = TAK_SLOT_AI;
-    cfg.players[1].kind = TAK_SLOT_AI;
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg, "two castles", "aramon"));
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++)
-        next = Loading_Tick(&platform, 1.0f / 60.0f);
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, next);
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    InGame_DebugPlayWithoutHumans(1);
-    uint32_t before = TAK_SimHashDebugCalls();
-    InGame_DebugRunSimTicks(240);
-    uint32_t hashed = TAK_SimHashDebugCalls() - before;
-    printf("(%u hashes in 240 ticks) ", (unsigned)hashed);
-    ASSERT_EQ_INT(0, (int)hashed);
-    InGame_DebugPlayWithoutHumans(0);
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 static int chat_test_alive_units(void) {
     int count = 0, alive = 0;
     const Unit *units = Units_GetActive(&count);
@@ -19294,182 +18483,6 @@ static void chat_test_reset(int chat_level, int scroll_secs, int max_lines) {
     Settings_SetInt("MaxTextLines", max_lines);
     Chat_Reset();
     Chat_SetLocalPlayer(1, "Player");
-    Chat_SetSender(NULL, NULL);
-}
-
-/* One expiry pass looks only at the oldest entry and drops it after
- * (Text Delay + 1) seconds. A newer message never pushes an older one
- * off (legacy:205907-205910). */
-TEST(a_chat_message_expires_after_its_text_delay) {
-    chat_test_reset(1, 5, 8);          /* five seconds plus one */
-    ASSERT_EQ_INT(1, Chat_Push("Player: first", CHAT_TYPE_MINE, 1, 1000));
-    ASSERT_EQ_INT(1, Chat_Push("Player: second", CHAT_TYPE_MINE, 1, 2000));
-    ASSERT_EQ_INT(2, Chat_Count());
-
-    /* A moment short of six seconds: both stay. */
-    Chat_Expire(1000 + 5999);
-    ASSERT_EQ_INT(2, Chat_Count());
-
-    /* Past six seconds the oldest goes, and only the oldest. */
-    Chat_Expire(1000 + 6001);
-    ASSERT_EQ_INT(1, Chat_Count());
-    ASSERT_EQ_STR("Player: second", Chat_EntryText(0));
-
-    /* The second lives its own six seconds from when it arrived. */
-    Chat_Expire(2000 + 5999);
-    ASSERT_EQ_INT(1, Chat_Count());
-    Chat_Expire(2000 + 6001);
-    ASSERT_EQ_INT(0, Chat_Count());
-
-    /* Text Delay at its floor is one second. */
-    chat_test_reset(1, 0, 8);
-    Chat_Push("Player: quick", CHAT_TYPE_MINE, 1, 0);
-    Chat_Expire(999);
-    ASSERT_EQ_INT(1, Chat_Count());
-    Chat_Expire(1001);
-    ASSERT_EQ_INT(0, Chat_Count());
-}
-
-/* Your own line is stored as your own message, so the option that hides
- * chat hides yours and never anybody else's (legacy:206003-206004). */
-TEST(chat_level_off_hides_your_own_line_and_not_theirs) {
-    chat_test_reset(0, 5, 8);
-    Chat_Open();
-    Chat_TypeText("mine");
-    ASSERT_EQ_INT(1, Chat_Submit(1000));
-    ASSERT_EQ_INT(1, Chat_Count());
-    ASSERT_EQ_INT(0, Chat_VisibleRows());
-
-    TAK_MsgChat m;
-    memset(&m, 0, sizeof(m));
-    m.scope = TAK_CHAT_ALL;
-    m.from_seat = 2;
-    m.to_seat = TAK_NET_SEAT_NONE;
-    snprintf(m.name, sizeof(m.name), "%s", "Elsin");
-    snprintf(m.text, sizeof(m.text), "%s", "theirs");
-    Chat_OnMessage(&m, 1000);
-    ASSERT_EQ_INT(2, Chat_Count());
-    ASSERT_EQ_INT(CHAT_TYPE_THEIRS, Chat_EntryType(1));
-    /* The wire's seat 2 is the third player, whose colour the line takes. */
-    ASSERT_EQ_INT(3, Chat_EntryOwner(1));
-    ASSERT_EQ_INT(1, Chat_VisibleRows());
-    ASSERT_EQ_STR("Elsin: theirs", Chat_VisibleRow(0));
-
-    /* With it on, both show, oldest first. */
-    Settings_SetInt("ChatLevel", 1);
-    ASSERT_EQ_INT(2, Chat_VisibleRows());
-    ASSERT_EQ_STR("Player: mine", Chat_VisibleRow(0));
-    ASSERT_EQ_STR("Elsin: theirs", Chat_VisibleRow(1));
-}
-
-/* Text Lines at zero stores nothing at all, which is why it is not the
- * default (legacy:205792). */
-TEST(text_lines_at_zero_stores_no_chat) {
-    chat_test_reset(1, 5, 0);
-    Chat_Open();
-    Chat_TypeText("nowhere");
-    ASSERT_EQ_INT(1, Chat_Submit(1000));   /* it still went on the wire */
-    ASSERT_EQ_INT(0, Chat_Count());
-    ASSERT_EQ_INT(0, Chat_VisibleRows());
-}
-
-/* The ring holds twenty nine and a new one pushes the oldest out. */
-TEST(the_chat_ring_drops_its_oldest_when_it_fills) {
-    chat_test_reset(1, 20, 20);
-    char line[32];
-    for (int i = 0; i < CHAT_RING_SLOTS + 5; i++) {
-        snprintf(line, sizeof(line), "line %d", i);
-        Chat_Push(line, CHAT_TYPE_THEIRS, 2, 1000);
-    }
-    ASSERT_EQ_INT(CHAT_RING_SLOTS - 1, Chat_Count());
-    snprintf(line, sizeof(line), "line %d", CHAT_RING_SLOTS + 4);
-    ASSERT_EQ_STR(line, Chat_EntryText(Chat_Count() - 1));
-    /* The block still shows no more than Text Lines of them. */
-    ASSERT_EQ_INT(20, Chat_VisibleRows());
-}
-
-/* Hue in degrees, or -1 for a grey. */
-static int chat_test_hue(int r, int g, int b) {
-    int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
-    int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
-    if (mx - mn < 24) return -1;
-    double d = mx - mn, h;
-    if (mx == r)      h = 60.0 * ((g - b) / d);
-    else if (mx == g) h = 60.0 * ((b - r) / d + 2.0);
-    else              h = 60.0 * ((r - g) / d + 4.0);
-    return (int)(h < 0 ? h + 360.0 : h);
-}
-
-/* Every player colour reads on the chat plate over bright snow and over
- * black water, keeps its hue, and stays apart from the others (D-047). */
-TEST(chat_ink_reads_on_snow_and_water_for_every_player_colour) {
-    ChatInk snow = { 255, 255, 255 }, water = { 0, 0, 0 };
-    ChatInk on_snow = Chat_PlateOver(snow), on_water = Chat_PlateOver(water);
-    ChatInk names[TAK_PLAYER_COLOR_COUNT];
-    for (int c = 0; c < TAK_PLAYER_COLOR_COUNT; c++) {
-        const TakPlayerColor *pc = BattleConfig_PlayerColor(c);
-        ChatInk name, text;
-        Chat_PlayerInk(c, &name, &text);
-        printf("\n    %-6s name %3d %3d %3d (%d.%02d) text %3d %3d %3d (%d.%02d)", pc->name,
-               name.r, name.g, name.b, Chat_ContrastX100(name, on_snow) / 100,
-               Chat_ContrastX100(name, on_snow) % 100, text.r, text.g, text.b,
-               Chat_ContrastX100(text, on_snow) / 100, Chat_ContrastX100(text, on_snow) % 100);
-        ASSERT(Chat_ContrastX100(name, on_snow) >= 300);
-        ASSERT(Chat_ContrastX100(text, on_snow) >= 450);
-        ASSERT(Chat_ContrastX100(name, on_water) >= 700);
-        ASSERT(Chat_ContrastX100(text, on_water) >= 700);
-        int hue = chat_test_hue(pc->r, pc->g, pc->b);
-        if (hue >= 0) {
-            int dn = abs(chat_test_hue(name.r, name.g, name.b) - hue);
-            if (dn > 180) dn = 360 - dn;
-            ASSERT(dn <= 8);
-        }
-        names[c] = name;
-    }
-    for (int a = 0; a < TAK_PLAYER_COLOR_COUNT; a++)
-        for (int b = a + 1; b < TAK_PLAYER_COLOR_COUNT; b++)
-            ASSERT(abs(names[a].r - names[b].r) + abs(names[a].g - names[b].g) +
-                   abs(names[a].b - names[b].b) >= 48);
-    ASSERT(Chat_ContrastX100(Chat_SystemInk(), on_snow) >= 450);
-    printf("\n    ");
-}
-
-/* One path to the network, the protocol's own chat message. A skirmish
- * with nobody listening still shows the line locally, the way the
- * original's send loop finds no other player and stores yours anyway. */
-static int chat_sent_frames;
-static uint8_t chat_sent_copy[512];
-static size_t chat_sent_len;
-static int chat_test_sender(const void *frame, size_t len, void *user) {
-    (void)user;
-    chat_sent_frames++;
-    chat_sent_len = len < sizeof(chat_sent_copy) ? len : sizeof(chat_sent_copy);
-    memcpy(chat_sent_copy, frame, chat_sent_len);
-    return 0;
-}
-
-/* A command line runs and then goes out like any other line, so every
- * player sees "Player: +NOWISEE" (legacy:154470-154500). Refused here,
- * with no battle to allow it, and the typist alone is told so. */
-TEST(a_plus_line_runs_and_is_echoed) {
-    chat_test_reset(1, 5, 8);
-    chat_sent_frames = 0;
-    chat_sent_len = 0;
-    Chat_SetSender(chat_test_sender, NULL);
-    Chat_Open();
-    Chat_TypeText("+NOWISEE");
-    ASSERT_EQ_INT(1, Chat_Submit(1000));
-    ASSERT_EQ_INT(1, chat_sent_frames);
-    TAK_NetFrame f;
-    ASSERT_EQ_INT(0, TAK_Net_Split(chat_sent_copy, chat_sent_len, &f));
-    TAK_MsgChat got;
-    ASSERT_EQ_INT(0, TAK_Msg_ChatDecode(&got, f.payload, f.payload_len));
-    ASSERT_EQ_STR("+NOWISEE", got.text);
-    ASSERT_EQ_INT(0, Chat_IsOpen());
-    ASSERT_EQ_INT(2, Chat_Count());
-    ASSERT_EQ_STR("Player: +NOWISEE", Chat_EntryText(0));
-    ASSERT_EQ_INT(CHAT_TYPE_NOTICE, Chat_EntryType(1));
-    ASSERT_EQ_STR("Power codes are off in this game.", Chat_EntryText(1));
     Chat_SetSender(NULL, NULL);
 }
 
@@ -20763,7 +19776,6 @@ TEST(a_damaged_save_is_refused_with_its_reason) {
 
 static void ui_run_cases(void) {
     TEST_SUITE("A unit with nowhere to go");
-    RUN_UI_TEST(outside_a_match_the_sim_hashes_nothing);
     RUN_UI_TEST(a_shot_still_in_the_air_when_its_shooter_falls_scores_its_player);
 
     TEST_SUITE("BattleConfig");
@@ -20817,11 +19829,9 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(the_first_mission_runs_its_script_and_its_orders);
     RUN_UI_TEST(black_peace_follows_its_mission_file);
     RUN_UI_TEST(skirmish_lost_battle_plays_on_between_the_computers);
-    RUN_UI_TEST(skirmish_expendable_player_stands_until_the_last_unit);
     RUN_UI_TEST(end_screen_shows_victory_dialog_with_the_tallies);
     RUN_UI_TEST(end_screen_takes_a_won_mission_to_the_book_of_deeds);
     RUN_UI_TEST(end_screen_shows_defeat_when_a_missions_army_dies);
-    RUN_UI_TEST(the_battle_record_keeps_what_an_end_screen_tells);
     RUN_UI_TEST(a_battle_stands_each_seat_on_its_dealt_start);
     RUN_UI_TEST(skirmish_ai_full_progression);
     /* A measuring tool: it runs only when asked for, and is not a case
@@ -20907,13 +19917,11 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(a_unit_with_zero_healtime_never_heals);
     RUN_UI_TEST(self_heal_stops_at_maximum);
     RUN_UI_TEST(a_nanoframe_does_not_self_heal);
-    RUN_UI_TEST(an_ai_player_orders_a_raise_for_itself);
     RUN_UI_TEST(noair_weapon_drops_a_flyer_that_takes_off);
     RUN_UI_TEST(a_climbing_flyer_holds_fire_until_it_cruises);
     RUN_UI_TEST(an_earthquake_shakes_the_view);
     RUN_UI_TEST(a_hit_is_scaled_by_attack_and_armour);
-    RUN_UI_TEST(caster_reserve_recharges_and_gates_shots);
-    RUN_UI_TEST(caster_short_of_mana_drops_to_a_spell_it_can_pay_for);
+    RUN_UI_TEST(the_sidebar_gauges_show_a_casters_reserve_and_the_pool);
     RUN_UI_TEST(cannoneer_downhill_shell_lands_where_the_original_does);
     RUN_UI_TEST(hud_rank_shield_follows_the_units_rank);
     RUN_UI_TEST(idle_units_of_a_closed_slot_see_their_foes);
@@ -20922,7 +19930,6 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(sound_cannon_fire_and_impact_are_heard);
     RUN_UI_TEST(sound_arrow_material_follows_bodytype);
     RUN_UI_TEST(sound_interface_cues);
-    RUN_UI_TEST(sound_chatty_script_category_needs_selection);
     RUN_UI_TEST(sound_area_shot_over_its_own_side_is_bare_ground);
     RUN_UI_TEST(sound_area_shot_passes_under_a_cruising_flyer);
     RUN_UI_TEST(elsin_holds_his_raised_sword_while_he_builds);
@@ -20933,15 +19940,9 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(a_reel_plays_its_soundtrack);
     RUN_UI_TEST(main_menu_credits_door_holds_up_without_its_clips);
     RUN_UI_TEST(a_towers_crew_draws_the_same_beside_a_second_tower);
-    RUN_UI_TEST(minimap_draws_a_dot_per_visible_unit_in_its_setup_colour);
     RUN_UI_TEST(los_off_draws_what_stands_on_explored_ground);
     RUN_UI_TEST(los_off_minimap_blacks_only_unexplored_ground);
     RUN_UI_TEST(unload_sets_riders_down_one_at_a_time);
-    RUN_UI_TEST(unload_onto_a_building_is_refused);
-    RUN_UI_TEST(drag_load_leaves_riders_that_do_not_fit);
-    RUN_UI_TEST(shift_drag_in_load_mode_appends_and_keeps_the_mode);
-    RUN_UI_TEST(drag_in_load_mode_without_a_single_transport_box_selects);
-    RUN_UI_TEST(click_load_with_shift_queues_behind_the_current_pickup);
     RUN_UI_TEST(own_unit_walks_through_its_gate_and_gate_opens);
     RUN_UI_TEST(a_sea_fort_floats_and_launches_from_its_pad);
     RUN_UI_TEST(the_next_chapter_plays_its_clip_after_a_win);
@@ -20952,12 +19953,6 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(the_simulation_stops_while_the_menu_is_open);
 
     TEST_SUITE("Chat console");
-    RUN_UI_TEST(a_chat_message_expires_after_its_text_delay);
-    RUN_UI_TEST(chat_level_off_hides_your_own_line_and_not_theirs);
-    RUN_UI_TEST(text_lines_at_zero_stores_no_chat);
-    RUN_UI_TEST(the_chat_ring_drops_its_oldest_when_it_fills);
-    RUN_UI_TEST(chat_ink_reads_on_snow_and_water_for_every_player_colour);
-    RUN_UI_TEST(a_plus_line_runs_and_is_echoed);
     RUN_UI_TEST(typing_a_chat_line_issues_no_orders);
 
     TEST_SUITE("Saving and loading");
