@@ -7734,7 +7734,11 @@ int Units_NearestFreeSpot(int def_idx, int32_t x, int32_t y, int max_r,
     /* A building takes its build site's test, on the cell grid: its yard,
      * whole footprint and maxslope, and the cells units hold. */
     int building = !build_def_walks(d), step = building ? 16 : 8;
+    /* The rings centre on the snapped site, a spot ranks by its distance
+     * from the asked point. */
+    int32_t ax = x, ay = y;
     if (building) Units_SnapBuildSite(def_idx, &x, &y);
+    int off = abs(x - ax) > abs(y - ay) ? abs(x - ax) : abs(y - ay);
     int fx = 1, fz = 1;
     unit_mobile_footprint(world, d, &fx, &fz);
     const UnitDef *hd = def_hull(def_idx);
@@ -7790,15 +7794,15 @@ int Units_NearestFreeSpot(int def_idx, int32_t x, int32_t y, int max_r,
     /* Square rings outward a step at a time, each in a fixed order, until
      * no ring left can hold a spot nearer than the best found. */
     int64_t best = -1, lim = (int64_t)max_r * max_r;
-    for (int r = 0; r * step <= max_r; r++) {
-        int64_t inner = (int64_t)r * step * r * step;
+    for (int r = 0; r * step <= max_r + off; r++) {
+        int64_t in = r * step > off ? r * step - off : 0, inner = in * in;
         if (best >= 0 && inner >= best) break;
         for (int j = -r; j <= r; j++) {
             int edge = j == -r || j == r;
             for (int i = -r; i <= r; i += edge || r == 0 ? 1 : 2 * r) {
-                int64_t d2 = (int64_t)i * step * i * step + (int64_t)j * step * j * step;
-                if (d2 > lim || (best >= 0 && d2 >= best)) continue;
                 int32_t sx = x + i * step, sy = y + j * step;
+                int64_t d2 = (int64_t)(sx - ax) * (sx - ax) + (int64_t)(sy - ay) * (sy - ay);
+                if (d2 > lim || (best >= 0 && d2 >= best)) continue;
                 if (building ? !build_site_test(def_idx, sx, sy, 0, 1, 0)
                              : !spot_free(world, d, hd, fx, fz, slope, sx, sy))
                     continue;

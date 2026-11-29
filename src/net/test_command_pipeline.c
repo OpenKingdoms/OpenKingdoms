@@ -800,6 +800,24 @@ TEST(a_units_name_as_a_code_makes_that_unit) {
     Units_SnapBuildSite(CP_DEF_HALL, &hx, &hy);
     ASSERT_EQ_INT(hx, cp_unit(hall)->world_x);
     ASSERT_EQ_INT(hy, cp_unit(hall)->world_y);
+    /* With its snapped site taken, the free site nearest the asked point
+     * wins: south at 82 px squared, not east at 274, both 16 px off the
+     * snapped site. */
+    ASSERT(Units_Spawn(CP_DEF_WALKER, 2, 1, 2792, 2376) >= 0);
+    cp_code(1, TAK_CODE_UNIT, 0);
+    g_cmd.build_type_id = CP_DEF_HALL;
+    g_cmd.target_x = 2801;
+    g_cmd.target_y = 2391;
+    g_cmd.target_unit_id = 1;
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    int hall2 = -1;
+    units = Units_GetActive(&count);
+    for (int i = 0; i < count; i++)
+        if (units[i].alive == UNIT_ALIVE_ACTIVE && (int)units[i].def_idx == CP_DEF_HALL &&
+            units[i].world_x > 2700) hall2 = i;
+    ASSERT(hall2 >= 0);
+    ASSERT_EQ_INT(2800, cp_unit(hall2)->world_x);
+    ASSERT_EQ_INT(2400, cp_unit(hall2)->world_y);
     /* Typed, a line with no player is for the typist. One with more than
      * the player and the count, or a word for a number, does nothing. */
     char typed[64];
