@@ -121,6 +121,7 @@ static void cp_add_pool_spells(UnitDef *d) {
     cheap->damage = 10;
     cheap->velocity_pps = 400;
     cheap->mana_per_shot = 100;
+    cheap->switch_reload_ticks = 120;
     UnitWeapon *dear = &d->weapons[1];
     strncpy(dear->name, "TESTDEAR", sizeof(dear->name) - 1);
     dear->range = 300;
@@ -128,6 +129,7 @@ static void cp_add_pool_spells(UnitDef *d) {
     dear->damage = 40;
     dear->velocity_pps = 400;
     dear->mana_per_shot = 400;
+    dear->switch_reload_ticks = 240;
     d->max_mana = 0;
     d->cap_flags |= UNIT_CAP_ATTACK | UNIT_CAP_W_SWITCH;
 }
@@ -2827,7 +2829,13 @@ TEST(a_caster_on_the_seats_pool_drops_to_a_spell_it_can_pay_for) {
     ASSERT(have > 150);
     ASSERT_EQ_INT(1, Economy_TrySpend(&w->economy, 1, have - 150));
     ASSERT_EQ_INT(150, Economy_GetMana(&w->economy, 1));
-    ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(mage, 1));
+    /* The button is a switch, so the dear spell starts its reload. */
+    cp_cmd(TAK_CMD_SET_WEAPON, 1);
+    g_cmd.arg = 1;
+    cp_cmd_unit(mage);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(Units_GetDef(CP_DEF_POOLMAGE)->weapons[1].switch_reload_ticks,
+                  cp_unit(mage)->weapon_state[1].cooldown_ticks);
 
     cp_cmd(TAK_CMD_ATTACK, 1);
     g_cmd.target_unit_id = Units_GetStableId(prey);
@@ -2836,15 +2844,24 @@ TEST(a_caster_on_the_seats_pool_drops_to_a_spell_it_can_pay_for) {
 
     cp_tick();
     ASSERT_EQ_INT(0, (int)cp_unit(mage)->weapon_slot);
+    /* The walk down is a switch, so the cheap spell reloads first. */
+    int wait = cp_unit(mage)->weapon_state[0].cooldown_ticks;
+    ASSERT(wait > 0);
+    /* A press of the weapon in hand starts nothing. */
+    cp_cmd(TAK_CMD_SET_WEAPON, 1);
+    g_cmd.arg = 0;
+    cp_cmd_unit(mage);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(wait, cp_unit(mage)->weapon_state[0].cooldown_ticks);
 
     int hp0 = cp_unit(prey)->health;
-    int hit = 0;
-    for (int t = 0; t < 600 && !hit; t++) {
+    int hit = -1;
+    for (int t = 0; t < 600 && hit < 0; t++) {
         cp_tick();
         if (cp_unit(prey)->alive != UNIT_ALIVE_ACTIVE ||
-            cp_unit(prey)->health < hp0) hit = 1;
+            cp_unit(prey)->health < hp0) hit = t;
     }
-    ASSERT(hit);
+    ASSERT(hit >= wait);
     /* The cheap spell is what the pool paid for. */
     ASSERT_EQ_INT(50, Economy_GetMana(&w->economy, 1));
     cp_end();

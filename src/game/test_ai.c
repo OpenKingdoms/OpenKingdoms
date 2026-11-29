@@ -296,7 +296,7 @@ int Units_FindByStableId(uint32_t stable_id) {
         if (g_units[i].stable_id == stable_id && g_units[i].alive >= 1) return i;
     return -1;
 }
-int Units_OrderSetWeaponSlot(int handle, int slot) {
+int Units_OrderSwitchWeapon(int handle, int slot) {
     if (handle < 0 || handle >= g_unit_count || slot < 0 || slot > 2) return 0;
     const UnitDef *d = Units_GetDef(g_units[handle].def_idx);
     if (!d || slot >= d->num_weapons) return 0;
