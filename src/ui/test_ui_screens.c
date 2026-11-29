@@ -16247,7 +16247,7 @@ static void close_menu_with_door_clips(TAK_Platform *platform) {
     VFS_Shutdown();
 }
 
-/* A door walks the original's states: rest on its sheet, the enter clip
+/* A door walks the original's states: rest on its still, the enter clip
  * at its own 30 fps, the hover clip looping, the leave clip, and back.
  * Its clips are opened when the menu opens and never again. */
 TEST(main_menu_doors_follow_original_states) {
@@ -16259,12 +16259,12 @@ TEST(main_menu_doors_follow_original_states) {
     ASSERT(after_init - before <= 16);
     const float dt = 1.0f / 60.0f;
     ASSERT_EQ_INT(2, MainMenu_DebugCharacterState(0));
-    /* At rest a door is its sheet, cut out to the art; a clip is drawn
-     * only while the door plays one. Resting on the idle clip, an opaque
-     * rectangle wider than the door, left a seam beside the door. */
+    /* A door with clips is drawn from a clip in every state. At rest that
+     * is clip 4's still, which the original's resting doors match to the
+     * pixel. The sheet is a larger render and sat 2 to 3 px off. */
     MainMenu_Tick(&platform, dt);
     ASSERT_EQ_INT(2, MainMenu_DebugCharacterState(0));
-    ASSERT_EQ_INT(0, MainMenu_DebugCharacterDrawsClip(0));
+    ASSERT_EQ_INT(1, MainMenu_DebugCharacterDrawsClip(0));
 
     /* The enter clip runs at its own 30 fps under 60 Hz ticks, and a long
      * frame moves it one frame on, never several. */
@@ -16315,7 +16315,7 @@ TEST(main_menu_doors_follow_original_states) {
         MainMenu_Tick(&platform, dt);
     ASSERT(ticks > 30);
     ASSERT_EQ_INT(2, MainMenu_DebugCharacterState(0));
-    ASSERT_EQ_INT(0, MainMenu_DebugCharacterDrawsClip(0));
+    ASSERT_EQ_INT(1, MainMenu_DebugCharacterDrawsClip(0));
     /* Still under the cursor after the leave clip: no fresh crossing,
      * so the door rests until the cursor comes back. */
     MainMenu_DebugForceHover(0);
