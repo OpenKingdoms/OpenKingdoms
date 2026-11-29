@@ -78,15 +78,18 @@ ui = [
   ["an_allied_unit_is_not_an_attack_target", 1],
   ["a_ship_that_dies_leaves_its_wreck", 1],
   ["reclaim_clears_feature_and_pays_mana", 1],
-  ["minimap_draws_a_dot_per_visible_unit", 2],
-  ["fog_is_one_draw_on_the_radar_and_one_on_the_view", 1],
+  ["minimap_draws_a_dot_per_visible_unit", 1],
   ["sound_arrow_material_follows_bodytype", 1],
   ["monarch_attacks_large_structure", 1],
   ["idle_units_of_a_closed_slot_see_their_foes", 1],
   ["los_off_", 3],
-  ["campaign_map_water_comes_from_the_map", 1],
   ["the_revive_cursor_shows_over_a_body_the_selection_can_raise", 1],
-  ["a_wrecked_keep_shows_its_timbers_over_its_walls", 1],
+  ["the_first_mission_runs_its_script_and_its_orders", 1],
+  ["a_towers_crew_draws_the_same_beside_a_second_tower", 1],
+  ["battle_setup_reads_map_size_and_player_counts", 1],
+  ["campaign_mapping_off_starts_the_map_explored", 1],
+  ["campaign_mapping_on_starts_the_map_black", 1],
+  ["campaign_keeps_line_of_sight_whatever_the_file_says", 1],
 ]
 
 [[tier1]]
@@ -95,7 +98,6 @@ paths = ["src/game/economy.c"]
 ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_economy|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
 ui = [
   ["the_sweep_button_sends_a_builder_to_clear_a_map_feature", 1],
-  ["the_sweep_button_sends_a_builder_to_clear_a_building", 1],
   ["skirmish_ai_full_progression", 1],
   ["a_dead_monarch_leaves_no_mana_in_the_pool", 1],
   ["the_mana_pool_follows_the_units_that_hold_it", 1],
@@ -104,7 +106,6 @@ ui = [
   ["a_caster_starts_with_no_mana_of_its_own", 1],
   ["a_shot_still_in_the_air_when_its_shooter_falls_scores_its_player", 1],
   ["factory_", 2],
-  ["a_unit_standing_on_a_build_pad_takes_the_shots_aimed_at_it", 1],
   ["hud_idle_frames_selection_and_queue_badges", 1],
   ["nanoframe_decay_refunds_mana", 1],
   ["reclaim_clears_feature_and_pays_mana", 1],
@@ -127,10 +128,9 @@ ui = [
   ["a_builder_repairs_a_swordsman_in_its_build_time", 1],
   ["a_refused_step_banks_no_distance", 1],
   ["own_unit_walks_through_its_gate_and_gate_opens", 1],
-  ["completed_wall_blocks_units", 1],
   ["ship_hulls_come_from_their_models", 1],
   ["tech_tree_all_builder_menus_resolve", 1],
-  ["corpse", 5],
+  ["corpse", 3],
   ["an_ai_player_orders_a_raise_for_itself", 1],
   ["a_route_cache_rebuild_tests_each_feature_once", 1],
   ["a_build_site_search_tests_each_feature_once", 1],
@@ -141,7 +141,8 @@ ui = [
   ["a_caster_starts_with_no_mana_of_its_own", 1],
   ["a_shot_still_in_the_air_when_its_shooter_falls_scores_its_player", 1],
   ["a_unit_on_a_band_is_never_stuck", 1],
-  ["leaving_a_battle_takes_the_exit_submenu", 1],
+  ["the_simulation_stops_while_the_menu_is_open", 1],
+  ["minimap_left_button_gives_the_field_order_over_a_unit", 1],
 ]
 
 [[tier1]]
@@ -154,13 +155,13 @@ paths = [
 ]
 ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_sound|test_unit_stall|test_view3d)$"
 ui = [
-  ["sound_", 14],
-  ["end_screen_shows_defeat_dialog_and_proceeds_to_the_lobby", 1],
+  ["sound_", 8],
   ["end_screen_shows_defeat_when_a_missions_army_dies", 1],
   ["a_reel_plays_its_soundtrack", 1],
   ["music_follows_the_screen", 1],
   ["skirmish_lost_battle_plays_on_between_the_computers", 1],
   ["options_music_level_is_kept_by_ok_and_undone_by_cancel", 1],
+  ["unload_sets_riders_down_one_at_a_time", 1],
 ]
 
 [[tier1]]
@@ -169,17 +170,14 @@ paths = ["src/ui/hud.c", "src/ui/hud_text.c", "src/ui/hud_layout.c", "src/render
 ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_hud_layout|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
 ui = [
   ["the_sweep_button_sends_a_builder_to_clear_a_map_feature", 1],
-  ["the_sweep_button_sends_a_builder_to_clear_a_building", 1],
   ["the_sweep_takes_only_a_building_we_own", 1],
-  ["hud_", 6],
+  ["hud_", 5],
   ["render_probe_lodestone_covers_pad", 1],
   ["patrol_from_the_sidebar_loops_until_a_new_order", 1],
   ["caster_reserve_recharges_and_gates_shots", 1],
   ["caster_short_of_mana_drops_to_a_spell_it_can_pay_for", 1],
   ["sound_interface_cues", 1],
-  ["enemy_unit_shows_in_the_sidebar", 1],
-  ["minimap_draws_a_dot_per_visible_unit", 2],
-  ["fog_is_one_draw_on_the_radar_and_one_on_the_view", 1],
+  ["minimap_draws_a_dot_per_visible_unit", 1],
   ["los_off_minimap_blacks_only_unexplored_ground", 1],
   ["own_unit_walks_through_its_gate_and_gate_opens", 1],
   ["load_mode", 2],
@@ -187,21 +185,15 @@ ui = [
   ["click_load_with_shift_queues_behind_the_current_pickup", 1],
   ["the_revive_cursor_shows_over_a_body_the_selection_can_raise", 1],
   ["a_towers_crew_draws_the_same_beside_a_second_tower", 1],
-  ["a_wrecked_keep_shows_its_timbers_over_its_walls", 1],
-  ["veteran_swap_keeps_the_crew_drawn", 1],
   ["creon_skirmish_plays_with_two_sages", 1],
-  ["base_game_skirmish_spawns_the_kingdom_monarchs", 1],
-  ["minimap_right_button_", 2],
-  ["minimap_left_button_", 3],
-  ["escape_is_edge_triggered", 1],
+  ["minimap_left_button_", 1],
   ["typing_a_chat_line_issues_no_orders", 1],
   ["a_campaign_save_loaded_from_the_book_takes_orders", 1],
-  ["escape_closes_the_console_before_the_battle_sees_it", 1],
   ["factory_product_spawns_on_build_pad", 1],
-  ["a_unit_standing_on_a_build_pad_takes_the_shots_aimed_at_it", 1],
-  ["the_briefing_sits_like_the_original_at_1280x600", 1],
-  ["sound_breath_at_the_ground_takes_the_material", 1],
   ["healing_spends_mana_over_time", 1],
+  ["the_first_mission_runs_its_script_and_its_orders", 1],
+  ["sound_cannon_fire_and_impact_are_heard", 1],
+  ["sound_area_shot_passes_under_a_cruising_flyer", 1],
 ]
 
 [[tier1]]
@@ -220,31 +212,30 @@ paths = [
 ]
 ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
 ui = [
-  ["battle_", 11],
+  ["battle_", 8],
   ["mp_room", 8],
   ["options_", 3],
-  ["f1_opens_the_in_game_menu_with_the_shipped_buttons", 1],
   ["story_", 3],
-  ["end_screen", 7],
+  ["end_screen", 4],
   ["main_menu", 3],
   ["a_mission_gives_each_player_the_side_its_line_names", 1],
   ["black_peace_follows_its_mission_file", 1],
   ["seventeen_swordsmen_win_takmission32_through_a_save", 1],
-  ["a_campaign_mission_opens_paused_under_its_briefing", 1],
-  ["the_briefing_sits_like_the_original_at_1280x600", 1],
   ["the_next_chapter_plays_its_clip_after_a_win", 1],
   ["a_campaign_save_loaded_from_the_book_takes_orders", 1],
   ["a_mission_loaded_from_the_skirmish_screen_plays_on_as_saved", 1],
   ["a_ferry_under_way_plays_on_the_same_after_a_load", 1],
-  ["the_books_load_dialog_is_shown_and_its_escape_stays_with_it", 1],
   ["the_map_query_searches_filters_and_orders", 1],
   ["a_click_on_a_scroll_arrow_reaches_the_arrow", 1],
   ["a_match_world_rebuilt_from_a_snapshot_plays_on_alike", 1],
   ["a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot", 1],
   ["loading_with_no_world_goes_back_rather_than_holding_the_bar", 1],
   ["an_earthquake_shakes_the_view", 1],
-  ["cannoneer_uphill_shell_leaves_the_muzzle_and_lands_on_the_aim", 1],
   ["the_game_options_are_kept_for_the_next_battle", 1],
+  ["the_simulation_stops_while_the_menu_is_open", 1],
+  ["the_first_mission_runs_its_script_and_its_orders", 1],
+  ["cannoneer_downhill_shell_lands_where_the_original_does", 1],
+  ["typing_a_chat_line_issues_no_orders", 1],
 ]
 
 [[tier1]]
@@ -252,14 +243,13 @@ name = "gui"
 paths = ["src/ui/gui_loader.c", "src/ui/gui_render.c"]
 ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_gui_loader|test_gui_loader_no_data|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
 ui = [
-  ["battle_", 11],
+  ["battle_", 8],
   ["mp_room", 8],
   ["select_game", 2],
   ["story_", 3],
   ["hud_static_art_fits_its_cell", 1],
   ["hud_magic_buttons_select_their_weapon_anywhere_on_the_art", 1],
   ["loading_backdrop_is_the_arch_and_its_glass", 1],
-  ["end_screen_shows_defeat_dialog_and_proceeds_to_the_lobby", 1],
   ["a_click_on_a_scroll_arrow_reaches_the_arrow", 1],
   ["a_long_message_wraps_inside_the_one_button_box", 1],
   ["the_game_options_are_kept_for_the_next_battle", 1],
@@ -267,6 +257,8 @@ ui = [
   ["iron_plague_is_detected_from_the_files_present", 1],
   ["loading_with_no_world_goes_back_rather_than_holding_the_bar", 1],
   ["the_next_chapter_plays_its_clip_after_a_win", 1],
+  ["typing_a_chat_line_issues_no_orders", 1],
+  ["the_simulation_stops_while_the_menu_is_open", 1],
 ]
 
 [[tier1]]
@@ -283,7 +275,7 @@ paths = [
 ctest = "^(fuzz_gltf|test_blit|test_build_facing|test_capture|test_command_pipeline|test_gaf|test_gltf|test_jpg|test_jpg_no_data|test_line_of_fire|test_movement|test_obj3d|test_orders|test_render_cache|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
 ui = [
   ["render_probe", 6],
-  ["shadow", 4],
+  ["shadow", 2],
   ["battle_setup_swatches_match_authored_frames", 1],
   ["the_lobbys_options_close_back_onto_the_lobby", 1],
 ]
@@ -314,7 +306,10 @@ name = "commands"
 paths = ["src/net/commands.c"]
 ctest = "^(test_build_facing|test_capture|test_client|test_command_pipeline|test_commands|test_line_of_fire|test_movement|test_orders|test_render_cache|test_replay|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
 ui = [
-  ["a_seat_beaten_in_a_match_watches_the_rest_of_it", 1],
+  ["a_beaten_seat_looking_around_keeps_the_battles_hash", 1],
+  ["skirmish_lost_battle_plays_on_between_the_computers", 1],
+  ["a_match_world_rebuilt_from_a_snapshot_plays_on_alike", 1],
+  ["a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot", 1],
 ]
 # The cheapest entry in the repo at about four seconds, and that is a
 # statement about how thin the coverage is, not about how safe command
