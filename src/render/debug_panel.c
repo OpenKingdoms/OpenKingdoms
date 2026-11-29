@@ -281,6 +281,14 @@ int DebugPanel_HandleInput(TAK_Platform *plat,
     return consumed;
 }
 
+int DebugPanel_Covers(TAK_Platform *plat, int window_mouse_x, int window_mouse_y) {
+    int cx = -1, cy = -1;
+    if (!dp.initialized ||
+        !TAK_Platform_MapMouseToCanvas(plat, window_mouse_x, window_mouse_y, &cx, &cy))
+        return 0;
+    return point_in_rect(cx, cy, dp.x, dp.y, dp.w, dp_panel_h());
+}
+
 /* ── Drawing ───────────────────────────────────────────────────── */
 
 static void fill(SDL_Surface *off, int x, int y, int w, int h, uint32_t rgba) {

@@ -2591,9 +2591,15 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
         SDL_ShowCursor(drew_cursor ? SDL_DISABLE : SDL_ENABLE);
     }
 
-    /* Debug overlay paints onto UI canvas before UI_Present uploads. */
+    /* Debug overlay paints onto UI canvas before UI_Present uploads. It
+     * covers the game's own cursor, so over it the system's shows. */
     DebugPanel_TickFPS((float)Timer_GetFrameDT(timer));
     DebugPanel_Draw();
+    if (platform->has_focus) {
+        int pmx = 0, pmy = 0;
+        SDL_GetMouseState(&pmx, &pmy);
+        if (DebugPanel_Covers(platform, pmx, pmy)) SDL_ShowCursor(SDL_ENABLE);
+    }
 
     UI_Present(platform);
 
