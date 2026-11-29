@@ -1156,6 +1156,10 @@ pull request, not here.
     to 100, is ours.
   - `+AI` and `+Control` work only outside a match, and in one they
     leave the typist a note. `+Control` changes the typing machine alone.
+  - Backslash runs the last console line that took once more, where the
+    pointer is now, as Keys.TDF's `DebugRepeatLast` does. It goes out
+    and shows as a typed line does, works wherever that line would, and
+    a new battle forgets it.
   - A refused power code leaves the typist a note, as do `+ShootAll`,
     `+Gods`, `+BurnOne`, `+BurnAll`, `+LotsaBlood`, `+Contour`,
     `+ShowRanges`, `+Logo` and `+NetStats`, which act on nothing here

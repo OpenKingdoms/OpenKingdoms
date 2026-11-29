@@ -290,17 +290,9 @@ const void *Chat_LastSentFrame(size_t *out_len) {
     return ch.last_frame;
 }
 
-int Chat_Submit(uint32_t now_ms) {
-    if (!ch.open) return 0;
-
-    const char *s = ch.line;
-    while (*s == ' ' || *s == '\t') s++;
-    /* An empty or whitespace only line just closes. */
-    if (!*s) {
-        chat_close();
-        return 0;
-    }
-
+/* Run a + line, send the line on and echo it, with a note when it did
+ * not take. Typed lines and the backslash key's repeats both come here. */
+static void chat_send_line(const char *s, uint32_t now_ms) {
     /* A line is a command when its first non space character is '+'.
      * The original runs it and then sends the line on like any other,
      * so everyone sees "Player: +NOWISEE" whether it took or not
@@ -358,7 +350,29 @@ int Chat_Submit(uint32_t now_ms) {
     if (unsent)
         Chat_Push("That line did not reach the other players.", CHAT_TYPE_NOTICE,
                   CHAT_OWNER_SYSTEM, now_ms);
+}
+
+int Chat_Submit(uint32_t now_ms) {
+    if (!ch.open) return 0;
+
+    const char *s = ch.line;
+    while (*s == ' ' || *s == '\t') s++;
+    /* An empty or whitespace only line just closes. */
+    if (!*s) {
+        chat_close();
+        return 0;
+    }
+    chat_send_line(s, now_ms);
     chat_close();
+    return 1;
+}
+
+int Chat_RepeatCommand(uint32_t now_ms) {
+    const char *last = ConsoleCmd_LastLine();
+    if (!last[0]) return 0;
+    char line[CHAT_TEXT_MAX];
+    snprintf(line, sizeof line, "+%s", last);
+    chat_send_line(line, now_ms);
     return 1;
 }
 

@@ -159,6 +159,23 @@ static int seat_from_index(int index) {
     return index + 1;
 }
 
+/* Token i as a whole number and nothing else, so "+AI one" or "+AI 1x"
+ * names no player. 0 when it is not one. */
+static int whole_int(const ConsoleCmdLine *l, int i, int *out) {
+    if (i < 0 || i >= l->count || !l->tok[i][0]) return 0;
+    char *end = NULL;
+    long v = strtol(l->tok[i], &end, 10);
+    if (*end || v < -1000000 || v > 1000000) return 0;
+    *out = (int)v;
+    return 1;
+}
+
+/* The seat token i names, or -1 when it names none. */
+static int seat_arg(const ConsoleCmdLine *l, int i) {
+    int index = 0;
+    return whole_int(l, i, &index) ? seat_from_index(index) : -1;
+}
+
 /* A fraction from 0 to 1, as +ShareManaLimit and +ShareManaPct insist,
  * in 16.16 so every machine reads the same value. */
 static ConsoleRun send_fraction(unsigned code, const ConsoleCmdLine *l) {
@@ -195,7 +212,7 @@ static ConsoleRun run_power(const ConsoleCmdLine *l) {
         case CONSOLE_CMD_AI: {
             /* +AI PLAYER flips that player's computer on or off. In a
              * match a human seat the computer takes counts as dropped. */
-            int seat = l->count == 2 ? seat_from_index(ConsoleCmd_Int(l, 1, 0)) : -1;
+            int seat = l->count == 2 ? seat_arg(l, 1) : -1;
             if (seat < 0) return CONSOLE_RAN_NOTHING;
             if (TAK_Match_IsLive()) return CONSOLE_RAN_NOT_IN_MATCH;
             return send_code(TAK_CODE_AI, (unsigned)seat, 0);
@@ -204,7 +221,7 @@ static ConsoleRun run_power(const ConsoleCmdLine *l) {
             /* +Control PLAYER: this machine's orders go out as that
              * player's. A match stamps each order with its sender's own
              * seat, so only outside one. */
-            int seat = l->count == 2 ? seat_from_index(ConsoleCmd_Int(l, 1, 0)) : -1;
+            int seat = l->count == 2 ? seat_arg(l, 1) : -1;
             if (seat < 0) return CONSOLE_RAN_NOTHING;
             if (TAK_Match_IsLive()) return CONSOLE_RAN_NOT_IN_MATCH;
             Units_SetLocalPlayer(seat);
@@ -216,9 +233,9 @@ static ConsoleRun run_power(const ConsoleCmdLine *l) {
              * when it is off the map. */
             int def = Units_FindDefByName(l->tok[0]);
             int seat = l->count > 3 ? -1
-                     : l->count > 1 ? seat_from_index(ConsoleCmd_Int(l, 1, 0))
-                     : Units_LocalPlayer();
-            int n = l->count > 2 ? ConsoleCmd_Int(l, 2, 1) : 1;
+                     : l->count > 1 ? seat_arg(l, 1) : Units_LocalPlayer();
+            int n = 1;
+            if (l->count > 2 && !whole_int(l, 2, &n)) return CONSOLE_RAN_NOTHING;
             const GameWorld *w = World_Get();
             if (def < 0 || def > 0xffff || n < 1 || n > TAK_CODE_UNIT_MAX ||
                 seat < 0 || !w)
@@ -317,18 +334,30 @@ static ConsoleRun run_open(const ConsoleCmdLine *l) {
     }
 }
 
+/* The last line that took, kept for the backslash key. */
+static char g_last_line[CONSOLE_MAX_TOKENS * CONSOLE_TOKEN_MAX];
+
 ConsoleRun ConsoleCmd_Run(const char *text) {
     ConsoleCmdLine l;
     if (ConsoleCmd_Parse(text, &l) == CONSOLE_CMD_UNKNOWN) return CONSOLE_RAN_NOTHING;
+    ConsoleRun ran;
     if (ConsoleCmd_IsPowerCode(l.id)) {
         const GameWorld *w = World_Get();
-        if (!w || !w->cfg.power_codes) return CONSOLE_RAN_REFUSED;
-        return run_power(&l);
+        ran = (!w || !w->cfg.power_codes) ? CONSOLE_RAN_REFUSED : run_power(&l);
+    } else {
+        ran = run_open(&l);
     }
-    return run_open(&l);
+    if (ran == CONSOLE_RAN_SENT || ran == CONSOLE_RAN_LOCAL)
+        snprintf(g_last_line, sizeof g_last_line, "%s", text);
+    return ran;
+}
+
+const char *ConsoleCmd_LastLine(void) {
+    return g_last_line;
 }
 
 void ConsoleCmd_ApplySettings(void) {
+    g_last_line[0] = 0;
     ViewShake_SetNoShake(Settings_GetInt("NoShake", 0));
 }
 

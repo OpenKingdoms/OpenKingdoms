@@ -98,6 +98,9 @@ typedef enum ConsoleRun {
 
 /* Run the line after its '+'. The caller echoes the line itself. */
 ConsoleRun ConsoleCmd_Run(const char *text);
+/* The last line that did something this battle, for the backslash key.
+ * "" when there has been none. */
+const char *ConsoleCmd_LastLine(void);
 
 /* Where on the map the pointer is, for a command that acts there. The
  * game screen says each frame. Off the map view the middle of the view
@@ -105,7 +108,8 @@ ConsoleRun ConsoleCmd_Run(const char *text);
 void ConsoleCmd_SetPointer(int over_world, int32_t world_x, int32_t world_y);
 
 /* The settings a command keeps between battles, handed to the modules
- * that read them. Called when a battle starts. */
+ * that read them, and the last line forgotten. Called when a battle
+ * starts. */
 void ConsoleCmd_ApplySettings(void);
 
 /* 1 while +Clock has the battle clock up (DisplayOnScreenClock). */

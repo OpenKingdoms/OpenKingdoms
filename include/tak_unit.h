@@ -2424,9 +2424,9 @@ int               Units_FactoryBuildSpot(int factory_handle,
  * with no snap (legacy:14551, :218679-218912). */
 int               Units_CanSetDownAt(int def_idx, int32_t world_x,
                                      int32_t world_y);
-/* The spot nearest (x, y) within max_r px, in 8 px steps or a building's
- * snapped cells, where this def holds no cell another holds, on ground it
- * may stand on, a ship's hull clear of others. 0 when there is none. */
+/* The spot nearest (x, y) within max_r px, in 8 px steps, where this def
+ * holds no cell another holds, on ground it may stand on, a ship's hull
+ * clear of others. A building takes its build site's test. 0 for none. */
 int               Units_NearestFreeSpot(int def_idx, int32_t x, int32_t y,
                                         int max_r, int32_t *out_x,
                                         int32_t *out_y);

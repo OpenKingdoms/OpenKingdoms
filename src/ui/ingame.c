@@ -2113,6 +2113,11 @@ static void ig_battle_keys(int has_focus, const GameWorld *world,
         Settings_Save();
     }
 
+    /* Backslash runs the last console line again, where the pointer is
+     * now (keys.tdf SYMBOL_5C, DebugRepeatLast). */
+    if (has_focus && InGame_RepeatCommandKey(keys, ig.prev_keys))
+        (void)Chat_RepeatCommand(SDL_GetTicks());
+
     /* Development tools. The decoder is compiled out of a shipped build
      * (tak_ingame_debug.h), so in a normal build this whole block is
      * gone and there is no key a player can press to reach any of it.

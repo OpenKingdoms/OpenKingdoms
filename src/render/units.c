@@ -7731,12 +7731,10 @@ int Units_NearestFreeSpot(int def_idx, int32_t x, int32_t y, int max_r,
     GameWorld *world = World_Get();
     const UnitDef *d = Units_GetDef(def_idx);
     if (!world || !d || max_r < 0) return 0;
-    /* A building keeps to the cell grid, as a build site does. */
-    int step = 8;
-    if (!build_def_walks(d)) {
-        Units_SnapBuildSite(def_idx, &x, &y);
-        step = 16;
-    }
+    /* A building takes its build site's test, on the cell grid: its yard,
+     * whole footprint and maxslope, and the cells units hold. */
+    int building = !build_def_walks(d), step = building ? 16 : 8;
+    if (building) Units_SnapBuildSite(def_idx, &x, &y);
     int fx = 1, fz = 1;
     unit_mobile_footprint(world, d, &fx, &fz);
     const UnitDef *hd = def_hull(def_idx);
@@ -7755,7 +7753,7 @@ int Units_NearestFreeSpot(int def_idx, int32_t x, int32_t y, int max_r,
     g_spot_ships_n = 0;
     /* Every body that could touch a spot in reach, in handle order. */
     int nn = 0;
-    for (int i = 0; i < g_unit_count; i++) {
+    for (int i = 0; !building && i < g_unit_count; i++) {
         const Unit *u = &g_units[i];
         if (u->alive != UNIT_ALIVE_ACTIVE || u->carried_by >= 0) continue;
         const UnitDef *ud = Units_GetDef(u->def_idx);
@@ -7801,7 +7799,9 @@ int Units_NearestFreeSpot(int def_idx, int32_t x, int32_t y, int max_r,
                 int64_t d2 = (int64_t)i * step * i * step + (int64_t)j * step * j * step;
                 if (d2 > lim || (best >= 0 && d2 >= best)) continue;
                 int32_t sx = x + i * step, sy = y + j * step;
-                if (!spot_free(world, d, hd, fx, fz, slope, sx, sy)) continue;
+                if (building ? !build_site_test(def_idx, sx, sy, 0, 1, 0)
+                             : !spot_free(world, d, hd, fx, fz, slope, sx, sy))
+                    continue;
                 best = d2;
                 *out_x = sx;
                 *out_y = sy;

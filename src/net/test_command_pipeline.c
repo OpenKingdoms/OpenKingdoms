@@ -613,6 +613,10 @@ TEST(a_power_code_is_refused_unless_the_room_allows_it) {
     ASSERT_EQ_INT(0, (int)w->console.double_shot);
     ASSERT_EQ_INT(0, (int)w->cfg.line_of_sight);
     ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run("ShareManaLimit 0.25"));
+    /* The last line that took is run again by the backslash key. One
+     * that did not take is not kept. */
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("ShareManaLimit 7"));
+    ASSERT_EQ_STR("ShareManaLimit 0.25", ConsoleCmd_LastLine());
     cp_tick();
     ASSERT(w->console.share_limit[1] == 0.25f);
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("ShareManaPct 2"));
@@ -796,8 +800,8 @@ TEST(a_units_name_as_a_code_makes_that_unit) {
     Units_SnapBuildSite(CP_DEF_HALL, &hx, &hy);
     ASSERT_EQ_INT(hx, cp_unit(hall)->world_x);
     ASSERT_EQ_INT(hy, cp_unit(hall)->world_y);
-    /* Typed, a line with no player is for the typist, and one with more
-     * than the player and the count does nothing. */
+    /* Typed, a line with no player is for the typist. One with more than
+     * the player and the count, or a word for a number, does nothing. */
     char typed[64];
     const char *name = Units_GetDef(CP_DEF_WALKER)->unitname;
     ConsoleCmd_SetPointer(1, 1200, 2400);
@@ -813,6 +817,10 @@ TEST(a_units_name_as_a_code_makes_that_unit) {
             (int)units[i].def_idx == CP_DEF_WALKER && units[i].world_y > 2000) typed_one = i;
     ASSERT(typed_one >= 0);
     snprintf(typed, sizeof typed, "%s 0 2 9", name);
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run(typed));
+    snprintf(typed, sizeof typed, "%s 0 two", name);
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run(typed));
+    snprintf(typed, sizeof typed, "%s zero", name);
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run(typed));
     ConsoleCmd_SetPointer(0, 0, 0);
     cp_end();
@@ -850,10 +858,13 @@ TEST(the_ai_and_control_codes_change_who_plays_a_seat) {
     Units_SetLocalPlayer(1);
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("AI"));
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("AI 1 2"));
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("AI one"));
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("AI 1x"));
     ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run("AI 1"));
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Control"));
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Control 6"));
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Control 1 2"));
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Control typo"));
     ASSERT_EQ_INT(CONSOLE_RAN_LOCAL, ConsoleCmd_Run("Control 1"));
     ASSERT_EQ_INT(2, Units_LocalPlayer());
     Units_SetLocalPlayer(1);
@@ -4949,6 +4960,17 @@ TEST(a_plus_line_runs_and_is_echoed) {
     ASSERT_EQ_STR("Player: +NOWISEE", Chat_EntryText(0));
     ASSERT_EQ_INT(CHAT_TYPE_NOTICE, Chat_EntryType(1));
     ASSERT_EQ_STR("Power codes are off in this game.", Chat_EntryText(1));
+    /* Backslash runs the last line that took again, sent and echoed as a
+     * typed one is, and a new battle forgets it. */
+    Chat_Open();
+    Chat_TypeText("+Music");
+    ASSERT_EQ_INT(1, Chat_Submit(1100));
+    ASSERT_EQ_INT(1, Chat_RepeatCommand(1200));
+    ASSERT_EQ_INT(3, g_cp_sent_frames);
+    ASSERT_EQ_STR("Player: +Music", Chat_EntryText(Chat_Count() - 1));
+    ConsoleCmd_ApplySettings();
+    ASSERT_EQ_INT(0, Chat_RepeatCommand(1300));
+    ASSERT_EQ_INT(3, g_cp_sent_frames);
     Chat_SetSender(NULL, NULL);
     Chat_Reset();
 }
