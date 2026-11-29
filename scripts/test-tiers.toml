@@ -154,12 +154,13 @@ paths = [
 ]
 ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_sound|test_unit_stall|test_view3d)$"
 ui = [
-  ["sound_", 15],
+  ["sound_", 14],
   ["end_screen_shows_defeat_dialog_and_proceeds_to_the_lobby", 1],
   ["end_screen_shows_defeat_when_a_missions_army_dies", 1],
   ["a_reel_plays_its_soundtrack", 1],
   ["music_follows_the_screen", 1],
   ["skirmish_lost_battle_plays_on_between_the_computers", 1],
+  ["options_music_level_is_kept_by_ok_and_undone_by_cancel", 1],
 ]
 
 [[tier1]]
@@ -219,14 +220,13 @@ paths = [
 ]
 ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
 ui = [
-  ["battle_", 16],
-  ["mp_room", 20],
-  ["options_", 6],
+  ["battle_", 11],
+  ["mp_room", 8],
+  ["options_", 3],
   ["f1_opens_the_in_game_menu_with_the_shipped_buttons", 1],
-  ["story_", 14],
+  ["story_", 3],
   ["end_screen", 7],
-  ["main_menu", 9],
-  ["credits_screen", 2],
+  ["main_menu", 3],
   ["a_mission_gives_each_player_the_side_its_line_names", 1],
   ["black_peace_follows_its_mission_file", 1],
   ["seventeen_swordsmen_win_takmission32_through_a_save", 1],
@@ -239,13 +239,12 @@ ui = [
   ["the_books_load_dialog_is_shown_and_its_escape_stays_with_it", 1],
   ["the_map_query_searches_filters_and_orders", 1],
   ["a_click_on_a_scroll_arrow_reaches_the_arrow", 1],
-  ["the_lobbies_offer_the_remastered_battlefield", 1],
-  ["select_game_hosting_a_game_names_the_rules_it_plays_by", 1],
   ["a_match_world_rebuilt_from_a_snapshot_plays_on_alike", 1],
   ["a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot", 1],
   ["loading_with_no_world_goes_back_rather_than_holding_the_bar", 1],
   ["an_earthquake_shakes_the_view", 1],
   ["cannoneer_uphill_shell_leaves_the_muzzle_and_lands_on_the_aim", 1],
+  ["the_game_options_are_kept_for_the_next_battle", 1],
 ]
 
 [[tier1]]
@@ -253,23 +252,21 @@ name = "gui"
 paths = ["src/ui/gui_loader.c", "src/ui/gui_render.c"]
 ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_gui_loader|test_gui_loader_no_data|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
 ui = [
-  ["battle_", 16],
-  ["mp_room", 20],
-  ["select_game", 10],
-  ["story_", 14],
+  ["battle_", 11],
+  ["mp_room", 8],
+  ["select_game", 2],
+  ["story_", 3],
   ["hud_static_art_fits_its_cell", 1],
   ["hud_magic_buttons_select_their_weapon_anywhere_on_the_art", 1],
   ["loading_backdrop_is_the_arch_and_its_glass", 1],
   ["end_screen_shows_defeat_dialog_and_proceeds_to_the_lobby", 1],
   ["a_click_on_a_scroll_arrow_reaches_the_arrow", 1],
   ["a_long_message_wraps_inside_the_one_button_box", 1],
-  ["a_short_message_is_one_centred_line_in_the_one_button_box", 1],
-  ["the_empty_replays_message_fits_on_one_line", 1],
-  ["the_lobbies_offer_the_remastered_battlefield", 1],
   ["the_game_options_are_kept_for_the_next_battle", 1],
   ["hud_rank_shield_follows_the_units_rank", 1],
   ["iron_plague_is_detected_from_the_files_present", 1],
   ["loading_with_no_world_goes_back_rather_than_holding_the_bar", 1],
+  ["the_next_chapter_plays_its_clip_after_a_win", 1],
 ]
 
 [[tier1]]
@@ -288,7 +285,7 @@ ui = [
   ["render_probe", 6],
   ["shadow", 4],
   ["battle_setup_swatches_match_authored_frames", 1],
-  ["options_sound_switch_is_the_top_of_its_page", 1],
+  ["the_lobbys_options_close_back_onto_the_lobby", 1],
 ]
 
 [[tier1]]

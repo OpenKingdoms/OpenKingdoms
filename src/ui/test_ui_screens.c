@@ -642,7 +642,8 @@ static const char *bs_help_text(void) {
 /* Everyone on one team is a match nobody can fight. The room refuses
  * it (TAK_Room_CanStart), the original lobby refuses it
  * (legacy:135138), and the skirmish lobby has to say the same words
- * and stay put. A lineup on two teams still starts. */
+ * and stay put. A lineup on two teams still starts. On the way the
+ * colours reach the world, and the starts are taken on the map picture. */
 TEST(battle_setup_play_refuses_everyone_on_one_team) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
@@ -651,10 +652,59 @@ TEST(battle_setup_play_refuses_everyone_on_one_team) {
     ASSERT_EQ_INT(0, BattleSetup_Init(&platform));
     ASSERT(BattleSetup_MapCount() > 0);
 
+    /* Cycling never lands on a colour another occupied slot holds
+     * (legacy:135368) and always stays in range, and the colour a slot
+     * ends up on is the index the world receives. */
+    for (int step = 0; step < TAK_PLAYER_COLOR_COUNT * 2; step++) {
+        BattleSetup_CyclePlayerColor(0);
+        const BattleConfig *c = BattleSetup_Config();
+        ASSERT(c->players[0].color >= 0);
+        ASSERT(c->players[0].color < TAK_PLAYER_COLOR_COUNT);
+        ASSERT(c->players[0].color != c->players[1].color);
+    }
+    const BattleConfig *cfg = BattleSetup_Config();
+    int chosen0 = cfg->players[0].color;
+    int chosen1 = cfg->players[1].color;
+    ASSERT_EQ_INT(0, World_BeginLoad(&platform, cfg, BattleSetup_MapKey(0), "aramon"));
+    GameWorld *world = World_Get();
+    ASSERT_NOT_NULL(world);
+    ASSERT_EQ_INT(chosen0, world->cfg.players[0].color);
+    ASSERT_EQ_INT(chosen1, world->cfg.players[1].color);
+    World_End(&platform);
+
+    /* A click on a start on the map's picture takes it for the player and
+     * a second click gives it back, and a drag moves the computer seat the
+     * rule deals a start to onto another. */
+    int map = -1;
+    for (int i = 0; i < BattleSetup_MapCount(); i++)
+        if (tak_stricmp(BattleSetup_MapKey(i), "king of the hill") == 0) map = i;
+    ASSERT(map >= 0);
+    BattleSetup_SelectMap(map);
+    ASSERT_EQ_INT(GAMESTATE_BATTLE_SETUP, BattleSetup_Tick(&platform, 1.0f / 60.0f));
+    ASSERT(BattleSetup_StartCount() >= 4);
+    int x, y;
+    ASSERT_EQ_INT(0, BattleSetup_StartPoint(2, &x, &y));
+    ASSERT(x >= 67 && x < 67 + 110 && y >= 276 && y < 276 + 110);
+    BattleSetup_StartPointer(x, y, 1);
+    BattleSetup_StartPointer(x, y, 0);
+    ASSERT_EQ_INT(3, BattleSetup_Config()->players[0].start_pos);
+    BattleSetup_StartPointer(x, y, 1);
+    BattleSetup_StartPointer(x, y, 0);
+    ASSERT_EQ_INT(0, BattleSetup_Config()->players[0].start_pos);
+    /* Seat 1 stands on start 2 by the rule, and is dragged to start 4. */
+    int x1, y1, x3, y3;
+    ASSERT_EQ_INT(0, BattleSetup_StartPoint(1, &x1, &y1));
+    ASSERT_EQ_INT(0, BattleSetup_StartPoint(3, &x3, &y3));
+    BattleSetup_StartPointer(x1, y1, 1);
+    BattleSetup_StartPointer(x3, y3, 1);
+    BattleSetup_StartPointer(x3, y3, 0);
+    ASSERT_EQ_INT(4, BattleSetup_Config()->players[1].start_pos);
+    ASSERT_EQ_INT(0, BattleSetup_Config()->players[0].start_pos);
+    ASSERT_EQ_INT(GAMESTATE_BATTLE_SETUP, BattleSetup_Tick(&platform, 1.0f / 60.0f));
+
     /* The default lineup is the human on team 1 against an AI on team 2.
      * One press on the human's team cell joins the AI. */
     BattleSetup_CyclePlayerTeam(0);
-    const BattleConfig *cfg = BattleSetup_Config();
     ASSERT_EQ_INT(TAK_SLOT_AI, cfg->players[1].kind);
     ASSERT_EQ_INT(cfg->players[1].team, cfg->players[0].team);
 
@@ -943,54 +993,6 @@ TEST(the_map_query_searches_filters_and_orders) {
     ASSERT_EQ_INT(2, TAK_MapQuery_StepPlayers(0, 1));
     ASSERT_EQ_INT(8, TAK_MapQuery_StepPlayers(0, -1));
     ASSERT_EQ_INT(0, TAK_MapQuery_StepPlayers(8, 1));
-}
-
-static int bs_find_key(const char *key) {
-    for (int i = 0; i < BattleSetup_MapCount(); i++)
-        if (tak_stricmp(BattleSetup_MapKey(i), key) == 0) return i;
-    return -1;
-}
-
-/* A click on a start on the map's picture takes it for the player and
- * a second click gives it back, and a drag moves the computer seat the
- * rule deals a start to onto another. */
-TEST(battle_setup_takes_a_start_from_the_map_picture) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, BattleSetup_Init(&platform));
-    int map = bs_find_key("king of the hill");
-    ASSERT(map >= 0);
-    BattleSetup_SelectMap(map);
-    ASSERT_EQ_INT(GAMESTATE_BATTLE_SETUP, BattleSetup_Tick(&platform, 1.0f / 60.0f));
-    ASSERT(BattleSetup_StartCount() >= 4);
-
-    int x, y;
-    ASSERT_EQ_INT(0, BattleSetup_StartPoint(2, &x, &y));
-    ASSERT(x >= 67 && x < 67 + 110 && y >= 276 && y < 276 + 110);
-    BattleSetup_StartPointer(x, y, 1);
-    BattleSetup_StartPointer(x, y, 0);
-    ASSERT_EQ_INT(3, BattleSetup_Config()->players[0].start_pos);
-    BattleSetup_StartPointer(x, y, 1);
-    BattleSetup_StartPointer(x, y, 0);
-    ASSERT_EQ_INT(0, BattleSetup_Config()->players[0].start_pos);
-
-    /* Seat 1 stands on start 2 by the rule, and is dragged to start 4. */
-    int x1, y1, x3, y3;
-    ASSERT_EQ_INT(0, BattleSetup_StartPoint(1, &x1, &y1));
-    ASSERT_EQ_INT(0, BattleSetup_StartPoint(3, &x3, &y3));
-    BattleSetup_StartPointer(x1, y1, 1);
-    BattleSetup_StartPointer(x3, y3, 1);
-    BattleSetup_StartPointer(x3, y3, 0);
-    ASSERT_EQ_INT(4, BattleSetup_Config()->players[1].start_pos);
-    ASSERT_EQ_INT(0, BattleSetup_Config()->players[0].start_pos);
-    ASSERT_EQ_INT(GAMESTATE_BATTLE_SETUP, BattleSetup_Tick(&platform, 1.0f / 60.0f));
-
-    BattleSetup_Shutdown();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
 }
 
 /* The screen takes the map size from the size key, which is the one
@@ -1325,156 +1327,6 @@ static void sg_expect_label(const char *name, const char *want) {
     ASSERT_EQ_STR(want, got);
 }
 
-TEST(select_game_shows_the_chosen_games_information) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, SelectGame_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 7);
-    sg_feed(msg, n);
-    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
-    n = sg_encode_room_list_described(msg, sizeof msg, TAK_REJECT_GAME_CLOSED);
-    ASSERT(n > 0);
-    sg_feed(msg, n);
-    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
-    ASSERT_EQ_INT(2, SelectGame_RowCount());
-
-    /* Nothing chosen, nothing said. */
-    char got[64] = { 0 };
-    ASSERT_EQ_INT(1, SelectGame_LabelText("Game", got, sizeof got));
-    ASSERT_EQ_STR("", got);
-
-    SelectGame_SelectRow(0);
-    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
-    sg_expect_label("Game", "game 1");
-    sg_expect_label("Host", "host 1");
-    sg_expect_label("MapName", "two castles");
-    sg_expect_label("MonarchDeath", "Expendable");
-    sg_expect_label("LOS", "Yes");
-    sg_expect_label("Mapping", "No");
-    sg_expect_label("NumPlayers", "2/8");
-    sg_expect_label("GameStatus", "Open");
-    sg_expect_label("ScriptedStatus", "No");
-    sg_expect_label("Creon", "Yes");
-
-    SelectGame_SelectRow(1);
-    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
-    sg_expect_label("Game", "game 2");
-    sg_expect_label("Host", "host 2");
-    sg_expect_label("MonarchDeath", "Fatal");
-    sg_expect_label("LOS", "No");
-    sg_expect_label("Mapping", "Yes");
-    sg_expect_label("NumPlayers", "3/8");
-    sg_expect_label("GameStatus", "Playing");
-    sg_expect_label("Creon", "No");
-    ASSERT_EQ_INT(0, save_and_check_canvas("test_ui_select_game_info.bmp"));
-
-    /* The same game with a computer's seat to take says so (#292). */
-    n = sg_encode_room_list_described(msg, sizeof msg, 0);
-    sg_feed(msg, n);
-    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
-    SelectGame_SelectRow(1);
-    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
-    sg_expect_label("GameStatus", "Drop in");
-
-    SelectGame_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* Ping (#295, D-030). Each row ends with its host's ping, blank until
- * the server has one, and the status line gives the player's own when
- * it has nothing else to say. The relay sends the list again with each
- * heartbeat, and that must not wipe a line the player has not read. */
-TEST(select_game_shows_the_hosts_ping_and_your_own) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, SelectGame_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 7);
-    sg_feed(msg, n);
-    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
-
-    TAK_MsgRoomList rl;
-    memset(&rl, 0, sizeof rl);
-    rl.flags = TAK_ROOMLISTF_FULL;
-    rl.count = 2;
-    for (int i = 0; i < 2; i++) {
-        rl.room[i].room_id = (uint32_t)(i + 1);
-        snprintf(rl.room[i].name, sizeof rl.room[i].name, "game %d", i + 1);
-        snprintf(rl.room[i].host_name, sizeof rl.room[i].host_name, "host %d", i + 1);
-        rl.room[i].max_players = 4;
-    }
-    rl.room[0].host_ping_ms = 85;
-    n = TAK_Msg_RoomListEncode(&rl, msg, sizeof msg);
-    sg_feed(msg, n);
-    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
-    ASSERT_EQ_INT(2, SelectGame_RowCount());
-    char ping[16];
-    ASSERT_EQ_INT(1, SelectGame_RowPing(0, ping, sizeof ping));
-    ASSERT_EQ_STR("85", ping);
-    ASSERT_EQ_INT(0, SelectGame_RowPing(1, ping, sizeof ping));
-    ASSERT_EQ_STR("", ping);
-
-    /* Nothing measured yet, nothing said. */
-    ASSERT_EQ_STR("", SelectGame_Status());
-    ASSERT_EQ_STR("", SelectGame_StatusLine());
-    NetSession_Client()->ping_ms = 45;
-    ASSERT_EQ_STR("Your ping to the server is 45 ms.", SelectGame_StatusLine());
-    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
-    ASSERT_EQ_INT(0, save_and_check_canvas("test_ui_select_game_ping.bmp"));
-
-    /* A line the player has not read survives the heartbeat's list. */
-    SelectGame_Press("Join");
-    ASSERT_EQ_STR("Choose a game first.", SelectGame_Status());
-    ASSERT_EQ_STR("Choose a game first.", SelectGame_StatusLine());
-    rl.room[1].host_ping_ms = 120;
-    n = TAK_Msg_RoomListEncode(&rl, msg, sizeof msg);
-    sg_feed(msg, n);
-    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
-    ASSERT_EQ_STR("Choose a game first.", SelectGame_Status());
-    ASSERT_EQ_INT(1, SelectGame_RowPing(1, ping, sizeof ping));
-    ASSERT_EQ_STR("120", ping);
-
-    SelectGame_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* A determinism class is one float environment. Every platform is in
- * the same one now, because the simulation carries its own
- * trigonometry rather than the platform's, and the session has to send
- * what the build actually is (docs/notes/2026-09-04-multiplayer-hapinet.md).
- * What makes the claim true is test_libm_guard and test_sim_probe, not
- * this case. */
-TEST(a_build_tells_the_server_which_float_environment_it_is) {
-    uint8_t mine = NetSession_DeterminismClass();
-    if (mine != TAK_Net_DeterminismClass())
-        printf("(it said %u, this platform is %u) ", (unsigned)mine,
-               (unsigned)TAK_Net_DeterminismClass());
-    ASSERT_EQ_INT(TAK_Net_DeterminismClass(), mine);
-    ASSERT_EQ_INT(TAK_CLASS_OWN_TRIG, mine);
-    ASSERT(mine != TAK_CLASS_UNKNOWN);
-
-    /* The retired per platform classes keep their numbers, so a build
-     * from before the migration, which really would desync, cannot end
-     * up in a room with this one. */
-    ASSERT(TAK_CLASS_OWN_TRIG != TAK_CLASS_WINDOWS);
-    ASSERT(TAK_CLASS_OWN_TRIG != TAK_CLASS_MACOS);
-    ASSERT(TAK_CLASS_OWN_TRIG != TAK_CLASS_LINUX);
-    ASSERT(TAK_CLASS_OWN_TRIG != TAK_CLASS_BROWSER);
-}
-
 /* The hello tells the server what game data this player has, so it can
  * keep apart two players who would play different games. It went out
  * with zero hashes, and a player with a modded unit file could join a
@@ -1482,6 +1334,21 @@ TEST(a_build_tells_the_server_which_float_environment_it_is) {
  * hands the lobby a code that it joins as soon as the server answers,
  * rather than listing the games there. */
 TEST(the_lobby_says_what_data_it_has_and_joins_a_linked_game) {
+    /* The hello's determinism class is the one float environment every
+     * platform shares now. The retired per platform classes keep their
+     * numbers, so a build from before cannot share a room with this one. */
+    uint8_t mine = NetSession_DeterminismClass();
+    if (mine != TAK_Net_DeterminismClass())
+        printf("(it said %u, this platform is %u) ", (unsigned)mine,
+               (unsigned)TAK_Net_DeterminismClass());
+    ASSERT_EQ_INT(TAK_Net_DeterminismClass(), mine);
+    ASSERT_EQ_INT(TAK_CLASS_OWN_TRIG, mine);
+    ASSERT(mine != TAK_CLASS_UNKNOWN);
+    ASSERT(TAK_CLASS_OWN_TRIG != TAK_CLASS_WINDOWS);
+    ASSERT(TAK_CLASS_OWN_TRIG != TAK_CLASS_MACOS);
+    ASSERT(TAK_CLASS_OWN_TRIG != TAK_CLASS_LINUX);
+    ASSERT(TAK_CLASS_OWN_TRIG != TAK_CLASS_BROWSER);
+
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
     if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
@@ -1631,6 +1498,9 @@ TEST(main_menu_plate_room_holds_no_control) {
         ASSERT(!SDL_HasIntersection(&room, &rects[i]));
 }
 
+/* The list a server offers, and everything a row says: its ping, the
+ * Game Information panel, a game this build cannot join, the arrows,
+ * and the switch to the room the server puts us in. */
 TEST(select_game_lists_the_rooms_a_server_offers) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
@@ -1661,40 +1531,97 @@ TEST(select_game_lists_the_rooms_a_server_offers) {
     ASSERT_EQ_STR("game 3", SelectGame_RowName(2));
     ASSERT_EQ_INT(0, save_and_check_canvas("test_ui_select_game_list.bmp"));
 
-    SelectGame_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* The original dropped a game it could not join off the list without a
- * word, which left players with no idea why a friend's game was
- * invisible. Ours lists it. */
-TEST(a_game_this_build_cannot_join_is_listed_rather_than_hidden) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, SelectGame_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 7);
+    /* Ping (#295, D-030). Each row ends with its host's ping, blank until
+     * the server has one, and the status line gives the player's own when
+     * it has nothing else to say. The heartbeat's list keeps an unread line. */
+    TAK_MsgRoomList rl;
+    memset(&rl, 0, sizeof rl);
+    rl.flags = TAK_ROOMLISTF_FULL;
+    rl.count = 2;
+    for (int i = 0; i < 2; i++) {
+        rl.room[i].room_id = (uint32_t)(i + 1);
+        snprintf(rl.room[i].name, sizeof rl.room[i].name, "game %d", i + 1);
+        snprintf(rl.room[i].host_name, sizeof rl.room[i].host_name, "host %d", i + 1);
+        rl.room[i].max_players = 4;
+    }
+    rl.room[0].host_ping_ms = 85;
+    n = TAK_Msg_RoomListEncode(&rl, msg, sizeof msg);
     sg_feed(msg, n);
-    (void)SelectGame_Tick(&platform, 1.0f / 60.0f);
+    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
+    ASSERT_EQ_INT(2, SelectGame_RowCount());
+    char ping[16];
+    ASSERT_EQ_INT(1, SelectGame_RowPing(0, ping, sizeof ping));
+    ASSERT_EQ_STR("85", ping);
+    ASSERT_EQ_INT(0, SelectGame_RowPing(1, ping, sizeof ping));
+    ASSERT_EQ_STR("", ping);
+    ASSERT_EQ_STR("", SelectGame_Status());
+    ASSERT_EQ_STR("", SelectGame_StatusLine());
+    NetSession_Client()->ping_ms = 45;
+    ASSERT_EQ_STR("Your ping to the server is 45 ms.", SelectGame_StatusLine());
+    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
+    ASSERT_EQ_INT(0, save_and_check_canvas("test_ui_select_game_ping.bmp"));
+    SelectGame_Press("Join");
+    ASSERT_EQ_STR("Choose a game first.", SelectGame_Status());
+    ASSERT_EQ_STR("Choose a game first.", SelectGame_StatusLine());
+    rl.room[1].host_ping_ms = 120;
+    n = TAK_Msg_RoomListEncode(&rl, msg, sizeof msg);
+    sg_feed(msg, n);
+    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
+    ASSERT_EQ_STR("Choose a game first.", SelectGame_Status());
+    ASSERT_EQ_INT(1, SelectGame_RowPing(1, ping, sizeof ping));
+    ASSERT_EQ_STR("120", ping);
 
-    /* The middle room is one this build cannot join. */
+    /* Game Information. Reported from play: the panel beside the list was
+     * always empty. Nothing chosen, nothing said. */
+    n = sg_encode_room_list_described(msg, sizeof msg, TAK_REJECT_GAME_CLOSED);
+    ASSERT(n > 0);
+    sg_feed(msg, n);
+    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
+    ASSERT_EQ_INT(2, SelectGame_RowCount());
+    char got[64] = { 0 };
+    ASSERT_EQ_INT(1, SelectGame_LabelText("Game", got, sizeof got));
+    ASSERT_EQ_STR("", got);
+    SelectGame_SelectRow(0);
+    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
+    sg_expect_label("Game", "game 1");
+    sg_expect_label("Host", "host 1");
+    sg_expect_label("MapName", "two castles");
+    sg_expect_label("MonarchDeath", "Expendable");
+    sg_expect_label("LOS", "Yes");
+    sg_expect_label("Mapping", "No");
+    sg_expect_label("NumPlayers", "2/8");
+    sg_expect_label("GameStatus", "Open");
+    sg_expect_label("ScriptedStatus", "No");
+    sg_expect_label("Creon", "Yes");
+    SelectGame_SelectRow(1);
+    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
+    sg_expect_label("Game", "game 2");
+    sg_expect_label("Host", "host 2");
+    sg_expect_label("MonarchDeath", "Fatal");
+    sg_expect_label("LOS", "No");
+    sg_expect_label("Mapping", "Yes");
+    sg_expect_label("NumPlayers", "3/8");
+    sg_expect_label("GameStatus", "Playing");
+    sg_expect_label("Creon", "No");
+    ASSERT_EQ_INT(0, save_and_check_canvas("test_ui_select_game_info.bmp"));
+    /* The same game with a computer's seat to take says so (#292). */
+    n = sg_encode_room_list_described(msg, sizeof msg, 0);
+    sg_feed(msg, n);
+    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
+    SelectGame_SelectRow(1);
+    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
+    sg_expect_label("GameStatus", "Drop in");
+    SelectGame_SelectRow(-1);
+
+    /* The original dropped a game it could not join off the list without
+     * a word. Ours lists it, the middle room here. */
     n = sg_encode_room_list(msg, sizeof msg, 3, TAK_REJECT_DATA_MISMATCH);
     sg_feed(msg, n);
     (void)SelectGame_Tick(&platform, 1.0f / 60.0f);
-
     ASSERT_EQ_INT(3, SelectGame_RowCount());
     ASSERT_EQ_STR("game 2", SelectGame_RowName(1));
-
     /* A host that names its mod set has it on the row, and choosing the
      * greyed row says which mod set it needs (#284). */
-    TAK_MsgRoomList rl;
     memset(&rl, 0, sizeof rl);
     rl.flags = TAK_ROOMLISTF_FULL;
     rl.count = 2;
@@ -1723,7 +1650,6 @@ TEST(a_game_this_build_cannot_join_is_listed_rather_than_hidden) {
     ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
     ASSERT_EQ_STR("That game plays TAK Enhanced 1.4, which you do not have.", SelectGame_Status());
     ASSERT_EQ_INT(0, save_and_check_canvas("test_ui_select_game_greyed.bmp"));
-
     /* A match reads no game folder models, so a host whose folder holds
      * other ones is not sent to that folder. */
     snprintf(rl.room[1].mod_name, sizeof rl.room[1].mod_name, "%s", TAK_ModSet_ActiveModName());
@@ -1738,27 +1664,34 @@ TEST(a_game_this_build_cannot_join_is_listed_rather_than_hidden) {
     (void)SelectGame_Tick(&platform, 1.0f / 60.0f);
     SelectGame_SelectRow(1);
     ASSERT(strstr(SelectGame_Status(), "objects3d") == NULL);
+    SelectGame_SelectRow(-1);
 
-    SelectGame_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-TEST(a_room_the_server_puts_us_in_opens_the_room_screen) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, SelectGame_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 7);
+    /* A list longer than the box scrolls by its arrows, clamped at the
+     * last page. */
+    int vis = SelectGame_RowsVisible();
+    int count = vis + 2;
+    n = sg_encode_room_list(msg, sizeof msg, count, 0);
+    ASSERT(n > 0);
     sg_feed(msg, n);
-    (void)SelectGame_Tick(&platform, 1.0f / 60.0f);
+    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
+    int rows = SelectGame_RowCount();
+    int s0 = SelectGame_Scroll();
+    SelectGame_Press("decbutton");
+    int s1 = SelectGame_Scroll();
+    SelectGame_Press("decbutton");
+    SelectGame_Press("decbutton");
+    int s2 = SelectGame_Scroll();
+    SelectGame_Press("incbutton");
+    int s3 = SelectGame_Scroll();
+    printf("[vis=%d rows=%d scroll %d %d %d %d] ", vis, rows, s0, s1, s2, s3);
+    ASSERT_EQ_INT(count, rows);
+    ASSERT_EQ_INT(0, s0);
+    ASSERT_EQ_INT(1, s1);
+    ASSERT_EQ_INT(2, s2);
+    ASSERT_EQ_INT(1, s3);
 
+    /* The server says we are in a room, so the battle room takes over.
+     * The screen does not wait to be told twice. */
     TAK_MsgRoomState rs;
     memset(&rs, 0, sizeof rs);
     rs.room_id = 4;
@@ -1768,9 +1701,6 @@ TEST(a_room_the_server_puts_us_in_opens_the_room_screen) {
     n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
     ASSERT(n > 0);
     sg_feed(msg, n);
-
-    /* The server says we are in a room, so the battle room takes over.
-     * The screen does not wait to be told twice. */
     ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER,
                   SelectGame_Tick(&platform, 1.0f / 60.0f));
 
@@ -1796,62 +1726,11 @@ static void sg_feed_text(TAK_Platform *platform, const char *text) {
     platform->text_in[0] = '\0';
 }
 
-/* Both boxes on this screen were boxes you could not type in.
- *
- * SDL delivers SDL_TEXTINPUT only between SDL_StartTextInput and
- * SDL_StopTextInput, the platform stops it at start up, and nothing on
- * this screen ever started it. So the name box took nothing and the
- * address box, which is the only way to reach a server whose address
- * the page does not already know, took nothing either.
- *
- * The case drives the real path: the caret goes into a box, the
- * platform hands over what SDL would have delivered, and the screen's
- * own tick is what puts it in the box. */
+/* Both boxes on this screen were boxes you could not type in: nothing
+ * started SDL text input. The case drives the real path, the caret into
+ * a box and the platform's text handed over, and what is typed is kept
+ * with the player's settings for next time. */
 TEST(select_game_takes_typing_in_both_of_its_boxes) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    Settings_SetDirectory(SG_SCRATCH_DIR);
-
-    /* Left on, so that "off" below is this screen's doing and not a
-     * leftover from whichever screen ran before. */
-    SDL_StartTextInput();
-    ASSERT_EQ_INT(0, SelectGame_Init(&platform));
-    if (SDL_IsTextInputActive())
-        printf("(the screen never took charge of the caret) ");
-    ASSERT_EQ_INT(0, (int)SDL_IsTextInputActive());
-
-    SelectGame_HandleClick("Name");
-    if (!SDL_IsTextInputActive())
-        printf("(the name box has the caret and SDL is still not sending) ");
-    ASSERT_EQ_INT(1, (int)SDL_IsTextInputActive());
-
-    sg_feed_text(&platform, "Zach");
-    ASSERT_EQ_STR("Zach", SelectGame_PlayerName());
-
-    /* And the address box, which is the only way to a server the page
-     * does not already know about. */
-    SelectGame_HandleClick("EnterTCPIPAddress");
-    ASSERT_EQ_INT(1, (int)SDL_IsTextInputActive());
-    sg_feed_text(&platform, "ws://h/r");
-    ASSERT_EQ_STR("ws://h/r", SelectGame_Address());
-
-    /* Leaving the screen puts it back, or every screen after this one
-     * collects keystrokes it never asked for. */
-    SelectGame_Shutdown();
-    ASSERT_EQ_INT(0, (int)SDL_IsTextInputActive());
-
-    Settings_SetDirectory(NULL);
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* A name typed once is the name next time, because it is kept with the
- * rest of the player's settings. */
-TEST(select_game_remembers_the_name_it_was_given) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
     if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
@@ -1861,79 +1740,59 @@ TEST(select_game_remembers_the_name_it_was_given) {
     /* The store is one table for the process, so an earlier case's
      * name is still in it. This is the state of a fresh install. */
     Settings_SetStr("PlayerName", "");
+    Settings_SetStr("ServerAddress", "");
 
+    /* A desktop build has no address to guess from, and says what to do
+     * instead of connecting to nothing. */
+    char def[128];
+    NetSession_DefaultAddress(def, sizeof def);
+    ASSERT_EQ_INT(0, (int)def[0]);
+
+    /* Left on, so that "off" below is this screen's doing and not a
+     * leftover from whichever screen ran before. */
+    SDL_StartTextInput();
     ASSERT_EQ_INT(0, SelectGame_Init(&platform));
+    if (SDL_IsTextInputActive())
+        printf("(the screen never took charge of the caret) ");
+    ASSERT_EQ_INT(0, (int)SDL_IsTextInputActive());
+    (void)SelectGame_Tick(&platform, 1.0f / 60.0f);
+    ASSERT(SelectGame_Status()[0] != '\0');
+    ASSERT_EQ_INT(0, (int)NetSession_State());   /* NET_SESSION_OFF */
     /* A player who has typed nothing still has a name. */
     ASSERT_EQ_STR("Player", SelectGame_PlayerName());
+    ASSERT_EQ_STR("", SelectGame_Address());
+
     SelectGame_HandleClick("Name");
+    if (!SDL_IsTextInputActive())
+        printf("(the name box has the caret and SDL is still not sending) ");
+    ASSERT_EQ_INT(1, (int)SDL_IsTextInputActive());
     sg_feed_text(&platform, "Lokken");
     ASSERT_EQ_STR("Lokken", SelectGame_PlayerName());
+
+    /* And the address box, which is the only way to a server the page
+     * does not already know about. */
+    SelectGame_HandleClick("EnterTCPIPAddress");
+    ASSERT_EQ_INT(1, (int)SDL_IsTextInputActive());
+    sg_feed_text(&platform, "ws://relay.example:8443/relay");
+    ASSERT_EQ_STR("ws://relay.example:8443/relay", SelectGame_Address());
+
+    /* Leaving the screen puts it back, or every screen after this one
+     * collects keystrokes it never asked for. */
     SelectGame_Shutdown();
+    ASSERT_EQ_INT(0, (int)SDL_IsTextInputActive());
 
     /* A fresh screen, from the file rather than from memory. */
     ASSERT_EQ_INT(0, Settings_Load());
     ASSERT_EQ_INT(0, SelectGame_Init(&platform));
     if (strcmp(SelectGame_PlayerName(), "Lokken") != 0)
-        printf("(it came back as \"%s\") ", SelectGame_PlayerName());
+        printf("(the name came back as \"%s\") ", SelectGame_PlayerName());
     ASSERT_EQ_STR("Lokken", SelectGame_PlayerName());
-
-    SelectGame_Shutdown();
-    Settings_SetDirectory(NULL);
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* The server address is typed once, like the name. A desktop player
- * has no page origin to fall back on. */
-TEST(select_game_remembers_the_address_it_was_given) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    Settings_SetDirectory(SG_SCRATCH_DIR);
-    remove(Settings_FilePath());
-    Settings_SetStr("ServerAddress", "");
-
-    ASSERT_EQ_INT(0, SelectGame_Init(&platform));
-    ASSERT_EQ_STR("", SelectGame_Address());
-    SelectGame_HandleClick("EnterTCPIPAddress");
-    sg_feed_text(&platform, "ws://relay.example:8443/relay");
-    ASSERT_EQ_STR("ws://relay.example:8443/relay", SelectGame_Address());
-    SelectGame_Shutdown();
-
-    /* A fresh screen, from the file rather than from memory. */
-    ASSERT_EQ_INT(0, Settings_Load());
-    ASSERT_EQ_INT(0, SelectGame_Init(&platform));
     if (strcmp(SelectGame_Address(), "ws://relay.example:8443/relay") != 0)
-        printf("(it came back as \"%s\") ", SelectGame_Address());
+        printf("(the address came back as \"%s\") ", SelectGame_Address());
     ASSERT_EQ_STR("ws://relay.example:8443/relay", SelectGame_Address());
 
     SelectGame_Shutdown();
     Settings_SetDirectory(NULL);
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-TEST(select_game_with_no_address_says_what_to_do) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-
-    char def[128];
-    NetSession_DefaultAddress(def, sizeof def);
-    ASSERT_EQ_INT(0, (int)def[0]);       /* nothing baked in anywhere */
-
-    ASSERT_EQ_INT(0, SelectGame_Init(&platform));
-    (void)SelectGame_Tick(&platform, 1.0f / 60.0f);
-    ASSERT(SelectGame_Status()[0] != '\0');
-    ASSERT_EQ_INT(0, (int)NetSession_State());   /* NET_SESSION_OFF */
-
-    SelectGame_Shutdown();
     NetSession_Disconnect();
     UI_Shutdown();
     teardown_platform(&platform);
@@ -1968,17 +1827,27 @@ static int pl_run_loading(TAK_Platform *platform, int max_frames) {
     return next;
 }
 
+/* A match's world waits for the server's GO, opens on the seat this
+ * machine plays, and sends the verdict to the server once. */
 TEST(a_match_does_not_start_until_the_server_says_go) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
     if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
     ASSERT_EQ_INT(0, UI_Init());
+    NetSession_Disconnect();
 
+    /* Two humans on a real map, and this machine is the second. Every
+     * one of start, monarch and sidebar read the first seat, so the
+     * joiner opened on the host's corner with the host's monarch. */
     BattleConfig cfg;
     BattleConfig_SetDefaults(&cfg);
     strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    cfg.players[1].kind = TAK_SLOT_AI;
+    cfg.players[0].kind = TAK_SLOT_HUMAN;
+    cfg.players[0].side = TAK_SIDE_ARAMON;
+    cfg.players[1].kind = TAK_SLOT_HUMAN;
+    cfg.players[1].side = TAK_SIDE_TAROS;
     ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg, "two castles", "aramon"));
+    Units_SetLocalPlayer(2);
     ASSERT_EQ_INT(0, Loading_Init(&platform));
 
     /* A session part way into a match: welcomed, then told to build a
@@ -1989,7 +1858,7 @@ TEST(a_match_does_not_start_until_the_server_says_go) {
     uint8_t msg[TAK_NET_FRAME_MAX];
     size_t n = sg_encode_welcome(msg, sizeof msg, 21);
     ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1000));
-    n = pl_encode_start(msg, sizeof msg, 0);
+    n = pl_encode_start(msg, sizeof msg, 1);
     ASSERT(n > 0);
     ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1100));
     ASSERT_EQ_INT(TAK_NC_LOADING, c->state);
@@ -2028,50 +1897,94 @@ TEST(a_match_does_not_start_until_the_server_says_go) {
     ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1200));
     ASSERT_EQ_INT(GAMESTATE_IN_GAME, pl_run_loading(&platform, 8));
     ASSERT_EQ_INT(1, TAK_Match_IsLive());
-    ASSERT_EQ_INT(0, (int)TAK_Match_Seat());
+    ASSERT_EQ_INT(1, (int)TAK_Match_Seat());
 
     /* And the battle is held at tick zero until a turn arrives, which
      * is the whole of lockstep reaching the loop that runs it. */
     ASSERT_EQ_INT(0, (int)TAK_Match_TickLimit());
     ASSERT_EQ_INT(0, TAK_Match_CanAdvance());
 
-    TAK_Match_End();
-    NetSession_Disconnect();
+    /* The monarch the screen picked is this machine's, not seat one's,
+     * and the kingdom every screen reads is the one being played. */
+    int n_sel = 0;
+    const int *sel = Units_GetSelection(&n_sel);
+    if (n_sel != 1) printf("(nothing was picked) ");
+    ASSERT_EQ_INT(1, n_sel);
+    int owner = g_units_get_player(sel[0]);
+    if (owner != 2) printf("(it picked player %d's monarch) ", owner);
+    ASSERT_EQ_INT(2, owner);
+    ASSERT_EQ_INT(TAK_SIDE_TAROS, Units_PlayerSide(Units_LocalPlayer()));
+
+    /* The verdict goes to the server for the leaderboard: one
+     * MATCH_RESULT with the end screen's columns for every seat, sent
+     * once. The tallies are set by hand: the first seat stands, the
+     * second's army was removed at once. */
+    ASSERT_EQ_INT(0, TAK_Match_Reported());
+    GameWorld *world = World_Get();
+    ASSERT_NOT_NULL(world);
+    world->skirmish_end_tick = 5400;
+    world->stats[1].units_built = 40;
+    world->stats[1].kills = 12;
+    world->stats[1].losses = 3;
+    world->stats[1].score = 7992;
+    world->stats[1].last_alive_tick = 5400;
+    world->stats[2].units_built = 25;
+    world->stats[2].kills = 3;
+    world->stats[2].losses = 12;
+    world->stats[2].score = 1998;
+    world->stats[2].last_alive_tick = 5300;
+    world->stats[2].eliminated = 1;
+    int present[TAK_MAX_PLAYERS + 1] = { 0 };
+    present[1] = 5;
+    while (TAK_NetClient_TakeMessage(c, out, sizeof out) > 0) { }
+    int offers = NetSession_LeaderboardOffers();
+    Settings_SetStr("RejoinMatch", "1");
+    InGame_ReportMatchResult(world, present);
+    ASSERT_EQ_INT(1, TAK_Match_Reported());
+    /* A decided match is nothing to go back to after a reload. */
+    ASSERT_EQ_STR("", Settings_GetStr("RejoinMatch", ""));
+    /* The page is asked to link this device's leaderboard page, once. */
+    ASSERT_EQ_INT(offers + 1, NetSession_LeaderboardOffers());
+    ASSERT(NetSession_PlayerId() != 0);
+    int results = 0;
+    TAK_MsgMatchResult r;
+    while ((sent = TAK_NetClient_TakeMessage(c, out, sizeof out)) > 0) {
+        TAK_NetFrame f;
+        if (TAK_Net_Split(out, sent, &f) != 0 || f.type != TAK_MSG_MATCH_RESULT) continue;
+        ASSERT_EQ_INT(0, TAK_Msg_MatchResultDecode(&r, f.payload, f.payload_len));
+        results++;
+    }
+    ASSERT_EQ_INT(1, results);
+    /* The match START_GAME named, the tally set, and one entry per
+     * open slot with the simulation's player turned into a seat. */
+    ASSERT_EQ_INT(11, (int)r.match_id);
+    ASSERT_EQ_INT(TAK_NET_STATS_VERSION, r.stats_version);
+    ASSERT_EQ_INT(5400, (int)r.end_tick);
+    ASSERT_EQ_INT(2, r.count);
+    ASSERT_EQ_INT(0, r.entry[0].seat);
+    ASSERT_EQ_INT(1, r.entry[0].standing);
+    ASSERT_EQ_INT(0, r.entry[0].eliminated);
+    ASSERT_EQ_INT(40, r.entry[0].units_built);
+    ASSERT_EQ_INT(12, r.entry[0].kills);
+    ASSERT_EQ_INT(3, r.entry[0].losses);
+    ASSERT_EQ_INT(7992, r.entry[0].score);
+    ASSERT_EQ_INT(5400, r.entry[0].last_alive_tick);
+    ASSERT_EQ_INT(1, r.entry[1].seat);
+    ASSERT_EQ_INT(0, r.entry[1].standing);
+    ASSERT_EQ_INT(1, r.entry[1].eliminated);
+    ASSERT_EQ_INT(1998, r.entry[1].score);
+    ASSERT_EQ_INT(5300, r.entry[1].last_alive_tick);
+    /* The rules fire once, and a second call sends nothing more. */
+    InGame_ReportMatchResult(world, present);
+    ASSERT_EQ_INT(0, (int)TAK_NetClient_TakeMessage(c, out, sizeof out));
+    ASSERT_EQ_INT(offers + 1, NetSession_LeaderboardOffers());
+
+    /* Leaving the battle leaves the match, so a seat is not left to the
+     * relay's lost player countdown. */
     InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
+    ASSERT_EQ_INT(0, (int)NetSession_State());   /* NET_SESSION_OFF */
 
-/* The link goes while a match's world waits for GO. The battle is not
- * played alone: the screen goes to Select Game to be handed it back. */
-TEST(a_match_world_whose_link_goes_while_loading_is_not_played_alone) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    cfg.players[1].kind = TAK_SLOT_AI;
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg, "two castles", "aramon"));
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    ASSERT_NOT_NULL(c);
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 21);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1000));
-    n = pl_encode_start(msg, sizeof msg, 0);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1100));
-    ASSERT_EQ_INT(GAMESTATE_GAME_LOADING, pl_run_loading(&platform, 900));
-
-    TAK_NetClient_OnClose(c);
-    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, pl_run_loading(&platform, 8));
-    ASSERT_EQ_INT(0, TAK_Match_IsLive());
-
+    TAK_Match_End();
     NetSession_Disconnect();
     Loading_Shutdown();
     World_End(&platform);
@@ -2106,6 +2019,30 @@ TEST(a_player_whose_tab_closed_gets_back_into_the_match) {
     if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
     ASSERT_EQ_INT(0, UI_Init());
 
+    /* The link goes while a match's world waits for GO. The battle is not
+     * played alone: the screen goes to Select Game to be handed it back. */
+    BattleConfig cfg;
+    BattleConfig_SetDefaults(&cfg);
+    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
+    cfg.players[1].kind = TAK_SLOT_AI;
+    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg, "two castles", "aramon"));
+    ASSERT_EQ_INT(0, Loading_Init(&platform));
+    NetSession_BeginWithoutLink("Player");
+    TAK_NetClient *c = NetSession_Client();
+    ASSERT_NOT_NULL(c);
+    uint8_t msg[TAK_NET_FRAME_MAX];
+    size_t n = sg_encode_welcome(msg, sizeof msg, 21);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1000));
+    n = pl_encode_start(msg, sizeof msg, 0);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1100));
+    ASSERT_EQ_INT(GAMESTATE_GAME_LOADING, pl_run_loading(&platform, 900));
+    TAK_NetClient_OnClose(c);
+    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, pl_run_loading(&platform, 8));
+    ASSERT_EQ_INT(0, TAK_Match_IsLive());
+    NetSession_Disconnect();
+    Loading_Shutdown();
+    World_End(&platform);
+
     /* One token, kept, on every hello, which asks to rejoin. */
     NetSession_BeginWithoutLink("Player");
     TAK_MsgHello h1, h2;
@@ -2123,9 +2060,8 @@ TEST(a_player_whose_tab_closed_gets_back_into_the_match) {
      * asked for as text is no marker at all. */
     Settings_SetInt("RejoinMatch", 1);
     ASSERT_EQ_INT(0, SelectGame_Init(&platform));
-    TAK_NetClient *c = NetSession_Client();
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 21);
+    c = NetSession_Client();
+    n = sg_encode_welcome(msg, sizeof msg, 21);
     ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1000));
     n = pl_encode_start(msg, sizeof msg, 0);
     ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1100));
@@ -2175,303 +2111,6 @@ TEST(a_player_whose_tab_closed_gets_back_into_the_match) {
     Loading_Shutdown();
     World_End(&platform);
     Settings_SetStr("RejoinMatch", "");
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* The verdict in a match goes to the server for the leaderboard: one
- * MATCH_RESULT carrying the end screen's columns for every seat in the
- * battle, sent once. A world is built the way the battle room hands
- * one over, the tallies are set by hand, and the rules' own call is
- * made. */
-TEST(a_match_reports_the_verdict_to_the_server_once) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    cfg.players[1].kind = TAK_SLOT_AI;
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg, "two castles", "aramon"));
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    ASSERT_NOT_NULL(c);
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 21);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1000));
-    n = pl_encode_start(msg, sizeof msg, 0);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1100));
-    ASSERT_EQ_INT(GAMESTATE_GAME_LOADING, pl_run_loading(&platform, 900));
-    TAK_MsgGo go;
-    go.first_turn = 0;
-    n = TAK_Msg_GoEncode(&go, msg, sizeof msg);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1200));
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, pl_run_loading(&platform, 8));
-    ASSERT_EQ_INT(1, TAK_Match_IsLive());
-    ASSERT_EQ_INT(0, TAK_Match_Reported());
-
-    /* The tallies as the battle left them: the human stands, the
-     * computer's army was removed at once. */
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    world->skirmish_end_tick = 5400;
-    world->stats[1].units_built = 40;
-    world->stats[1].kills = 12;
-    world->stats[1].losses = 3;
-    world->stats[1].score = 7992;
-    world->stats[1].last_alive_tick = 5400;
-    world->stats[2].units_built = 25;
-    world->stats[2].kills = 3;
-    world->stats[2].losses = 12;
-    world->stats[2].score = 1998;
-    world->stats[2].last_alive_tick = 5300;
-    world->stats[2].eliminated = 1;
-    int present[TAK_MAX_PLAYERS + 1] = { 0 };
-    present[1] = 5;
-
-    uint8_t out[TAK_NET_FRAME_MAX];
-    size_t sent;
-    while (TAK_NetClient_TakeMessage(c, out, sizeof out) > 0) { }
-    int offers = NetSession_LeaderboardOffers();
-    Settings_SetStr("RejoinMatch", "1");
-    InGame_ReportMatchResult(world, present);
-    ASSERT_EQ_INT(1, TAK_Match_Reported());
-    /* A decided match is nothing to go back to after a reload. */
-    ASSERT_EQ_STR("", Settings_GetStr("RejoinMatch", ""));
-    /* The page is asked to link this device's leaderboard page, once. */
-    ASSERT_EQ_INT(offers + 1, NetSession_LeaderboardOffers());
-    ASSERT(NetSession_PlayerId() != 0);
-    int results = 0;
-    TAK_MsgMatchResult r;
-    while ((sent = TAK_NetClient_TakeMessage(c, out, sizeof out)) > 0) {
-        TAK_NetFrame f;
-        if (TAK_Net_Split(out, sent, &f) != 0 || f.type != TAK_MSG_MATCH_RESULT) continue;
-        ASSERT_EQ_INT(0, TAK_Msg_MatchResultDecode(&r, f.payload, f.payload_len));
-        results++;
-    }
-    ASSERT_EQ_INT(1, results);
-    /* The match START_GAME named, the tally set, and one entry per
-     * open slot with the simulation's player turned into a seat. */
-    ASSERT_EQ_INT(11, (int)r.match_id);
-    ASSERT_EQ_INT(TAK_NET_STATS_VERSION, r.stats_version);
-    ASSERT_EQ_INT(5400, (int)r.end_tick);
-    ASSERT_EQ_INT(2, r.count);
-    ASSERT_EQ_INT(0, r.entry[0].seat);
-    ASSERT_EQ_INT(1, r.entry[0].standing);
-    ASSERT_EQ_INT(0, r.entry[0].eliminated);
-    ASSERT_EQ_INT(40, r.entry[0].units_built);
-    ASSERT_EQ_INT(12, r.entry[0].kills);
-    ASSERT_EQ_INT(3, r.entry[0].losses);
-    ASSERT_EQ_INT(7992, r.entry[0].score);
-    ASSERT_EQ_INT(5400, r.entry[0].last_alive_tick);
-    ASSERT_EQ_INT(1, r.entry[1].seat);
-    ASSERT_EQ_INT(0, r.entry[1].standing);
-    ASSERT_EQ_INT(1, r.entry[1].eliminated);
-    ASSERT_EQ_INT(1998, r.entry[1].score);
-    ASSERT_EQ_INT(5300, r.entry[1].last_alive_tick);
-
-    /* The rules fire once, and a second call sends nothing more. */
-    InGame_ReportMatchResult(world, present);
-    ASSERT_EQ_INT(0, (int)TAK_NetClient_TakeMessage(c, out, sizeof out));
-    ASSERT_EQ_INT(offers + 1, NetSession_LeaderboardOffers());
-
-    /* Leaving the battle leaves the match, so a seat is not left to the
-     * relay's lost player countdown. */
-    InGame_Shutdown();
-    ASSERT_EQ_INT(0, (int)NetSession_State());   /* NET_SESSION_OFF */
-
-    TAK_Match_End();
-    NetSession_Disconnect();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* A skirmish has no session, so none of that happens and the loading
- * screen behaves exactly as it did before any of this existed. */
-/* A room with no map can never be started: TAK_Room_CanStart refuses
- * it, and the refusal arrives when the host presses Play rather than
- * when the room was made. So hosting has to choose one. */
-TEST(select_game_hosting_a_game_gives_it_a_map) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, SelectGame_Init(&platform));
-
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    ASSERT_NOT_NULL(c);
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 31);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1000));
-    (void)SelectGame_Tick(&platform, 1.0f / 60.0f);
-    while (TAK_NetClient_TakeMessage(c, msg, sizeof msg) > 0) { }
-
-    SelectGame_HandleClick("HostGame");
-
-    n = TAK_NetClient_TakeMessage(c, msg, sizeof msg);
-    ASSERT(n > 0);
-    TAK_NetFrame f;
-    ASSERT_EQ_INT(0, TAK_Net_Split(msg, n, &f));
-    ASSERT_EQ_INT(TAK_MSG_CREATE_ROOM, f.type);
-    TAK_MsgCreateRoom cr;
-    ASSERT_EQ_INT(0, TAK_Msg_CreateRoomDecode(&cr, f.payload, f.payload_len));
-
-    ASSERT(cr.map_name[0] != '\0');
-    /* And the fingerprint, because two installs can hold different
-     * maps under one name and the name alone would not say which. */
-    int any = 0;
-    for (int i = 0; i < TAK_NET_FINGERPRINT_BYTES; i++) {
-        if (cr.map_fingerprint[i]) any = 1;
-    }
-    if (!any) printf("(the room carries no fingerprint) ");
-    ASSERT_EQ_INT(1, any);
-
-    SelectGame_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* A room carries the rules it is played under, and the host is the
- * one who names them. Sending nothing reads as every rule off, which
- * is a different battle from the one the same build plays alone. */
-TEST(select_game_hosting_a_game_names_the_rules_it_plays_by) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, SelectGame_Init(&platform));
-
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    ASSERT_NOT_NULL(c);
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 33);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1000));
-    (void)SelectGame_Tick(&platform, 1.0f / 60.0f);
-    while (TAK_NetClient_TakeMessage(c, msg, sizeof msg) > 0) { }
-
-    SelectGame_HandleClick("HostGame");
-
-    n = TAK_NetClient_TakeMessage(c, msg, sizeof msg);
-    ASSERT(n > 0);
-    TAK_NetFrame f;
-    ASSERT_EQ_INT(0, TAK_Net_Split(msg, n, &f));
-    ASSERT_EQ_INT(TAK_MSG_CREATE_ROOM, f.type);
-    TAK_MsgCreateRoom cr;
-    ASSERT_EQ_INT(0, TAK_Msg_CreateRoomDecode(&cr, f.payload, f.payload_len));
-
-    /* The rules the player last hosted under, the defaults until then. */
-    BattleConfig defaults;
-    BattleConfig_SetDefaults(&defaults);
-    BattleSetup_LoadGameOptions(&defaults, TAK_GAMEOPTS_NETGAME, 0);
-    ASSERT_EQ_INT(defaults.units_per_side, (int)cr.unit_cap);
-    ASSERT_EQ_INT(defaults.line_of_sight,
-                  (cr.options & TAK_ROOMOPT_LINE_OF_SIGHT) != 0);
-    ASSERT_EQ_INT(defaults.map_revealed,
-                  (cr.options & TAK_ROOMOPT_MAP_REVEALED) != 0);
-    ASSERT_EQ_INT(defaults.monarch_expendable,
-                  (cr.options & TAK_ROOMOPT_MONARCH_EXPEND) != 0);
-    ASSERT_EQ_INT(defaults.random_start_locations,
-                  (cr.options & TAK_ROOMOPT_RANDOM_STARTS) != 0);
-    ASSERT_EQ_INT(defaults.power_codes,
-                  (cr.options & TAK_ROOMOPT_POWER_CODES) != 0);
-    ASSERT_EQ_INT(defaults.slow_game,
-                  (cr.options & TAK_ROOMOPT_SLOW_GAME) != 0);
-    ASSERT_EQ_INT(defaults.crusades_balance,
-                  (cr.options & TAK_ROOMOPT_CRUSADES_BALANCE) != 0);
-    /* A dropped player's seat waits a minute by default. */
-    ASSERT_EQ_INT(60, (int)cr.timeout_secs);
-
-    SelectGame_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* The host cannot start until every human has said it has the map, and
- * saying nothing reads as no, so a joiner has to say so itself. */
-TEST(mp_room_says_whether_it_has_the_rooms_map) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 41);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1000);
-
-    /* A room on a real map, with us in the second seat. */
-    TAK_MsgRoomState rs;
-    memset(&rs, 0, sizeof rs);
-    rs.room_id = 5;
-    rs.revision = 1;
-    rs.seat_count = TAK_NET_SEATS;
-    memcpy(rs.name, "a game", 7);
-    memcpy(rs.map_name, "two castles", 12);
-    ASSERT_EQ_INT(0, TAK_MapFingerprint_FromName("two castles",
-                                                 rs.map_fingerprint));
-    rs.slot[0].kind = 1; rs.slot[0].connected = 1; rs.slot[0].client_id = 40;
-    rs.slot[1].kind = 1; rs.slot[1].connected = 1; rs.slot[1].client_id = 41;
-    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
-    ASSERT(n > 0);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1100));
-    while (TAK_NetClient_TakeMessage(c, msg, sizeof msg) > 0) { }
-    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER,
-                  Multiplayer_Tick(&platform, 1.0f / 60.0f));
-
-    /* One edit went out saying so, stamped with our own seat. */
-    int saw_have_map = 0;
-    size_t sent;
-    while ((sent = TAK_NetClient_TakeMessage(c, msg, sizeof msg)) > 0) {
-        TAK_NetFrame f;
-        if (TAK_Net_Split(msg, sent, &f) != 0) continue;
-        if (f.type != TAK_MSG_ROOM_EDIT) continue;
-        TAK_MsgRoomEdit e;
-        if (TAK_Msg_RoomEditDecode(&e, f.payload, f.payload_len) != 0) continue;
-        if (e.field != TAK_EDIT_HAVE_MAP) continue;
-        saw_have_map++;
-        ASSERT_EQ_INT(1, (int)e.seat);
-        /* The fingerprint this install computed for that map, which is
-         * the host's when the two really are the same map. */
-        ASSERT_EQ_INT(0, memcmp(e.fingerprint, rs.map_fingerprint,
-                                TAK_NET_FINGERPRINT_BYTES));
-    }
-    if (!saw_have_map) printf("(nothing said whether we have the map) ");
-    ASSERT_EQ_INT(1, saw_have_map);
-
-    /* Another room on the same map has heard nothing from us yet. */
-    rs.room_id = 6;
-    rs.revision = 1;
-    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1200));
-    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, Multiplayer_Tick(&platform, 1.0f / 60.0f));
-    int again = 0;
-    while ((sent = TAK_NetClient_TakeMessage(c, msg, sizeof msg)) > 0) {
-        TAK_NetFrame f;
-        TAK_MsgRoomEdit e;
-        if (TAK_Net_Split(msg, sent, &f) == 0 && f.type == TAK_MSG_ROOM_EDIT &&
-            TAK_Msg_RoomEditDecode(&e, f.payload, f.payload_len) == 0 &&
-            e.field == TAK_EDIT_HAVE_MAP &&
-            memcmp(e.fingerprint, rs.map_fingerprint, TAK_NET_FINGERPRINT_BYTES) == 0)
-            again++;
-    }
-    ASSERT_EQ_INT(1, again);
-
-    Multiplayer_Shutdown();
-    NetSession_Disconnect();
     UI_Shutdown();
     teardown_platform(&platform);
     VFS_Shutdown();
@@ -2758,124 +2397,6 @@ static const char *mp_row_text(GUIRuntime *rt, const char *widget, int row) {
     return NULL;
 }
 
-/* A room opens with its invite first in its chat, so asking a friend
- * in is one paste. A desktop on a server of its own gives the code. */
-TEST(mp_room_opens_with_its_invite) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    ASSERT_NOT_NULL(c);
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 555);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1000));
-    TAK_MsgRoomState rs;
-    memset(&rs, 0, sizeof rs);
-    rs.room_id = 9;
-    rs.revision = 1;
-    rs.seat_count = TAK_NET_SEATS;
-    memcpy(rs.code, "K7QX2Z", 7);
-    memcpy(rs.map_name, "two castles", 12);
-    rs.slot[0].kind = 1;
-    rs.slot[0].client_id = 555;
-    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1100));
-    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, Multiplayer_Tick(&platform, 1.0f / 60.0f));
-    ASSERT(Multiplayer_ChatLineCount() >= 1);
-    printf("(%s) ", Multiplayer_ChatLine(0));
-    ASSERT_NOT_NULL(strstr(Multiplayer_ChatLine(0), "K7QX2Z"));
-    /* A second state of the same room says it once. */
-    rs.revision = 2;
-    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1200));
-    int lines = Multiplayer_ChatLineCount();
-    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, Multiplayer_Tick(&platform, 1.0f / 60.0f));
-    ASSERT_EQ_INT(lines, Multiplayer_ChatLineCount());
-    Multiplayer_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-TEST(mp_room_shows_the_players_the_server_says_are_in_it) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    ASSERT_NOT_NULL(c);
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 555);
-    ASSERT(n > 0);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1000));
-
-    /* Three seats taken, and the second one is ours. */
-    n = mp_encode_room(msg, sizeof msg, 1, 3, 555);
-    ASSERT(n > 0);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1100));
-    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER,
-                  Multiplayer_Tick(&platform, 1.0f / 60.0f));
-
-    GUIRuntime *rt = Multiplayer_Runtime();
-    ASSERT_NOT_NULL(rt);
-    ASSERT_EQ_STR("player 1", mp_row_text(rt, "PlayerName", 0));
-    ASSERT_EQ_STR("player 3", mp_row_text(rt, "PlayerName", 2));
-    /* A seat nobody holds reads Empty, not a stale name. */
-    const char *empty = mp_row_text(rt, "PlayerName", 5);
-    ASSERT_NOT_NULL(empty);
-    ASSERT(tak_stricmp(empty, "player 1") != 0);
-    /* And the seat the server gave us is the one the client found. */
-    ASSERT_EQ_INT(1, (int)c->seat);
-    ASSERT_EQ_INT(0, save_and_check_canvas("test_ui_mp_room_filled.bmp"));
-
-    Multiplayer_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* The screen is a view, so a row it shows came from the server and not
- * from a local guess. A second snapshot with different names has to
- * move it. */
-TEST(mp_room_follows_the_servers_later_snapshot) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 555);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1000);
-
-    n = mp_encode_room(msg, sizeof msg, 1, 1, 0);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1100);
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    GUIRuntime *rt = Multiplayer_Runtime();
-    ASSERT_EQ_STR("player 1", mp_row_text(rt, "PlayerName", 0));
-
-    /* Someone joined. The room did not decide that, the server did. */
-    n = mp_encode_room(msg, sizeof msg, 2, 4, 0);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1200);
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    ASSERT_EQ_STR("player 4", mp_row_text(rt, "PlayerName", 3));
-
-    Multiplayer_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 /* The loading screen loads a world, it does not make one, so the room
  * has to build one before it hands over. Everything it builds from
  * comes off the wire: a value a machine picks for itself is a desync
@@ -2990,56 +2511,6 @@ TEST(mp_room_builds_the_world_the_server_described) {
     VFS_Shutdown();
 }
 
-/* A battle opens on the seat this machine is playing: its own start
- * position, its own monarch picked, its own kingdom's sidebar. Every
- * one of those read the first seat, so in a match the joiner opened on
- * the host's corner with the host's monarch named in the bottom strip
- * and the host's sidebar art. */
-TEST(loading_opens_on_the_seat_this_machine_plays) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    NetSession_Disconnect();
-
-    /* Two humans on a real map, and this machine is the second. */
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof cfg.map_name - 1);
-    cfg.players[0].kind = TAK_SLOT_HUMAN;
-    cfg.players[0].side = TAK_SIDE_ARAMON;
-    cfg.players[1].kind = TAK_SLOT_HUMAN;
-    cfg.players[1].side = TAK_SIDE_TAROS;
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg, "two castles", "aramon"));
-    Units_SetLocalPlayer(2);
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 3000 && next == GAMESTATE_GAME_LOADING; i++) {
-        next = Loading_Tick(&platform, 1.0f / 60.0f);
-    }
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, next);
-
-    /* The monarch the screen picked is this machine's, not seat one's. */
-    int n_sel = 0;
-    const int *sel = Units_GetSelection(&n_sel);
-    if (n_sel != 1) printf("(nothing was picked) ");
-    ASSERT_EQ_INT(1, n_sel);
-    int owner = g_units_get_player(sel[0]);
-    if (owner != 2) printf("(it picked player %d's monarch) ", owner);
-    ASSERT_EQ_INT(2, owner);
-
-    /* And the kingdom every screen reads is the one being played. */
-    ASSERT_EQ_INT(TAK_SIDE_TAROS, Units_PlayerSide(Units_LocalPlayer()));
-
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 /* A loading screen with no world cannot load one and cannot wait for
  * one. It used to hold the bar at ten per cent for ever with nothing
  * on screen to say why, which is the worst way to fail. */
@@ -3140,75 +2611,132 @@ static void mp_drain(TAK_NetClient *c) {
     while (TAK_NetClient_TakeMessage(c, out, sizeof out) > 0) { }
 }
 
-/* The Go box draws what the server says. It never did: the press went
- * out, the snapshot came back with the seat ready, and the box stayed
- * empty, so nobody could tell a press that landed from one that did
- * not. 3 is the empty box and 4 the ticked one. */
-TEST(mp_room_draws_a_seat_that_is_ready) {
+/* The room is a view of the server's snapshot: the rows, our seat, a
+ * later snapshot, presses a guest may and may not make, and saying
+ * whether we have the room's map. */
+TEST(mp_room_shows_the_players_the_server_says_are_in_it) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
     if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
     ASSERT_EQ_INT(0, UI_Init());
     ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
+
     NetSession_BeginWithoutLink("Player");
     TAK_NetClient *c = NetSession_Client();
+    ASSERT_NOT_NULL(c);
     uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 700);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1000);
-    n = mp_encode_room_hosted(msg, sizeof msg, 1, 700, 0, 500, 0);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1100);
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    int box = mp_row_widget("PlayerReady", 0);
-    ASSERT(box >= 0);
-    ASSERT_EQ_INT(3, GUIRuntime_FrameOverrideAt(Multiplayer_Runtime(), box));
+    size_t n = sg_encode_welcome(msg, sizeof msg, 555);
+    ASSERT(n > 0);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1000));
 
-    n = mp_encode_room_hosted(msg, sizeof msg, 2, 700, 0, 500, 1);
+    /* Three seats taken, and the second one is ours. */
+    n = mp_encode_room(msg, sizeof msg, 1, 3, 555);
+    ASSERT(n > 0);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1100));
+    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER,
+                  Multiplayer_Tick(&platform, 1.0f / 60.0f));
+
+    GUIRuntime *rt = Multiplayer_Runtime();
+    ASSERT_NOT_NULL(rt);
+    ASSERT_EQ_STR("player 1", mp_row_text(rt, "PlayerName", 0));
+    ASSERT_EQ_STR("player 3", mp_row_text(rt, "PlayerName", 2));
+    /* A seat nobody holds reads Empty, not a stale name. */
+    const char *empty = mp_row_text(rt, "PlayerName", 5);
+    ASSERT_NOT_NULL(empty);
+    ASSERT(tak_stricmp(empty, "player 1") != 0);
+    /* And the seat the server gave us is the one the client found. */
+    ASSERT_EQ_INT(1, (int)c->seat);
+    ASSERT_EQ_INT(0, save_and_check_canvas("test_ui_mp_room_filled.bmp"));
+
+    /* A press on someone else's row sends nothing, on our own row one
+     * room edit stamped with our seat, which the server insists on. */
+    uint8_t out[TAK_NET_FRAME_MAX];
+    mp_drain(c);
+    int ours = -1, theirs = -1;
+    for (int i = 0; i < GUIRuntime_NumWidgets(rt); i++) {
+        const GUIWidget *w = GUIRuntime_WidgetAt(rt, i);
+        if (!w || tak_stricmp(w->name, "PlayerSide") != 0) continue;
+        if (w->rect.x >= 400 || w->rect.y < 58) continue;
+        int row = (w->rect.y - 58) / 22;
+        if (row == 1) ours = i;
+        if (row == 2) theirs = i;
+    }
+    ASSERT(ours >= 0 && theirs >= 0);
+    (void)Multiplayer_HandleClick("PlayerSide", theirs);
+    ASSERT_EQ_INT(0, (int)TAK_NetClient_TakeMessage(c, out, sizeof out));
+    (void)Multiplayer_HandleClick("PlayerSide", ours);
+    size_t sent = TAK_NetClient_TakeMessage(c, out, sizeof out);
+    ASSERT(sent > 0);
+    TAK_NetFrame f;
+    ASSERT_EQ_INT(0, TAK_Net_Split(out, sent, &f));
+    ASSERT_EQ_INT(TAK_MSG_ROOM_EDIT, f.type);
+    TAK_MsgRoomEdit got;
+    ASSERT_EQ_INT(0, TAK_Msg_RoomEditDecode(&got, f.payload, f.payload_len));
+    ASSERT_EQ_INT(TAK_EDIT_SIDE, (int)got.field);
+    ASSERT_EQ_INT(1, (int)got.seat);
+
+    /* A guest cannot change the rules, and the help strip says why. */
+    mp_drain(c);
+    (void)Multiplayer_HandleClick("LineOfSight", widget_index_named(rt, "LineOfSight"));
+    TAK_MsgRoomEdit e;
+    ASSERT_EQ_INT(-1, mp_take_edit(c, &e));
+    ASSERT(mp_help_text()[0] != '\0');
+
+    /* Someone joined. The room did not decide that, the server did. */
+    n = mp_encode_room(msg, sizeof msg, 2, 4, 555);
     (void)TAK_NetClient_OnMessage(c, msg, n, 1200);
     (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    int frame = GUIRuntime_FrameOverrideAt(Multiplayer_Runtime(), box);
-    if (frame != 4) printf("(the ready box draws frame %d) ", frame);
-    ASSERT_EQ_INT(4, frame);
+    ASSERT_EQ_STR("player 4", mp_row_text(rt, "PlayerName", 3));
 
-    /* The team cell follows the snapshot too. The colour cell is
-     * painted, not framed: its authored frames are empty. */
-    int team = mp_row_widget("PlayerTeam", 1);
-    ASSERT(team >= 0);
-    ASSERT_EQ_STR("2", GUIRuntime_WidgetAt(Multiplayer_Runtime(), team)->display_text);
-
-    Multiplayer_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* A refusal from the server lands on the help strip. It landed nowhere,
- * so Play with a seat not ready did nothing anyone could see. */
-TEST(mp_room_shows_why_the_server_said_no) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 701);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1000);
-    n = mp_encode_room_hosted(msg, sizeof msg, 1, 701, 0, 500, 0);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1100);
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-
-    TAK_MsgReject rj;
-    memset(&rj, 0, sizeof rj);
-    rj.reason = TAK_REJECT_NOT_READY;
-    memcpy(rj.text, "Not everyone is ready.", 23);
-    n = TAK_Msg_RejectEncode(&rj, msg, sizeof msg);
+    /* The host cannot start until every human has said it has the map,
+     * and saying nothing reads as no. A room on a real map, us second. */
+    TAK_MsgRoomState rs;
+    memset(&rs, 0, sizeof rs);
+    rs.room_id = 5;
+    rs.revision = 1;
+    rs.seat_count = TAK_NET_SEATS;
+    memcpy(rs.name, "a game", 7);
+    memcpy(rs.map_name, "two castles", 12);
+    ASSERT_EQ_INT(0, TAK_MapFingerprint_FromName("two castles",
+                                                 rs.map_fingerprint));
+    rs.slot[0].kind = 1; rs.slot[0].connected = 1; rs.slot[0].client_id = 40;
+    rs.slot[1].kind = 1; rs.slot[1].connected = 1; rs.slot[1].client_id = 555;
+    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
     ASSERT(n > 0);
-    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1200));
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    if (!mp_help_text()[0]) printf("(the strip is empty) ");
-    ASSERT_EQ_STR("Not everyone is ready.", mp_help_text());
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1300));
+    mp_drain(c);
+    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER,
+                  Multiplayer_Tick(&platform, 1.0f / 60.0f));
+    /* One edit went out saying so, stamped with our own seat, with the
+     * fingerprint this install computed for that map. */
+    int saw_have_map = 0;
+    while ((sent = TAK_NetClient_TakeMessage(c, msg, sizeof msg)) > 0) {
+        if (TAK_Net_Split(msg, sent, &f) != 0) continue;
+        if (f.type != TAK_MSG_ROOM_EDIT) continue;
+        if (TAK_Msg_RoomEditDecode(&e, f.payload, f.payload_len) != 0) continue;
+        if (e.field != TAK_EDIT_HAVE_MAP) continue;
+        saw_have_map++;
+        ASSERT_EQ_INT(1, (int)e.seat);
+        ASSERT_EQ_INT(0, memcmp(e.fingerprint, rs.map_fingerprint,
+                                TAK_NET_FINGERPRINT_BYTES));
+    }
+    if (!saw_have_map) printf("(nothing said whether we have the map) ");
+    ASSERT_EQ_INT(1, saw_have_map);
+    /* Another room on the same map has heard nothing from us yet. */
+    rs.room_id = 6;
+    rs.revision = 1;
+    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1400));
+    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, Multiplayer_Tick(&platform, 1.0f / 60.0f));
+    int again = 0;
+    while ((sent = TAK_NetClient_TakeMessage(c, msg, sizeof msg)) > 0) {
+        if (TAK_Net_Split(msg, sent, &f) == 0 && f.type == TAK_MSG_ROOM_EDIT &&
+            TAK_Msg_RoomEditDecode(&e, f.payload, f.payload_len) == 0 &&
+            e.field == TAK_EDIT_HAVE_MAP &&
+            memcmp(e.fingerprint, rs.map_fingerprint, TAK_NET_FINGERPRINT_BYTES) == 0)
+            again++;
+    }
+    ASSERT_EQ_INT(1, again);
 
     Multiplayer_Shutdown();
     NetSession_Disconnect();
@@ -3220,48 +2748,6 @@ TEST(mp_room_shows_why_the_server_said_no) {
 /* The host changes a rule and the unit limit and the map, and each is
  * one edit to the server, which owns the room. A guest pressing the
  * same box sends nothing and is told whose it is. */
-/* Select Game cached its arrow indices and never read them, so its
- * list moved by the ball alone. Its arrows step the list a row. */
-TEST(select_game_scrolls_by_its_arrows) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, SelectGame_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 7);
-    sg_feed(msg, n);
-    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
-    int vis = SelectGame_RowsVisible();
-    int count = vis + 2;
-    n = sg_encode_room_list(msg, sizeof msg, count, 0);
-    ASSERT(n > 0);
-    sg_feed(msg, n);
-    ASSERT_EQ_INT(GAMESTATE_SELECT_GAME, SelectGame_Tick(&platform, 1.0f / 60.0f));
-    int rows = SelectGame_RowCount();
-    int s0 = SelectGame_Scroll();
-    SelectGame_Press("decbutton");
-    int s1 = SelectGame_Scroll();
-    SelectGame_Press("decbutton");
-    SelectGame_Press("decbutton");
-    int s2 = SelectGame_Scroll();
-    SelectGame_Press("incbutton");
-    int s3 = SelectGame_Scroll();
-    printf("[vis=%d rows=%d scroll %d %d %d %d] ", vis, rows, s0, s1, s2, s3);
-
-    SelectGame_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-    ASSERT_EQ_INT(count, rows);
-    ASSERT_EQ_INT(0, s0);
-    ASSERT_EQ_INT(1, s1);
-    ASSERT_EQ_INT(2, s2);      /* clamped at the last page */
-    ASSERT_EQ_INT(1, s3);
-}
-
 /* Reported from play: a scrollbar moves by dragging the ball but not
  * by its arrows. The arrows are hit tested against the .gui cell while
  * the art draws at the cell less the frame hotspot, at the art's own
@@ -3452,227 +2938,6 @@ static void mp_click_start(int start) {
     Multiplayer_StartPointer(x, y, 0);
 }
 
-/* The room screen has no picture of its own, as the original's has
- * none, so the starts are claimed on the map dialog's picture of the
- * room's map. A click on a free one claims it, a click on ours gives it
- * back, the host's click on a held one moves us there by swapping, and
- * the host's drag moves the seat that stands on it. */
-TEST(mp_room_claims_and_moves_starts_on_its_map) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 703);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1000);
-    n = mp_encode_room_hosted(msg, sizeof msg, 1, 703, 0, 500, 0);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1100);
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    mp_drain(c);
-    ASSERT_EQ_INT(0, Multiplayer_StartCount());
-    Multiplayer_OpenMapChooser(1);
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    ASSERT(Multiplayer_StartCount() >= 2);
-    int x, y;
-    ASSERT_EQ_INT(0, Multiplayer_StartPoint(1, &x, &y));
-    /* On the dialog's picture, right of its list. */
-    ASSERT(x >= 360 && x < 530 && y >= 80 && y < 240);
-
-    TAK_MsgRoomEdit e[4];
-    /* Nobody has claimed a start, so a drag moves the seat the rule
-     * deals the first start to: seat 1 stands on start 2. */
-    int xa, ya, xb, yb;
-    ASSERT_EQ_INT(0, Multiplayer_StartPoint(1, &xa, &ya));
-    ASSERT_EQ_INT(0, Multiplayer_StartPoint(0, &xb, &yb));
-    Multiplayer_StartPointer(xa, ya, 1);
-    Multiplayer_StartPointer(xb, yb, 1);
-    Multiplayer_StartPointer(xb, yb, 0);
-    ASSERT_EQ_INT(1, mp_take_edits(c, e, 4));
-    ASSERT_EQ_INT(TAK_EDIT_MOVE_START, e[0].field);
-    ASSERT_EQ_INT(1, e[0].seat);
-    ASSERT_EQ_INT(0, (int)e[0].value);
-
-    mp_click_start(1);
-    ASSERT_EQ_INT(1, mp_take_edits(c, e, 4));
-    ASSERT_EQ_INT(TAK_EDIT_START, e[0].field);
-    ASSERT_EQ_INT(0, e[0].seat);
-    ASSERT_EQ_INT(1, (int)e[0].value);
-
-    /* The server's answer: we hold start 2, seat 1 holds start 1. */
-    TAK_MsgRoomState rs;
-    TAK_NetFrame f;
-    n = mp_encode_room_hosted(msg, sizeof msg, 2, 703, 0, 500, 0);
-    ASSERT_EQ_INT(0, TAK_Net_Split(msg, n, &f));
-    ASSERT_EQ_INT(0, TAK_Msg_RoomStateDecode(&rs, f.payload, f.payload_len));
-    rs.slot[0].start_pos = 2;
-    rs.slot[1].start_pos = 1;
-    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1200);
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    mp_drain(c);
-
-    mp_click_start(1);
-    ASSERT_EQ_INT(1, mp_take_edits(c, e, 4));
-    ASSERT_EQ_INT(TAK_EDIT_START, e[0].field);
-    ASSERT_EQ_INT(0xffffffffu, e[0].value);
-
-    mp_click_start(0);
-    ASSERT_EQ_INT(1, mp_take_edits(c, e, 4));
-    ASSERT_EQ_INT(TAK_EDIT_MOVE_START, e[0].field);
-    ASSERT_EQ_INT(0, e[0].seat);
-    ASSERT_EQ_INT(0, (int)e[0].value);
-
-    int x0, y0, x1, y1;
-    ASSERT_EQ_INT(0, Multiplayer_StartPoint(0, &x0, &y0));
-    ASSERT_EQ_INT(0, Multiplayer_StartPoint(1, &x1, &y1));
-    if (x0 == x1 && y0 == y1) printf("(two starts on one pixel) ");
-    Multiplayer_StartPointer(x0, y0, 1);
-    Multiplayer_StartPointer(x1, y1, 1);
-    Multiplayer_StartPointer(x1, y1, 0);
-    ASSERT_EQ_INT(1, mp_take_edits(c, e, 4));
-    ASSERT_EQ_INT(TAK_EDIT_MOVE_START, e[0].field);
-    ASSERT_EQ_INT(1, e[0].seat);
-    ASSERT_EQ_INT(1, (int)e[0].value);
-
-    Multiplayer_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* The map chooser's own scrollbar. Reported from play: the bar could
- * not be used, and the first row drew two names on top of each other.
- * The chooser only ever answered its two arrow buttons, and the
- * MapName label choosemap.gui authors on the first row was given the
- * selected map's name. The thumb drags, the track pages, the thumb
- * follows the list, and the label is art the rows draw over. */
-TEST(mp_room_map_chooser_scrolls_by_its_bar) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 702);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1000);
-    n = mp_encode_room_hosted(msg, sizeof msg, 1, 702,
-                              TAK_ROOMOPT_LINE_OF_SIGHT, 500, 0);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1100);
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    mp_drain(c);
-
-    GUIRuntime *rt = Multiplayer_Runtime();
-    (void)Multiplayer_HandleClick("Map", widget_index_named(rt, "Map"));
-    ASSERT_EQ_INT(1, Multiplayer_MapChooserOpen());
-    int count = Multiplayer_MapChooserRowCount();
-    int vis = Multiplayer_MapChooserRowsVisible();
-    printf("[%d maps, %d rows showing] ", count, vis);
-    ASSERT(count > vis + 2);
-    /* The template's label is art, not a row of its own. */
-    ASSERT_EQ_INT(1, Multiplayer_MapChooserWidgetHidden("MapName"));
-
-    Multiplayer_MapChooserSelect(0);
-    ASSERT_EQ_INT(0, Multiplayer_MapChooserScroll());
-    SDL_Rect track, thumb;
-    ASSERT_EQ_INT(1, Multiplayer_MapChooserTrackRect(&track));
-    ASSERT_EQ_INT(1, Multiplayer_MapChooserThumbRect(&thumb));
-    ASSERT(track.h > thumb.h + 20);
-    ASSERT_EQ_INT(track.y, thumb.y);
-
-    /* Grab the thumb and drag it past the bottom of the track. */
-    int tx = thumb.x + thumb.w / 2, ty = thumb.y + thumb.h / 2;
-    Multiplayer_MapChooserPointer(tx, ty, 1);
-    Multiplayer_MapChooserPointer(tx, track.y + track.h + 40, 1);
-    Multiplayer_MapChooserPointer(tx, track.y + track.h + 40, 0);
-    int max_scroll = count - vis;
-    ASSERT_EQ_INT(max_scroll, Multiplayer_MapChooserScroll());
-    ASSERT_EQ_INT(1, Multiplayer_MapChooserThumbRect(&thumb));
-    ASSERT_EQ_INT(track.y + track.h - thumb.h, thumb.y);
-
-    /* A press on the track above the thumb pages up. */
-    Multiplayer_MapChooserPointer(tx, track.y + 2, 1);
-    Multiplayer_MapChooserPointer(tx, track.y + 2, 0);
-    ASSERT_EQ_INT(max_scroll - vis > 0 ? max_scroll - vis : 0,
-                  Multiplayer_MapChooserScroll());
-
-    /* Picking the first row brings the list and the thumb back up. */
-    Multiplayer_MapChooserSelect(0);
-    ASSERT_EQ_INT(0, Multiplayer_MapChooserScroll());
-    ASSERT_EQ_INT(1, Multiplayer_MapChooserThumbRect(&thumb));
-    ASSERT_EQ_INT(track.y, thumb.y);
-
-    /* The list keys pick a row the way a click does and keep it in view
-     * (legacy:319494-319530). */
-    uint8_t *const keys[] = { &platform.pressed_down, &platform.pressed_up,
-                              &platform.pressed_end, &platform.pressed_home,
-                              &platform.pressed_page_down, &platform.pressed_page_up };
-    const int want_row[] = { 1, 0, count - 1, 0, vis, 0 };
-    const int want_top[] = { 0, 0, count - vis, 0, vis, 0 };
-    for (int k = 0; k < 6; k++) {
-        *keys[k] = 1;
-        ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, Multiplayer_Tick(&platform, 1.0f / 60.0f));
-        *keys[k] = 0;
-        ASSERT_EQ_INT(want_row[k], Multiplayer_MapChooserSelected());
-        ASSERT_EQ_INT(want_top[k], Multiplayer_MapChooserScroll());
-    }
-    Multiplayer_MapChooserSelect(vis - 1);
-    platform.pressed_down = 1;
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    platform.pressed_down = 0;
-    ASSERT_EQ_INT(vis, Multiplayer_MapChooserSelected());
-    ASSERT_EQ_INT(1, Multiplayer_MapChooserScroll());
-    /* The search still takes typing, and the keys walk what it shows. */
-    snprintf(platform.text_in, sizeof platform.text_in, "%s", "castle");
-    platform.text_in_len = 6;
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    platform.text_in_len = 0;
-    platform.text_in[0] = '\0';
-    int found = Multiplayer_MapChooserRowCount();
-    ASSERT(found >= 2 && found < count);
-    platform.pressed_home = 1;
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    platform.pressed_home = 0;
-    platform.pressed_down = 1;
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    platform.pressed_down = 0;
-    ASSERT_EQ_INT(1, Multiplayer_MapChooserSelected());
-    /* OK sends the row the keys chose. */
-    char picked[96];
-    snprintf(picked, sizeof picked, "%s", Multiplayer_MapChooserRowKey(1));
-    mp_drain(c);
-    Multiplayer_MapChooserPress("OK");
-    TAK_MsgRoomEdit ed[2];
-    ASSERT_EQ_INT(1, mp_take_edits(c, ed, 2));
-    ASSERT_EQ_INT(TAK_EDIT_MAP, ed[0].field);
-    ASSERT_EQ_STR(picked, ed[0].text);
-    /* Escape puts the chooser away and stays with it, though it is still
-     * down on the room's next frames. The test sets SDL's own key array. */
-    (void)Multiplayer_HandleClick("Map", widget_index_named(rt, "Map"));
-    ASSERT_EQ_INT(1, Multiplayer_MapChooserOpen());
-    Uint8 *held = (Uint8 *)SDL_GetKeyboardState(NULL);
-    held[SDL_SCANCODE_ESCAPE] = 1;
-    int closing = Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    int still_open = Multiplayer_MapChooserOpen();
-    int after = Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    held[SDL_SCANCODE_ESCAPE] = 0;
-    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, closing);
-    ASSERT_EQ_INT(0, still_open);
-    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, after);
-
-    Multiplayer_CloseMapChooser();
-    Multiplayer_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 /* A hosted room with seat 1 in the given kind, held by client 101 when
  * it is a human. host_id names the host, ours or another's. */
 static size_t mp_encode_room_seat1(uint8_t *out, size_t cap, uint32_t revision,
@@ -3806,72 +3071,6 @@ TEST(mp_room_host_cycles_a_slot_by_its_name) {
     VFS_Shutdown();
 }
 
-/* The skirmish screen and the battle room carry a Remastered Battlefield
- * row of our own one row under the original's last rule, and the row
- * sets the rule: the skirmish's config, and the room's option bit
- * (D-036). A room on those rules says so in the game list. */
-TEST(the_lobbies_offer_the_remastered_battlefield) {
-    if (mount_iron_plague() != 0) SKIP("no game dir");
-    if (!install_has_iron_plague_files()) {
-        VFS_Shutdown();
-        SKIP("install has no Iron Plague");
-    }
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, BattleSetup_Init(&platform));
-    GUIRuntime *rt = BattleSetup_Runtime();
-    int box = widget_index_named(rt, "Remastered");
-    int crus = widget_index_named(rt, "CrusadesBalance");
-    int cap = widget_index_named(rt, "RemasteredText");
-    SDL_Rect rb = { 0 }, rc = { 0 };
-    if (box >= 0) rb = GUIRuntime_WidgetAt(rt, box)->rect;
-    if (crus >= 0) rc = GUIRuntime_WidgetAt(rt, crus)->rect;
-    int before = BattleSetup_Config()->remastered;
-    BattleSetup_Press("Remastered");
-    int after = BattleSetup_Config()->remastered;
-    (void)BattleSetup_Tick(&platform, 1.0f / 60.0f);
-    (void)save_and_check_canvas("test_render_remastered_skirmish.bmp");
-    BattleSetup_Shutdown();
-
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 704);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1000);
-    n = mp_encode_room_hosted(msg, sizeof msg, 1, 704, TAK_ROOMOPT_LINE_OF_SIGHT, 500, 0);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1100);
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    mp_drain(c);
-    (void)save_and_check_canvas("test_render_remastered_room.bmp");
-    GUIRuntime *mrt = Multiplayer_Runtime();
-    int mbox = widget_index_named(mrt, "Remastered");
-    TAK_MsgRoomEdit e;
-    memset(&e, 0, sizeof e);
-    int took = -1;
-    if (mbox >= 0) {
-        (void)Multiplayer_HandleClick("Remastered", mbox);
-        took = mp_take_edit(c, &e);
-    }
-    Multiplayer_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-
-    ASSERT(box >= 0 && crus >= 0 && cap >= 0);
-    ASSERT_EQ_INT(rc.x, rb.x);
-    /* The panel has the Units row under Crusades, so the rows close up. */
-    ASSERT(rb.y > rc.y + 13 && rb.y + 13 < 193);
-    ASSERT_EQ_INT(0, before);
-    ASSERT_EQ_INT(1, after);
-    ASSERT(mbox >= 0);
-    ASSERT_EQ_INT(0, took);
-    ASSERT_EQ_INT(TAK_EDIT_OPTIONS, (int)e.field);
-    ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_REMASTERED), (int)e.value);
-}
-
 /* The game options stay as the player last left them, as the original
  * keeps them under its own names, one set for a skirmish and one for a
  * game the player hosts (legacy:131635-131657, legacy:136553-136560):
@@ -3925,6 +3124,21 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     ASSERT_EQ_INT(0, Settings_Load());
     ASSERT_EQ_INT(0, BattleSetup_Init(&platform));
     BattleConfig next = *BattleSetup_Config();
+    /* The Remastered Battlefield row is ours (D-036), one row under the
+     * original's last rule, and it sets the rule. Iron Plague only. */
+    int ip = install_has_iron_plague_files();
+    GUIRuntime *rt = BattleSetup_Runtime();
+    int box = widget_index_named(rt, "Remastered");
+    int crus = widget_index_named(rt, "CrusadesBalance");
+    int cap = widget_index_named(rt, "RemasteredText");
+    SDL_Rect rb = { 0 }, rc = { 0 };
+    if (box >= 0) rb = GUIRuntime_WidgetAt(rt, box)->rect;
+    if (crus >= 0) rc = GUIRuntime_WidgetAt(rt, crus)->rect;
+    int remastered_before = BattleSetup_Config()->remastered;
+    BattleSetup_Press("Remastered");
+    int remastered_after = BattleSetup_Config()->remastered;
+    (void)BattleSetup_Tick(&platform, 1.0f / 60.0f);
+    (void)save_and_check_canvas("test_render_remastered_skirmish.bmp");
     BattleSetup_Shutdown();
     int saved_los = go_get(TAK_GAMEOPTS_SKIRMISH, "LosOn");
     int saved_mapping = go_get(TAK_GAMEOPTS_SKIRMISH, "MappingOn");
@@ -3949,6 +3163,10 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     int hosted = n > 0 && TAK_Net_Split(msg, n, &f) == 0 &&
                  f.type == TAK_MSG_CREATE_ROOM &&
                  TAK_Msg_CreateRoomDecode(&cr, f.payload, f.payload_len) == 0;
+    /* The rules the player last hosted under, which the room names. */
+    BattleConfig rules;
+    BattleConfig_SetDefaults(&rules);
+    BattleSetup_LoadGameOptions(&rules, TAK_GAMEOPTS_NETGAME, 0);
     SelectGame_Shutdown();
 
     /* The host turns Use Crusades Units off and the limit up. */
@@ -3976,6 +3194,17 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
                               500 + TAK_UNITS_PER_SIDE_STEP, 0);
     (void)TAK_NetClient_OnMessage(c, msg, n, 1200);
     (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    (void)save_and_check_canvas("test_render_remastered_room.bmp");
+    /* The room's Remastered box sends the rule as an option bit. */
+    mp_drain(c);
+    int mbox = widget_index_named(mrt, "Remastered");
+    TAK_MsgRoomEdit re;
+    memset(&re, 0, sizeof re);
+    int took_remastered = -1;
+    if (mbox >= 0) {
+        (void)Multiplayer_HandleClick("Remastered", mbox);
+        took_remastered = mp_take_edit(c, &re);
+    }
     Multiplayer_Shutdown();
     NetSession_Disconnect();
     go_put(TAK_GAMEOPTS_NETGAME, "CrusadesBalance", 1);
@@ -4028,8 +3257,46 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     ASSERT_EQ_INT(0, kept_crusades);
     ASSERT_EQ_INT(500 + TAK_UNITS_PER_SIDE_STEP, kept_units);
     ASSERT_EQ_INT(1, kept_skirmish);
+    /* A room with no map can never be started, so hosting chooses one,
+     * with its fingerprint since two installs can hold different maps
+     * under one name. */
+    ASSERT(cr.map_name[0] != '\0');
+    int any = 0;
+    for (int i = 0; i < TAK_NET_FINGERPRINT_BYTES; i++)
+        if (cr.map_fingerprint[i]) any = 1;
+    if (!any) printf("(the room carries no fingerprint) ");
+    ASSERT_EQ_INT(1, any);
+    /* Sending no rules reads as every rule off, a different battle. */
+    ASSERT_EQ_INT(rules.units_per_side, (int)cr.unit_cap);
+    ASSERT_EQ_INT(rules.line_of_sight, (cr.options & TAK_ROOMOPT_LINE_OF_SIGHT) != 0);
+    ASSERT_EQ_INT(rules.map_revealed, (cr.options & TAK_ROOMOPT_MAP_REVEALED) != 0);
+    ASSERT_EQ_INT(rules.monarch_expendable, (cr.options & TAK_ROOMOPT_MONARCH_EXPEND) != 0);
+    ASSERT_EQ_INT(rules.random_start_locations, (cr.options & TAK_ROOMOPT_RANDOM_STARTS) != 0);
+    ASSERT_EQ_INT(rules.power_codes, (cr.options & TAK_ROOMOPT_POWER_CODES) != 0);
+    ASSERT_EQ_INT(rules.slow_game, (cr.options & TAK_ROOMOPT_SLOW_GAME) != 0);
+    ASSERT_EQ_INT(rules.crusades_balance, (cr.options & TAK_ROOMOPT_CRUSADES_BALANCE) != 0);
+    /* A dropped player's seat waits a minute by default. */
+    ASSERT_EQ_INT(60, (int)cr.timeout_secs);
+    if (!ip) {
+        SKIP_MARK("install has no Iron Plague, so no Remastered row");
+        return;
+    }
+    ASSERT(box >= 0 && crus >= 0 && cap >= 0);
+    ASSERT_EQ_INT(rc.x, rb.x);
+    /* The panel has the Units row under Crusades, so the rows close up. */
+    ASSERT(rb.y > rc.y + 13 && rb.y + 13 < 193);
+    ASSERT_EQ_INT(0, remastered_before);
+    ASSERT_EQ_INT(1, remastered_after);
+    ASSERT(mbox >= 0);
+    ASSERT_EQ_INT(0, took_remastered);
+    ASSERT_EQ_INT(TAK_EDIT_OPTIONS, (int)re.field);
+    ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_REMASTERED), (int)re.value);
 }
 
+/* The host's room: the boxes draw the room's rules and send edits, the
+ * starts are claimed on the map dialog's picture, the chooser scrolls by
+ * its bar and keys, the Go box follows the snapshot, and a refusal lands
+ * on the help strip. */
 TEST(mp_room_host_sets_the_rules_the_cap_and_the_map) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
@@ -4047,10 +3314,14 @@ TEST(mp_room_host_sets_the_rules_the_cap_and_the_map) {
     (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
     mp_drain(c);
 
-    /* The boxes draw the room's rules: line of sight on, the rest off. */
+    /* The boxes draw the room's rules: line of sight on, the rest off.
+     * The Go box too, 3 the empty box and 4 the ticked one. */
     GUIRuntime *rt = Multiplayer_Runtime();
     ASSERT_EQ_INT(4, GUIRuntime_FrameOverrideAt(rt, widget_index_named(rt, "LineOfSight")));
     ASSERT_EQ_INT(3, GUIRuntime_FrameOverrideAt(rt, widget_index_named(rt, "Mapping")));
+    int box = mp_row_widget("PlayerReady", 0);
+    ASSERT(box >= 0);
+    ASSERT_EQ_INT(3, GUIRuntime_FrameOverrideAt(rt, box));
 
     /* A rule box: the bit flips in one edit. */
     TAK_MsgRoomEdit e;
@@ -4071,6 +3342,72 @@ TEST(mp_room_host_sets_the_rules_the_cap_and_the_map) {
     ASSERT_EQ_INT(TAK_EDIT_UNIT_CAP, (int)e.field);
     ASSERT_EQ_INT(500 + TAK_UNITS_PER_SIDE_STEP, (int)e.value);
 
+    /* The room screen has no picture of its own, as the original's has
+     * none, so the starts are claimed on the map dialog's picture. */
+    ASSERT_EQ_INT(0, Multiplayer_StartCount());
+    Multiplayer_OpenMapChooser(1);
+    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    ASSERT(Multiplayer_StartCount() >= 2);
+    int x, y;
+    ASSERT_EQ_INT(0, Multiplayer_StartPoint(1, &x, &y));
+    /* On the dialog's picture, right of its list. */
+    ASSERT(x >= 360 && x < 530 && y >= 80 && y < 240);
+    TAK_MsgRoomEdit es[4];
+    /* Nobody has claimed a start, so a drag moves the seat the rule
+     * deals the first start to: seat 1 stands on start 2. */
+    int xa, ya, xb, yb;
+    ASSERT_EQ_INT(0, Multiplayer_StartPoint(1, &xa, &ya));
+    ASSERT_EQ_INT(0, Multiplayer_StartPoint(0, &xb, &yb));
+    Multiplayer_StartPointer(xa, ya, 1);
+    Multiplayer_StartPointer(xb, yb, 1);
+    Multiplayer_StartPointer(xb, yb, 0);
+    ASSERT_EQ_INT(1, mp_take_edits(c, es, 4));
+    ASSERT_EQ_INT(TAK_EDIT_MOVE_START, es[0].field);
+    ASSERT_EQ_INT(1, es[0].seat);
+    ASSERT_EQ_INT(0, (int)es[0].value);
+    /* A click on a free start claims it. */
+    mp_click_start(1);
+    ASSERT_EQ_INT(1, mp_take_edits(c, es, 4));
+    ASSERT_EQ_INT(TAK_EDIT_START, es[0].field);
+    ASSERT_EQ_INT(0, es[0].seat);
+    ASSERT_EQ_INT(1, (int)es[0].value);
+    /* The server's answer: we hold start 2, seat 1 holds start 1. */
+    TAK_MsgRoomState rs;
+    TAK_NetFrame f;
+    n = mp_encode_room_hosted(msg, sizeof msg, 2, 702, TAK_ROOMOPT_LINE_OF_SIGHT, 500, 0);
+    ASSERT_EQ_INT(0, TAK_Net_Split(msg, n, &f));
+    ASSERT_EQ_INT(0, TAK_Msg_RoomStateDecode(&rs, f.payload, f.payload_len));
+    rs.slot[0].start_pos = 2;
+    rs.slot[1].start_pos = 1;
+    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
+    (void)TAK_NetClient_OnMessage(c, msg, n, 1200);
+    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    mp_drain(c);
+    /* A click on ours gives it back, the host's click on a held one
+     * moves us there by swapping, and the host's drag moves the seat
+     * that stands on it. */
+    mp_click_start(1);
+    ASSERT_EQ_INT(1, mp_take_edits(c, es, 4));
+    ASSERT_EQ_INT(TAK_EDIT_START, es[0].field);
+    ASSERT_EQ_INT(0xffffffffu, es[0].value);
+    mp_click_start(0);
+    ASSERT_EQ_INT(1, mp_take_edits(c, es, 4));
+    ASSERT_EQ_INT(TAK_EDIT_MOVE_START, es[0].field);
+    ASSERT_EQ_INT(0, es[0].seat);
+    ASSERT_EQ_INT(0, (int)es[0].value);
+    int x0, y0, x1, y1;
+    ASSERT_EQ_INT(0, Multiplayer_StartPoint(0, &x0, &y0));
+    ASSERT_EQ_INT(0, Multiplayer_StartPoint(1, &x1, &y1));
+    if (x0 == x1 && y0 == y1) printf("(two starts on one pixel) ");
+    Multiplayer_StartPointer(x0, y0, 1);
+    Multiplayer_StartPointer(x1, y1, 1);
+    Multiplayer_StartPointer(x1, y1, 0);
+    ASSERT_EQ_INT(1, mp_take_edits(c, es, 4));
+    ASSERT_EQ_INT(TAK_EDIT_MOVE_START, es[0].field);
+    ASSERT_EQ_INT(1, es[0].seat);
+    ASSERT_EQ_INT(1, (int)es[0].value);
+    Multiplayer_CloseMapChooser();
+
     /* The map: the chooser opens, lists what the install has, and OK
      * sends the name with the fingerprint this install computed. */
     (void)Multiplayer_HandleClick("Map", widget_index_named(rt, "Map"));
@@ -4089,34 +3426,126 @@ TEST(mp_room_host_sets_the_rules_the_cap_and_the_map) {
     if (!any) printf("(the map went out with no fingerprint) ");
     ASSERT(any);
 
-    Multiplayer_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-TEST(mp_room_a_guest_cannot_change_the_rules) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 703);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1000);
-    n = mp_encode_room(msg, sizeof msg, 1, 2, 703);   /* seat 1, not the host */
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1100);
+    /* The chooser's own scrollbar. Reported from play: the bar could not
+     * be used, and the first row drew two names on top of each other.
+     * The thumb drags, the track pages, the thumb follows the list. */
+    (void)Multiplayer_HandleClick("Map", widget_index_named(rt, "Map"));
+    ASSERT_EQ_INT(1, Multiplayer_MapChooserOpen());
+    int count = Multiplayer_MapChooserRowCount();
+    int vis = Multiplayer_MapChooserRowsVisible();
+    printf("[%d maps, %d rows showing] ", count, vis);
+    ASSERT(count > vis + 2);
+    /* The template's label is art, not a row of its own. */
+    ASSERT_EQ_INT(1, Multiplayer_MapChooserWidgetHidden("MapName"));
+    Multiplayer_MapChooserSelect(0);
+    ASSERT_EQ_INT(0, Multiplayer_MapChooserScroll());
+    SDL_Rect track, thumb;
+    ASSERT_EQ_INT(1, Multiplayer_MapChooserTrackRect(&track));
+    ASSERT_EQ_INT(1, Multiplayer_MapChooserThumbRect(&thumb));
+    ASSERT(track.h > thumb.h + 20);
+    ASSERT_EQ_INT(track.y, thumb.y);
+    /* Grab the thumb and drag it past the bottom of the track. */
+    int tx = thumb.x + thumb.w / 2, ty = thumb.y + thumb.h / 2;
+    Multiplayer_MapChooserPointer(tx, ty, 1);
+    Multiplayer_MapChooserPointer(tx, track.y + track.h + 40, 1);
+    Multiplayer_MapChooserPointer(tx, track.y + track.h + 40, 0);
+    int max_scroll = count - vis;
+    ASSERT_EQ_INT(max_scroll, Multiplayer_MapChooserScroll());
+    ASSERT_EQ_INT(1, Multiplayer_MapChooserThumbRect(&thumb));
+    ASSERT_EQ_INT(track.y + track.h - thumb.h, thumb.y);
+    /* A press on the track above the thumb pages up. */
+    Multiplayer_MapChooserPointer(tx, track.y + 2, 1);
+    Multiplayer_MapChooserPointer(tx, track.y + 2, 0);
+    ASSERT_EQ_INT(max_scroll - vis > 0 ? max_scroll - vis : 0,
+                  Multiplayer_MapChooserScroll());
+    /* Picking the first row brings the list and the thumb back up. */
+    Multiplayer_MapChooserSelect(0);
+    ASSERT_EQ_INT(0, Multiplayer_MapChooserScroll());
+    ASSERT_EQ_INT(1, Multiplayer_MapChooserThumbRect(&thumb));
+    ASSERT_EQ_INT(track.y, thumb.y);
+    /* The list keys pick a row the way a click does and keep it in view
+     * (legacy:319494-319530). */
+    uint8_t *const keys[] = { &platform.pressed_down, &platform.pressed_up,
+                              &platform.pressed_end, &platform.pressed_home,
+                              &platform.pressed_page_down, &platform.pressed_page_up };
+    const int want_row[] = { 1, 0, count - 1, 0, vis, 0 };
+    const int want_top[] = { 0, 0, count - vis, 0, vis, 0 };
+    for (int k = 0; k < 6; k++) {
+        *keys[k] = 1;
+        ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, Multiplayer_Tick(&platform, 1.0f / 60.0f));
+        *keys[k] = 0;
+        ASSERT_EQ_INT(want_row[k], Multiplayer_MapChooserSelected());
+        ASSERT_EQ_INT(want_top[k], Multiplayer_MapChooserScroll());
+    }
+    Multiplayer_MapChooserSelect(vis - 1);
+    platform.pressed_down = 1;
     (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    platform.pressed_down = 0;
+    ASSERT_EQ_INT(vis, Multiplayer_MapChooserSelected());
+    ASSERT_EQ_INT(1, Multiplayer_MapChooserScroll());
+    /* The search still takes typing, and the keys walk what it shows. */
+    snprintf(platform.text_in, sizeof platform.text_in, "%s", "castle");
+    platform.text_in_len = 6;
+    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    platform.text_in_len = 0;
+    platform.text_in[0] = '\0';
+    int found = Multiplayer_MapChooserRowCount();
+    ASSERT(found >= 2 && found < count);
+    platform.pressed_home = 1;
+    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    platform.pressed_home = 0;
+    platform.pressed_down = 1;
+    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    platform.pressed_down = 0;
+    ASSERT_EQ_INT(1, Multiplayer_MapChooserSelected());
+    /* OK sends the row the keys chose. */
+    snprintf(picked, sizeof picked, "%s", Multiplayer_MapChooserRowKey(1));
     mp_drain(c);
+    Multiplayer_MapChooserPress("OK");
+    TAK_MsgRoomEdit ed[2];
+    ASSERT_EQ_INT(1, mp_take_edits(c, ed, 2));
+    ASSERT_EQ_INT(TAK_EDIT_MAP, ed[0].field);
+    ASSERT_EQ_STR(picked, ed[0].text);
+    /* Escape puts the chooser away and stays with it, though it is still
+     * down on the room's next frames. The test sets SDL's own key array. */
+    (void)Multiplayer_HandleClick("Map", widget_index_named(rt, "Map"));
+    ASSERT_EQ_INT(1, Multiplayer_MapChooserOpen());
+    Uint8 *held = (Uint8 *)SDL_GetKeyboardState(NULL);
+    held[SDL_SCANCODE_ESCAPE] = 1;
+    int closing = Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    int still_open = Multiplayer_MapChooserOpen();
+    int after = Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    held[SDL_SCANCODE_ESCAPE] = 0;
+    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, closing);
+    ASSERT_EQ_INT(0, still_open);
+    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, after);
+    Multiplayer_CloseMapChooser();
 
-    GUIRuntime *rt = Multiplayer_Runtime();
-    (void)Multiplayer_HandleClick("LineOfSight", widget_index_named(rt, "LineOfSight"));
-    TAK_MsgRoomEdit e;
-    ASSERT_EQ_INT(-1, mp_take_edit(c, &e));
-    ASSERT(mp_help_text()[0] != '\0');
+    /* The Go box draws what the server says. It stayed empty, so nobody
+     * could tell a press that landed from one that did not. The team cell
+     * follows the snapshot too, the colour cell is painted, not framed. */
+    n = mp_encode_room_hosted(msg, sizeof msg, 3, 702, TAK_ROOMOPT_LINE_OF_SIGHT, 500, 1);
+    (void)TAK_NetClient_OnMessage(c, msg, n, 1300);
+    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    int frame = GUIRuntime_FrameOverrideAt(Multiplayer_Runtime(), box);
+    if (frame != 4) printf("(the ready box draws frame %d) ", frame);
+    ASSERT_EQ_INT(4, frame);
+    int team = mp_row_widget("PlayerTeam", 1);
+    ASSERT(team >= 0);
+    ASSERT_EQ_STR("2", GUIRuntime_WidgetAt(Multiplayer_Runtime(), team)->display_text);
+
+    /* A refusal from the server lands on the help strip. It landed
+     * nowhere, so Play with a seat not ready did nothing anyone saw. */
+    TAK_MsgReject rj;
+    memset(&rj, 0, sizeof rj);
+    rj.reason = TAK_REJECT_NOT_READY;
+    memcpy(rj.text, "Not everyone is ready.", 23);
+    n = TAK_Msg_RejectEncode(&rj, msg, sizeof msg);
+    ASSERT(n > 0);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1400));
+    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    if (!mp_help_text()[0]) printf("(the strip is empty) ");
+    ASSERT_EQ_STR("Not everyone is ready.", mp_help_text());
 
     Multiplayer_Shutdown();
     NetSession_Disconnect();
@@ -4125,8 +3554,8 @@ TEST(mp_room_a_guest_cannot_change_the_rules) {
     VFS_Shutdown();
 }
 
-/* Chat: what is typed goes to the room on Enter, and a line from the
- * server lands in the log. */
+/* Chat: the room opens with its invite, what is typed goes to the room
+ * on Enter, and a line from the server lands in the log. */
 TEST(mp_room_chat_goes_out_and_comes_in) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
@@ -4135,13 +3564,42 @@ TEST(mp_room_chat_goes_out_and_comes_in) {
     ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
     NetSession_BeginWithoutLink("Player");
     TAK_NetClient *c = NetSession_Client();
+    ASSERT_NOT_NULL(c);
     uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 704);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1000);
-    n = mp_encode_room(msg, sizeof msg, 1, 2, 704);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1100);
+    size_t n = sg_encode_welcome(msg, sizeof msg, 555);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1000));
+
+    /* The invite comes first in the chat, so asking a friend in is one
+     * paste. A desktop on a server of its own gives the code. */
+    TAK_MsgRoomState rs;
+    memset(&rs, 0, sizeof rs);
+    rs.room_id = 9;
+    rs.revision = 1;
+    rs.seat_count = TAK_NET_SEATS;
+    memcpy(rs.code, "K7QX2Z", 7);
+    memcpy(rs.map_name, "two castles", 12);
+    rs.slot[0].kind = 1;
+    rs.slot[0].client_id = 555;
+    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1100));
+    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, Multiplayer_Tick(&platform, 1.0f / 60.0f));
+    ASSERT(Multiplayer_ChatLineCount() >= 1);
+    printf("(%s) ", Multiplayer_ChatLine(0));
+    ASSERT_NOT_NULL(strstr(Multiplayer_ChatLine(0), "K7QX2Z"));
+    /* A second state of the same room says it once. */
+    rs.revision = 2;
+    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1200));
+    int lines = Multiplayer_ChatLineCount();
+    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, Multiplayer_Tick(&platform, 1.0f / 60.0f));
+    ASSERT_EQ_INT(lines, Multiplayer_ChatLineCount());
+
+    /* The same room, now with a second player and us in seat two. */
+    n = mp_encode_room(msg, sizeof msg, 3, 2, 555);
+    (void)TAK_NetClient_OnMessage(c, msg, n, 1250);
     (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
     mp_drain(c);
+    ASSERT_EQ_INT(lines, Multiplayer_ChatLineCount());
 
     /* Text input is on for the room, so a player can just type. */
     ASSERT_EQ_INT(1, (int)SDL_IsTextInputActive());
@@ -4173,8 +3631,8 @@ TEST(mp_room_chat_goes_out_and_comes_in) {
     n = TAK_Msg_ChatEncode(&cm, msg, sizeof msg);
     ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1300));
     (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    ASSERT_EQ_INT(1, Multiplayer_ChatLineCount());
-    ASSERT_EQ_STR("player 1: welcome", Multiplayer_ChatLine(0));
+    ASSERT_EQ_INT(lines + 1, Multiplayer_ChatLineCount());
+    ASSERT_EQ_STR("player 1: welcome", Multiplayer_ChatLine(lines));
 
     /* Options opens over the room (legacy:137340-137347) and the room
      * stays live under it: a line said meanwhile comes in, and what is
@@ -4193,8 +3651,8 @@ TEST(mp_room_chat_goes_out_and_comes_in) {
     platform.text_in[0] = '\0';
     platform.pressed_up = 0;
     ASSERT_EQ_INT(1, Multiplayer_OptionsOpen());
-    ASSERT_EQ_INT(2, Multiplayer_ChatLineCount());
-    ASSERT_EQ_STR("player 1: still here", Multiplayer_ChatLine(1));
+    ASSERT_EQ_INT(lines + 2, Multiplayer_ChatLineCount());
+    ASSERT_EQ_STR("player 1: still here", Multiplayer_ChatLine(lines + 1));
     ASSERT_EQ_STR("", Multiplayer_ChatTyping());
     /* Cancel puts it away onto the room. An Escape that cancels is still
      * down on the room's next frames, and leaves the room only once it
@@ -4225,180 +3683,23 @@ TEST(mp_room_chat_goes_out_and_comes_in) {
     VFS_Shutdown();
 }
 
-TEST(mp_room_a_press_on_another_players_row_sends_nothing) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    NetSession_BeginWithoutLink("Player");
-    TAK_NetClient *c = NetSession_Client();
-    uint8_t msg[TAK_NET_FRAME_MAX];
-    size_t n = sg_encode_welcome(msg, sizeof msg, 555);
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1000);
-    n = mp_encode_room(msg, sizeof msg, 1, 3, 555);   /* seat 1 is ours */
-    (void)TAK_NetClient_OnMessage(c, msg, n, 1100);
-    (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    ASSERT_EQ_INT(1, (int)c->seat);
 
-    /* Drain whatever the join queued, then press two rows. */
-    uint8_t out[TAK_NET_FRAME_MAX];
-    while (TAK_NetClient_TakeMessage(c, out, sizeof out) > 0) { }
-
-    GUIRuntime *rt = Multiplayer_Runtime();
-    int ours = -1, theirs = -1;
+/* A header's drawn text box, by the text it carries. */
+static int header_text_box(GUIRuntime *rt, const char *text, SDL_Rect *out) {
     for (int i = 0; i < GUIRuntime_NumWidgets(rt); i++) {
         const GUIWidget *w = GUIRuntime_WidgetAt(rt, i);
-        if (!w || tak_stricmp(w->name, "PlayerSide") != 0) continue;
-        if (w->rect.x >= 400 || w->rect.y < 58) continue;
-        int row = (w->rect.y - 58) / 22;
-        if (row == 1) ours = i;
-        if (row == 2) theirs = i;
+        if (strcmp(w->display_text, text) != 0) continue;
+        if (GUIRuntime_TextDrawRect(rt, i, out) == 0) return 1;
     }
-    ASSERT(ours >= 0 && theirs >= 0);
-
-    /* Someone else's row: nothing goes out. */
-    (void)Multiplayer_HandleClick("PlayerSide", theirs);
-    ASSERT_EQ_INT(0, (int)TAK_NetClient_TakeMessage(c, out, sizeof out));
-
-    /* Our own row: one room edit does. */
-    (void)Multiplayer_HandleClick("PlayerSide", ours);
-    size_t sent = TAK_NetClient_TakeMessage(c, out, sizeof out);
-    ASSERT(sent > 0);
-    TAK_NetFrame f;
-    ASSERT_EQ_INT(0, TAK_Net_Split(out, sent, &f));
-    ASSERT_EQ_INT(TAK_MSG_ROOM_EDIT, f.type);
-    TAK_MsgRoomEdit got;
-    ASSERT_EQ_INT(0, TAK_Msg_RoomEditDecode(&got, f.payload, f.payload_len));
-    ASSERT_EQ_INT(TAK_EDIT_SIDE, (int)got.field);
-    /* The client stamped our seat, which is what the server insists on. */
-    ASSERT_EQ_INT(1, (int)got.seat);
-
-    Multiplayer_Shutdown();
-    NetSession_Disconnect();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
+    return 0;
 }
 
-
-/* The room's headers and labels are string keys (_MPGo_, _MPUnits_) that
- * the original runs through the translate table before drawing
- * (legacy:267931). None may reach the screen raw. */
-TEST(mp_room_labels_show_text_not_string_keys) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, Multiplayer_Tick(&platform, 1.0f / 60.0f));
-    ASSERT_EQ_INT(0, save_and_check_canvas("test_ui_multiplayer.bmp"));
-
-    GUIRuntime *rt = Multiplayer_Runtime();
-    ASSERT_NOT_NULL(rt);
-    int raw = 0, saw_units = 0, saw_color = 0;
+/* The index of the first widget carrying a name. */
+static int widget_index_named(GUIRuntime *rt, const char *name) {
     for (int i = 0; i < GUIRuntime_NumWidgets(rt); i++) {
-        if (GUIRuntime_WidgetHiddenAt(rt, i)) continue;
-        const GUIWidget *w = GUIRuntime_WidgetAt(rt, i);
-        if (strncmp(w->display_text, "_MP", 3) == 0 ||
-            strncmp(w->tooltip, "_MP", 3) == 0) {
-            printf("raw key '%s' '%s' ", w->display_text, w->tooltip);
-            raw++;
-        }
-        if (strcmp(w->display_text, "Units") == 0) saw_units = 1;
-        if (strcmp(w->display_text, "Color") == 0) saw_color = 1;
+        if (tak_stricmp(GUIRuntime_WidgetAt(rt, i)->name, name) == 0) return i;
     }
-    ASSERT_EQ_INT(0, raw);
-    ASSERT_EQ_INT(1, saw_units);
-    ASSERT_EQ_INT(1, saw_color);
-
-    Multiplayer_Shutdown();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* ChatTemplate, with its ChatPlayerName and Message children, is the chat
- * list's line template. The original gives it to the list and deletes it
- * from the dialog (legacy:136856-136864, legacy:311889), so its designer
- * notes never draw. No two strings on the screen may overprint. */
-TEST(mp_room_chat_template_is_not_drawn) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    Multiplayer_Tick(&platform, 1.0f / 60.0f);
-
-    GUIRuntime *rt = Multiplayer_Runtime();
-    ASSERT_NOT_NULL(rt);
-    SDL_Rect box[64];
-    const char *text[64];
-    int n = 0;
-    for (int i = 0; i < GUIRuntime_NumWidgets(rt) && n < 64; i++) {
-        if (GUIRuntime_TextDrawRect(rt, i, &box[n]) != 0) continue;
-        text[n++] = GUIRuntime_WidgetAt(rt, i)->display_text;
-    }
-    ASSERT(n > 0);
-    int overprints = 0;
-    for (int a = 0; a < n; a++) {
-        for (int b = a + 1; b < n; b++) {
-            if (!SDL_HasIntersection(&box[a], &box[b])) continue;
-            printf("'%s' overprints '%s' ", text[a], text[b]);
-            overprints++;
-        }
-    }
-    ASSERT_EQ_INT(0, overprints);
-    ASSERT_EQ_INT(1, GUIRuntime_WidgetHidden(rt, "ChatTemplate"));
-    ASSERT_EQ_INT(1, GUIRuntime_WidgetHidden(rt, "ChatPlayerName"));
-    ASSERT_EQ_INT(1, GUIRuntime_WidgetHidden(rt, "Message"));
-
-    Multiplayer_Shutdown();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* MapName, under the chat, carries the chosen map's name
- * (legacy:137716-137722), never the .gui's "Map Info" placeholder. */
-TEST(mp_room_map_info_names_the_chosen_map) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    Multiplayer_Tick(&platform, 1.0f / 60.0f);
-
-    GUIRuntime *rt = Multiplayer_Runtime();
-    ASSERT_NOT_NULL(rt);
-    const GUIWidget *mn = GUIRuntime_WidgetByName(rt, "MapName");
-    ASSERT_NOT_NULL(mn);
-    ASSERT_EQ_INT(0, GUIRuntime_WidgetHidden(rt, "MapName"));
-    printf("(MapName '%s') ", mn->display_text);
-    ASSERT(mn->display_text[0] != '\0');
-    ASSERT(strcmp(mn->display_text, "Map Info") != 0);
-
-    /* A map the table does not name shows its file name with each word
-     * capitalised, and the table's name wins when it has one
-     * (legacy:167724). */
-    ASSERT_EQ_INT(0, Multiplayer_SelectMap("angvir's maze"));
-    Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    ASSERT_EQ_STR("Angvir's Maze", mn->display_text);
-    if (Multiplayer_SelectMap("meredoc keys_jm") == 0) {
-        Multiplayer_Tick(&platform, 1.0f / 60.0f);
-        ASSERT_EQ_STR("Meredoc Keys", mn->display_text);
-    }
-    /* A map that ships as a pack in Maps is a map like any other
-     * here, so the room can pick one of the 181 (see tak_maps.h). */
-    ASSERT_EQ_INT(0, Multiplayer_SelectMap("adamantine gate"));
-    Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    ASSERT_EQ_STR("Adamantine Gate", mn->display_text);
-    ASSERT(Multiplayer_SelectMap("no such map") != 0);
-
-    Multiplayer_Shutdown();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
+    return -1;
 }
 
 /* At open the original hides every row's ready box (legacy:136181-136196),
@@ -4412,7 +3713,8 @@ TEST(mp_room_rows_show_the_host_and_empty_slots) {
     if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
     ASSERT_EQ_INT(0, UI_Init());
     ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    ASSERT_EQ_INT(GAMESTATE_MULTIPLAYER, Multiplayer_Tick(&platform, 1.0f / 60.0f));
+    ASSERT_EQ_INT(0, save_and_check_canvas("test_ui_multiplayer.bmp"));
 
     GUIRuntime *rt = Multiplayer_Runtime();
     ASSERT_NOT_NULL(rt);
@@ -4450,43 +3752,109 @@ TEST(mp_room_rows_show_the_host_and_empty_slots) {
     ASSERT_EQ_INT(1, host_ready);
     ASSERT_EQ_INT(1, host_side);
 
-    Multiplayer_Shutdown();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* A header's drawn text box, by the text it carries. */
-static int header_text_box(GUIRuntime *rt, const char *text, SDL_Rect *out) {
+    /* The headers and labels are string keys (_MPGo_, _MPUnits_) the
+     * original runs through the translate table before drawing
+     * (legacy:267931). None may reach the screen raw. */
+    int raw = 0, saw_units = 0, saw_color = 0;
     for (int i = 0; i < GUIRuntime_NumWidgets(rt); i++) {
+        if (GUIRuntime_WidgetHiddenAt(rt, i)) continue;
         const GUIWidget *w = GUIRuntime_WidgetAt(rt, i);
-        if (strcmp(w->display_text, text) != 0) continue;
-        if (GUIRuntime_TextDrawRect(rt, i, out) == 0) return 1;
+        if (strncmp(w->display_text, "_MP", 3) == 0 ||
+            strncmp(w->tooltip, "_MP", 3) == 0) {
+            printf("raw key '%s' '%s' ", w->display_text, w->tooltip);
+            raw++;
+        }
+        if (strcmp(w->display_text, "Units") == 0) saw_units = 1;
+        if (strcmp(w->display_text, "Color") == 0) saw_color = 1;
     }
-    return 0;
-}
+    ASSERT_EQ_INT(0, raw);
+    ASSERT_EQ_INT(1, saw_units);
+    ASSERT_EQ_INT(1, saw_color);
 
-/* Each string in a .gui carries an alignment with it (legacy:313470-313478),
- * and both battle screens rely on it for the column headers: multi puts
- * Color in a 49 wide cell at x=281 with Team at x=325, single puts Color at
- * x=271 with Team at x=314. Drawn from the left edge they read as
- * "ColorTeam". */
-TEST(battle_screens_column_headers_keep_a_gap) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
+    /* ChatTemplate and its children are the chat list's line template,
+     * which the original deletes from the dialog (legacy:136856-136864,
+     * legacy:311889). No two strings on the screen may overprint. */
+    SDL_Rect box[64];
+    const char *text[64];
+    int n = 0;
+    for (int i = 0; i < GUIRuntime_NumWidgets(rt) && n < 64; i++) {
+        if (GUIRuntime_TextDrawRect(rt, i, &box[n]) != 0) continue;
+        text[n++] = GUIRuntime_WidgetAt(rt, i)->display_text;
+    }
+    ASSERT(n > 0);
+    int overprints = 0;
+    for (int a = 0; a < n; a++) {
+        for (int b = a + 1; b < n; b++) {
+            if (!SDL_HasIntersection(&box[a], &box[b])) continue;
+            printf("'%s' overprints '%s' ", text[a], text[b]);
+            overprints++;
+        }
+    }
+    ASSERT_EQ_INT(0, overprints);
+    ASSERT_EQ_INT(1, GUIRuntime_WidgetHidden(rt, "ChatTemplate"));
+    ASSERT_EQ_INT(1, GUIRuntime_WidgetHidden(rt, "ChatPlayerName"));
+    ASSERT_EQ_INT(1, GUIRuntime_WidgetHidden(rt, "Message"));
 
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    Multiplayer_Tick(&platform, 1.0f / 60.0f);
-    GUIRuntime *rt = Multiplayer_Runtime();
-    ASSERT_NOT_NULL(rt);
+    /* The bottom buttons' art keeps its authored 49x62, the well behind
+     * it, rather than squeezing into the 39x51 cell (legacy:318493-318513,
+     * legacy:315122). */
+    int idx = widget_index_named(rt, "Previous");
+    ASSERT(idx >= 0);
+    SDL_Rect art;
+    ASSERT_EQ_INT(0, GUIRuntime_WidgetDrawRect(rt, idx, &art));
+    printf("(Previous art %dx%d at %d,%d) ", art.w, art.h, art.x, art.y);
+    ASSERT_EQ_INT(59, art.x);
+    ASSERT_EQ_INT(407, art.y);
+    ASSERT_EQ_INT(49, art.w);
+    ASSERT_EQ_INT(62, art.h);
+
+    /* The unit count sits right of its cell, and the 69 px bar art stops
+     * short of it. Stretched to its 91 px cell it ran over the "5". */
+    int bar = widget_index_named(rt, "MaxUnits");
+    int val = widget_index_named(rt, "NumberOfUnits");
+    ASSERT(bar >= 0);
+    ASSERT(val >= 0);
+    SDL_Rect bar_art, value;
+    ASSERT_EQ_INT(0, GUIRuntime_WidgetDrawRect(rt, bar, &bar_art));
+    ASSERT_EQ_INT(0, GUIRuntime_TextDrawRect(rt, val, &value));
+    printf("(bar %d..%d value %d..%d) ", bar_art.x, bar_art.x + bar_art.w,
+           value.x, value.x + value.w);
+    ASSERT_EQ_INT(SDL_FALSE, SDL_HasIntersection(&bar_art, &value));
+
+    /* Each .gui string carries its alignment (legacy:313470-313478), and
+     * the column headers rely on it. From the left edge they read as
+     * "ColorTeam", here and on the skirmish screen below. */
     SDL_Rect color, team;
     ASSERT_EQ_INT(1, header_text_box(rt, "Color", &color));
     ASSERT_EQ_INT(1, header_text_box(rt, "Team", &team));
     printf("(room Color %d..%d Team %d..%d) ",
            color.x, color.x + color.w, team.x, team.x + team.w);
     ASSERT(team.x - (color.x + color.w) >= 2);
+
+    /* MapName, under the chat, carries the chosen map's name
+     * (legacy:137716-137722), never the .gui's "Map Info" placeholder. */
+    const GUIWidget *mn = GUIRuntime_WidgetByName(rt, "MapName");
+    ASSERT_NOT_NULL(mn);
+    ASSERT_EQ_INT(0, GUIRuntime_WidgetHidden(rt, "MapName"));
+    printf("(MapName '%s') ", mn->display_text);
+    ASSERT(mn->display_text[0] != '\0');
+    ASSERT(strcmp(mn->display_text, "Map Info") != 0);
+    /* A map the table does not name shows its file name with each word
+     * capitalised, and the table's name wins when it has one
+     * (legacy:167724). */
+    ASSERT_EQ_INT(0, Multiplayer_SelectMap("angvir's maze"));
+    Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    ASSERT_EQ_STR("Angvir's Maze", mn->display_text);
+    if (Multiplayer_SelectMap("meredoc keys_jm") == 0) {
+        Multiplayer_Tick(&platform, 1.0f / 60.0f);
+        ASSERT_EQ_STR("Meredoc Keys", mn->display_text);
+    }
+    /* A map that ships as a pack in Maps is a map like any other
+     * here, so the room can pick one of the 181 (see tak_maps.h). */
+    ASSERT_EQ_INT(0, Multiplayer_SelectMap("adamantine gate"));
+    Multiplayer_Tick(&platform, 1.0f / 60.0f);
+    ASSERT_EQ_STR("Adamantine Gate", mn->display_text);
+    ASSERT(Multiplayer_SelectMap("no such map") != 0);
     Multiplayer_Shutdown();
 
     ASSERT_EQ_INT(0, BattleSetup_Init(&platform));
@@ -4500,113 +3868,6 @@ TEST(battle_screens_column_headers_keep_a_gap) {
     ASSERT(team.x - (color.x + color.w) >= 2);
     BattleSetup_Shutdown();
 
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* The index of the first widget carrying a name. */
-static int widget_index_named(GUIRuntime *rt, const char *name) {
-    for (int i = 0; i < GUIRuntime_NumWidgets(rt); i++) {
-        if (tak_stricmp(GUIRuntime_WidgetAt(rt, i)->name, name) == 0) return i;
-    }
-    return -1;
-}
-
-/* Both battle backgrounds leave a well behind each bottom button, 49x62
- * at (59,407) for Previous, and the authored art is exactly that size
- * while the .gui cell is only 39x51. Art squeezed into the cell leaves
- * the well's right and bottom edges bare, which is the dark L beside the
- * buttons. Legacy hands the cell to the sprite draw and the art keeps its
- * own size (legacy:318493-318513, legacy:315122). */
-TEST(battle_room_button_art_keeps_its_authored_size) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    Multiplayer_Tick(&platform, 1.0f / 60.0f);
-
-    GUIRuntime *rt = Multiplayer_Runtime();
-    ASSERT_NOT_NULL(rt);
-    int idx = widget_index_named(rt, "Previous");
-    ASSERT(idx >= 0);
-    SDL_Rect art;
-    ASSERT_EQ_INT(0, GUIRuntime_WidgetDrawRect(rt, idx, &art));
-    printf("(Previous art %dx%d at %d,%d) ", art.w, art.h, art.x, art.y);
-    ASSERT_EQ_INT(59, art.x);
-    ASSERT_EQ_INT(407, art.y);
-    ASSERT_EQ_INT(49, art.w);
-    ASSERT_EQ_INT(62, art.h);
-
-    Multiplayer_Shutdown();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* The unit count sits at the right of its cell. The bar art is 69 px
- * wide with an 11 px hotspot, so it stops short of the value, but
- * stretched to its 91 px cell it runs over the "5" of 500. */
-TEST(battle_room_units_bar_does_not_cover_its_value) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Multiplayer_Init(&platform));
-    Multiplayer_Tick(&platform, 1.0f / 60.0f);
-
-    GUIRuntime *rt = Multiplayer_Runtime();
-    ASSERT_NOT_NULL(rt);
-    int bar = widget_index_named(rt, "MaxUnits");
-    int val = widget_index_named(rt, "NumberOfUnits");
-    ASSERT(bar >= 0);
-    ASSERT(val >= 0);
-    SDL_Rect art, text;
-    ASSERT_EQ_INT(0, GUIRuntime_WidgetDrawRect(rt, bar, &art));
-    ASSERT_EQ_INT(0, GUIRuntime_TextDrawRect(rt, val, &text));
-    printf("(bar %d..%d value %d..%d) ", art.x, art.x + art.w,
-           text.x, text.x + text.w);
-    ASSERT_EQ_INT(SDL_FALSE, SDL_HasIntersection(&art, &text));
-
-    Multiplayer_Shutdown();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* The colour a slot ends up on is the index the world receives, and the
- * table's swatch is the colour the authored frame actually paints. */
-TEST(battle_setup_color_index_reaches_world) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, BattleSetup_Init(&platform));
-    ASSERT(BattleSetup_MapCount() > 0);
-
-    /* Cycling never lands on a colour another occupied slot holds
-     * (legacy:135368) and always stays in range. */
-    for (int step = 0; step < TAK_PLAYER_COLOR_COUNT * 2; step++) {
-        BattleSetup_CyclePlayerColor(0);
-        const BattleConfig *c = BattleSetup_Config();
-        ASSERT(c->players[0].color >= 0);
-        ASSERT(c->players[0].color < TAK_PLAYER_COLOR_COUNT);
-        ASSERT(c->players[0].color != c->players[1].color);
-    }
-
-    const BattleConfig *cfg = BattleSetup_Config();
-    int chosen0 = cfg->players[0].color;
-    int chosen1 = cfg->players[1].color;
-
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, cfg, BattleSetup_MapKey(0), "aramon"));
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    ASSERT_EQ_INT(chosen0, world->cfg.players[0].color);
-    ASSERT_EQ_INT(chosen1, world->cfg.players[1].color);
-    World_End(&platform);
-
-    BattleSetup_Shutdown();
     UI_Shutdown();
     teardown_platform(&platform);
     VFS_Shutdown();
@@ -4707,9 +3968,30 @@ TEST(options_music_level_is_kept_by_ok_and_undone_by_cancel) {
 
     TAK_Music_SetVolume(64);
     Settings_SetInt("MusicOn", 1);
+    Options_SetReturnState(GAMESTATE_MENU);
+
+    /* Unticked, the slider will not answer and the level stays put.
+     * Ticked again, it answers and the level is still there. */
+    ASSERT_EQ_INT(0, Options_Init(&platform));
+    ASSERT_EQ_INT(1, Options_ClickWidget("Music"));
+    ASSERT_EQ_INT(1, Options_ClickWidget("MusicOn"));
+    ASSERT_EQ_INT(0, Settings_GetInt("MusicOn", 1));
+    ASSERT_EQ_INT(0, Options_DebugSetVolume(20));
+    ASSERT_EQ_INT(50, Options_DebugVolume());
+    ASSERT_EQ_INT(1, Options_ClickWidget("MusicOn"));
+    ASSERT_EQ_INT(1, Settings_GetInt("MusicOn", 0));
+    ASSERT_EQ_INT(1, Options_DebugSetVolume(20));
+    ASSERT_EQ_INT(20, Options_DebugVolume());
+    /* Down to zero is off, and coming back up off zero is on again. */
+    ASSERT_EQ_INT(1, Options_DebugSetVolume(0));
+    ASSERT_EQ_INT(0, Settings_GetInt("MusicOn", 1));
+    ASSERT_EQ_INT(0, Options_DebugSetVolume(40));
+    ASSERT_EQ_INT(1, Options_ClickWidget("Cancel"));
+    Options_Shutdown();
+    TAK_Music_SetVolume(64);
+    Settings_SetInt("MusicOn", 1);
 
     /* Cancel puts back the level the dialog opened on. */
-    Options_SetReturnState(GAMESTATE_MENU);
     ASSERT_EQ_INT(0, Options_Init(&platform));
     ASSERT_EQ_INT(1, Options_ClickWidget("Music"));
     ASSERT_EQ_INT(50, Options_DebugVolume());   /* 64 of 127 reads as 50 */
@@ -4781,6 +4063,63 @@ TEST(options_music_level_is_kept_by_ok_and_undone_by_cancel) {
     TAK_Music_SetVolume(64);
     Settings_SetInt("MusicOn", 1);
     Settings_SetInt("MusicVolume", 50);
+    ASSERT_EQ_INT(0, Settings_Save());
+
+    /* Sound On is the top switch of its page: off it silences the
+     * effects, refuses the level and locks the Unit Sounds box under it.
+     * Unit Sounds alone takes the voices. Neither reaches the music. */
+    TAK_Sound_SetMasterVolume(64);
+    TAK_Sound_SetEnabled(1);
+    GameSound_SetUnitVoicesOn(1);
+    Settings_SetInt("SoundOn", 1);
+    ASSERT_EQ_INT(0, Options_Init(&platform));
+    ASSERT_EQ_INT(1, Options_ClickWidget("Sound"));
+    ASSERT_EQ_INT(50, Options_DebugVolume());
+    ASSERT_EQ_INT(1, Options_ClickWidget("SoundOn"));
+    ASSERT_EQ_INT(0, TAK_Sound_IsEnabled());
+    ASSERT_EQ_INT(0, Options_DebugSetVolume(20));
+    ASSERT_EQ_INT(50, Options_DebugVolume());
+    ASSERT_EQ_INT(1, Options_ClickWidget("incbutton"));   /* taken, ignored */
+    ASSERT_EQ_INT(50, Options_DebugVolume());
+    ASSERT_EQ_INT(1, Options_ClickWidget("UnitSounds"));
+    ASSERT_EQ_INT(1, GameSound_UnitVoicesOn());   /* locked, so unchanged */
+    ASSERT_EQ_INT(64, TAK_Music_GetVolume());
+    ASSERT_EQ_INT(1, Settings_GetInt("MusicOn", 0));
+    /* On again: the level answers and is where it was left. */
+    ASSERT_EQ_INT(1, Options_ClickWidget("SoundOn"));
+    ASSERT_EQ_INT(1, TAK_Sound_IsEnabled());
+    ASSERT_EQ_INT(1, Options_DebugSetVolume(20));
+    ASSERT_EQ_INT(20, Options_DebugVolume());
+    ASSERT_EQ_INT(1, Options_ClickWidget("UnitSounds"));
+    ASSERT_EQ_INT(0, GameSound_UnitVoicesOn());
+    ASSERT_EQ_INT(1, TAK_Sound_IsEnabled());
+    ASSERT_EQ_INT(20, Options_DebugVolume());
+    /* Cancel puts the page back where it was found. */
+    ASSERT_EQ_INT(1, Options_ClickWidget("Cancel"));
+    ASSERT_EQ_INT(1, TAK_Sound_IsEnabled());
+    ASSERT_EQ_INT(1, GameSound_UnitVoicesOn());
+    ASSERT_EQ_INT(64, TAK_Sound_GetMasterVolume());
+    Options_Shutdown();
+    /* Ok writes the page out, and the file is what a later run reads. */
+    ASSERT_EQ_INT(0, Options_Init(&platform));
+    ASSERT_EQ_INT(1, Options_ClickWidget("Sound"));
+    ASSERT_EQ_INT(1, Options_DebugSetVolume(30));
+    ASSERT_EQ_INT(1, Options_ClickWidget("UnitSounds"));
+    ASSERT_EQ_INT(1, Options_ClickWidget("Ok"));
+    Options_Shutdown();
+    Settings_SetInt("SoundVolume", -1);
+    Settings_SetInt("UnitSounds", -1);
+    ASSERT_EQ_INT(0, Settings_Load());
+    ASSERT_EQ_INT(30, Settings_GetInt("SoundVolume", -1));
+    ASSERT_EQ_INT(0,  Settings_GetInt("UnitSounds", -1));
+    /* The switches and the level are global, Ok wrote them to the file,
+     * and the cases after this one play unit voices. */
+    TAK_Sound_SetEnabled(1);
+    TAK_Sound_SetMasterVolume(64);
+    GameSound_SetUnitVoicesOn(1);
+    Settings_SetInt("SoundOn", 1);
+    Settings_SetInt("UnitSounds", 1);
+    Settings_SetInt("SoundVolume", 50);
     ASSERT_EQ_INT(0, Settings_Save());
 
     UI_Shutdown();
@@ -4879,23 +4218,10 @@ TEST(the_lobbys_options_close_back_onto_the_lobby) {
     ASSERT_EQ_INT(GAMESTATE_BATTLE_SETUP, BattleSetup_Tick(&platform, 1.0f / 60.0f));
     ASSERT_EQ_INT(0, BattleSetup_OptionsOpen());
     ASSERT_EQ_INT(side, BattleSetup_Config()->players[0].side);
-
     BattleSetup_Shutdown();
-    Settings_SetDirectory(NULL);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
 
-/* Options remembers where it goes back to, and the lobby now sets that
- * to itself. The main menu's Options goes back to the main menu however
- * it was last left. */
-TEST(the_main_menus_options_close_back_onto_the_menu) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    Settings_SetDirectory(".");
+    /* Options remembers where it goes back to, and the lobby set that to
+     * itself. The main menu's Options still goes back to the main menu. */
     Options_SetReturnState(GAMESTATE_BATTLE_SETUP);
     ASSERT_EQ_INT(0, MainMenu_Init(&platform));
     MainMenu_DebugPress(4);
@@ -4905,131 +4231,8 @@ TEST(the_main_menus_options_close_back_onto_the_menu) {
     ASSERT_EQ_INT(1, Options_ClickWidget("Cancel"));
     ASSERT_EQ_INT(GAMESTATE_MENU, Options_Tick(&platform, 1.0f / 60.0f));
     Options_Shutdown();
+
     Settings_SetDirectory(NULL);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-TEST(options_music_off_takes_the_level_with_it) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    Settings_SetDirectory(".");
-
-    TAK_Music_SetVolume(64);
-    Settings_SetInt("MusicOn", 1);
-
-    Options_SetReturnState(GAMESTATE_MENU);
-    ASSERT_EQ_INT(0, Options_Init(&platform));
-    ASSERT_EQ_INT(1, Options_ClickWidget("Music"));
-
-    /* Unticked, the slider will not answer and the level stays put. */
-    ASSERT_EQ_INT(1, Options_ClickWidget("MusicOn"));
-    ASSERT_EQ_INT(0, Settings_GetInt("MusicOn", 1));
-    ASSERT_EQ_INT(0, Options_DebugSetVolume(20));
-    ASSERT_EQ_INT(50, Options_DebugVolume());
-
-    /* Ticked again, it answers and the level that was set is still there. */
-    ASSERT_EQ_INT(1, Options_ClickWidget("MusicOn"));
-    ASSERT_EQ_INT(1, Settings_GetInt("MusicOn", 0));
-    ASSERT_EQ_INT(1, Options_DebugSetVolume(20));
-    ASSERT_EQ_INT(20, Options_DebugVolume());
-
-    /* Down to zero is off, and coming back up off zero is on again. */
-    ASSERT_EQ_INT(1, Options_DebugSetVolume(0));
-    ASSERT_EQ_INT(0, Settings_GetInt("MusicOn", 1));
-    ASSERT_EQ_INT(0, Options_DebugSetVolume(40));
-
-    ASSERT_EQ_INT(1, Options_ClickWidget("Cancel"));
-    Options_Shutdown();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* Sound On is the top switch of its page: off it silences the effects,
- * refuses the level and locks the Unit Sounds box under it. Unit Sounds
- * alone takes the voices and leaves the level. Neither reaches the
- * music, which keeps its own switch and its own level. */
-TEST(options_sound_switch_is_the_top_of_its_page) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    Settings_SetDirectory(".");
-
-    TAK_Sound_SetMasterVolume(64);
-    TAK_Sound_SetEnabled(1);
-    GameSound_SetUnitVoicesOn(1);
-    Settings_SetInt("SoundOn", 1);
-    TAK_Music_SetVolume(64);
-    Settings_SetInt("MusicOn", 1);
-
-    Options_SetReturnState(GAMESTATE_MENU);
-    ASSERT_EQ_INT(0, Options_Init(&platform));
-    ASSERT_EQ_INT(1, Options_ClickWidget("Sound"));
-    ASSERT_EQ_INT(50, Options_DebugVolume());
-
-    /* Off: no effects, no level, and the box below will not answer. */
-    ASSERT_EQ_INT(1, Options_ClickWidget("SoundOn"));
-    ASSERT_EQ_INT(0, TAK_Sound_IsEnabled());
-    ASSERT_EQ_INT(0, Options_DebugSetVolume(20));
-    ASSERT_EQ_INT(50, Options_DebugVolume());
-    ASSERT_EQ_INT(1, Options_ClickWidget("incbutton"));   /* taken, ignored */
-    ASSERT_EQ_INT(50, Options_DebugVolume());
-    ASSERT_EQ_INT(1, Options_ClickWidget("UnitSounds"));
-    ASSERT_EQ_INT(1, GameSound_UnitVoicesOn());   /* locked, so unchanged */
-
-    /* The music is none of its business. */
-    ASSERT_EQ_INT(64, TAK_Music_GetVolume());
-    ASSERT_EQ_INT(1, Settings_GetInt("MusicOn", 0));
-
-    /* On again: the level answers and is where it was left. */
-    ASSERT_EQ_INT(1, Options_ClickWidget("SoundOn"));
-    ASSERT_EQ_INT(1, TAK_Sound_IsEnabled());
-    ASSERT_EQ_INT(1, Options_DebugSetVolume(20));
-    ASSERT_EQ_INT(20, Options_DebugVolume());
-
-    /* Unit Sounds takes the voices and nothing else. */
-    ASSERT_EQ_INT(1, Options_ClickWidget("UnitSounds"));
-    ASSERT_EQ_INT(0, GameSound_UnitVoicesOn());
-    ASSERT_EQ_INT(1, TAK_Sound_IsEnabled());
-    ASSERT_EQ_INT(20, Options_DebugVolume());
-
-    /* Cancel puts the page back where it was found. */
-    ASSERT_EQ_INT(1, Options_ClickWidget("Cancel"));
-    ASSERT_EQ_INT(1, TAK_Sound_IsEnabled());
-    ASSERT_EQ_INT(1, GameSound_UnitVoicesOn());
-    ASSERT_EQ_INT(64, TAK_Sound_GetMasterVolume());
-    Options_Shutdown();
-
-    /* Ok writes the page out, and the file is what a later run reads. */
-    ASSERT_EQ_INT(0, Options_Init(&platform));
-    ASSERT_EQ_INT(1, Options_ClickWidget("Sound"));
-    ASSERT_EQ_INT(1, Options_DebugSetVolume(30));
-    ASSERT_EQ_INT(1, Options_ClickWidget("UnitSounds"));
-    ASSERT_EQ_INT(1, Options_ClickWidget("Ok"));
-    Options_Shutdown();
-
-    Settings_SetInt("SoundVolume", -1);
-    Settings_SetInt("UnitSounds", -1);
-    ASSERT_EQ_INT(0, Settings_Load());
-    ASSERT_EQ_INT(30, Settings_GetInt("SoundVolume", -1));
-    ASSERT_EQ_INT(0,  Settings_GetInt("UnitSounds", -1));
-
-    /* Hand the mixer and the store back the way they were found: the
-     * switches and the level are global, Ok wrote them to the file, and
-     * the cases after this one play unit voices. */
-    TAK_Sound_SetEnabled(1);
-    TAK_Sound_SetMasterVolume(64);
-    GameSound_SetUnitVoicesOn(1);
-    Settings_SetInt("SoundOn", 1);
-    Settings_SetInt("UnitSounds", 1);
-    Settings_SetInt("SoundVolume", 50);
-    ASSERT_EQ_INT(0, Settings_Save());
-
     UI_Shutdown();
     teardown_platform(&platform);
     VFS_Shutdown();
@@ -9509,68 +8712,6 @@ static int story_next_is_loading(int next) {
            Credits_RequestedState() == GAMESTATE_GAME_LOADING;
 }
 
-/* Issue #179. A mission's clips are named after it and nothing else
- * names them: Movies\<stem>.bik before it (legacy:168662) and
- * Movies\Post<stem>.bik after it (legacy:168719). The install has one
- * before every mission of the first campaign and one after the last of
- * Aramon's. Starting a mission that has one goes to the clip, and the
- * clip hands over to loading. Issue #538: the kingdom's shield plays
- * first, Movies\<side>.bik for the side Player1 plays
- * (legacy:241639-241662). */
-TEST(story_a_mission_with_a_clip_plays_it_first) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    char clip[160];
-    if (!Story_MissionClip("takmission01_mt", 0, clip, sizeof(clip)))
-        SKIP("this install has no mission clips");
-    ASSERT_EQ_STR("Movies/takmission01_mt.bik", clip);
-    /* Found whatever case the file on disk is in. */
-    ASSERT_EQ_INT(1, Story_MissionClip("TAKMISSION01_MT", 0, clip, sizeof(clip)));
-    /* Most missions have nothing after them, and one does. */
-    ASSERT_EQ_INT(0, Story_MissionClip("takmission01_mt", 1, clip, sizeof(clip)));
-    ASSERT_EQ_INT(1, Story_MissionClip("takmission24_mt", 1, clip, sizeof(clip)));
-    ASSERT_EQ_STR("Movies/Posttakmission24_mt.bik", clip);
-    ASSERT_EQ_INT(0, Story_MissionClip("no such mission", 0, clip, sizeof(clip)));
-    ASSERT_EQ_INT(0, Story_MissionClip("", 0, clip, sizeof(clip)));
-
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    int next = Story_StartMission(&platform, 0);
-    ASSERT_EQ_INT(GAMESTATE_CREDITS, next);
-    ASSERT_EQ_STR("Movies/ARAMON.bik", Credits_RequestedClip());
-    ASSERT_EQ_STR("Movies/takmission01_mt.bik", Credits_RequestedThen());
-    ASSERT_EQ_INT(GAMESTATE_GAME_LOADING, Credits_RequestedState());
-    /* The mission is set up behind the clip, not after it. */
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    ASSERT_EQ_STR("takmission01_mt", world->map_name);
-    /* And the clip screen opens it and goes where it was told. */
-    ASSERT_EQ_INT(0, Credits_Init(&platform));
-    ASSERT_EQ_INT(GAMESTATE_GAME_LOADING, Credits_ReturnState());
-    ASSERT_EQ_STR("", Credits_RequestedThen());
-    Credits_Shutdown();
-    /* The second clip plays when the first ends: a tick a frame, so the
-     * pair takes the ticks of both shields, 105 and 126 frames. */
-    Credits_RequestPair("Movies/ARAMON.bik", "Movies/ZHON.bik", GAMESTATE_CAMPAIGN);
-    ASSERT_EQ_INT(0, Credits_Init(&platform));
-    int ticks = 0;
-    next = GAMESTATE_CREDITS;
-    while (next == GAMESTATE_CREDITS && ticks++ < 1000)
-        next = Credits_Tick(&platform, 1.0f);
-    ASSERT_EQ_INT(GAMESTATE_CAMPAIGN, next);
-    printf("(%d ticks) ", ticks);
-    ASSERT(ticks >= 200 && ticks < 300);
-    Credits_Shutdown();
-    /* A first clip the install lacks leaves the second. */
-    Credits_RequestPair("Movies/NOSUCHSIDE.bik", "Movies/ZHON.bik", GAMESTATE_CAMPAIGN);
-    ASSERT_EQ_INT(0, Credits_Init(&platform));
-    Credits_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 /* Issue #19. What a player does: wins the first chapter, presses
  * Proceed, and starts the second from the book. The second chapter's
  * clip is asked for and opens, the same way the first one was, because
@@ -9580,6 +8721,19 @@ TEST(the_next_chapter_plays_its_clip_after_a_win) {
     char clip[160];
     if (!Story_MissionClip("takmission02_mt", 0, clip, sizeof(clip)))
         SKIP("this install has no mission clips");
+    /* Issue #179. A mission's clips are named after it and nothing else
+     * names them: Movies\<stem>.bik before it (legacy:168662) and
+     * Movies\Post<stem>.bik after it (legacy:168719). */
+    ASSERT_EQ_INT(1, Story_MissionClip("takmission01_mt", 0, clip, sizeof(clip)));
+    ASSERT_EQ_STR("Movies/takmission01_mt.bik", clip);
+    /* Found whatever case the file on disk is in. */
+    ASSERT_EQ_INT(1, Story_MissionClip("TAKMISSION01_MT", 0, clip, sizeof(clip)));
+    /* Most missions have nothing after them, and one does. */
+    ASSERT_EQ_INT(0, Story_MissionClip("takmission01_mt", 1, clip, sizeof(clip)));
+    ASSERT_EQ_INT(1, Story_MissionClip("takmission24_mt", 1, clip, sizeof(clip)));
+    ASSERT_EQ_STR("Movies/Posttakmission24_mt.bik", clip);
+    ASSERT_EQ_INT(0, Story_MissionClip("no such mission", 0, clip, sizeof(clip)));
+    ASSERT_EQ_INT(0, Story_MissionClip("", 0, clip, sizeof(clip)));
     Settings_SetDirectory(STORY_SCRATCH_DIR);
     (void)Paths_SaveDir();
     remove(Settings_FilePath());
@@ -9590,12 +8744,20 @@ TEST(the_next_chapter_plays_its_clip_after_a_win) {
     Story_SelectCampaign(0);
     Story_SelectChapter(0);
 
-    /* Chapter one goes by way of its clip. */
+    /* Chapter one goes by way of its clip, after the kingdom's shield,
+     * Movies\<side>.bik for the side Player1 plays (issue #538,
+     * legacy:241639-241662). The mission is set up behind the clip. */
     int next = Story_StartMission(&platform, 0);
     ASSERT_EQ_INT(GAMESTATE_CREDITS, next);
+    ASSERT_EQ_STR("Movies/ARAMON.bik", Credits_RequestedClip());
     ASSERT_EQ_STR("Movies/takmission01_mt.bik", Credits_RequestedThen());
+    ASSERT_EQ_INT(GAMESTATE_GAME_LOADING, Credits_RequestedState());
+    ASSERT_NOT_NULL(World_Get());
+    ASSERT_EQ_STR("takmission01_mt", World_Get()->map_name);
+    /* And the clip screen opens it and goes where it was told. */
     ASSERT_EQ_INT(0, Credits_Init(&platform));
     ASSERT_EQ_INT(GAMESTATE_GAME_LOADING, Credits_ReturnState());
+    ASSERT_EQ_STR("", Credits_RequestedThen());
     Credits_Shutdown();
     ASSERT_EQ_INT(0, Loading_Init(&platform));
     next = GAMESTATE_GAME_LOADING;
@@ -9633,9 +8795,26 @@ TEST(the_next_chapter_plays_its_clip_after_a_win) {
     world = World_Get();
     ASSERT_NOT_NULL(world);
     ASSERT_EQ_STR("takmission02_mt", world->map_name);
-
     World_End(&platform);
     Story_Shutdown();
+
+    /* The second clip plays when the first ends: a tick a frame, so the
+     * pair takes the ticks of both shields, 105 and 126 frames. */
+    Credits_RequestPair("Movies/ARAMON.bik", "Movies/ZHON.bik", GAMESTATE_CAMPAIGN);
+    ASSERT_EQ_INT(0, Credits_Init(&platform));
+    int ticks = 0;
+    next = GAMESTATE_CREDITS;
+    while (next == GAMESTATE_CREDITS && ticks++ < 1000)
+        next = Credits_Tick(&platform, 1.0f);
+    ASSERT_EQ_INT(GAMESTATE_CAMPAIGN, next);
+    printf("(%d ticks) ", ticks);
+    ASSERT(ticks >= 200 && ticks < 300);
+    Credits_Shutdown();
+    /* A first clip the install lacks leaves the second. */
+    Credits_RequestPair("Movies/NOSUCHSIDE.bik", "Movies/ZHON.bik", GAMESTATE_CAMPAIGN);
+    ASSERT_EQ_INT(0, Credits_Init(&platform));
+    Credits_Shutdown();
+
     story_hand_the_name_back();
     Settings_SetDirectory(NULL);
     UI_Shutdown();
@@ -9689,6 +8868,15 @@ TEST(a_mission_gives_each_player_the_side_its_line_names) {
  * offers all three files it ships. The list is sorted on the shown name,
  * case-insensitively (legacy:261900-261990). */
 TEST(story_offers_every_campaign_file_with_the_expansion) {
+    /* The base game ships the one book. */
+    if (mount_base_game() != 0) SKIP("no game dir");
+    int base_count = Story_CampaignCount();
+    char first[64] = "";
+    if (base_count > 0) snprintf(first, sizeof first, "%s", Story_CampaignName(0));
+    VFS_Shutdown();
+    ASSERT_EQ_INT(1, base_count);
+    ASSERT_EQ_STR("Book of Darien", first);
+
     if (mount_iron_plague() != 0) SKIP("no game dir");
     if (!install_has_iron_plague_files()) {
         VFS_Shutdown();
@@ -9696,152 +8884,31 @@ TEST(story_offers_every_campaign_file_with_the_expansion) {
     }
     int count = Story_CampaignCount();
     char names[3][64], files[3][64];
+    int alt = -1;
     for (int i = 0; i < 3; i++) {
         snprintf(names[i], sizeof names[i], "%s",
                  i < count ? Story_CampaignName(i) : "");
         snprintf(files[i], sizeof files[i], "%s",
                  i < count ? Story_CampaignFile(i) : "");
-    }
-    VFS_Shutdown();
-
-    /* ipalt.tdf is there and no table names it, so it is not offered
-     * (D-011). */
-    ASSERT_EQ_INT(2, count);
-    ASSERT_EQ_STR("Book of Darien", names[0]);
-    ASSERT_EQ_STR("The Iron Plague", names[1]);
-    ASSERT_EQ_STR("book of darien.tdf", files[0]);
-    ASSERT_EQ_STR("the iron plague.tdf", files[1]);
-    ASSERT_EQ_STR("", files[2]);
-}
-
-TEST(story_offers_one_campaign_in_the_base_game) {
-    if (mount_base_game() != 0) SKIP("no game dir");
-    int count = Story_CampaignCount();
-    char first[64] = "";
-    if (count > 0) snprintf(first, sizeof first, "%s", Story_CampaignName(0));
-    VFS_Shutdown();
-
-    ASSERT_EQ_INT(1, count);
-    ASSERT_EQ_STR("Book of Darien", first);
-}
-
-/* A playtester's report, "campaign": the chooser listed ipalt.tdf,
- * which the retail game never shows. The file is there, the same book
- * as The Iron Plague but for its last chapter, and no translate table
- * names it, so it is not offered (D-011). */
-TEST(story_a_book_no_table_names_is_not_offered) {
-    if (mount_iron_plague() != 0) SKIP("no game dir");
-    if (!install_has_iron_plague_files()) {
-        VFS_Shutdown();
-        SKIP("install has no Iron Plague");
-    }
-    int alt = -1;
-    for (int i = 0; i < Story_CampaignCount(); i++) {
-        const char *f = Story_CampaignFile(i);
-        if (f && tak_stricmp(f, "ipalt.tdf") == 0) alt = i;
+        if (i < count && tak_stricmp(files[i], "ipalt.tdf") == 0) alt = i;
     }
     int alt_present = VFS_FileExists("camps/ipalt.tdf") == 0;
-    VFS_Shutdown();
 
-    ASSERT_EQ_INT(1, alt_present);
-    ASSERT_EQ_INT(-1, alt);
-}
-
-/* ChapterText is the localised title, keyed by the campaign's mission
- * name (legacy:144520-144540), not the raw name the .tdf carries. */
-/* A playtester's report, "campaign": nothing typed showed in Enter Your
- * Name, and the names were in the wrong face. The field is an edit box
- * the runtime draws no text for, so the chooser draws it, and the rows
- * take the plain face the dialog authors. */
-TEST(story_chooser_shows_the_typed_name) {
-    if (mount_iron_plague() != 0) SKIP("no game dir");
-    if (!install_has_iron_plague_files()) {
-        VFS_Shutdown();
-        SKIP("install has no Iron Plague");
-    }
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    Settings_SetDirectory(STORY_SCRATCH_DIR);
-    (void)Paths_SaveDir();
-    remove(Settings_FilePath());
-    ASSERT_EQ_INT(0, Story_Init(&platform));
-    story_open_as("");
-    /* Whatever ran before may have turned typing off. */
-    SDL_StopTextInput();
-    ASSERT_EQ_INT(GAMESTATE_CAMPAIGN, Story_DebugPress("ChangeUser"));
-    ASSERT_EQ_INT(1, Story_ChooserIsOpen());
-    ASSERT_EQ_INT(1, SDL_IsTextInputActive());
-
-    /* A frame with "Lokken" typed. */
-    snprintf(platform.text_in, sizeof(platform.text_in), "Lokken");
-    platform.text_in_len = 6;
-    ASSERT_EQ_INT(GAMESTATE_CAMPAIGN, Story_Tick(&platform, 1.0f / 60.0f));
-    platform.text_in[0] = 0;
-    platform.text_in_len = 0;
-    ASSERT_EQ_STR("Lokken", Story_ChooserName());
-    /* And it is in the frame: ink in the field over its fill. */
-    SDL_Rect field;
-    ASSERT_EQ_INT(1, Story_ChooserNameRect(&field));
-    SDL_Surface *off = UI_Offscreen();
-    ASSERT_NOT_NULL(off);
-    uint32_t fill = SDL_MapRGBA(off->format, 16, 12, 8, 255);
-    int ink = 0;
-    for (int y = field.y; y < field.y + field.h; y++) {
-        for (int x = field.x; x < field.x + field.w; x++) {
-            uint32_t px = ((uint32_t *)((uint8_t *)off->pixels + y * off->pitch))[x];
-            if (px != fill) ink++;
-        }
-    }
-    printf("(%d pixels of ink in the name field) ", ink);
-    ASSERT(ink > 30);
-    /* Ok keeps the name. */
-    ASSERT_EQ_INT(GAMESTATE_CAMPAIGN, Story_DebugPress("OK"));
-    ASSERT_EQ_INT(0, Story_ChooserIsOpen());
-    ASSERT_EQ_STR("Lokken", Story_PlayerName());
-
-    Story_Shutdown();
-    story_hand_the_name_back();
-    Settings_SetDirectory(NULL);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-TEST(story_chapter_title_is_the_localised_one) {
-    if (mount_iron_plague() != 0) SKIP("no game dir");
-    if (!install_has_iron_plague_files()) {
-        VFS_Shutdown();
-        SKIP("install has no Iron Plague");
-    }
+    /* Each book opens on its localised first chapter title. */
     char darien[96] = "", plague[96] = "";
     Story_SelectCampaign(0);
     snprintf(darien, sizeof darien, "%s", Story_ChapterText());
     Story_SelectCampaign(1);
     snprintf(plague, sizeof plague, "%s", Story_ChapterText());
-    VFS_Shutdown();
 
-    ASSERT_EQ_STR("All Hell Broken Loose", darien);
-    ASSERT_EQ_STR("Blood and Gold", plague);
-}
-
-/* The chapter art frame is the chapter number for Book of Darien and
- * 0x32 above it for The Iron Plague. Any other book falls to the
- * catch-all 0x31, whatever chapter it is open at, which is the branch
- * ipalt.tdf takes (legacy:144460-144495). */
-TEST(story_chapter_image_frame_follows_the_campaign) {
-    if (mount_iron_plague() != 0) SKIP("no game dir");
-    if (!install_has_iron_plague_files()) {
-        VFS_Shutdown();
-        SKIP("install has no Iron Plague");
-    }
+    /* The chapter art frame is the chapter number for Book of Darien and
+     * 0x32 above it for The Iron Plague (legacy:144460-144495). */
     Story_SelectCampaign(0);
     Story_UnlockAllChapters();
     Story_SelectChapter(0);
     int darien_first = Story_ChapterImageFrame();
     Story_SelectChapter(5);
     int darien_sixth = Story_ChapterImageFrame();
-
     Story_SelectCampaign(1);
     Story_UnlockAllChapters();
     Story_SelectChapter(0);
@@ -9849,104 +8916,50 @@ TEST(story_chapter_image_frame_follows_the_campaign) {
     int plague_last_chapter = Story_ChapterCount() - 1;
     Story_SelectChapter(plague_last_chapter);
     int plague_last = Story_ChapterImageFrame();
-    VFS_Shutdown();
 
-    ASSERT_EQ_INT(1, darien_first);
-    ASSERT_EQ_INT(6, darien_sixth);
-    ASSERT_EQ_INT(24, plague_last_chapter);
-    ASSERT_EQ_INT(0x32, plague_first);
-    ASSERT_EQ_INT(0x32 + 24, plague_last);
-}
-
-/* Shift held on Play, on The Iron Plague's last chapter, launches the
- * mission that ships with no chapter of its own (legacy:143903-143923). */
-TEST(story_shift_play_on_the_last_chapter_launches_the_hidden_one) {
-    if (mount_iron_plague() != 0) SKIP("no game dir");
-    if (!install_has_iron_plague_files()) {
-        VFS_Shutdown();
-        SKIP("install has no Iron Plague");
-    }
+    /* Shift held on Play, on The Iron Plague's last chapter, launches the
+     * mission that ships with no chapter of its own (legacy:143903-143923). */
     TAK_Platform platform;
     if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-
-    Story_SelectCampaign(1);
-    Story_UnlockAllChapters();
-    Story_SelectChapter(Story_ChapterCount() - 1);
-
     int plain_next = Story_StartChapter(&platform, 0);
     GameWorld *world = World_Get();
     char plain[96] = "";
     if (world) snprintf(plain, sizeof plain, "%s", world->map_name);
     World_End(&platform);
-
     int shift_next = Story_StartChapter(&platform, 1);
     world = World_Get();
     char shifted[96] = "";
     if (world) snprintf(shifted, sizeof shifted, "%s", world->map_name);
     World_End(&platform);
-
     teardown_platform(&platform);
     VFS_Shutdown();
 
+    /* ipalt.tdf is there and no table names it, so it is not offered
+     * (D-011). A playtester saw the chooser list it, which retail never
+     * does. */
+    ASSERT_EQ_INT(2, count);
+    ASSERT_EQ_STR("Book of Darien", names[0]);
+    ASSERT_EQ_STR("The Iron Plague", names[1]);
+    ASSERT_EQ_STR("book of darien.tdf", files[0]);
+    ASSERT_EQ_STR("the iron plague.tdf", files[1]);
+    ASSERT_EQ_STR("", files[2]);
+    ASSERT_EQ_INT(1, alt_present);
+    ASSERT_EQ_INT(-1, alt);
+    ASSERT_EQ_STR("All Hell Broken Loose", darien);
+    ASSERT_EQ_STR("Blood and Gold", plague);
+    ASSERT_EQ_INT(1, darien_first);
+    ASSERT_EQ_INT(6, darien_sixth);
+    ASSERT_EQ_INT(24, plague_last_chapter);
+    ASSERT_EQ_INT(0x32, plague_first);
+    ASSERT_EQ_INT(0x32 + 24, plague_last);
     ASSERT(story_next_is_loading(plain_next));
     ASSERT(story_next_is_loading(shift_next));
     ASSERT_EQ_STR("takx25_dh", plain);
     ASSERT_EQ_STR("takx26_dh", shifted);
 }
 
-/* The page turners stop at the furthest chapter reached. A win moves
- * it on, a loss leaves it (legacy:144404-144422). */
-TEST(story_a_won_mission_opens_the_next_chapter) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    /* A win is written down now, so this needs a book nothing else in
-     * the run has opened and a settings file of its own. */
-    Settings_SetDirectory(STORY_SCRATCH_DIR);
-    remove(Settings_FilePath());
-    story_open_as("Lokken");
-    Story_SelectCampaign(0);
-    Story_SelectChapter(0);
-    int start_high = Story_HighWaterChapter();
-
-    Story_MissionFinished(0);
-    int after_loss = Story_HighWaterChapter();
-    int chapter_after_loss = Story_SelectedChapter();
-
-    Story_MissionFinished(1);
-    int after_win = Story_HighWaterChapter();
-    int chapter_after_win = Story_SelectedChapter();
-    VFS_Shutdown();
-    story_hand_the_name_back();
-    Settings_SetDirectory(NULL);
-
-    ASSERT_EQ_INT(0, start_high);
-    ASSERT_EQ_INT(0, after_loss);
-    ASSERT_EQ_INT(0, chapter_after_loss);
-    ASSERT_EQ_INT(1, after_win);
-    ASSERT_EQ_INT(1, chapter_after_win);
-}
-
-/* Typing the cheat sets the high water mark to the whole campaign
- * (legacy:144228-144232). */
-TEST(story_wasabi_unlocks_every_chapter) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    story_open_as("Ari");
-    Story_SelectCampaign(0);
-    Story_SelectChapter(0);
-    int locked = Story_HighWaterChapter();
-    Story_TypeText("wasab");
-    int part_way = Story_HighWaterChapter();
-    Story_TypeText("i");
-    int unlocked = Story_HighWaterChapter();
-    int chapters = Story_ChapterCount();
-    story_hand_the_name_back();
-    VFS_Shutdown();
-
-    ASSERT_EQ_INT(0, locked);
-    ASSERT_EQ_INT(0, part_way);
-    ASSERT_EQ_INT(48, chapters);
-    ASSERT_EQ_INT(chapters - 1, unlocked);
-}
-
+/* ChapterText is the localised title, keyed by the campaign's mission
+ * name (legacy:144520-144540), not the raw name the .tdf carries. */
 /* ── Entry ───────────────────────────────────────────────────────────── */
 
 /* The HelpText strip's own string, the way bs_help_text reads the
@@ -9980,6 +8993,39 @@ TEST(story_progress_outlives_the_run) {
      * every write to it is a no-op. */
     (void)Paths_SaveDir();
     remove(Settings_FilePath());
+
+    /* The page turners stop at the furthest chapter reached. A win moves
+     * it on, a loss leaves it (legacy:144404-144422). */
+    story_open_as("Lokken");
+    Story_SelectCampaign(0);
+    Story_SelectChapter(0);
+    int start_high = Story_HighWaterChapter();
+    Story_MissionFinished(0);
+    int after_loss = Story_HighWaterChapter();
+    int chapter_after_loss = Story_SelectedChapter();
+    Story_MissionFinished(1);
+    int after_win = Story_HighWaterChapter();
+    int chapter_after_win = Story_SelectedChapter();
+    story_hand_the_name_back();
+    /* A fresh mount rebuilds the book list, the way a new run does. */
+    VFS_Shutdown();
+    if (setup_vfs() != 0) SKIP("no data dir");
+
+    /* Typing the cheat sets the high water mark to the whole campaign
+     * (legacy:144228-144232). */
+    story_open_as("Ari");
+    Story_SelectCampaign(0);
+    Story_SelectChapter(0);
+    int locked = Story_HighWaterChapter();
+    Story_TypeText("wasab");
+    int part_way = Story_HighWaterChapter();
+    Story_TypeText("i");
+    int unlocked = Story_HighWaterChapter();
+    int chapters = Story_ChapterCount();
+    story_hand_the_name_back();
+    VFS_Shutdown();
+    if (setup_vfs() != 0) SKIP("no data dir");
+
     story_open_as("Elsin");
     Story_SelectCampaign(0);
     Story_SelectChapter(0);
@@ -10007,76 +9053,20 @@ TEST(story_progress_outlives_the_run) {
     story_hand_the_name_back();
     Settings_SetDirectory(NULL);
 
+    ASSERT_EQ_INT(0, start_high);
+    ASSERT_EQ_INT(0, after_loss);
+    ASSERT_EQ_INT(0, chapter_after_loss);
+    ASSERT_EQ_INT(1, after_win);
+    ASSERT_EQ_INT(1, chapter_after_win);
+    ASSERT_EQ_INT(0, locked);
+    ASSERT_EQ_INT(0, part_way);
+    ASSERT_EQ_INT(48, chapters);
+    ASSERT_EQ_INT(chapters - 1, unlocked);
     if (!on_disk) printf("(settings file holds: %.200s) ", written);
     ASSERT_EQ_INT(2, reached);
     ASSERT_EQ_INT(1, on_disk);
     ASSERT_EQ_INT(2, reopened);
     ASSERT_EQ_INT(2, opened_at);
-}
-
-/* The page turners are greyed out where there is nowhere to turn: the
- * original parks them on frame 0 and puts them on frame 2 when the page
- * exists (legacy:144085-144133). */
-TEST(story_page_arrows_grey_out_at_the_ends_of_the_book) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    Settings_SetDirectory(STORY_SCRATCH_DIR);
-    story_open_as("Arden");
-    ASSERT_EQ_INT(0, Story_Init(&platform));
-    Story_SelectCampaign(0);
-    Story_SelectChapter(0);
-    Story_Tick(&platform, 1.0f / 60.0f);
-    int next_locked = GUIRuntime_DrawnFrame(Story_Runtime(), "NextPage");
-    int prev_at_start = GUIRuntime_DrawnFrame(Story_Runtime(), "PreviousPage");
-
-    Story_MissionFinished(1);
-    Story_SelectChapter(0);
-    Story_Tick(&platform, 1.0f / 60.0f);
-    int next_open = GUIRuntime_DrawnFrame(Story_Runtime(), "NextPage");
-
-    Story_SelectChapter(1);
-    Story_Tick(&platform, 1.0f / 60.0f);
-    int prev_on_two = GUIRuntime_DrawnFrame(Story_Runtime(), "PreviousPage");
-    int next_on_two = GUIRuntime_DrawnFrame(Story_Runtime(), "NextPage");
-
-    Story_Shutdown();
-    story_hand_the_name_back();
-    Settings_SetDirectory(NULL);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-
-    ASSERT_EQ_INT(0, next_locked);
-    ASSERT_EQ_INT(0, prev_at_start);
-    ASSERT_EQ_INT(2, next_open);
-    ASSERT_EQ_INT(2, prev_on_two);
-    ASSERT_EQ_INT(0, next_on_two);
-}
-
-/* The strip along the bottom carries the help text of whatever the
- * pointer is over and nothing otherwise. bod.gui authors the word
- * Tooltip into it (bod.gui:114-119), which is placeholder art the
- * original never shows. */
-TEST(story_help_bar_does_not_show_the_authored_placeholder) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    ASSERT_EQ_INT(0, Story_Init(&platform));
-    char help[64] = "";
-    snprintf(help, sizeof help, "%s", story_help_text());
-    Story_Tick(&platform, 1.0f / 60.0f);
-    char after_tick[64] = "";
-    snprintf(after_tick, sizeof after_tick, "%s", story_help_text());
-    Story_Shutdown();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-
-    ASSERT_EQ_STR("", help);
-    ASSERT_EQ_STR("", after_tick);
 }
 
 /* The heading is drawn in the book's own decorative font, not the
@@ -10089,16 +9079,79 @@ TEST(story_chapter_heading_uses_the_book_font) {
     if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
     ASSERT_EQ_INT(0, UI_Init());
     Settings_SetDirectory(STORY_SCRATCH_DIR);
+    (void)Paths_SaveDir();
+    remove(Settings_FilePath());
     story_open_as("Thirsha");
     ASSERT_EQ_INT(0, Story_Init(&platform));
+    /* The help strip carries the help of whatever the pointer is over and
+     * nothing otherwise. bod.gui authors the word Tooltip into it
+     * (bod.gui:114-119), placeholder art the original never shows. */
+    char help[64] = "";
+    snprintf(help, sizeof help, "%s", story_help_text());
     Story_SelectCampaign(0);
     Story_SelectChapter(0);
     Story_Tick(&platform, 1.0f / 60.0f);
+    char after_tick[64] = "";
+    snprintf(after_tick, sizeof after_tick, "%s", story_help_text());
 
     SDL_Rect cap = { 0, 0, 0, 0 }, num = { 0, 0, 0, 0 }, word = { 0, 0, 0, 0 };
     int got_cap = story_text_box("C", &cap);
     int got_num = story_text_box("ChapterNumber", &num);
     int got_word = story_text_box("Hapter", &word);
+
+    /* The page turners are greyed out where there is nowhere to turn: the
+     * original parks them on frame 0 and puts them on frame 2 when the
+     * page exists (legacy:144085-144133). */
+    int next_locked = GUIRuntime_DrawnFrame(Story_Runtime(), "NextPage");
+    int prev_at_start = GUIRuntime_DrawnFrame(Story_Runtime(), "PreviousPage");
+    Story_MissionFinished(1);
+    Story_SelectChapter(0);
+    Story_Tick(&platform, 1.0f / 60.0f);
+    int next_open = GUIRuntime_DrawnFrame(Story_Runtime(), "NextPage");
+    Story_SelectChapter(1);
+    Story_Tick(&platform, 1.0f / 60.0f);
+    int prev_on_two = GUIRuntime_DrawnFrame(Story_Runtime(), "PreviousPage");
+    int next_on_two = GUIRuntime_DrawnFrame(Story_Runtime(), "NextPage");
+
+    /* A playtester's report, "campaign": nothing typed showed in Enter
+     * Your Name. The field is an edit box the runtime draws no text for,
+     * so the chooser draws it. */
+    if (install_has_iron_plague_files()) {
+        story_hand_the_name_back();
+        story_open_as("");
+        /* Whatever ran before may have turned typing off. */
+        SDL_StopTextInput();
+        ASSERT_EQ_INT(GAMESTATE_CAMPAIGN, Story_DebugPress("ChangeUser"));
+        ASSERT_EQ_INT(1, Story_ChooserIsOpen());
+        ASSERT_EQ_INT(1, SDL_IsTextInputActive());
+        snprintf(platform.text_in, sizeof(platform.text_in), "Lokken");
+        platform.text_in_len = 6;
+        ASSERT_EQ_INT(GAMESTATE_CAMPAIGN, Story_Tick(&platform, 1.0f / 60.0f));
+        platform.text_in[0] = 0;
+        platform.text_in_len = 0;
+        ASSERT_EQ_STR("Lokken", Story_ChooserName());
+        /* And it is in the frame: ink in the field over its fill. */
+        SDL_Rect field;
+        ASSERT_EQ_INT(1, Story_ChooserNameRect(&field));
+        SDL_Surface *off = UI_Offscreen();
+        ASSERT_NOT_NULL(off);
+        uint32_t fill = SDL_MapRGBA(off->format, 16, 12, 8, 255);
+        int ink = 0;
+        for (int y = field.y; y < field.y + field.h; y++) {
+            for (int x = field.x; x < field.x + field.w; x++) {
+                uint32_t px = ((uint32_t *)((uint8_t *)off->pixels + y * off->pitch))[x];
+                if (px != fill) ink++;
+            }
+        }
+        printf("(%d pixels of ink in the name field) ", ink);
+        ASSERT(ink > 30);
+        /* Ok keeps the name. */
+        ASSERT_EQ_INT(GAMESTATE_CAMPAIGN, Story_DebugPress("OK"));
+        ASSERT_EQ_INT(0, Story_ChooserIsOpen());
+        ASSERT_EQ_STR("Lokken", Story_PlayerName());
+    } else {
+        SKIP_MARK("install has no Iron Plague");
+    }
 
     Story_Shutdown();
     story_hand_the_name_back();
@@ -10107,6 +9160,13 @@ TEST(story_chapter_heading_uses_the_book_font) {
     teardown_platform(&platform);
     VFS_Shutdown();
 
+    ASSERT_EQ_STR("", help);
+    ASSERT_EQ_STR("", after_tick);
+    ASSERT_EQ_INT(0, next_locked);
+    ASSERT_EQ_INT(0, prev_at_start);
+    ASSERT_EQ_INT(2, next_open);
+    ASSERT_EQ_INT(2, prev_on_two);
+    ASSERT_EQ_INT(0, next_on_two);
     printf("(C %d,%d %dx%d numeral %d,%d %dx%d HAPTER %d,%d %dx%d) ",
            cap.x, cap.y, cap.w, cap.h, num.x, num.y, num.w, num.h,
            word.x, word.y, word.w, word.h);
@@ -17083,14 +16143,17 @@ TEST(enemy_unit_shows_in_the_sidebar) {
 /* The doors run the original's button states: rest 2, the enter clip
  * 5, the hover clip 6 held on its last frame while the cursor stays,
  * the leave clip 7, then rest (legacy:148022-148076). */
-/* The Credits snort is drawn by its clip and by nothing else. */
+/* A shipped binary has no compiled-in game folder: the menu doors, the
+ * credits reel and the loading arch take their clips from the folder
+ * resolved at run time, and hold up without one. */
 TEST(main_menu_credits_door_holds_up_without_its_clips) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
     if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
     ASSERT_EQ_INT(0, UI_Init());
 
-    /* No Movies folder here, so no door opens a clip. */
+    /* No Movies folder here, so no door opens a clip, and the Credits
+     * snort is drawn by its clip and by nothing else. */
     Paths_SetGameDir(Paths_PrefDir());
     if (MainMenu_Init(&platform) != 0) {
         SKIP_MARK("no menu assets");
@@ -17099,64 +16162,57 @@ TEST(main_menu_credits_door_holds_up_without_its_clips) {
         return;
     }
     ASSERT_EQ_INT(-1, MainMenu_DebugCharacterState(MENU_CREDITS_DOOR));
-
     const float dt = 1.0f / 60.0f;
     MainMenu_DebugForceHover(MENU_CREDITS_DOOR);
     for (int i = 0; i < 40; i++)
         ASSERT_EQ_INT(GAMESTATE_MENU, MainMenu_Tick(&platform, dt));
     MainMenu_DebugForceHover(-2);
-
     MainMenu_Shutdown();
+    /* Nor does the credits screen, nor the arch's. */
+    ASSERT(Credits_Init(&platform) != 0);
+    ASSERT_EQ_INT(0, Loading_Init(&platform));
+    ASSERT_EQ_INT(0, Loading_DebugClip(NULL, NULL));
+    Loading_Shutdown();
+
+    /* The resolved folder has them. */
     Paths_SetGameDir(NULL);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
+    if (Credits_Init(&platform) == 0) {
+        ASSERT_EQ_INT(GAMESTATE_CREDITS, Credits_Tick(&platform, 1.0f / 60.0f));
+        ASSERT_EQ_INT(GAMESTATE_MENU, Credits_ReturnState());
+        Credits_Shutdown();
+    } else {
+        SKIP_MARK("no Credits.bik");
+    }
+    ASSERT_EQ_INT(0, Loading_Init(&platform));
+    int frame = -1, count = 0;
+    if (Loading_DebugClip(&frame, &count)) {
+        ASSERT_EQ_INT(0, frame);
+        ASSERT(count > 1);
+    } else {
+        SKIP_MARK("no Loadscreen.bik");
+    }
+    Loading_Shutdown();
 
-TEST(main_menu_doors_follow_original_states) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    if (MainMenu_Init(&platform) != 0) {
-        SKIP_MARK("no menu assets");
-        UI_Shutdown(); teardown_platform(&platform); VFS_Shutdown();
-        return;
+    /* A requested clip plays, one frame a tick however long the tick, so
+     * a 255 frame reel takes about that many ticks, then moves on to the
+     * state it was asked for, and the next opening is the plain reel. */
+    Credits_Request("Movies/logo.bik", GAMESTATE_CAMPAIGN);
+    if (Credits_Init(&platform) == 0) {
+        ASSERT_EQ_INT(GAMESTATE_CAMPAIGN, Credits_ReturnState());
+        int next = GAMESTATE_CREDITS, ticks = 0;
+        while (next == GAMESTATE_CREDITS && ticks++ < 2000)
+            next = Credits_Tick(&platform, 1.0f);
+        ASSERT_EQ_INT(GAMESTATE_CAMPAIGN, next);
+        ASSERT(ticks >= 200);
+        Credits_Shutdown();
+        if (Credits_Init(&platform) == 0) {
+            ASSERT_EQ_INT(GAMESTATE_MENU, Credits_ReturnState());
+            Credits_Shutdown();
+        }
+    } else {
+        SKIP_MARK("no logo.bik");
     }
-    if (MainMenu_DebugCharacterState(0) < 0) {
-        SKIP_MARK("no door clips");
-        MainMenu_Shutdown(); UI_Shutdown(); teardown_platform(&platform);
-        VFS_Shutdown();
-        return;
-    }
-    const float dt = 1.0f / 60.0f;
-    ASSERT_EQ_INT(2, MainMenu_DebugCharacterState(0));
-    MainMenu_DebugForceHover(0);
-    MainMenu_Tick(&platform, dt);
-    ASSERT_EQ_INT(5, MainMenu_DebugCharacterState(0));
-    int ticks = 0;
-    while (MainMenu_DebugCharacterState(0) == 5 && ticks++ < 900)
-        MainMenu_Tick(&platform, dt);
-    /* machine5.bik is 41 frames at 30 fps: the hand-over waits for it. */
-    ASSERT(ticks > 30);
-    ASSERT_EQ_INT(6, MainMenu_DebugCharacterState(0));
-    for (int i = 0; i < 300; i++) MainMenu_Tick(&platform, dt);
-    ASSERT_EQ_INT(6, MainMenu_DebugCharacterState(0));
-    MainMenu_DebugForceHover(-1);
-    MainMenu_Tick(&platform, dt);
-    ASSERT_EQ_INT(7, MainMenu_DebugCharacterState(0));
-    ticks = 0;
-    while (MainMenu_DebugCharacterState(0) == 7 && ticks++ < 900)
-        MainMenu_Tick(&platform, dt);
-    ASSERT(ticks > 30);
-    ASSERT_EQ_INT(2, MainMenu_DebugCharacterState(0));
-    /* Still under the cursor after the leave clip: no fresh crossing,
-     * so the door rests until the cursor comes back. */
-    MainMenu_DebugForceHover(0);
-    MainMenu_Tick(&platform, dt);
-    ASSERT_EQ_INT(5, MainMenu_DebugCharacterState(0));
-    MainMenu_DebugForceHover(-2);
-    MainMenu_Shutdown();
+
     UI_Shutdown();
     teardown_platform(&platform);
     VFS_Shutdown();
@@ -17194,28 +16250,116 @@ static void close_menu_with_door_clips(TAK_Platform *platform) {
     VFS_Shutdown();
 }
 
-/* A door with clips is drawn from a clip in every state. At rest that
- * is clip 4's still, which the original's resting doors match to the
- * pixel. The sheet is a larger render and sat 2 to 3 px off. */
-TEST(main_menu_door_rests_on_its_still_and_plays_from_its_clip) {
+/* A door walks the original's states: rest on its still, the enter clip
+ * at its own 30 fps, the hover clip looping, the leave clip, and back.
+ * Its clips are opened when the menu opens and never again. */
+TEST(main_menu_doors_follow_original_states) {
     TAK_Platform platform;
+    int before = BinkPlayer_OpenCount();
     if (open_menu_with_door_clips(&platform) != 0) return;
+    int after_init = BinkPlayer_OpenCount();
+    /* Four files a door, four doors. */
+    ASSERT(after_init - before <= 16);
     const float dt = 1.0f / 60.0f;
+    ASSERT_EQ_INT(2, MainMenu_DebugCharacterState(0));
+    /* A door with clips is drawn from a clip in every state. At rest that
+     * is clip 4's still, which the original's resting doors match to the
+     * pixel. The sheet is a larger render and sat 2 to 3 px off. */
     MainMenu_Tick(&platform, dt);
     ASSERT_EQ_INT(2, MainMenu_DebugCharacterState(0));
     ASSERT_EQ_INT(1, MainMenu_DebugCharacterDrawsClip(0));
+
+    /* The enter clip runs at its own 30 fps under 60 Hz ticks, and a long
+     * frame moves it one frame on, never several. */
     MainMenu_DebugForceHover(0);
+    MainMenu_Tick(&platform, dt);
+    ASSERT_EQ_INT(5, MainMenu_DebugCharacterState(0));
+    ASSERT_EQ_INT(0, MainMenu_DebugCharacterFrame(0));
+    int last = 0;
+    for (int i = 0; i < 40; i++) {
+        MainMenu_Tick(&platform, dt);
+        int frame = MainMenu_DebugCharacterFrame(0);
+        ASSERT(frame == last || frame == last + 1);
+        last = frame;
+    }
+    /* Forty sixtieths: twenty frames of a 30 fps clip. */
+    ASSERT_EQ_INT(20, last);
+    MainMenu_Tick(&platform, 0.1f);
+    ASSERT_EQ_INT(21, MainMenu_DebugCharacterFrame(0));
+    ASSERT_EQ_INT(5, MainMenu_DebugCharacterState(0));
     int ticks = 0;
+    while (MainMenu_DebugCharacterState(0) == 5 && ticks++ < 900)
+        MainMenu_Tick(&platform, dt);
+    /* machine5.bik is 41 frames at 30 fps: the hand-over waits for the
+     * twenty left, forty ticks. */
+    ASSERT(ticks > 30);
+    ASSERT_EQ_INT(6, MainMenu_DebugCharacterState(0));
+    ASSERT_EQ_INT(1, MainMenu_DebugCharacterDrawsClip(0));
+
+    /* The hover clip loops while the cursor stays: the decoder wraps a
+     * clip nobody stops (legacy:35341), and machine6.bik is forty frames
+     * of the machine idling, not a still. */
+    int top = 0, wrapped = 0;
+    for (int i = 0; i < 400; i++) {
+        MainMenu_Tick(&platform, dt);
+        int frame = MainMenu_DebugCharacterFrame(0);
+        if (frame > top) top = frame;
+        if (top > 0 && frame == 0) wrapped = 1;
+    }
+    ASSERT(top > 1);
+    ASSERT(wrapped);
+    ASSERT_EQ_INT(6, MainMenu_DebugCharacterState(0));
+
+    MainMenu_DebugForceHover(-1);
+    MainMenu_Tick(&platform, dt);
+    ASSERT_EQ_INT(7, MainMenu_DebugCharacterState(0));
+    ticks = 0;
+    while (MainMenu_DebugCharacterState(0) == 7 && ticks++ < 900)
+        MainMenu_Tick(&platform, dt);
+    ASSERT(ticks > 30);
+    ASSERT_EQ_INT(2, MainMenu_DebugCharacterState(0));
+    ASSERT_EQ_INT(1, MainMenu_DebugCharacterDrawsClip(0));
+    /* Still under the cursor after the leave clip: no fresh crossing,
+     * so the door rests until the cursor comes back. */
+    MainMenu_DebugForceHover(0);
+    MainMenu_Tick(&platform, dt);
+    ASSERT_EQ_INT(5, MainMenu_DebugCharacterState(0));
+
+    /* A cursor that comes back while the leave clip is still playing
+     * opens the door again. The crossing happens in state 7, where it
+     * cannot be acted on, so rest has to answer the cursor being there. */
+    ticks = 0;
     while (MainMenu_DebugCharacterState(0) != 6 && ticks++ < 900)
         MainMenu_Tick(&platform, dt);
     ASSERT_EQ_INT(6, MainMenu_DebugCharacterState(0));
-    ASSERT_EQ_INT(1, MainMenu_DebugCharacterDrawsClip(0));
     MainMenu_DebugForceHover(-1);
+    MainMenu_Tick(&platform, dt);
+    ASSERT_EQ_INT(7, MainMenu_DebugCharacterState(0));
+    MainMenu_DebugForceHover(0);
+    MainMenu_Tick(&platform, dt);
+    ASSERT_EQ_INT(7, MainMenu_DebugCharacterState(0));   /* it plays out */
     ticks = 0;
-    while (MainMenu_DebugCharacterState(0) != 2 && ticks++ < 900)
+    while (MainMenu_DebugCharacterState(0) == 7 && ticks++ < 900)
         MainMenu_Tick(&platform, dt);
-    ASSERT_EQ_INT(2, MainMenu_DebugCharacterState(0));
-    ASSERT_EQ_INT(1, MainMenu_DebugCharacterDrawsClip(0));
+    ticks = 0;
+    while (MainMenu_DebugCharacterState(0) == 2 && ticks++ < 5)
+        MainMenu_Tick(&platform, dt);
+    ASSERT_EQ_INT(5, MainMenu_DebugCharacterState(0));
+
+    /* Three more crossings open nothing. */
+    for (int crossing = 0; crossing < 3; crossing++) {
+        MainMenu_DebugForceHover(0);
+        ticks = 0;
+        while (MainMenu_DebugCharacterState(0) != 6 && ticks++ < 900)
+            MainMenu_Tick(&platform, dt);
+        ASSERT_EQ_INT(6, MainMenu_DebugCharacterState(0));
+        MainMenu_DebugForceHover(-1);
+        ticks = 0;
+        while (MainMenu_DebugCharacterState(0) != 2 && ticks++ < 900)
+            MainMenu_Tick(&platform, dt);
+        ASSERT_EQ_INT(2, MainMenu_DebugCharacterState(0));
+    }
+    ASSERT_EQ_INT(after_init, BinkPlayer_OpenCount());
     close_menu_with_door_clips(&platform);
 }
 
@@ -17698,62 +16842,6 @@ TEST(an_allied_unit_is_not_an_attack_target) {
     VFS_Shutdown();
 }
 
-/* A cursor that comes back while the leave clip is still playing opens
- * the door again. The crossing happens in state 7, where it cannot be
- * acted on, so rest has to answer the cursor already being there. */
-TEST(main_menu_door_reopens_when_the_cursor_returns_during_the_leave_clip) {
-    TAK_Platform platform;
-    if (open_menu_with_door_clips(&platform) != 0) return;
-    const float dt = 1.0f / 60.0f;
-
-    MainMenu_DebugForceHover(0);
-    MainMenu_Tick(&platform, dt);
-    int ticks = 0;
-    while (MainMenu_DebugCharacterState(0) != 6 && ticks++ < 900)
-        MainMenu_Tick(&platform, dt);
-    ASSERT_EQ_INT(6, MainMenu_DebugCharacterState(0));
-
-    /* Leave, then return before the leave clip has played out. */
-    MainMenu_DebugForceHover(-1);
-    MainMenu_Tick(&platform, dt);
-    ASSERT_EQ_INT(7, MainMenu_DebugCharacterState(0));
-    MainMenu_DebugForceHover(0);
-    MainMenu_Tick(&platform, dt);
-    ASSERT_EQ_INT(7, MainMenu_DebugCharacterState(0));   /* it plays out */
-
-    ticks = 0;
-    while (MainMenu_DebugCharacterState(0) == 7 && ticks++ < 900)
-        MainMenu_Tick(&platform, dt);
-    /* Rest is where it lands, and the cursor is still on it, so the very
-     * next tick has to start the enter clip rather than sit shut. */
-    ticks = 0;
-    while (MainMenu_DebugCharacterState(0) == 2 && ticks++ < 5)
-        MainMenu_Tick(&platform, dt);
-    ASSERT_EQ_INT(5, MainMenu_DebugCharacterState(0));
-
-    close_menu_with_door_clips(&platform);
-}
-
-/* A rewind decodes the first frame again after the decoder has been
- * flushed, and the pixels are the ones the open produced. */
-TEST(bink_rewind_restores_the_first_frame) {
-    BinkPlayer *bp = BinkPlayer_OpenClip("Movies/Gui/machine5.bik");
-    if (!bp) SKIP("no door clips");
-    int w = BinkPlayer_GetWidth(bp), h = BinkPlayer_GetHeight(bp);
-    ASSERT(w > 0 && h > 0);
-    size_t bytes = (size_t)w * h * 4;
-    uint32_t *first = (uint32_t *)malloc(bytes);
-    ASSERT_NOT_NULL(first);
-    memcpy(first, BinkPlayer_GetPixels(bp), bytes);
-    for (int i = 0; i < 30; i++) ASSERT_EQ_INT(1, BinkPlayer_NextFrame(bp));
-    ASSERT(memcmp(first, BinkPlayer_GetPixels(bp), bytes) != 0);
-    BinkPlayer_Rewind(bp);
-    ASSERT_EQ_INT(0, BinkPlayer_CurrentFrame(bp));
-    ASSERT_EQ_INT(0, memcmp(first, BinkPlayer_GetPixels(bp), bytes));
-    free(first);
-    BinkPlayer_Close(bp);
-}
-
 /* The browser mounts each clip under its lower cased name and an
  * install spells them in capitals, so the lookup tries the case both
  * ways. An empty file stands in for the clip: only the open is asked. */
@@ -17785,105 +16873,6 @@ TEST(bink_clip_lookup_forgives_the_names_case) {
 #else
     rmdir(sub); rmdir(root);
 #endif
-}
-
-/* Each door's clips are opened when the menu opens and never again. */
-TEST(main_menu_door_clips_open_once_a_session) {
-    TAK_Platform platform;
-    int before = BinkPlayer_OpenCount();
-    if (open_menu_with_door_clips(&platform) != 0) return;
-    int after_init = BinkPlayer_OpenCount();
-    /* Four files a door, four doors. */
-    ASSERT(after_init - before <= 16);
-    const float dt = 1.0f / 60.0f;
-    for (int crossing = 0; crossing < 3; crossing++) {
-        MainMenu_DebugForceHover(0);
-        int ticks = 0;
-        while (MainMenu_DebugCharacterState(0) != 6 && ticks++ < 900)
-            MainMenu_Tick(&platform, dt);
-        ASSERT_EQ_INT(6, MainMenu_DebugCharacterState(0));
-        MainMenu_DebugForceHover(-1);
-        ticks = 0;
-        while (MainMenu_DebugCharacterState(0) != 2 && ticks++ < 900)
-            MainMenu_Tick(&platform, dt);
-        ASSERT_EQ_INT(2, MainMenu_DebugCharacterState(0));
-    }
-    ASSERT_EQ_INT(after_init, BinkPlayer_OpenCount());
-    close_menu_with_door_clips(&platform);
-}
-
-/* The enter clip runs at its own 30 fps under 60 Hz ticks, and a long
- * frame moves it one frame on, never several. */
-TEST(main_menu_door_clip_keeps_its_rate_through_a_long_frame) {
-    TAK_Platform platform;
-    if (open_menu_with_door_clips(&platform) != 0) return;
-    const float dt = 1.0f / 60.0f;
-    MainMenu_DebugForceHover(0);
-    MainMenu_Tick(&platform, dt);
-    ASSERT_EQ_INT(5, MainMenu_DebugCharacterState(0));
-    ASSERT_EQ_INT(0, MainMenu_DebugCharacterFrame(0));
-    int last = 0;
-    for (int i = 0; i < 40; i++) {
-        MainMenu_Tick(&platform, dt);
-        int frame = MainMenu_DebugCharacterFrame(0);
-        ASSERT(frame == last || frame == last + 1);
-        last = frame;
-    }
-    /* Forty sixtieths: twenty frames of a 30 fps clip. */
-    ASSERT_EQ_INT(20, last);
-    MainMenu_Tick(&platform, 0.1f);
-    ASSERT_EQ_INT(21, MainMenu_DebugCharacterFrame(0));
-    ASSERT_EQ_INT(5, MainMenu_DebugCharacterState(0));
-    close_menu_with_door_clips(&platform);
-}
-
-/* The hover clip loops while the cursor stays: the decoder wraps a
- * clip nobody stops (legacy:35341), and machine6.bik is forty frames
- * of the machine idling, not a still. */
-TEST(main_menu_hover_clip_loops_while_the_cursor_stays) {
-    TAK_Platform platform;
-    if (open_menu_with_door_clips(&platform) != 0) return;
-    const float dt = 1.0f / 60.0f;
-    MainMenu_DebugForceHover(0);
-    int ticks = 0;
-    while (MainMenu_DebugCharacterState(0) != 6 && ticks++ < 900)
-        MainMenu_Tick(&platform, dt);
-    ASSERT_EQ_INT(6, MainMenu_DebugCharacterState(0));
-    int top = 0, wrapped = 0;
-    for (int i = 0; i < 400; i++) {
-        MainMenu_Tick(&platform, dt);
-        int frame = MainMenu_DebugCharacterFrame(0);
-        if (frame > top) top = frame;
-        if (top > 0 && frame == 0) wrapped = 1;
-    }
-    ASSERT(top > 1);
-    ASSERT(wrapped);
-    ASSERT_EQ_INT(6, MainMenu_DebugCharacterState(0));
-    close_menu_with_door_clips(&platform);
-}
-
-/* A shipped binary has no compiled-in game folder: the clip comes from
- * the one resolved at run time. */
-TEST(credits_screen_finds_its_clip_in_the_resolved_game_dir) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    /* No Movies folder under the preference directory. */
-    Paths_SetGameDir(Paths_PrefDir());
-    ASSERT(Credits_Init(&platform) != 0);
-    Paths_SetGameDir(NULL);
-    if (Credits_Init(&platform) != 0) {
-        SKIP_MARK("no Credits.bik");
-        UI_Shutdown(); teardown_platform(&platform); VFS_Shutdown();
-        return;
-    }
-    ASSERT_EQ_INT(GAMESTATE_CREDITS, Credits_Tick(&platform, 1.0f / 60.0f));
-    ASSERT_EQ_INT(GAMESTATE_MENU, Credits_ReturnState());
-    Credits_Shutdown();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
 }
 
 /* A request names the clip and where to go after it, and is spent by
@@ -17939,6 +16928,26 @@ TEST(a_reel_plays_its_soundtrack) {
         BinkPlayer_Close(door);
     }
 
+    /* A rewind decodes the first frame again after the decoder has been
+     * flushed, and the pixels are the ones the open produced. */
+    BinkPlayer *bp = BinkPlayer_OpenClip("Movies/Gui/machine5.bik");
+    ASSERT_NOT_NULL(bp);
+    if (bp) {
+        int w = BinkPlayer_GetWidth(bp), h = BinkPlayer_GetHeight(bp);
+        ASSERT(w > 0 && h > 0);
+        size_t bytes = (size_t)w * h * 4;
+        uint32_t *first = (uint32_t *)malloc(bytes);
+        ASSERT_NOT_NULL(first);
+        memcpy(first, BinkPlayer_GetPixels(bp), bytes);
+        for (int i = 0; i < 30; i++) ASSERT_EQ_INT(1, BinkPlayer_NextFrame(bp));
+        ASSERT(memcmp(first, BinkPlayer_GetPixels(bp), bytes) != 0);
+        BinkPlayer_Rewind(bp);
+        ASSERT_EQ_INT(0, BinkPlayer_CurrentFrame(bp));
+        ASSERT_EQ_INT(0, memcmp(first, BinkPlayer_GetPixels(bp), bytes));
+        free(first);
+        BinkPlayer_Close(bp);
+    }
+
     /* With the sound turned off a reel plays without one, as before. */
     TAK_Sound_SetEnabled(0);
     reel = BinkPlayer_OpenClip("Movies/takmission01_mt.bik");
@@ -17949,62 +16958,6 @@ TEST(a_reel_plays_its_soundtrack) {
     TAK_Sound_SetEnabled(1);
 
     TAK_Sound_Shutdown();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-TEST(credits_screen_plays_the_requested_clip_then_moves_on) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    Credits_Request("Movies/logo.bik", GAMESTATE_CAMPAIGN);
-    if (Credits_Init(&platform) != 0) {
-        SKIP_MARK("no logo.bik");
-        UI_Shutdown(); teardown_platform(&platform); VFS_Shutdown();
-        return;
-    }
-    ASSERT_EQ_INT(GAMESTATE_CAMPAIGN, Credits_ReturnState());
-    /* One frame a tick however long the tick, so a 255 frame reel
-     * takes about that many seconds-long ticks to end. */
-    int next = GAMESTATE_CREDITS, ticks = 0;
-    while (next == GAMESTATE_CREDITS && ticks++ < 2000)
-        next = Credits_Tick(&platform, 1.0f);
-    ASSERT_EQ_INT(GAMESTATE_CAMPAIGN, next);
-    ASSERT(ticks >= 200);
-    Credits_Shutdown();
-    if (Credits_Init(&platform) == 0) {
-        ASSERT_EQ_INT(GAMESTATE_MENU, Credits_ReturnState());
-        Credits_Shutdown();
-    }
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* The arch's clip comes from the resolved game folder too. */
-TEST(loading_screen_finds_its_clip_in_the_resolved_game_dir) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    Paths_SetGameDir(Paths_PrefDir());
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    ASSERT_EQ_INT(0, Loading_DebugClip(NULL, NULL));
-    Loading_Shutdown();
-    Paths_SetGameDir(NULL);
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    int frame = -1, count = 0;
-    if (!Loading_DebugClip(&frame, &count)) {
-        SKIP_MARK("no Loadscreen.bik");
-        Loading_Shutdown(); UI_Shutdown(); teardown_platform(&platform);
-        VFS_Shutdown();
-        return;
-    }
-    ASSERT_EQ_INT(0, frame);
-    ASSERT(count > 1);
-    Loading_Shutdown();
     UI_Shutdown();
     teardown_platform(&platform);
     VFS_Shutdown();
@@ -25393,6 +24346,34 @@ TEST(a_long_message_wraps_inside_the_one_button_box) {
     TAK_Platform platform;
     if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
     ASSERT_EQ_INT(0, UI_Init());
+
+    /* A short message is one line, centred in its cell. */
+    SDL_Rect ink1, cell;
+    ASSERT_EQ_INT(0, mb_ink("There are no saved games.", &ink1));
+    ASSERT_EQ_INT(0, MessageBox_Rect("Message", &cell));
+    Font *f1 = GUIRuntime_WidgetFont(MessageBox_Runtime(), "Message");
+    ASSERT_NOT_NULL(f1);
+    printf("(ink %d,%d %dx%d cell %d,%d %dx%d line %d) ", ink1.x, ink1.y,
+           ink1.w, ink1.h, cell.x, cell.y, cell.w, cell.h, Font_LineHeight(f1));
+    ASSERT(ink1.h <= Font_LineHeight(f1));
+    ASSERT(abs((2 * ink1.x + ink1.w) - (2 * cell.x + cell.w)) <= 2);
+    ASSERT(abs((2 * ink1.y + ink1.h) - (2 * cell.y + cell.h)) <= 2 * 4);
+    MessageBox_Close();
+
+    /* Replays over an empty directory says so on one unwrapped line. */
+    Paths_SetOverride("replay_message_scratch");
+    ASSERT_EQ_INT(0, SaveBrowser_Open(SAVEBROWSER_REPLAYS));
+    ASSERT_EQ_INT(0, SaveBrowser_RowCount());
+    ASSERT_EQ_INT(1, MessageBox_IsOpen());
+    ASSERT_EQ_INT(0, MessageBox_Rect("Message", &cell));
+    int mw = GUIRuntime_MeasureWidgetText(MessageBox_Runtime(), "Message",
+                                          MessageBox_Text());
+    printf("(\"%s\" is %d px in a %d px cell) ", MessageBox_Text(), mw, cell.w);
+    ASSERT(mw > 0);
+    ASSERT(mw <= cell.w);
+    SaveBrowser_Close();
+    MessageBox_Close();
+    Paths_SetOverride(NULL);
     /* A refusal naming a map, the longest the box takes, and one word
      * wider than the cell. */
     char longest[256], one_word[256];
@@ -25431,51 +24412,6 @@ TEST(a_long_message_wraps_inside_the_one_button_box) {
         }
     }
     MessageBox_Close();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-TEST(a_short_message_is_one_centred_line_in_the_one_button_box) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    SDL_Rect ink, cell;
-    ASSERT_EQ_INT(0, mb_ink("There are no saved games.", &ink));
-    ASSERT_EQ_INT(0, MessageBox_Rect("Message", &cell));
-    Font *f = GUIRuntime_WidgetFont(MessageBox_Runtime(), "Message");
-    ASSERT_NOT_NULL(f);
-    printf("(ink %d,%d %dx%d cell %d,%d %dx%d line %d) ", ink.x, ink.y,
-           ink.w, ink.h, cell.x, cell.y, cell.w, cell.h, Font_LineHeight(f));
-    ASSERT(ink.h <= Font_LineHeight(f));
-    ASSERT(abs((2 * ink.x + ink.w) - (2 * cell.x + cell.w)) <= 2);
-    ASSERT(abs((2 * ink.y + ink.h) - (2 * cell.y + cell.h)) <= 2 * 4);
-    MessageBox_Close();
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* Replays over an empty directory says so on one unwrapped line. */
-TEST(the_empty_replays_message_fits_on_one_line) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    Paths_SetOverride("replay_message_scratch");
-    ASSERT_EQ_INT(0, SaveBrowser_Open(SAVEBROWSER_REPLAYS));
-    ASSERT_EQ_INT(0, SaveBrowser_RowCount());
-    ASSERT_EQ_INT(1, MessageBox_IsOpen());
-    SDL_Rect cell;
-    ASSERT_EQ_INT(0, MessageBox_Rect("Message", &cell));
-    int w = GUIRuntime_MeasureWidgetText(MessageBox_Runtime(), "Message",
-                                         MessageBox_Text());
-    printf("(\"%s\" is %d px in a %d px cell) ", MessageBox_Text(), w, cell.w);
-    ASSERT(w > 0);
-    ASSERT(w <= cell.w);
-    SaveBrowser_Close();
-    Paths_SetOverride(NULL);
     UI_Shutdown();
     teardown_platform(&platform);
     VFS_Shutdown();
@@ -26640,19 +25576,8 @@ static void ui_run_cases(void) {
 
     TEST_SUITE("Battle setup screen");
     RUN_UI_TEST(the_lobbys_options_close_back_onto_the_lobby);
-    RUN_UI_TEST(the_main_menus_options_close_back_onto_the_menu);
     RUN_UI_TEST(story_offers_every_campaign_file_with_the_expansion);
-    RUN_UI_TEST(story_offers_one_campaign_in_the_base_game);
-    RUN_UI_TEST(story_a_book_no_table_names_is_not_offered);
-    RUN_UI_TEST(story_chapter_title_is_the_localised_one);
-    RUN_UI_TEST(story_chooser_shows_the_typed_name);
-    RUN_UI_TEST(story_chapter_image_frame_follows_the_campaign);
-    RUN_UI_TEST(story_shift_play_on_the_last_chapter_launches_the_hidden_one);
-    RUN_UI_TEST(story_a_won_mission_opens_the_next_chapter);
-    RUN_UI_TEST(story_wasabi_unlocks_every_chapter);
     RUN_UI_TEST(story_progress_outlives_the_run);
-    RUN_UI_TEST(story_page_arrows_grey_out_at_the_ends_of_the_book);
-    RUN_UI_TEST(story_help_bar_does_not_show_the_authored_placeholder);
     RUN_UI_TEST(story_chapter_heading_uses_the_book_font);
     RUN_UI_TEST(zhon_plants_and_ruins_resolve);
     RUN_UI_TEST(the_shipped_scenery_dies_and_burns_as_its_files_say);
@@ -26665,76 +25590,42 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(darien_crusades_map_runs_a_skirmish);
     RUN_UI_TEST(battle_setup_reads_map_size_and_player_counts);
     RUN_UI_TEST(the_map_query_searches_filters_and_orders);
-    RUN_UI_TEST(battle_setup_takes_a_start_from_the_map_picture);
     RUN_UI_TEST(campaign_map_water_comes_from_the_map);
     RUN_UI_TEST(battle_setup_game_info_rows_do_not_overlap);
-    RUN_UI_TEST(battle_setup_color_index_reaches_world);
     RUN_UI_TEST(battle_setup_swatches_match_authored_frames);
-    RUN_UI_TEST(mp_room_labels_show_text_not_string_keys);
     RUN_UI_TEST(mp_room_shows_the_players_the_server_says_are_in_it);
-    RUN_UI_TEST(mp_room_opens_with_its_invite);
     RUN_UI_TEST(a_match_does_not_start_until_the_server_says_go);
-    RUN_UI_TEST(a_match_world_whose_link_goes_while_loading_is_not_played_alone);
     RUN_UI_TEST(a_player_whose_tab_closed_gets_back_into_the_match);
-    RUN_UI_TEST(a_match_reports_the_verdict_to_the_server_once);
     RUN_UI_TEST(a_seat_beaten_in_a_match_watches_the_rest_of_it);
     RUN_UI_TEST(a_beaten_seat_looking_around_keeps_the_battles_hash);
     RUN_UI_TEST(a_match_world_rebuilt_from_a_snapshot_plays_on_alike);
     RUN_UI_TEST(a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot);
-    RUN_UI_TEST(mp_room_follows_the_servers_later_snapshot);
     RUN_UI_TEST(mp_room_builds_the_world_the_server_described);
-    RUN_UI_TEST(mp_room_a_press_on_another_players_row_sends_nothing);
-    RUN_UI_TEST(mp_room_draws_a_seat_that_is_ready);
-    RUN_UI_TEST(mp_room_shows_why_the_server_said_no);
     RUN_UI_TEST(mp_room_host_sets_the_rules_the_cap_and_the_map);
-    RUN_UI_TEST(the_lobbies_offer_the_remastered_battlefield);
     RUN_UI_TEST(the_game_options_are_kept_for_the_next_battle);
     RUN_UI_TEST(mp_room_host_cycles_a_slot_by_its_name);
     RUN_UI_TEST(a_click_on_a_scroll_arrow_reaches_the_arrow);
-    RUN_UI_TEST(select_game_scrolls_by_its_arrows);
     RUN_UI_TEST(every_guided_weapon_unit_fires_at_an_enemy_in_range);
-    RUN_UI_TEST(mp_room_map_chooser_scrolls_by_its_bar);
-    RUN_UI_TEST(mp_room_claims_and_moves_starts_on_its_map);
-    RUN_UI_TEST(mp_room_a_guest_cannot_change_the_rules);
     RUN_UI_TEST(mp_room_chat_goes_out_and_comes_in);
     RUN_UI_TEST(select_game_lists_the_rooms_a_server_offers);
     RUN_UI_TEST(main_menu_plate_room_holds_no_control);
     RUN_UI_TEST(the_lobby_says_what_data_it_has_and_joins_a_linked_game);
-    RUN_UI_TEST(a_build_tells_the_server_which_float_environment_it_is);
-    RUN_UI_TEST(select_game_shows_the_chosen_games_information);
-    RUN_UI_TEST(select_game_shows_the_hosts_ping_and_your_own);
-    RUN_UI_TEST(select_game_hosting_a_game_gives_it_a_map);
-    RUN_UI_TEST(select_game_hosting_a_game_names_the_rules_it_plays_by);
-    RUN_UI_TEST(mp_room_says_whether_it_has_the_rooms_map);
     RUN_UI_TEST(mp_room_takes_a_map_a_player_made_from_the_host);
     RUN_UI_TEST(mp_room_host_offers_only_a_map_a_player_made);
-    RUN_UI_TEST(a_game_this_build_cannot_join_is_listed_rather_than_hidden);
-    RUN_UI_TEST(a_room_the_server_puts_us_in_opens_the_room_screen);
-    RUN_UI_TEST(select_game_with_no_address_says_what_to_do);
     RUN_UI_TEST(select_game_takes_typing_in_both_of_its_boxes);
-    RUN_UI_TEST(select_game_remembers_the_name_it_was_given);
-    RUN_UI_TEST(select_game_remembers_the_address_it_was_given);
-    RUN_UI_TEST(mp_room_chat_template_is_not_drawn);
-    RUN_UI_TEST(mp_room_map_info_names_the_chosen_map);
     RUN_UI_TEST(mp_room_rows_show_the_host_and_empty_slots);
-    RUN_UI_TEST(battle_screens_column_headers_keep_a_gap);
     RUN_UI_TEST(hud_static_art_fits_its_cell);
     RUN_UI_TEST(hud_cursors_belong_to_the_renderer_that_made_them);
     RUN_UI_TEST(hud_magic_buttons_select_their_weapon_anywhere_on_the_art);
     RUN_UI_TEST(hud_magic_button_the_unit_cannot_pay_for_is_greyed_and_dead);
-    RUN_UI_TEST(battle_room_button_art_keeps_its_authored_size);
-    RUN_UI_TEST(battle_room_units_bar_does_not_cover_its_value);
 
     TEST_SUITE("Options screen");
     RUN_UI_TEST(options_music_level_is_kept_by_ok_and_undone_by_cancel);
-    RUN_UI_TEST(options_music_off_takes_the_level_with_it);
     RUN_UI_TEST(music_follows_the_screen);
-    RUN_UI_TEST(options_sound_switch_is_the_top_of_its_page);
 
     TEST_SUITE("Loading screen");
     RUN_UI_TEST(loading_backdrop_is_the_arch_and_its_glass);
     RUN_UI_TEST(loading_with_no_world_goes_back_rather_than_holding_the_bar);
-    RUN_UI_TEST(loading_opens_on_the_seat_this_machine_plays);
     RUN_UI_TEST(a_campaign_mission_opens_paused_under_its_briefing);
     RUN_UI_TEST(the_briefing_sits_like_the_original_at_1280x600);
     RUN_UI_TEST(the_first_mission_runs_its_script_and_its_orders);
@@ -26895,21 +25786,12 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(monarch_attacks_large_structure);
     RUN_UI_TEST(war_galley_hits_resting_ghost_ship);
     RUN_UI_TEST(main_menu_doors_follow_original_states);
-    RUN_UI_TEST(bink_rewind_restores_the_first_frame);
     RUN_UI_TEST(bink_clip_lookup_forgives_the_names_case);
-    RUN_UI_TEST(main_menu_door_clips_open_once_a_session);
-    RUN_UI_TEST(main_menu_door_reopens_when_the_cursor_returns_during_the_leave_clip);
-    RUN_UI_TEST(main_menu_door_rests_on_its_still_and_plays_from_its_clip);
     RUN_UI_TEST(an_allied_unit_is_not_an_attack_target);
     RUN_UI_TEST(the_sweep_button_sends_a_builder_to_clear_a_map_feature);
     RUN_UI_TEST(the_sweep_button_sends_a_builder_to_clear_a_building);
     RUN_UI_TEST(the_sweep_takes_only_a_building_we_own);
-    RUN_UI_TEST(main_menu_door_clip_keeps_its_rate_through_a_long_frame);
-    RUN_UI_TEST(main_menu_hover_clip_loops_while_the_cursor_stays);
-    RUN_UI_TEST(credits_screen_finds_its_clip_in_the_resolved_game_dir);
-    RUN_UI_TEST(credits_screen_plays_the_requested_clip_then_moves_on);
     RUN_UI_TEST(a_reel_plays_its_soundtrack);
-    RUN_UI_TEST(loading_screen_finds_its_clip_in_the_resolved_game_dir);
     RUN_UI_TEST(main_menu_credits_door_holds_up_without_its_clips);
     RUN_UI_TEST(enemy_unit_shows_in_the_sidebar);
     RUN_UI_TEST(a_towers_crew_draws_the_same_beside_a_second_tower);
@@ -26939,7 +25821,6 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(ship_hulls_come_from_their_models);
     RUN_UI_TEST(a_ship_that_dies_leaves_its_wreck);
     RUN_UI_TEST(the_next_chapter_plays_its_clip_after_a_win);
-    RUN_UI_TEST(story_a_mission_with_a_clip_plays_it_first);
     RUN_UI_TEST(a_mission_gives_each_player_the_side_its_line_names);
 
     TEST_SUITE("In game menu");
@@ -26980,8 +25861,6 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(the_load_dialog_waits_for_its_saves_before_calling_them_none);
     RUN_UI_TEST(the_load_dialog_still_says_when_there_are_no_saves);
     RUN_UI_TEST(a_long_message_wraps_inside_the_one_button_box);
-    RUN_UI_TEST(a_short_message_is_one_centred_line_in_the_one_button_box);
-    RUN_UI_TEST(the_empty_replays_message_fits_on_one_line);
     RUN_UI_TEST(the_load_dialog_shows_the_saved_battle);
     RUN_UI_TEST(a_save_name_that_will_not_do_says_which_way);
     RUN_UI_TEST(saving_over_a_game_replaces_it_without_asking);
