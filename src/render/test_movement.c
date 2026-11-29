@@ -3235,8 +3235,8 @@ TEST(a_ship_that_dies_leaves_its_wreck) {
     Features_FreeAll();
 }
 
-/* The dragon with a flight script: BeginFlight starts a flap loop on its
- * wing and BeginLanding signals the loop off. */
+/* The dragon with a flight script: BeginFlight starts a flap loop that
+ * runs while the last setSFXoccupy it was told says airborne (5). */
 enum { MV_FLAP_DRAG = MV_DEF_COUNT, MV_FLAP_COUNT };
 static int mv_add_flapper(void) {
     UnitDef defs[MV_FLAP_COUNT];
@@ -3245,20 +3245,23 @@ static int mv_add_flapper(void) {
     if (Units_DebugSetDefs(defs, MV_FLAP_COUNT) != MV_FLAP_COUNT) return -1;
     static const uint32_t code[] = {
         0x10061000u, 2u, 0u, 0x10065000u,             /* BeginFlight: start Flap */
-        0x10021001u, 2u, 0x10067000u, 0x10065000u,    /* BeginLanding: signal 2 */
-        0x10021001u, 2u, 0x10068000u,                 /* Flap: signal mask 2 */
+        0x10021002u, 0u, 0x10023004u, 0u, 0x10065000u, /* setSFXoccupy: keep it */
+        0x10021004u, 0u, 0x10021001u, 5u, 0x10055000u, /* Flap: while kept == 5 */
+        0x10066000u, 38u,
         0x10021001u, 32768u, 0x10021001u, 8192u, 0x10002000u, 0u, 0u,
         0x10011000u, 0u, 0u,                          /* turn up, wait */
         0x10021001u, 32768u, 0x10021001u, 57344u, 0x10002000u, 0u, 0u,
         0x10011000u, 0u, 0u,                          /* turn down, wait */
-        0x10064000u, 11u,                             /* again */
+        0x10064000u, 9u, 0x10065000u,                 /* again, or done */
     };
-    static const char *const names[] = { "BeginFlight", "BeginLanding", "Flap" };
-    static const uint32_t offsets[] = { 0, 4, 8 };
+    static const char *const names[] = { "BeginFlight", "setSFXoccupy", "Flap" };
+    static const uint32_t offsets[] = { 0, 4, 9 };
     static const char *const pieces[] = { "wingl1" };
-    if (Units_DebugSetDefScript(MV_FLAP_DRAG, code, 33, names, offsets, 3) != 0)
+    if (Units_DebugSetDefScript(MV_FLAP_DRAG, code, 39, names, offsets, 3) != 0)
         return -1;
     if (Units_DebugSetDefScriptPieces(MV_FLAP_DRAG, pieces, 1) != 0) return -1;
+    /* The kept state is the script's one static. */
+    Units_GetDef(MV_FLAP_DRAG)->cob_script->num_static_vars = 1;
     return MV_FLAP_DRAG;
 }
 
@@ -3282,7 +3285,7 @@ static int64_t mv_wing_travel(int h, int ticks) {
 
 /* A flyer on land is told 1, not the airborne 5 (legacy:185079-185112).
  * One order takes it up through BeginFlight, arrival lands it through
- * BeginLanding, and the wing its flight script flaps is still once down. */
+ * BeginLanding, and the 1 it is told on the ground ends its flap loop. */
 TEST(flyer_takes_off_flaps_and_lands) {
     ASSERT_NOT_NULL(mv_world());
     int def = mv_add_flapper();
@@ -3310,6 +3313,7 @@ TEST(flyer_takes_off_flaps_and_lands) {
         climbed = mv_unit(h)->flight_alt >= (float)dd->cruise_alt;
     }
     ASSERT(climbed);
+    ASSERT_EQ_INT(5, (int)mv_unit(h)->sfx_occupy);
     int64_t flight_travel = mv_wing_travel(h, 120);
     ASSERT(flight_travel > 0);
 
@@ -3331,8 +3335,9 @@ TEST(flyer_takes_off_flaps_and_lands) {
     }
     ASSERT(landed);
 
-    /* Down, the flap loop has ended and the wing is still. */
+    /* Down and told so, the flap loop has ended and the wing is still. */
     mv_run(600);
+    ASSERT_EQ_INT(1, (int)mv_unit(h)->sfx_occupy);
     int64_t ground_travel = mv_wing_travel(h, 120);
     printf("(wing travel per 2 s: flight %lld, ground %lld) ",
            (long long)flight_travel, (long long)ground_travel);

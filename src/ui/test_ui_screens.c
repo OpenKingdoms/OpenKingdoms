@@ -13550,7 +13550,7 @@ TEST(render_probe_projectile_art) {
 
 /* Elsin (ARAKING) raises his sword inside StartBuilding and returns, so an
  * engine that runs it again replays the raise for ever. His sword arm holds
- * still through the build. The edge counts are in test_orders. */
+ * still on one StartBuilding. test_orders counts the other edges. */
 TEST(elsin_holds_his_raised_sword_while_he_builds) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
@@ -13645,6 +13645,10 @@ TEST(elsin_holds_his_raised_sword_while_he_builds) {
         building = (units[builder].anim_state == UNIT_ANIM_BUILDING);
     }
     ASSERT(building);
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(
+                         builder, UNIT_SCRIPT_EV_START_BUILDING));
+    ASSERT_EQ_INT(0, Units_DebugScriptEventCount(
+                         builder, UNIT_SCRIPT_EV_STOP_BUILDING));
 
     /* Let the raise finish, then hold. */
     for (int t = 0; t < 120; t++) {
@@ -13685,6 +13689,10 @@ TEST(elsin_holds_his_raised_sword_while_he_builds) {
     }
     units = Units_GetActive(&unit_count);
     ASSERT_EQ_INT(UNIT_ANIM_BUILDING, units[builder].anim_state);
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(
+                         builder, UNIT_SCRIPT_EV_START_BUILDING));
+    ASSERT_EQ_INT(0, Units_DebugScriptEventCount(
+                         builder, UNIT_SCRIPT_EV_STOP_BUILDING));
     {
         const CobEngine *e = units[builder].cob;
         ASSERT_NOT_NULL(e);
@@ -14776,6 +14784,14 @@ TEST(the_sweep_button_sends_a_builder_to_clear_a_map_feature) {
     timer.accumulator = 0.0;
     ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
     SDL_Rect btn;
+    /* Patrol arms off the same sidebar first (issue #34), then is dropped. */
+    ASSERT_EQ_INT(1, HUD_GetActionButtonRect(HUD_CMD_PATROL, &btn));
+    int px2 = btn.x + btn.w / 2, py2 = btn.y + btn.h / 2;
+    ASSERT_EQ_INT(1, HUD_HitTest(px2, py2, &platform));
+    ASSERT_EQ_INT(1, HUD_HandleSidebarClick(px2, py2, &platform));
+    ASSERT_EQ_INT(HUD_CMD_PATROL, HUD_GetCommandMode());
+    HUD_ClearCommandMode();
+    ASSERT_EQ_INT(HUD_CMD_NONE, HUD_GetCommandMode());
     ASSERT_EQ_INT(1, HUD_GetActionButtonRect(HUD_CMD_CLEAR, &btn));
     int bx2 = btn.x + btn.w / 2, by2 = btn.y + btn.h / 2;
     ASSERT_EQ_INT(1, HUD_HitTest(bx2, by2, &platform));

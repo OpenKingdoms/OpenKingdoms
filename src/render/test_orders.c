@@ -3714,6 +3714,15 @@ TEST(reclaim_clears_feature_and_pays_mana) {
     oq_end();
 }
 
+/* A live unit none of the three named, or -1: the one a raise made. */
+static int oq_other_unit(int a, int b, int c) {
+    int count = 0;
+    const Unit *units = Units_GetActive(&count);
+    for (int i = 0; i < count; i++)
+        if (units[i].alive == UNIT_ALIVE_ACTIVE && i != a && i != b && i != c) return i;
+    return -1;
+}
+
 /* Each step a sweeper works on a body restarts its rot countdown
  * (legacy:32394), so a body that would rot before the work is done is
  * fresh when the sweep takes it. A body has no energy and pays nothing. */
@@ -3723,7 +3732,6 @@ TEST(the_sweep_clears_a_corpse_and_keeps_it_from_rotting) {
     /* 320 ticks to rot: longer than the walk, shorter than walk and work. */
     const int rot = 160;
     oq_sweep_defs(rot);
-    ASSERT_EQ_INT(0, (int)(Units_GetDef(OQ_BUILDER)->cap_flags & UNIT_CAP_RESURRECT));
     /* Room in the purse, so a payment would show. */
     Economy_SpendAvailable(&w->economy, 1, 500000.0f);
     const int tx = 60, tz = 60;
@@ -3759,6 +3767,8 @@ TEST(the_sweep_clears_a_corpse_and_keeps_it_from_rotting) {
     }
     printf("(at work %d, swept %d, work %d, the other rots at %d, %d left) ",
            at, gone, work, lone_rots, left);
+    /* Swept, not raised: nobody stands up from the body. */
+    ASSERT_EQ_INT(-1, oq_other_unit(b, -1, -1));
     ASSERT(at > 0);
     ASSERT(gone - at >= work - 1);
     ASSERT(lone_rots > at && lone_rots < gone);
@@ -3768,15 +3778,6 @@ TEST(the_sweep_clears_a_corpse_and_keeps_it_from_rotting) {
     ASSERT_EQ_INT(-1, oq_unit(b)->reclaim_tile_x);
     ASSERT_EQ_INT(mana0, Economy_GetMana(&w->economy, 1));
     oq_end();
-}
-
-/* The unit a raise just made: active and none of the three named. */
-static int oq_other_unit(int a, int b, int c) {
-    int count = 0;
-    const Unit *units = Units_GetActive(&count);
-    for (int i = 0; i < count; i++)
-        if (units[i].alive == UNIT_ALIVE_ACTIVE && i != a && i != b && i != c) return i;
-    return -1;
 }
 
 /* A body the selection can raise shows the revive cursor, the sweep armed
@@ -3861,15 +3862,23 @@ TEST(the_revive_cursor_shows_over_a_body_the_selection_can_raise) {
     oq_end();
 }
 
-/* Edge entry points run once per edge, counted with no script
+/* Edge entry points run once per edge on a script that has them
  * (docs/notes/2026-09-09-cob-entry-points.md): StartBuilding (legacy:9435),
  * StopBuilding (legacy:236408, legacy:9290), StartMoving and StopMoving. */
 TEST(cob_entry_points_fire_once) {
     ASSERT_NOT_NULL(oq_world());
+    /* Each entry point returns at once, so its thread ends before the next tick. */
+    static const uint32_t ret[] = { 0x10065000u };
+    static const char *const edges[] = { "StartBuilding", "StopBuilding",
+                                          "StartMoving", "StopMoving" };
+    static const uint32_t at[] = { 0, 0, 0, 0 };
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(OQ_BUILDER, ret, 1, edges, at, 4));
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(OQ_SOLDIER, ret, 1, edges, at, 4));
     /* A long build, so a second StartBuilding would have room to fire. */
     ((UnitDef *)Units_GetDef(OQ_HALL))->buildtime = 1000.0f;
     int b = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 200, OQ_CY);
     ASSERT(b >= 0);
+    ASSERT_NOT_NULL(oq_unit(b)->cob);
     int frame = Units_BeginBuildingForUnit(b, OQ_HALL, OQ_CX, OQ_CY);
     ASSERT(frame >= 0);
     /* Nothing while it walks to the site. */
@@ -3901,6 +3910,7 @@ TEST(cob_entry_points_fire_once) {
     /* A fresh walker, so the walk to the site does not count. */
     int m = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 240, OQ_CY + 240);
     ASSERT(m >= 0);
+    ASSERT_NOT_NULL(oq_unit(m)->cob);
     oq_ticks(30);
     ASSERT_EQ_INT(0, Units_DebugScriptEventCount(m, UNIT_SCRIPT_EV_START_MOVING));
     Units_CommandMoveUnit(m, OQ_CX + 400, OQ_CY + 240);
