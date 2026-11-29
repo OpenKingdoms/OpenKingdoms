@@ -4124,8 +4124,9 @@ static void wander_launch(int slot, const UnitWeapon *wp, const Unit *u,
     wander_note_heading(p);
 }
 
-/* A guided shot turns onto its live target at its weapon's turnrate, read
- * as degrees a second, and aims its climb at it, as in the original. */
+/* A guided shot turns onto its live target by at most its turn rate a
+ * frame (legacy:248046-248085). Aiming the climb at the target at once is
+ * ours: the original turns its 3D line as a whole. */
 static void guided_steer(Projectile *p, const GameWorld *gw) {
     if (!p->turn_rate || p->target < 0 || p->target >= g_unit_count) return;
     const Unit *t = &g_units[p->target];
@@ -9461,8 +9462,8 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         w->hover_attack_alt =
             (int16_t)TDF_ReadInt(tdf, "hoverattackaltitude", 0);
         w->drop_key = (uint8_t)(TDF_ReadInt(tdf, "dropped", 0) & 1);
-        /* A Guided shot turns at its weapon's turnrate, degrees a second,
-         * the scale the original's Tracking Arrow and Fire Ball fit. */
+        /* A Guided weapon's own turnrate, degrees a second
+         * (legacy:248007-248008). */
         {
             int tr = ascii_contains_ci(w->type, "guided")
                    ? TDF_ReadInt(tdf, "turnrate", 0) : 0;
