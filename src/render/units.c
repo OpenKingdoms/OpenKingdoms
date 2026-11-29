@@ -1983,12 +1983,15 @@ static int spawn_projectile(int32_t x, int32_t y,
     p->wander_seed = 0;
     p->wander_left = p->wander_turn = p->wander_every = 0;
     for (int k = 0; k < 3; k++) p->wander_art[k] = -1;
+    p->turn_rate = 0;
     p->path_flags = weapon_path_flags(source_weapon);
     p->blast_flags = 0;
     if (source_weapon && source_weapon->units_only) p->blast_flags |= UNIT_BLAST_UNITS_ONLY;
     if (source_weapon && source_weapon->fire_starter) p->blast_flags |= UNIT_BLAST_FIRE_STARTER;
     if (source_weapon && source_weapon->paralyzer) p->blast_flags |= UNIT_BLAST_PARALYZER;
     int meets = (p->path_flags & UNIT_PROJ_PATH_TESTED) != 0;
+    /* Only a Guided weapon's file gives one (parse_fbi). */
+    if (source_weapon) p->turn_rate = source_weapon->turn_rate;
 
     /* ── Art, arc and orientation ──────────────────────────────────
      * Legacy decomposes the launch velocity into a vertical term plus
@@ -4158,6 +4161,39 @@ static void wander_launch(int slot, const UnitWeapon *wp, const Unit *u,
     wander_note_heading(p);
 }
 
+/* A guided shot turns onto its live target by at most its turn rate a
+ * frame (legacy:248046-248085). Aiming the climb at the target at once is
+ * ours: the original turns its 3D line as a whole. */
+static void guided_steer(Projectile *p, const GameWorld *gw) {
+    if (!p->turn_rate || p->target < 0 || p->target >= g_unit_count) return;
+    const Unit *t = &g_units[p->target];
+    if (t->alive != 1) return;
+    float dx = (float)t->world_x - ((float)p->world_x + p->sub_x);
+    float dy = (float)t->world_y - ((float)p->world_y + p->sub_y);
+    float run = sqrtf(dx * dx + dy * dy);
+    if (run < 1.0f) return;
+    float cur = tak_atan2f(p->dir_x, -p->dir_y);
+    float delta = tak_atan2f(dx, -dy) - cur;
+    while (delta >  3.14159265f) delta -= 6.2831853f;
+    while (delta < -3.14159265f) delta += 6.2831853f;
+    float step = (float)p->turn_rate * (3.14159265f / 180.0f) / 60.0f;
+    if (delta > step) delta = step;
+    if (delta < -step) delta = -step;
+    if (delta != 0.0f) {
+        cur += delta;
+        p->dir_x = tak_sinf(cur);
+        p->dir_y = -tak_cosf(cur);
+    }
+    if (gw) {
+        float rise = shot_aim_height(gw, t->world_x, t->world_y, p->target) - p->height;
+        p->vel_up_ppt = rise * p->speed_ppt / run;
+    }
+    if (p->spin_pitch == 0.0f && p->spin_heading == 0.0f && p->spin_roll == 0.0f) {
+        p->heading = cur;
+        p->pitch = tak_atan2f(p->vel_up_ppt, p->speed_ppt);
+    }
+}
+
 /* One step along the shot's heading. Carry the fraction of a pixel each
  * step owes. Rounding the step to a whole pixel instead threw the shot
  * off its line: a cast toward zero cost a shot heading up and left most
@@ -4327,6 +4363,7 @@ static void tick_projectiles(void) {
         int32_t old_y = p->world_y;
         float old_h = p->height;
         int tested = (p->path_flags & UNIT_PROJ_PATH_TESTED) != 0;
+        guided_steer(p, World_Get());
         shot_step_flat(p);
         /* Gravity first, then integrate — the legacy order
          * (legacy:246654-246658). A straight shot keeps its line
@@ -9581,6 +9618,13 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         w->hover_attack_alt =
             (int16_t)TDF_ReadInt(tdf, "hoverattackaltitude", 0);
         w->drop_key = (uint8_t)(TDF_ReadInt(tdf, "dropped", 0) & 1);
+        /* A Guided weapon's own turnrate, degrees a second
+         * (legacy:248007-248008). */
+        {
+            int tr = ascii_contains_ci(w->type, "guided")
+                   ? TDF_ReadInt(tdf, "turnrate", 0) : 0;
+            w->turn_rate = (uint16_t)(tr < 0 ? 0 : tr > 65535 ? 65535 : tr);
+        }
         w->dropped        = ascii_contains_ci(w->subtype, "dropped") ? 1 : 0;
         /* The mind control family: one flight, three hits. Stone is a
          * Line of Sight subtype only, ice also a Remote Effect one

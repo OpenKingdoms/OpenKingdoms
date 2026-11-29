@@ -104,7 +104,7 @@ The weapon record, by TDF key (legacy:249668-250434):
 | `minrange` | Minimum range |
 | `reloadtime` | Seconds in the file, kept in frames |
 | `switchreloadtime` | Reload applied on switching to this slot |
-| `turnrate` | Turret turn rate |
+| `turnrate` | Turret turn rate, and how fast a Guided shot turns after its target |
 | `burst`, `burstrate` | Shots in a burst, and the gap between them |
 | `sprayangle` | Spread of a burst |
 | `randomdecay` | Read, meaning not established |
@@ -311,10 +311,11 @@ authored 300 tall, as the largest trees and rocks are, stops shots at
 
 The ballistic shell runs the test on every step of its arc
 (legacy:246642-246690). A straight shot, which is a Line of Sight
-weapon with no special subtype or a Guided one, leaves the QueryWeapon
-piece on a line to its aim point and keeps that line
-(legacy:246851-246925, legacy:246927-247010). Lightning follows the
-same straight line (legacy:247147-247160). A flame walks its whole
+weapon with no special subtype or a Guided one without a `turnrate`,
+leaves the QueryWeapon piece on a line to its aim point and keeps that
+line (legacy:246851-246925, legacy:246927-247010). A Guided one with a
+`turnrate` turns after its target, below. Lightning follows the same
+straight line (legacy:247147-247160). A flame walks its whole
 range through the test on its first frame to find where it stops
 (legacy:247535-247575), which is where its drawn stream runs out. The
 engine runs the stream to the aim and cuts it where the front stops.
@@ -337,6 +338,14 @@ and every one lives the frames the stream takes to its end
 (legacy:247568-247573). Its sheet spans that flight with the last,
 nearly clear picture on arrival, so the bright stream ends short of the
 target, as in the original.
+
+A Guided weapon may set its own `turnrate`, read in degrees a second
+(legacy:248001-248010). Eighteen Guided blocks set one, most at 180.
+Each frame its shot turns toward a live target by at most that much,
+and straight onto it when less is left, then moves as a straight shot
+does (legacy:248046-248093). Once its target is gone it flies straight
+on. The engine turns the heading at the rate and aims the climb at the
+target at once.
 
 Remote Effect spells and Wandering shots run no test on the way
 (legacy:249842-249950, legacy:249099-249160). So the 17 Remote Effect
