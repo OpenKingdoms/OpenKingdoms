@@ -174,6 +174,7 @@ TEST(loads_known_campaign_mission) {
     ASSERT_EQ_INT(2, mission.objective_count);
     ASSERT_EQ_INT(1, mission.victory_count);
     ASSERT_EQ_INT(1, mission.defeat_count);
+    ASSERT_EQ_INT(200, mission.max_units);
     ASSERT_EQ_INT(MISSION_OBJ_MOVE_UNIT_TO_RADIUS, mission.objectives[0].type);
     ASSERT_EQ_INT(MISSION_ROLE_VICTORY, mission.objectives[0].role);
     ASSERT_EQ_STR("NPCEMEN", mission.objectives[0].text);

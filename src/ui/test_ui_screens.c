@@ -16666,23 +16666,26 @@ TEST(caster_short_of_mana_drops_to_a_spell_it_can_pay_for) {
 
     /* What was reported: with the dearest spell selected and only
      * enough mana for the cheapest, the Acolyte stood there. It throws
-     * the spell it can pay for instead. */
+     * the spell it can pay for instead, once the walk down's switch
+     * reload has run out. The reserve paying c0 is the cast. */
     int prey = Units_Spawn(prey_def, 2, 1, ax + 500, ay);
     ASSERT(prey >= 0);
     ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(priest, 2));
     ASSERT_EQ_INT(1, Units_OrderAttack(priest, prey));
     Units_DebugSetMana(priest, (float)c0);
-    int hp0 = Units_GetActive(&n)[prey].health;
-    ASSERT(hp0 > 0);
-    int hit = 0;
-    for (int i = 0; i < 900 && !hit; i++) {
+    float mana = Units_GetActive(&n)[priest].mana;
+    int wait = 0, cast = -1;
+    for (int i = 0; i < 900 && cast < 0; i++) {
         timer.accumulator = timer.sim_dt;
         ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
         units = Units_GetActive(&n);
-        if (units[prey].alive != UNIT_ALIVE_ACTIVE ||
-            units[prey].health < hp0) hit = 1;
+        if (i == 0) wait = units[priest].weapon_state[0].cooldown_ticks;
+        if (units[priest].mana < mana - (float)c0 / 2.0f) cast = i;
+        mana = units[priest].mana;
     }
-    ASSERT(hit);
+    printf("(cast %d ticks after the order, %d of reload left) ", cast, wait);
+    ASSERT(wait > 0);
+    ASSERT(cast >= wait);
     ASSERT_EQ_INT(0, (int)Units_GetActive(&n)[priest].weapon_slot);
 
     InGame_Shutdown();
@@ -17191,16 +17194,16 @@ static void close_menu_with_door_clips(TAK_Platform *platform) {
     VFS_Shutdown();
 }
 
-/* At rest a door is its sheet, cut out to the art; a clip is drawn only
- * while the door plays one. Resting on the idle clip, an opaque
- * rectangle wider than the door, left a seam beside the door. */
-TEST(main_menu_door_rests_on_its_sheet_and_plays_from_its_clip) {
+/* A door with clips is drawn from a clip in every state. At rest that
+ * is clip 4's still, which the original's resting doors match to the
+ * pixel. The sheet is a larger render and sat 2 to 3 px off. */
+TEST(main_menu_door_rests_on_its_still_and_plays_from_its_clip) {
     TAK_Platform platform;
     if (open_menu_with_door_clips(&platform) != 0) return;
     const float dt = 1.0f / 60.0f;
     MainMenu_Tick(&platform, dt);
     ASSERT_EQ_INT(2, MainMenu_DebugCharacterState(0));
-    ASSERT_EQ_INT(0, MainMenu_DebugCharacterDrawsClip(0));
+    ASSERT_EQ_INT(1, MainMenu_DebugCharacterDrawsClip(0));
     MainMenu_DebugForceHover(0);
     int ticks = 0;
     while (MainMenu_DebugCharacterState(0) != 6 && ticks++ < 900)
@@ -17212,7 +17215,7 @@ TEST(main_menu_door_rests_on_its_sheet_and_plays_from_its_clip) {
     while (MainMenu_DebugCharacterState(0) != 2 && ticks++ < 900)
         MainMenu_Tick(&platform, dt);
     ASSERT_EQ_INT(2, MainMenu_DebugCharacterState(0));
-    ASSERT_EQ_INT(0, MainMenu_DebugCharacterDrawsClip(0));
+    ASSERT_EQ_INT(1, MainMenu_DebugCharacterDrawsClip(0));
     close_menu_with_door_clips(&platform);
 }
 
@@ -23672,7 +23675,7 @@ TEST(sound_area_shot_passes_under_a_cruising_flyer) {
 }
 
 /* The dragon's fire breath is a line-of-sight weapon: it lands where
- * it is aimed the moment it is fired. The original steps the ray
+ * it is aimed once its front gets there. The original steps the ray
  * through the same cell test as any other shot and hands what it
  * finds to the impact sound (legacy:247590-247594,
  * legacy:246981-246985), so breathing at the ground under an enemy
@@ -26896,7 +26899,7 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(bink_clip_lookup_forgives_the_names_case);
     RUN_UI_TEST(main_menu_door_clips_open_once_a_session);
     RUN_UI_TEST(main_menu_door_reopens_when_the_cursor_returns_during_the_leave_clip);
-    RUN_UI_TEST(main_menu_door_rests_on_its_sheet_and_plays_from_its_clip);
+    RUN_UI_TEST(main_menu_door_rests_on_its_still_and_plays_from_its_clip);
     RUN_UI_TEST(an_allied_unit_is_not_an_attack_target);
     RUN_UI_TEST(the_sweep_button_sends_a_builder_to_clear_a_map_feature);
     RUN_UI_TEST(the_sweep_button_sends_a_builder_to_clear_a_building);
