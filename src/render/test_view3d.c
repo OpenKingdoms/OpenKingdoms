@@ -1354,7 +1354,16 @@ static int find_weapon(int (*want)(const UnitWeapon *), int *out_slot) {
     }
     return -1;
 }
-static int is_flame(const UnitWeapon *w) { return w->los_kind == 2; }
+/* A flame of each subtype, which names the sheet it draws. */
+static int is_fire(const UnitWeapon *w) {
+    return w->los_kind == 2 && tak_stricmp(w->subtype, "fire") == 0;
+}
+static int is_diesel(const UnitWeapon *w) {
+    return w->los_kind == 2 && tak_stricmp(w->subtype, "dieselflame") == 0;
+}
+static int is_bluefire(const UnitWeapon *w) {
+    return w->los_kind == 2 && tak_stricmp(w->subtype, "bluefire") == 0;
+}
 static int is_rings(const UnitWeapon *w) { return w->remote_kind == 1; }
 static int is_rain(const UnitWeapon *w)  { return w->remote_kind == 2; }
 
@@ -1380,31 +1389,36 @@ static int count_effects(int sprite, int *out_delayed) {
     return c;
 }
 
-/* A flame weapon sheds a particle a tick along its line and draws no ray. */
+/* A flame weapon sheds a particle a tick along its line and draws no ray.
+ * Its subtype names the sheet: the Fire Wagon's dieselflame is its own. */
 TEST(a_flame_weapon_streams_particles_instead_of_a_ray) {
     TAK_Platform platform;
     GameWorld *world = NULL;
     int rc = boot(&platform, &world);
     if (rc == 1) return;
     ASSERT_EQ_INT(0, rc);
-    int slot = 0;
-    int def = find_weapon(is_flame, &slot);
-    ASSERT(def >= 0);
-    int32_t x = 0, y = 0;
-    int h = spawn_beside_monarch(def, &x, &y);
-    ASSERT(h >= 0);
-    printf("(%s) ", Units_GetDef(def)->weapons[slot].name);
-    ASSERT_EQ_INT(1, Units_DebugFireGround(h, slot, x + 150, y));
-    InGame_DebugRunSimTicks(12);
-    int pn = 0, flame_beams = 0;
-    const Projectile *ps = Units_GetProjectiles(&pn);
-    for (int i = 0; i < pn; i++) {
-        if (ps[i].alive && ps[i].is_beam && ps[i].visual_kind == UNIT_PROJECTILE_VIS_FLAME) flame_beams++;
+    int (*const kinds[3])(const UnitWeapon *) = {is_fire, is_diesel, is_bluefire};
+    const char *const sheets[3] = {"flame", "dieselflame", "bluefire"};
+    for (int k = 0; k < 3; k++) {
+        int slot = 0;
+        int def = find_weapon(kinds[k], &slot);
+        ASSERT(def >= 0);
+        int32_t x = 0, y = 0;
+        int h = spawn_beside_monarch(def, &x, &y);
+        ASSERT(h >= 0);
+        printf("(%s) ", Units_GetDef(def)->weapons[slot].name);
+        ASSERT_EQ_INT(1, Units_DebugFireGround(h, slot, x + 150, y));
+        InGame_DebugRunSimTicks(12);
+        int pn = 0, flame_beams = 0;
+        const Projectile *ps = Units_GetProjectiles(&pn);
+        for (int i = 0; i < pn; i++) {
+            if (ps[i].alive && ps[i].is_beam && ps[i].visual_kind == UNIT_PROJECTILE_VIS_FLAME) flame_beams++;
+        }
+        ASSERT(flame_beams >= 1);
+        int sprite = Units_FindSpriteArt(sheets[k]);
+        ASSERT(sprite >= 0);
+        ASSERT(count_effects(sprite, NULL) >= 6);
     }
-    ASSERT_EQ_INT(1, flame_beams);
-    int sprite = Units_FindSpriteArt("flame");
-    ASSERT(sprite >= 0);
-    ASSERT(count_effects(sprite, NULL) >= 6);
     shutdown_all(&platform);
 }
 
