@@ -159,21 +159,25 @@ static int seat_from_index(int index) {
     return index + 1;
 }
 
-/* Token i as a whole number and nothing else, so "+AI one" or "+AI 1x"
- * names no player. 0 when it is not one. */
-static int whole_int(const ConsoleCmdLine *l, int i, int *out) {
-    if (i < 0 || i >= l->count || !l->tok[i][0]) return 0;
-    char *end = NULL;
-    long v = strtol(l->tok[i], &end, 10);
-    if (*end || v < -1000000 || v > 1000000) return 0;
-    *out = (int)v;
+/* Token i as up to max digits and nothing else, so "+AI one", "+AI 1x"
+ * and a token the parser cut short name no player. 0 when it is not. */
+static int whole_int(const ConsoleCmdLine *l, int i, int max, int *out) {
+    if (i < 0 || i >= l->count) return 0;
+    const char *t = l->tok[i];
+    int v = 0, n = 0;
+    for (; t[n]; n++) {
+        if (n == max || t[n] < '0' || t[n] > '9') return 0;
+        v = v * 10 + (t[n] - '0');
+    }
+    if (n == 0) return 0;
+    *out = v;
     return 1;
 }
 
-/* The seat token i names, or -1 when it names none. */
+/* The seat token i names, two digits at most, or -1 when it names none. */
 static int seat_arg(const ConsoleCmdLine *l, int i) {
     int index = 0;
-    return whole_int(l, i, &index) ? seat_from_index(index) : -1;
+    return whole_int(l, i, 2, &index) ? seat_from_index(index) : -1;
 }
 
 /* A fraction from 0 to 1, as +ShareManaLimit and +ShareManaPct insist,
@@ -235,7 +239,7 @@ static ConsoleRun run_power(const ConsoleCmdLine *l) {
             int seat = l->count > 3 ? -1
                      : l->count > 1 ? seat_arg(l, 1) : Units_LocalPlayer();
             int n = 1;
-            if (l->count > 2 && !whole_int(l, 2, &n)) return CONSOLE_RAN_NOTHING;
+            if (l->count > 2 && !whole_int(l, 2, 3, &n)) return CONSOLE_RAN_NOTHING;
             const GameWorld *w = World_Get();
             if (def < 0 || def > 0xffff || n < 1 || n > TAK_CODE_UNIT_MAX ||
                 seat < 0 || !w)

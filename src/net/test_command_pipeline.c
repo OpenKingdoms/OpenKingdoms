@@ -840,6 +840,9 @@ TEST(a_units_name_as_a_code_makes_that_unit) {
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run(typed));
     snprintf(typed, sizeof typed, "%s zero", name);
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run(typed));
+    /* The count is three digits at most. */
+    snprintf(typed, sizeof typed, "%s 0 0001", name);
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run(typed));
     ConsoleCmd_SetPointer(0, 0, 0);
     cp_end();
 }
@@ -883,6 +886,13 @@ TEST(the_ai_and_control_codes_change_who_plays_a_seat) {
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Control 6"));
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Control 1 2"));
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Control typo"));
+    /* A player is two digits at most, so a long token the parser cuts
+     * short is refused too. */
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Control 001"));
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING,
+                  ConsoleCmd_Run("Control 0000000000000000000000000000000x"));
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING,
+                  ConsoleCmd_Run("AI 0000000000000000000000000000000x"));
     ASSERT_EQ_INT(CONSOLE_RAN_LOCAL, ConsoleCmd_Run("Control 1"));
     ASSERT_EQ_INT(2, Units_LocalPlayer());
     Units_SetLocalPlayer(1);
