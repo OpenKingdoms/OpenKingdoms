@@ -76,9 +76,7 @@ ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_fog|test_li
 ui = [
   ["a_feature_past_the_known_map_is_cut_by_the_fog", 1],
   ["sound_arrow_material_follows_bodytype", 1],
-  ["monarch_attacks_large_structure", 1],
-  ["idle_units_of_a_closed_slot_see_their_foes", 1],
-  ["los_off_", 3],
+  ["los_off_", 1],
   ["the_first_mission_runs_its_script_and_its_orders", 1],
   ["a_towers_crew_draws_the_same_beside_a_second_tower", 1],
   ["tech_tree_all_builder_menus_resolve", 1],
@@ -91,10 +89,8 @@ ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_economy|tes
 ui = [
   ["the_sweep_button_sends_a_builder_to_clear_a_map_feature", 1],
   ["skirmish_ai_full_progression", 1],
-  ["a_shot_still_in_the_air_when_its_shooter_falls_scores_its_player", 1],
   ["factory_", 1],
   ["hud_idle_frames_selection_and_queue_badges", 1],
-  ["an_earthquake_shakes_the_view", 1],
   ["the_sidebar_gauges_show_a_casters_reserve_and_the_pool", 1],
 ]
 
@@ -107,11 +103,10 @@ ui = [
   ["own_unit_walks_through_its_gate_and_gate_opens", 1],
   ["tech_tree_all_builder_menus_resolve", 1],
   ["corpse", 2],
-  ["a_shot_still_in_the_air_when_its_shooter_falls_scores_its_player", 1],
   ["the_simulation_stops_while_the_menu_is_open", 1],
   ["minimap_left_button_gives_the_field_order_over_a_unit", 1],
-  ["a_nanoframe_does_not_self_heal", 1],
   ["a_sea_fort_floats_and_launches_from_its_pad", 1],
+  ["render_probe_death_flash", 1],
 ]
 
 [[tier1]]
@@ -124,7 +119,7 @@ paths = [
 ]
 ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_sound|test_unit_stall|test_view3d)$"
 ui = [
-  ["sound_", 5],
+  ["sound_", 3],
   ["end_screen_shows_defeat_when_a_missions_army_dies", 1],
   ["a_reel_plays_its_soundtrack", 1],
   ["skirmish_lost_battle_plays_on_between_the_computers", 1],
@@ -151,7 +146,6 @@ ui = [
   ["factory_product_spawns_on_build_pad", 1],
   ["the_first_mission_runs_its_script_and_its_orders", 1],
   ["sound_cannon_fire_and_impact_are_heard", 1],
-  ["sound_area_shot_passes_under_a_cruising_flyer", 1],
   ["a_reel_plays_its_soundtrack", 1],
   ["the_sidebar_gauges_show_a_casters_reserve_and_the_pool", 1],
   ["unload_sets_riders_down_one_at_a_time", 1],
@@ -189,7 +183,6 @@ ui = [
   ["a_match_world_rebuilt_from_a_snapshot_plays_on_alike", 1],
   ["a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot", 1],
   ["loading_with_no_world_goes_back_rather_than_holding_the_bar", 1],
-  ["an_earthquake_shakes_the_view", 1],
   ["the_game_options_are_kept_for_the_next_battle", 1],
   ["the_simulation_stops_while_the_menu_is_open", 1],
   ["the_first_mission_runs_its_script_and_its_orders", 1],

@@ -343,7 +343,7 @@ def ui_cases():
 
 def half_two():
     names, bodies = ui_cases()
-    check(len(names) > 100, "the ui harness should hold the whole screen "
+    check(len(names) > 50, "the ui harness should hold the whole screen "
           "suite, found %d cases" % len(names))
     check(INDEX.ok and INDEX.declared_test_count() > 0,
           "src/CMakeLists.txt should parse into registered tests")
