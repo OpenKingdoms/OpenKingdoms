@@ -341,7 +341,7 @@ pull request, not here.
   units in contact stand 17 to 47 px apart centre to centre, and by
   centre distance a 30 px sword could stand against an enemy and never
   strike.
-- Citation: `src/ui/test_ui_screens.c`,
+- Citation: `src/render/test_line_of_fire.c`,
   `swordsman_strikes_an_enemy_standing_beside_it`.
 
 ## A-001: AI base defence recall

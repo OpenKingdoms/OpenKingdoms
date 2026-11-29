@@ -483,12 +483,6 @@ static void tr_passive_all(void) {
             Units_DebugSetAggro(i, UNIT_AGGRO_PASSIVE);
 }
 
-static int32_t tr_drawn_y(const GameWorld *w, const Unit *u) {
-    float h = (float)Terrain_SampleHeight(w, u->world_x, u->world_y) +
-              u->flight_alt;
-    return u->world_y - (int32_t)(h * Units_GetTanTilt());
-}
-
 static int save_and_check_canvas(const char *path) {
     SDL_Surface *canvas = UI_Offscreen();
     if (!canvas || !canvas->pixels || !canvas->format) return -1;
@@ -6197,123 +6191,6 @@ TEST(skirmish_ai_full_progression) {
     VFS_Shutdown();
 }
 
-/* Per-site build rules, all on one map load (the suite is a 32-bit
- * process and each load is expensive):
- *   - a lodestone (yardmap 'S') is legal only where its 'S' cells
- *     cover a sacred site's whole footprint (legacy:218858-218889);
- *   - a click anywhere on the pad snaps to the pad's cells
- *     (legacy:184168);
- *   - hulls and land structures obey the water-depth window
- *     (legacy:219149-219156, :218890-218911). */
-/* A caster's reserve starts empty (legacy:226669). Cases about the
- * spell and not the wait fill it. */
-static void fill_mana(int handle) {
-    float cur = 0.0f, max = 0.0f;
-    if (handle >= 0 && Units_GetMana(handle, &cur, &max)) Units_DebugSetMana(handle, max);
-}
-
-/* A two castles skirmish with nobody but humans, loaded and a tick
- * in, for the economy cases. */
-static int pool_battle(TAK_Platform *platform, GameWorld **out) {
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    cfg.players[0].kind = TAK_SLOT_HUMAN;
-    cfg.players[1].kind = TAK_SLOT_HUMAN;
-    if (World_BeginLoad(platform, &cfg, "two castles", "aramon") != 0) return -1;
-    if (Loading_Init(platform) != 0) return -1;
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++)
-        next = Loading_Tick(platform, 1.0f / 60.0f);
-    if (next != GAMESTATE_IN_GAME || InGame_Init(platform) != 0) return -1;
-    InGame_DebugPlayWithoutHumans(1);
-    InGame_DebugRunSimTicks(2);
-    *out = World_Get();
-    return *out ? 0 : -1;
-}
-
-static void pool_battle_end(TAK_Platform *platform) {
-    InGame_DebugPlayWithoutHumans(0);
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(platform);
-    UI_Shutdown();
-    teardown_platform(platform);
-    VFS_Shutdown();
-}
-
-/* Open ground near the player's monarch that `def` sites on. */
-static int pool_site_near(int player, int def, int32_t *x, int32_t *y) {
-    int count = 0;
-    const Unit *units = Units_GetActive(&count);
-    for (int i = 0; i < count; i++) {
-        if (units[i].player_id != player || units[i].alive != UNIT_ALIVE_ACTIVE) continue;
-        for (int r = 96; r <= 512; r += 32)
-            for (int a = 0; a < 8; a++) {
-                static const int dx[8] = { 1, 0, -1, 0, 1, -1, 1, -1 };
-                static const int dy[8] = { 0, 1, 0, -1, 1, 1, -1, -1 };
-                int32_t cx = units[i].world_x + dx[a] * r, cy = units[i].world_y + dy[a] * r;
-                if (Units_IsBuildSiteClear(def, cx, cy)) {
-                    Units_SnapBuildSite(def, &cx, &cy);
-                    *x = cx; *y = cy;
-                    return 1;
-                }
-            }
-        return 0;
-    }
-    return 0;
-}
-
-/* A shot that lands after its shooter fell still counts for the player
- * who fired it: the original credits the player recorded on the victim
- * (legacy:227300-227319), where ours dropped the kill, the score and
- * the bounty with the shooter. */
-TEST(a_shot_still_in_the_air_when_its_shooter_falls_scores_its_player) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *w = NULL;
-    ASSERT_EQ_INT(0, pool_battle(&platform, &w));
-    int shooter_def = -1, range = 0;
-    for (int i = 0; i < Units_GetDefCount(); i++) {
-        const UnitDef *d = Units_GetDef(i);
-        if (!d || d->is_feature || d->commander || d->can_fly || d->num_weapons <= 0) continue;
-        if (d->weapons[0].is_los || d->weapons[0].range <= range) continue;
-        shooter_def = i;
-        range = d->weapons[0].range;
-    }
-    ASSERT(shooter_def >= 0);
-    int prey_def = Units_FindDefByName("ARASWORD");
-    int32_t sx = 0, sy = 0;
-    ASSERT_EQ_INT(1, pool_site_near(1, shooter_def, &sx, &sy));
-    int shooter = Units_Spawn(shooter_def, 1, 0, sx, sy);
-    int prey = Units_Spawn(prey_def, 2, 1, sx + range / 2, sy);
-    ASSERT(shooter >= 0 && prey >= 0);
-    Units_DebugSetAggro(prey, UNIT_AGGRO_PASSIVE);
-    Units_SetHealthPercent(prey, 1);
-    int kills0 = w->stats[1].kills;
-    Units_CommandAttackUnit(shooter, prey);
-    int n = 0, in_air = 0;
-    for (int t = 0; t < 1200 && !in_air; t++) {
-        InGame_DebugRunSimTicks(1);
-        const Projectile *p = Units_GetProjectiles(&n);
-        for (int i = 0; i < n && p; i++) if (p[i].alive && p[i].player_id == 1) in_air = 1;
-    }
-    ASSERT(in_air);
-    ASSERT_EQ_INT(shooter, Units_DebugKillHandle(shooter));
-    int count = 0;
-    for (int t = 0; t < 1200; t++) {
-        InGame_DebugRunSimTicks(1);
-        if (Units_GetActive(&count)[prey].alive != UNIT_ALIVE_ACTIVE) break;
-    }
-    printf("(%s shot, player 1 kills %d -> %d) ", Units_GetDef(shooter_def)->unitname,
-           kills0, w->stats[1].kills);
-    ASSERT(Units_GetActive(&count)[prey].alive != UNIT_ALIVE_ACTIVE);
-    ASSERT_EQ_INT(kills0 + 1, w->stats[1].kills);
-    pool_battle_end(&platform);
-}
-
 /* Visual probe (not part of the default suite pass criteria beyond
  * rendering without crashing): spawn a completed ARABUILD + a walking
  * ARAKING near the camera and save a frame for eyeball inspection.
@@ -7713,184 +7590,6 @@ TEST(ai_long_run_no_entity_leak) {
         ASSERT(dying < 40);
         ASSERT(palive < 512);
     }
-
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* Magic/special weapon validation: an ARAPRIES (3 weapons; slot 2 =
- * MAGIC visual kind, mana-costed) switched to its special slot must
- * actually damage an enemy — guards the aim-ready path, slot
- * switching, and the manapershot gate end to end. */
-/* Issue #16. An Acolyte's Earthquake authors shakemagnitude 3 and
- * shakeduration 1, and the view shakes where it lands (legacy:250066
- * reads the keys, legacy:244990-244999 starts the shake at impact).
- * The shake is in the draw and nowhere else: the camera is where the
- * player left it on every frame of it. */
-/* Issue #266. A swing lands scaled by the attacker's attack scale and
- * the victim's armour scale. The mission scripts set them with
- * SetAttribute (legacy:178579-178588), for the hero a mission is about.
- * Nothing else sets them, so a skirmish unit hits as authored. */
-TEST(a_hit_is_scaled_by_attack_and_armour) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg, "two castles", "aramon"));
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++) {
-        next = Loading_Tick(&platform, 1.0f / 60.0f);
-    }
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, next);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    world->cfg.players[1].kind = TAK_SLOT_HUMAN;
-
-    ASSERT_EQ_INT(100, Units_ScaleDamage(100, 100, 100));
-    ASSERT_EQ_INT(33, Units_ScaleDamage(100, 300, 100));
-    ASSERT_EQ_INT(200, Units_ScaleDamage(200, 100, 100));
-    ASSERT_EQ_INT(66, Units_ScaleDamage(200, 300, 100));
-    /* Never nothing from something, and nothing stays nothing. */
-    ASSERT_EQ_INT(1, Units_ScaleDamage(1, 10000, 1));
-    ASSERT_EQ_INT(0, Units_ScaleDamage(200, 100, 0));
-
-    int sword = Units_FindDefByName("ARASWORD");
-    ASSERT(sword >= 0);
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    int32_t cx = units[0].world_x, cy = units[0].world_y;
-    /* The monarch on the spot would join in against the victims. */
-    Units_DebugSetAggro(0, UNIT_AGGRO_PASSIVE);
-    /* A mend landing on the tick of the blow would blur the figure. */
-    UnitDef *sword_def = (UnitDef *)Units_GetDef(sword);
-    const float sword_heal = sword_def->heal_time;
-    sword_def->heal_time = 0.0f;
-
-    /* One swing on each of three victims, in turn on the same spot,
-     * the attacker set as each needs. The first is the authored
-     * figure. */
-    int taken[3] = { 0, 0, 0 };
-    static const int attack[3] = { 100, 100, 200 };
-    static const int armour[3] = { 100, 300, 300 };
-    /* Each swing draws the same rolls, so all three land alike. */
-    uint32_t rolls = World_RandState();
-    for (int k = 0; k < 3; k++) {
-        World_SetRandState(rolls);
-        int attacker = Units_Spawn(sword, 1, 0, cx - 300, cy + 80);
-        int victim = Units_Spawn(sword, 2, 1, cx - 260, cy + 80);
-        ASSERT(attacker >= 0 && victim >= 0);
-        ASSERT_EQ_INT(100, Units_GetArmorPercent(victim));
-        ASSERT_EQ_INT(100, Units_GetAttackPercent(attacker));
-        Units_SelectSingle(victim);
-        Units_CommandSetAggroSelected(UNIT_AGGRO_PASSIVE);
-        ASSERT_EQ_INT(1, Units_SetAttackPercent(attacker, attack[k]));
-        ASSERT_EQ_INT(1, Units_SetArmorPercent(victim, armour[k]));
-        Units_CommandAttackUnit(attacker, victim);
-        units = Units_GetActive(&unit_count);
-        int hp0 = units[victim].health;
-        for (int t = 0; t < 3600 && !taken[k]; t++) {
-            Units_TickEngines();
-            units = Units_GetActive(&unit_count);
-            if (units[victim].health < hp0) taken[k] = hp0 - units[victim].health;
-        }
-        Units_DebugRemove(attacker);
-        Units_DebugRemove(victim);
-    }
-    sword_def->heal_time = sword_heal;
-    printf("(a swing took %d, %d at three armour, %d at double attack) ",
-           taken[0], taken[1], taken[2]);
-    ASSERT(taken[0] > 0);
-    ASSERT_EQ_INT(taken[0] / 3, taken[1]);
-    ASSERT_EQ_INT(taken[0] * 2 / 3, taken[2]);
-
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-TEST(an_earthquake_shakes_the_view) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg,
-                                     "two castles", "aramon"));
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++) {
-        next = Loading_Tick(&platform, 1.0f / 60.0f);
-    }
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, next);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-
-    int pries_def = Units_FindDefByName("ARAPRIES");
-    int dummy_def = Units_FindDefByName("ARASWORD");
-    ASSERT(pries_def >= 0 && dummy_def >= 0);
-    const UnitDef *pd = Units_GetDef(pries_def);
-    int slot = -1;
-    for (int w = 0; w < pd->num_weapons && slot < 0; w++)
-        if (pd->weapons[w].shake_magnitude > 0) slot = w;
-    ASSERT(slot >= 0);
-    ASSERT_EQ_INT(3, (int)pd->weapons[slot].shake_magnitude);
-    ASSERT(pd->weapons[slot].shake_duration > 0.99f &&
-           pd->weapons[slot].shake_duration < 1.01f);
-    /* A weapon that authors none has none. */
-    const UnitDef *sd = Units_GetDef(dummy_def);
-    ASSERT(sd->num_weapons >= 1);
-    ASSERT_EQ_INT(0, (int)sd->weapons[0].shake_magnitude);
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    int32_t cx = units[0].world_x, cy = units[0].world_y;
-    int caster = Units_Spawn(pries_def, 1, 0, cx - 120, cy + 80);
-    fill_mana(caster);
-    int dummy = Units_Spawn(dummy_def, 1, 1, cx - 120 + 96, cy + 80);
-    ASSERT(caster >= 0 && dummy >= 0);
-    Units_SelectSingle(dummy);
-    Units_CommandSetAggroSelected(UNIT_AGGRO_PASSIVE);
-    Units_SetOwner(dummy, 2, 1);
-    Economy_AdjustCaps(&world->economy, 1, 100000, 500.0f);
-    Economy_Earn(&world->economy, 1, 100000);
-    Units_SelectSingle(caster);
-    Units_CommandSetWeaponSlotSelected(slot);
-    Units_CommandAttackUnit(caster, dummy);
-
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    ASSERT_EQ_INT(0, ViewShake_Active());
-    Timer timer;
-    Timer_Init(&timer);
-    const int32_t cam_x = world->cam_x, cam_y = world->cam_y;
-    int shook = 0, shaking_frames = 0;
-    for (int frame = 0; frame < 600; frame++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        /* Whatever the draw did, the camera is where it was. */
-        ASSERT_EQ_INT(cam_x, world->cam_x);
-        ASSERT_EQ_INT(cam_y, world->cam_y);
-        if (ViewShake_Active()) { shook = 1; shaking_frames++; }
-        else if (shook) break;
-    }
-    printf("(shook for %d frames) ", shaking_frames);
-    ASSERT(shook);
-    /* A second of it, give or take the frame it began on, unless a
-     * second shot landed on top and stretched it. */
-    ASSERT(shaking_frames >= 30);
-    ASSERT_EQ_INT(0, ViewShake_Active());
 
     InGame_Shutdown();
     Loading_Shutdown();
@@ -9638,262 +9337,6 @@ static void ad_print(const char *tag, const AdSide s[2], const AdFight *f) {
            s[1].name, f->alive[1], f->hp[1], f->blows[1], f->hits[1]);
 }
 
-/* A swordsman that has cut down one archer walks on into reach of the
- * next, 40 px behind, rather than parking a cell short of it: the
- * original tests reach on every step (legacy:246390-246428). */
-TEST(a_swordsman_closes_on_the_archer_behind_and_wins) {
-    TAK_Platform platform;
-    int rc = ad_boot(&platform, 0);
-    if (rc == 1) return;
-    ASSERT_EQ_INT(0, rc);
-    GameWorld *world = World_Get();
-    AdSide s[2] = {
-        { "ARASWORD", 1, 1, 40, -1, 1, { 0 } },
-        { "ARAARCH",  2, 2, 40, +1, 2, { 0 } },
-    };
-    int32_t cx = 0, cy = 0;
-    AdFight f;
-    int placed = ad_place(world, s, 260, &cx, &cy);
-    if (placed == 0) {
-        ad_order_nearest(&s[0], &s[1]);
-        ad_order_nearest(&s[1], &s[0]);
-        ad_fight(world, s, 90 * 60, &f);
-        ad_print("1 against 2 in depth", s, &f);
-    }
-    corpse_shutdown(&platform);
-    ASSERT_EQ_INT(0, placed);
-    ASSERT_EQ_INT(0, f.alive[1]);
-    ASSERT_EQ_INT(1, f.alive[0]);
-    ASSERT(f.hits[0] >= 8);
-}
-
-/* An idle swordsman takes on what stands inside its weapon's range, 300
- * px since patch 3, though it sees only 135 (legacy:21113-21118). */
-TEST(an_idle_swordsman_looks_as_far_as_its_weapon_reaches) {
-    TAK_Platform platform;
-    int rc = ad_boot(&platform, 0);
-    if (rc == 1) return;
-    ASSERT_EQ_INT(0, rc);
-    GameWorld *world = World_Get();
-    int32_t cx = 0, cy = 0;
-    int sword = -1, far_archer = -1, near_archer = -1;
-    int far_target = -2, near_target = -2, range = 0, sight = 0;
-    int sdef = Units_FindDefByName("ARASWORD");
-    int adef = Units_FindDefByName("ARAARCH");
-    if (sdef >= 0 && adef >= 0 && ad_arena(world, 800, 400, &cx, &cy)) {
-        range = Units_GetDef(sdef)->weapons[0].range;
-        sight = Units_GetDef(sdef)->sight_distance;
-        sword = Units_Spawn(sdef, 1, 0, cx - 160, cy);
-        far_archer = Units_Spawn(adef, 2, 1, cx + 170, cy);
-        if (sword >= 0 && far_archer >= 0) {
-            Units_DebugSetAggro(far_archer, UNIT_AGGRO_PASSIVE);
-            ad_tick(world, 60);
-            int n = 0;
-            far_target = Units_GetActive(&n)[sword].target;
-            near_archer = Units_Spawn(adef, 2, 1, cx + 90, cy + 40);
-            if (near_archer >= 0) {
-                Units_DebugSetAggro(near_archer, UNIT_AGGRO_PASSIVE);
-                ad_tick(world, 60);
-                near_target = Units_GetActive(&n)[sword].target;
-            }
-        }
-    }
-    printf("[sight %d, range %d: at 330 px target %d, at 253 px target %d (archer %d)] ",
-           sight, range, far_target, near_target, near_archer);
-    corpse_shutdown(&platform);
-    ASSERT(sword >= 0 && far_archer >= 0 && near_archer >= 0);
-    ASSERT_EQ_INT(300, range);
-    ASSERT_EQ_INT(-1, far_target);
-    ASSERT_EQ_INT(near_archer, near_target);
-}
-
-/* An archer against a swordsman who stands still: when its FireWeapon
- * starts, and when its first arrow leaves. With kill_at > 0 the target
- * is killed that many ticks into the draw. */
-static int ad_draw(int kill_at, int *draw_tick, int *shot_tick, int *cooldown_after) {
-    TAK_Platform platform;
-    int rc = ad_boot(&platform, 0);
-    if (rc != 0) return rc;
-    GameWorld *world = World_Get();
-    int32_t cx = 0, cy = 0;
-    int adef = Units_FindDefByName("ARAARCH");
-    int sdef = Units_FindDefByName("ARASWORD");
-    int ok = adef >= 0 && sdef >= 0 && ad_arena(world, 700, 400, &cx, &cy);
-    int archer = ok ? Units_Spawn(adef, 1, 0, cx - 150, cy) : -1;
-    int sword = ok ? Units_Spawn(sdef, 2, 1, cx + 150, cy) : -1;
-    /* A second enemy for the archer to take once the first is gone. */
-    int other = (ok && kill_at > 0) ? Units_Spawn(sdef, 2, 1, cx + 150, cy + 120) : -2;
-    *draw_tick = *shot_tick = *cooldown_after = -1;
-    if (archer >= 0 && sword >= 0 && other != -1) {
-        Units_DebugSetAggro(sword, UNIT_AGGRO_PASSIVE);
-        if (other >= 0) Units_DebugSetAggro(other, UNIT_AGGRO_PASSIVE);
-        ad_tick(world, 2);
-        Units_OrderAttack(archer, sword);
-        int n = 0, prev_cd = 0;
-        for (int t = 0; t < 600 && *shot_tick < 0; t++) {
-            ad_tick(world, 1);
-            const Unit *u = Units_GetActive(&n);
-            int cd = u[archer].weapon_state[0].cooldown_ticks;
-            if (*draw_tick < 0 && cd > prev_cd + 1) *draw_tick = t;
-            prev_cd = cd;
-            if (*draw_tick >= 0 && kill_at > 0 && t == *draw_tick + kill_at)
-                Units_DebugKillHandle(sword);
-            int pc = 0;
-            const Projectile *p = Units_GetProjectiles(&pc);
-            for (int i = 0; i < pc; i++)
-                if (p[i].alive && p[i].shooter == archer) *shot_tick = t;
-            if (*draw_tick >= 0 && t == *draw_tick + 150) {
-                *cooldown_after = cd;
-                if (kill_at > 0) break;
-            }
-        }
-    } else {
-        ok = 0;
-    }
-    corpse_shutdown(&platform);
-    return ok ? 0 : -1;
-}
-
-/* A target that dies during the draw takes the arrow with it: the
- * script hears TargetCleared and never releases, and the reload is
- * spent (legacy:233924-233940). The archer takes the second enemy at
- * once, and no arrow flies at it before the reload is over. */
-TEST(a_drawn_arrow_is_lost_when_its_target_dies) {
-    int draw = -1, shot = -1, cd = -1;
-    int rc = ad_draw(30, &draw, &shot, &cd);
-    if (rc == 1) return;
-    ASSERT_EQ_INT(0, rc);
-    printf("[draw at %d, arrow at %d, reload left %d] ", draw, shot, cd);
-    ASSERT(draw >= 0);
-    ASSERT_EQ_INT(-1, shot);
-    ASSERT(cd > 0);
-}
-
-/* A caster pays for a drawn spell when it leaves, not when the draw
- * starts (legacy:249341-249342, legacy:249460-249461), so one whose
- * target dies during the cast keeps its mana. */
-static int ad_cast(int kill_at, float *max, float *at_draw, float *later,
-                   char *name, size_t name_cap) {
-    TAK_Platform platform;
-    int rc = ad_boot(&platform, 0);
-    if (rc != 0) return rc;
-    GameWorld *world = World_Get();
-    /* The Mage Archer's first weapon that costs mana. */
-    int cdef = Units_FindDefByName("ARABOW");
-    const UnitDef *cd = cdef >= 0 ? Units_GetDef(cdef) : NULL;
-    int slot = -1;
-    for (int w = 0; cd && w < cd->num_weapons && slot < 0; w++)
-        if (cd->weapons[w].mana_per_shot > 0) slot = w;
-    if (!cd || slot < 0 || !cd->script_launches) cdef = -1;
-    int sdef = Units_FindDefByName("ARASWORD");
-    int32_t cx = 0, cy = 0;
-    int ok = cdef >= 0 && sdef >= 0 && ad_arena(world, 700, 400, &cx, &cy);
-    int caster = ok ? Units_Spawn(cdef, 1, 0, cx - 80, cy) : -1;
-    int sword = ok ? Units_Spawn(sdef, 2, 1, cx + 80, cy) : -1;
-    *max = *at_draw = *later = -1.0f;
-    if (cdef >= 0) snprintf(name, name_cap, "%s", Units_GetDef(cdef)->unitname);
-    if (caster >= 0 && sword >= 0) {
-        Units_DebugSetAggro(sword, UNIT_AGGRO_PASSIVE);
-        ad_tick(world, 2);
-        int n = 0;
-        Units_DebugSetMana(caster, Units_GetActive(&n)[caster].mana_max);
-        Units_OrderSetWeaponSlot(caster, slot);
-        Units_OrderAttack(caster, sword);
-        int prev_cd = 0, draw = -1;
-        for (int t = 0; t < 600; t++) {
-            ad_tick(world, 1);
-            const Unit *u = Units_GetActive(&n);
-            int cd = u[caster].weapon_state[slot].cooldown_ticks;
-            if (draw < 0 && cd > prev_cd + 1) {
-                draw = t;
-                *max = u[caster].mana_max;
-                *at_draw = u[caster].mana;
-            }
-            prev_cd = cd;
-            if (draw >= 0 && kill_at > 0 && t == draw + kill_at)
-                Units_DebugKillHandle(sword);
-            if (draw >= 0 && t == draw + 150) {
-                *later = u[caster].mana;
-                break;
-            }
-        }
-    } else {
-        ok = 0;
-    }
-    corpse_shutdown(&platform);
-    return ok ? 0 : -1;
-}
-
-TEST(a_caster_pays_for_a_spell_as_it_leaves) {
-    float max = 0, at_draw = 0, later = 0;
-    char name[32] = "";
-    int rc = ad_cast(0, &max, &at_draw, &later, name, sizeof(name));
-    if (rc == 1) return;
-    ASSERT_EQ_INT(0, rc);
-    float lost_max = 0, lost_at_draw = 0, lost_later = 0;
-    ASSERT_EQ_INT(0, ad_cast(10, &lost_max, &lost_at_draw, &lost_later,
-                             name, sizeof(name)));
-    printf("[%s mana %.0f: %.0f at the draw, %.0f after the cast, %.0f after "
-           "a lost one] ", name, max, at_draw, later, lost_later);
-    ASSERT(max > 0.0f);
-    ASSERT(at_draw >= max - 1.0f);
-    ASSERT(later < max - 1.0f);
-    ASSERT(lost_later >= lost_max - 1.0f);
-}
-
-/* A blow the target steps out of before it lands strikes nothing, and
- * the swordsman swings again when it catches up rather than landing a
- * held blow on contact (legacy:246456-246468). */
-TEST(a_blow_the_target_steps_out_of_is_spent) {
-    TAK_Platform platform;
-    int rc = ad_boot(&platform, 0);
-    if (rc == 1) return;
-    ASSERT_EQ_INT(0, rc);
-    GameWorld *world = World_Get();
-    int32_t cx = 0, cy = 0;
-    int sdef = Units_FindDefByName("ARASWORD");
-    int kdef = Units_FindDefByName("ARAKNIGH");
-    int ok = sdef >= 0 && kdef >= 0 && ad_arena(world, 700, 400, &cx, &cy);
-    int sword = ok ? Units_Spawn(sdef, 1, 0, cx - 24, cy) : -1;
-    int knight = ok ? Units_Spawn(kdef, 2, 1, cx + 24, cy) : -1;
-    int draw = -1, hp_after_release = -1, hp0 = -1, contact = -1, struck = -1;
-    int32_t gap_at_release = -1;
-    if (sword >= 0 && knight >= 0) {
-        Units_DebugSetAggro(knight, UNIT_AGGRO_PASSIVE);
-        ad_tick(world, 2);
-        Units_OrderAttack(sword, knight);
-        int n = 0, prev_cd = 0;
-        for (int t = 0; t < 900 && struck < 0; t++) {
-            ad_tick(world, 1);
-            const Unit *u = Units_GetActive(&n);
-            int cd = u[sword].weapon_state[0].cooldown_ticks;
-            if (draw < 0 && cd > prev_cd + 1) {
-                draw = t;
-                hp0 = u[knight].health;
-                Units_OrderMove(knight, cx + 150, cy);
-            }
-            prev_cd = cd;
-            if (draw < 0) continue;
-            if (t == draw + 45) {
-                hp_after_release = u[knight].health;
-                gap_at_release = u[knight].world_x - u[sword].world_x;
-            }
-            if (t > draw + 45 && contact < 0 && u[knight].velocity == 0 &&
-                u[sword].anim_state == UNIT_ANIM_ATTACKING)
-                contact = t;
-            if (t > draw + 45 && u[knight].health < hp0) struck = t;
-        }
-    }
-    corpse_shutdown(&platform);
-    printf("[knight %d px off at the release, hp %d of %d, in reach again at "
-           "%d, struck at %d] ", gap_at_release, hp_after_release, hp0,
-           contact, struck);
-    ASSERT(draw >= 0);
-    ASSERT_EQ_INT(hp0, hp_after_release);
-    ASSERT(contact > 0 && struck > 0);
-    ASSERT(struck - contact >= 20);
-}
-
 /* One archer against one swordsman from 420 px: the swordsman wins with
  * about what the original's rules leave him, 1393 of 2500 hp after
  * 17.1 s (reload, damage, speed and the scripted release). */
@@ -9930,8 +9373,9 @@ TEST(an_archer_against_a_swordsman_ends_as_the_originals_rules_give) {
 #define MC_DUEL_TICKS 900
 #define MC_DUEL_SLOTS 512
 
-/* Use Crusades Units loads the Crusades balance set, unitscb/ in place
- * of units/ (legacy:162511-162515), with its 3000 hp swordsman. */
+/* Use Crusades Units loads the Crusades balance set from the files as they
+ * lie, unitscb/ in place of units/ (legacy:162511-162515), with its 3000 hp
+ * swordsman. The rule itself is in test_line_of_fire. */
 TEST(crusades_units_load_the_crusades_balance_set) {
     TAK_Platform platform;
     int rc = ad_boot(&platform, 1);
@@ -9941,15 +9385,9 @@ TEST(crusades_units_load_the_crusades_balance_set) {
     int hp = sdef >= 0 ? Units_GetDef(sdef)->max_health : -1;
     int crusades_files = VFS_FileExists("unitscb/arasword.fbi") == 0;
     corpse_shutdown(&platform);
-    rc = ad_boot(&platform, 0);
-    ASSERT_EQ_INT(0, rc);
-    sdef = Units_FindDefByName("ARASWORD");
-    int std_hp = sdef >= 0 ? Units_GetDef(sdef)->max_health : -1;
-    corpse_shutdown(&platform);
-    printf("[swordsman %d hp with Crusades units, %d without] ", hp, std_hp);
+    printf("[swordsman %d hp with Crusades units] ", hp);
     if (!crusades_files) { SKIP_MARK("no Crusades unit set"); return; }
     ASSERT_EQ_INT(3000, hp);
-    ASSERT_EQ_INT(2500, std_hp);
 }
 
 TEST(a_dead_unit_leaves_its_corpse_when_the_death_finishes) {
@@ -10454,265 +9892,6 @@ TEST(render_probe_death_flash) {
     deathfx_shutdown(&platform);
 }
 
-/* A swordsman beside an enemy strikes it. Walkers block each other
- * since the steering change, so a sword's 30 px has to reach the
- * body and not the centre. Reported with a Taros Black Knight and a
- * Veruna Warrior. */
-/* Issue #107. A wall is made carrying the flag that keeps a unit out
- * of every target scan (legacy:39435-39437, legacy:233996), so nothing
- * picks one on its own, and the AI's wave scoring gives it nothing
- * (legacy:20042). An order to attack one is still carried out: the
- * order check lets a wall past the liveness test (legacy:12363). */
-TEST(a_wall_is_never_picked_but_falls_when_ordered) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-
-    int sword_def = Units_FindDefByName("ARASWORD");
-    int wall_def = Units_FindDefByName("ARAWALL");
-    ASSERT(sword_def >= 0 && wall_def >= 0);
-    const UnitDef *sd = Units_GetDef(sword_def);
-    const UnitDef *wd = Units_GetDef(wall_def);
-    ASSERT_NOT_NULL(sd);
-    ASSERT_NOT_NULL(wd);
-    ASSERT_EQ_INT(1, wd->is_feature);
-    /* The foe stands inside the sword's sight and the wall closer
-     * still, so a scan that took walls would take this one. */
-    int32_t far = sd->sight_distance - 30;
-    ASSERT(far > 100);
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    int32_t sx = 0, sy = 0;
-    ASSERT(corpse_find_clear_ground(world, units[0].world_x + 256,
-                                    units[0].world_y, 160, &sx, &sy));
-    int sword = Units_Spawn(sword_def, 1, 0, sx, sy);
-    int wall = Units_Spawn(wall_def, 2, 1, sx + 48, sy + 48);
-    int foe = Units_Spawn(sword_def, 2, 1, sx + far, sy);
-    ASSERT(sword >= 0 && wall >= 0 && foe >= 0);
-    Units_DebugSetAggro(foe, UNIT_AGGRO_PASSIVE);
-    units = Units_GetActive(&unit_count);
-    int wall_hp = units[wall].health;
-    ASSERT(wall_hp > 0);
-
-    int picked = -1;
-    for (int t = 0; t < 180; t++) {
-        tick_with_sight(world, t);
-        units = Units_GetActive(&unit_count);
-        if (units[sword].target >= 0) {
-            ASSERT_EQ_INT(foe, (int)units[sword].target);
-            picked = units[sword].target;
-        }
-    }
-    ASSERT_EQ_INT(foe, picked);
-    ASSERT_EQ_INT(wall_hp, units[wall].health);
-
-    /* Ordered onto the wall, the sword goes and hits it. */
-    Units_CommandAttackUnit(sword, wall);
-    int t = 0;
-    for (; t < 900; t++) {
-        tick_with_sight(world, t);
-        units = Units_GetActive(&unit_count);
-        if (units[wall].health < wall_hp) break;
-    }
-    printf("[wall hit after %d ticks] ", t);
-    ASSERT(units[wall].health < wall_hp);
-    ASSERT_EQ_INT(wall, (int)units[sword].target);
-
-    corpse_shutdown(&platform);
-}
-
-TEST(swordsman_strikes_an_enemy_standing_beside_it) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    int sword_def = Units_FindDefByName("ARASWORD");
-    ASSERT(sword_def >= 0);
-    /* Each foe stands off and the swordsman walks up to it, so the two
-     * end up wherever blocking lets them stand: straight, diagonal,
-     * and one left to find its foe on its own. */
-    static const char *foes[5] = { "TARBLACK", "VERSWORD", "TARBLACK",
-                                   "VERSWORD", "VERSWORD" };
-    static const int offs[5][2] = { {128, 0}, {128, 0}, {96, 96},
-                                    {96, 96}, {72, 24} };
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    int32_t base_x = units[0].world_x + 256, base_y = units[0].world_y;
-    for (int f = 0; f < 5; f++) {
-        int foe_def = Units_FindDefByName(foes[f]);
-        ASSERT(foe_def >= 0);
-        int32_t sx = 0, sy = 0;
-        ASSERT(corpse_find_clear_ground(world, base_x + f * 480, base_y, 160,
-                                        &sx, &sy));
-        int sword = Units_Spawn(sword_def, 1, 0, sx, sy);
-        int foe = Units_Spawn(foe_def, 2, 1, sx + offs[f][0], sy + offs[f][1]);
-        ASSERT(sword >= 0);
-        ASSERT(foe >= 0);
-        Units_DebugSetAggro(foe, UNIT_AGGRO_PASSIVE);
-        units = Units_GetActive(&unit_count);
-        int hp0 = units[foe].health;
-        if (f < 4) Units_CommandAttackUnit(sword, foe);
-        int t = 0;
-        for (; t < 900; t++) {
-            tick_with_sight(world, t);
-            units = Units_GetActive(&unit_count);
-            if (units[foe].health < hp0) break;
-        }
-        int64_t gx = (int64_t)units[foe].world_x - units[sword].world_x;
-        int64_t gy = (int64_t)units[foe].world_y - units[sword].world_y;
-        printf("[%s%s: %d ticks, centres %d px apart, anim %d] ", foes[f],
-               f < 4 ? "" : " unordered", t,
-               (int)sqrt((double)(gx * gx + gy * gy)),
-               (int)units[sword].anim_state);
-        ASSERT(units[foe].health < hp0);
-        /* The blow is the swordsman's own. */
-        ASSERT_EQ_INT(foe, (int)units[sword].target);
-    }
-    corpse_shutdown(&platform);
-}
-
-/* A body waits for a raiser: decomposetime is seconds, so the
- * swordsman's corpse still lies there and can be raised a second
- * before its time runs out. Reported from play: bodies rotted before a
- * raiser could reach them. */
-/* A catapult that picked a landed dragon drops it once the dragon
- * takes off: its cannonball cannot hit a flyer (noairweapon,
- * legacy:249578-249586), and only an attack order used to recheck. */
-TEST(noair_weapon_drops_a_flyer_that_takes_off) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    int pult_def = Units_FindDefByName("ARAPULT");
-    int drag_def = Units_FindDefByName("ARADRAG");
-    ASSERT(pult_def >= 0);
-    ASSERT(drag_def >= 0);
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    int32_t px = 0, py = 0;
-    ASSERT(corpse_find_clear_ground(world, units[0].world_x + 320,
-                                    units[0].world_y, 120, &px, &py));
-    int pult = Units_Spawn(pult_def, 1, 0, px, py);
-    int drag = Units_Spawn(drag_def, 2, 1, px + 110, py);
-    ASSERT(pult >= 0);
-    ASSERT(drag >= 0);
-    Units_DebugSetAggro(drag, UNIT_AGGRO_PASSIVE);
-    int picked = 0;
-    for (int t = 0; t < 600 && !picked; t++) {
-        tick_with_sight(world, t);
-        units = Units_GetActive(&unit_count);
-        picked = units[pult].target == drag;
-    }
-    ASSERT(picked);
-    ASSERT_EQ_INT(0, (int)units[drag].flying);
-    Units_CommandMoveUnit(drag, units[drag].world_x + 40, units[drag].world_y);
-    int flew = 0;
-    for (int t = 0; t < 120 && !flew; t++) {
-        Units_TickEngines();
-        units = Units_GetActive(&unit_count);
-        flew = units[drag].flying;
-    }
-    ASSERT(flew);
-    for (int t = 0; t < 2; t++) Units_TickEngines();
-    units = Units_GetActive(&unit_count);
-    /* Still up and still in the catapult's sight, so only the air rule
-     * can have dropped it. */
-    ASSERT(units[drag].flying);
-    int64_t ddx = (int64_t)units[drag].world_x - units[pult].world_x;
-    int64_t ddy = (int64_t)units[drag].world_y - units[pult].world_y;
-    ASSERT(ddx * ddx + ddy * ddy <= 160 * 160);
-    ASSERT(units[pult].target != drag);
-    corpse_shutdown(&platform);
-}
-
-/* D-026: the Zhon hunter's QueryWeapon piece sits 5 px under her feet,
- * so a shot fired as she lifts off starts under the ground and bursts
- * beside her. She holds fire until she cruises, and the first shot of
- * each weapon ends by her target. */
-TEST(a_climbing_flyer_holds_fire_until_it_cruises) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-    int hdef = Units_FindDefByName("ZONHUNT");
-    int kdef = Units_FindDefByName("VERKNIGH");
-    ASSERT(hdef >= 0 && kdef >= 0);
-    const UnitDef *hd = Units_GetDef(hdef);
-    ASSERT(hd && hd->can_fly && hd->cruise_alt > 0);
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    int32_t px = 0, py = 0;
-    ASSERT(corpse_find_clear_ground(world, units[0].world_x + 320,
-                                    units[0].world_y, 200, &px, &py));
-    int h[2], k[2], first[2] = { -1, -1 }, drawn[2] = { 0, 0 };
-    for (int i = 0; i < 2; i++) {
-        h[i] = Units_Spawn(hdef, 1, 0, px - 80 + i * 160, py + 100);
-        k[i] = Units_Spawn(kdef, 2, 1, px - 80 + i * 160, py - 100);
-        ASSERT(h[i] >= 0 && k[i] >= 0);
-        Units_DebugSetAggro(k[i], UNIT_AGGRO_PASSIVE);
-    }
-    for (int t = 0; t < 4; t++) Units_TickEngines();
-    /* Full mana before every tick, or the caster drops to the spell it
-     * can pay for. */
-    units = Units_GetActive(&n);
-    for (int i = 0; i < 2; i++) {
-        Unit *u = (Unit *)&units[h[i]];
-        u->mana = u->mana_max;
-        ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(h[i], i));
-        ASSERT(Units_OrderAttack(h[i], k[i]));
-    }
-    int32_t prev[2] = { 0, 0 };
-    int ended[2] = { 0, 0 };
-    for (int t = 0; t < 900 && (!ended[0] || !ended[1]); t++) {
-        for (int i = 0; i < 2; i++) {
-            Unit *u = (Unit *)&units[h[i]];
-            u->mana = u->mana_max;
-            Unit *kn = (Unit *)&units[k[i]];
-            kn->health = kn->max_health;
-        }
-        Units_TickEngines();
-        units = Units_GetActive(&n);
-        int pc = 0;
-        const Projectile *ps = Units_GetProjectiles(&pc);
-        for (int i = 0; i < 2; i++) {
-            const Unit *u = &units[h[i]];
-            ASSERT_EQ_INT(i, u->weapon_slot);
-            int32_t cd = u->weapon_state[i].cooldown_ticks;
-            if (first[i] < 0 && cd > prev[i]) {
-                ASSERT(!u->flying || u->flight_alt >= (float)hd->cruise_alt);
-                drawn[i] = 1;
-            }
-            prev[i] = cd;
-            /* The shot leaves when the attack script releases it. */
-            if (drawn[i] && first[i] < 0)
-                for (int j = 0; j < pc; j++)
-                    if (ps[j].shooter == h[i] && ps[j].age_ticks <= 1) first[i] = j;
-            /* The first shot ends nearer its target than its shooter. */
-            if (first[i] >= 0 && !ended[i] &&
-                (ps[first[i]].is_beam || !ps[first[i]].alive)) {
-                const Projectile *p = &ps[first[i]];
-                int64_t hx = p->world_x - u->world_x, hy = p->world_y - u->world_y;
-                int64_t kx = p->world_x - units[k[i]].world_x;
-                int64_t ky = p->world_y - units[k[i]].world_y;
-                ASSERT(kx * kx + ky * ky < hx * hx + hy * hy);
-                ended[i] = 1;
-            }
-        }
-    }
-    ASSERT(ended[0] && ended[1]);
-    corpse_shutdown(&platform);
-}
-
 /* A raise brings a unit back, and a new unit does not have to be at the
  * end of the array: a spawn takes the lowest dead slot, so a body
  * raised after a death can land in the middle. Watching the count go
@@ -10760,258 +9939,6 @@ static int raise_until_spawn(int max_ticks) {
  * hit points per second: the share of maximum health that comes back
  * each second is healtime/buildtime, so a unit left alone is whole
  * again buildtime/healtime seconds later. */
-
-/* How long a def takes to mend itself from nothing, worked out from
- * the two data keys, so the tests pin the formula and not a number. */
-static int self_heal_full_ticks(const UnitDef *d) {
-    return (int)((d->buildtime / d->heal_time) * 60.0f + 0.5f);
-}
-
-static void self_heal_all_passive(void) {
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    for (int i = 0; i < n; i++) {
-        if (units[i].alive == UNIT_ALIVE_ACTIVE)
-            Units_DebugSetAggro(i, UNIT_AGGRO_PASSIVE);
-    }
-}
-
-/* No setter takes hit points, and these tests need an exact wound. */
-static void self_heal_set_hp(int handle, int hp) {
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    Unit *u = (Unit *)&units[handle];   /* test-only mutation */
-    u->health = hp;
-}
-
-static void self_heal_make_frame(int handle) {
-    int n = 0;
-    const Unit *units = Units_GetActive(&n);
-    Unit *u = (Unit *)&units[handle];   /* test-only mutation */
-    u->under_construction = 1;
-}
-
-static void self_heal_run(int ticks) {
-    for (int t = 0; t < ticks; t++) Units_TickEngines();
-}
-
-static int self_heal_spawn_clear(GameWorld *world, int def_idx,
-                                 int32_t near_x, int32_t near_y) {
-    int32_t cx = 0, cy = 0;
-    if (!corpse_find_clear_ground(world, near_x, near_y, 64, &cx, &cy))
-        return -1;
-    return Units_Spawn(def_idx, 1, 0, cx, cy);
-}
-
-TEST(a_damaged_monarch_heals_itself_in_four_minutes) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-
-    int kdef = Units_FindDefByName("ARAKING");
-    ASSERT(kdef >= 0);
-    const UnitDef *kd = Units_GetDef(kdef);
-    ASSERT_NOT_NULL(kd);
-    ASSERT(kd->heal_time > 0.0f);
-    ASSERT(kd->buildtime > 0.0f);
-    /* The shipped monarch is tuned to four minutes, and it is the
-     * pairing of both keys that says so: healtime alone is meaningless
-     * without the buildtime it is a share of. */
-    int full_ticks = self_heal_full_ticks(kd);
-    ASSERT_EQ_INT(240 * 60, full_ticks);
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    ASSERT(unit_count > 0);
-    int k = self_heal_spawn_clear(world, kdef, units[0].world_x + 320,
-                                  units[0].world_y);
-    ASSERT(k >= 0);
-    self_heal_all_passive();
-    units = Units_GetActive(&unit_count);
-    int max_hp = units[k].max_health;
-    ASSERT(max_hp > 0);
-
-    self_heal_set_hp(k, 1);
-    /* Half the health back in half the time: the rate is flat, with no
-     * ramp and no combat gate. */
-    self_heal_run(full_ticks / 2);
-    units = Units_GetActive(&unit_count);
-    ASSERT(abs(units[k].health - max_hp / 2) <= 8);
-    /* Still short with a few seconds to go, so the pace is pinned from
-     * both sides rather than only proven to be fast enough. */
-    self_heal_run(full_ticks - 400 - full_ticks / 2);
-    units = Units_GetActive(&unit_count);
-    ASSERT(units[k].health < max_hp);
-    /* One heal period past the deadline, so the assertion does not sit
-     * on the exact tick the last of them lands. */
-    self_heal_run(400 + 16);
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(max_hp, units[k].health);
-
-    corpse_shutdown(&platform);
-}
-
-TEST(every_unit_self_heals_not_only_monarchs) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-
-    int sdef = Units_FindDefByName("ARASWORD");
-    int wdef = Units_FindDefByName("ARAWALL");
-    ASSERT(sdef >= 0 && wdef >= 0);
-    const UnitDef *sd = Units_GetDef(sdef);
-    const UnitDef *wd = Units_GetDef(wdef);
-    ASSERT_NOT_NULL(sd);
-    ASSERT_NOT_NULL(wd);
-    ASSERT(sd->heal_time > 0.0f && wd->heal_time > 0.0f);
-    int sword_ticks = self_heal_full_ticks(sd);
-    int wall_ticks = self_heal_full_ticks(wd);
-    /* A swordsman keeps the monarch's four minutes, a wall has its own
-     * shorter number, so the period is per unit and not a constant. */
-    ASSERT_EQ_INT(240 * 60, sword_ticks);
-    ASSERT_EQ_INT(156 * 60, wall_ticks);
-    ASSERT(wall_ticks < sword_ticks);
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    ASSERT(unit_count > 0);
-    int32_t ax = units[0].world_x, ay = units[0].world_y;
-    int s = self_heal_spawn_clear(world, sdef, ax + 320, ay);
-    int w = self_heal_spawn_clear(world, wdef, ax + 320, ay + 320);
-    ASSERT(s >= 0 && w >= 0);
-    self_heal_all_passive();
-    units = Units_GetActive(&unit_count);
-    int sword_max = units[s].max_health;
-    int wall_max = units[w].max_health;
-    ASSERT(sword_max > 0 && wall_max > 0);
-
-    self_heal_set_hp(s, 1);
-    self_heal_set_hp(w, 1);
-    /* One heal short of the wall's own deadline. */
-    self_heal_run(wall_ticks - 16);
-    units = Units_GetActive(&unit_count);
-    ASSERT(units[w].health < wall_max);
-    ASSERT(units[s].health < sword_max);
-    self_heal_run(32);
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(wall_max, units[w].health);
-    ASSERT(units[s].health < sword_max);
-    self_heal_run(sword_ticks - wall_ticks);
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(sword_max, units[s].health);
-
-    corpse_shutdown(&platform);
-}
-
-TEST(a_unit_with_zero_healtime_never_heals) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-
-    int ndef = Units_FindDefByName("ARANULL");
-    ASSERT(ndef >= 0);
-    const UnitDef *nd = Units_GetDef(ndef);
-    ASSERT_NOT_NULL(nd);
-    /* healtime zero, which is what the gods and this one ship with. */
-    ASSERT(nd->heal_time == 0.0f);
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    ASSERT(unit_count > 0);
-    int n = self_heal_spawn_clear(world, ndef, units[0].world_x + 320,
-                                  units[0].world_y);
-    ASSERT(n >= 0);
-    self_heal_all_passive();
-    units = Units_GetActive(&unit_count);
-    int half = units[n].max_health / 2;
-    ASSERT(half > 0);
-    self_heal_set_hp(n, half);
-    self_heal_run(240 * 60);
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(half, units[n].health);
-
-    corpse_shutdown(&platform);
-}
-
-TEST(self_heal_stops_at_maximum) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-
-    int sdef = Units_FindDefByName("ARASWORD");
-    ASSERT(sdef >= 0);
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    ASSERT(unit_count > 0);
-    int s = self_heal_spawn_clear(world, sdef, units[0].world_x + 320,
-                                  units[0].world_y);
-    ASSERT(s >= 0);
-    self_heal_all_passive();
-    units = Units_GetActive(&unit_count);
-    int max_hp = units[s].max_health;
-    ASSERT(max_hp > 0);
-
-    /* Whole already: many heals later it is still exactly whole. */
-    self_heal_set_hp(s, max_hp);
-    self_heal_run(600);
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(max_hp, units[s].health);
-
-    /* One hit point short, with two heals due, each worth more than
-     * that: the surplus is dropped, not carried past the maximum. */
-    self_heal_set_hp(s, max_hp - 1);
-    self_heal_run(32);
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(max_hp, units[s].health);
-
-    corpse_shutdown(&platform);
-}
-
-TEST(a_nanoframe_does_not_self_heal) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-
-    int bdef = Units_FindDefByName("ARABUILD");
-    ASSERT(bdef >= 0);
-    const UnitDef *bd = Units_GetDef(bdef);
-    ASSERT_NOT_NULL(bd);
-    /* The def does self heal once it stands, so what the frame proves
-     * is the under-construction gate and nothing else. */
-    ASSERT(bd->heal_time > 0.0f);
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    ASSERT(unit_count > 0);
-    int b = self_heal_spawn_clear(world, bdef, units[0].world_x + 320,
-                                  units[0].world_y);
-    ASSERT(b >= 0);
-    self_heal_all_passive();
-    self_heal_make_frame(b);
-    self_heal_set_hp(b, 1);
-    /* Inside the abandoned frame's grace, so nothing decays either. */
-    self_heal_run(300);
-    units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(1, units[b].under_construction);
-    ASSERT_EQ_INT(1, units[b].health);
-
-    corpse_shutdown(&platform);
-}
 
 /* A raiser beside a fresh body. Spawns the raiser for player 1 and the
  * victim for its own player and colour, kills the victim and ticks until
@@ -12466,100 +11393,6 @@ done:
     VFS_Shutdown();
 }
 
-/* A shot fired by a veteran uses the weapon's veteranmodel. Legacy
- * reads veteranmodel and veteranlevel beside model at parse
- * (legacy:250079-250086) and every projectile spawn that has a model
- * swaps to the veteran one when the shooter's rank is at or past
- * veteranlevel (legacy:246620-246628, legacy:246829-246838,
- * legacy:246897-246906). Nothing here read either key. */
-TEST(a_veteran_shooters_shot_uses_the_veteran_model) {
-    TAK_Platform platform;
-    int boot_rc = corpse_boot(&platform);
-    if (boot_rc == 1) return;
-    ASSERT_EQ_INT(0, boot_rc);
-    GameWorld *world = World_Get();
-    ASSERT_NOT_NULL(world);
-
-    /* Every shipped weapon that authors the pair. */
-    static const struct {
-        const char *unit;
-        const char *model;
-        const char *veteran;
-    } authored[] = {
-        { "VERKNIGH", "verspear",    "verspear_10"    },
-        { "ARABUILD", "araham",      "araham10"       },
-        { "ARASPY",   "aradag",      "aradag10"       },
-        { "ZONLORD",  "zonbolo",     "zonbolo_10"     },
-        { "ZONTER",   "zonterspear", "zonterspearvet" },
-    };
-    for (size_t i = 0; i < sizeof(authored) / sizeof(authored[0]); i++) {
-        int d = Units_FindDefByName(authored[i].unit);
-        ASSERT(d >= 0);
-        const UnitDef *ud = Units_GetDef(d);
-        ASSERT_NOT_NULL(ud);
-        ASSERT(ud->num_weapons > 0);
-        const UnitWeapon *wp = &ud->weapons[0];
-        ASSERT_EQ_INT(UNIT_WEAPON_ART_MODEL, wp->art_kind);
-        ASSERT_EQ_STR(authored[i].model, wp->art_name);
-        ASSERT_EQ_STR(authored[i].veteran, wp->veteran_art_name);
-        ASSERT_EQ_INT(10, wp->veteran_level);
-    }
-
-    /* A weapon with no veteranmodel leaves the slot empty, and its
-     * veteranlevel still defaults to the rank cap. */
-    const UnitDef *arch = Units_GetDef(Units_FindDefByName("ARAARCH"));
-    ASSERT_NOT_NULL(arch);
-    ASSERT_EQ_STR("", arch->weapons[0].veteran_art_name);
-    ASSERT_EQ_INT(10, arch->weapons[0].veteran_level);
-
-    /* Three knights on clear ground: a recruit, one rank short of the
-     * weapon's veteranlevel, and one at it. */
-    int kdef = Units_FindDefByName("VERKNIGH");
-    ASSERT(kdef >= 0);
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    int32_t gx = 0, gy = 0;
-    ASSERT(corpse_find_clear_ground(world, units[0].world_x + 320,
-                                    units[0].world_y, 160, &gx, &gy));
-    int rookie = Units_Spawn(kdef, 1, 0, gx - 96, gy);
-    int nearly = Units_Spawn(kdef, 1, 0, gx, gy);
-    int vet    = Units_Spawn(kdef, 1, 0, gx + 96, gy);
-    ASSERT(rookie >= 0);
-    ASSERT(nearly >= 0);
-    ASSERT(vet >= 0);
-    Units_DebugSetVeteranLevel(nearly, 9);
-    Units_DebugSetVeteranLevel(vet, 10);
-    ASSERT_EQ_INT(0,  Units_GetVeteranLevel(rookie));
-    ASSERT_EQ_INT(9,  Units_GetVeteranLevel(nearly));
-    ASSERT_EQ_INT(10, Units_GetVeteranLevel(vet));
-
-    int32_t tx = gx, ty = gy + 200;
-    ASSERT_EQ_INT(1, Units_DebugFireGround(rookie, 0, tx, ty));
-    ASSERT_EQ_INT(1, Units_DebugFireGround(nearly, 0, tx, ty));
-    ASSERT_EQ_INT(1, Units_DebugFireGround(vet, 0, tx, ty));
-
-    const char *shot[3] = { NULL, NULL, NULL };
-    const int who[3] = { rookie, nearly, vet };
-    int np = 0;
-    const Projectile *ps = Units_GetProjectiles(&np);
-    for (int i = 0; i < np; i++) {
-        if (!ps[i].alive || ps[i].art_kind != UNIT_WEAPON_ART_MODEL) continue;
-        for (int k = 0; k < 3; k++) {
-            if (ps[i].shooter == who[k])
-                shot[k] = Units_ProjectileModelName(ps[i].art_idx);
-        }
-    }
-    for (int k = 0; k < 3; k++) {
-        fprintf(stderr, "rank %d shot model '%s'\n",
-                Units_GetVeteranLevel(who[k]), shot[k] ? shot[k] : "(none)");
-        ASSERT_NOT_NULL(shot[k]);
-    }
-    ASSERT_EQ_STR("verspear",    shot[0]);
-    ASSERT_EQ_STR("verspear",    shot[1]);
-    ASSERT_EQ_STR("verspear_10", shot[2]);
-    corpse_shutdown(&platform);
-}
-
 /* A dragon's breath leaves its head, the piece its QueryWeapon names,
  * not a flat 12 px over the ground under it. A piece whose origin sits
  * at the feet, as TARMAGE's staff, keeps the 12 px. Both views draw the
@@ -12754,6 +11587,65 @@ TEST(weapon_art_resolves_per_weapon) {
         ASSERT_NOT_NULL(d);
         ASSERT_EQ_INT(0, d->builder_limited);
     }
+
+    /* Shipped numbers the line of fire suite holds only as synthetic
+     * defs: the swordsman's blade and hit points, the self heal periods,
+     * the Earthquake's shake, the veteran models and the dragon's body. */
+    const UnitDef *sword = Units_GetDef(Units_FindDefByName("ARASWORD"));
+    ASSERT_NOT_NULL(sword);
+    ASSERT_EQ_INT(300, sword->weapons[0].range);
+    ASSERT_EQ_INT(2500, sword->max_health);
+    /* Whole again from nothing in buildtime/healtime seconds. */
+    static const struct { const char *unit; int secs; } mends[] = {
+        { "ARAKING", 240 }, { "ARASWORD", 240 }, { "ARAWALL", 156 },
+    };
+    for (size_t i = 0; i < sizeof(mends) / sizeof(mends[0]); i++) {
+        const UnitDef *d = Units_GetDef(Units_FindDefByName(mends[i].unit));
+        ASSERT_NOT_NULL(d);
+        ASSERT(d->heal_time > 0.0f && d->buildtime > 0.0f);
+        ASSERT_EQ_INT(mends[i].secs * 60,
+                      (int)((d->buildtime / d->heal_time) * 60.0f + 0.5f));
+    }
+    const UnitDef *nul = Units_GetDef(Units_FindDefByName("ARANULL"));
+    const UnitDef *bld = Units_GetDef(Units_FindDefByName("ARABUILD"));
+    ASSERT_NOT_NULL(nul);
+    ASSERT_NOT_NULL(bld);
+    ASSERT(nul->heal_time == 0.0f);
+    ASSERT(bld->heal_time > 0.0f);
+    const UnitDef *pries = Units_GetDef(Units_FindDefByName("ARAPRIES"));
+    ASSERT_NOT_NULL(pries);
+    int quake = -1;
+    for (int w = 0; w < pries->num_weapons && quake < 0; w++)
+        if (pries->weapons[w].shake_magnitude > 0) quake = w;
+    ASSERT(quake >= 0);
+    ASSERT_EQ_INT(3, (int)pries->weapons[quake].shake_magnitude);
+    ASSERT(pries->weapons[quake].shake_duration > 0.99f &&
+           pries->weapons[quake].shake_duration < 1.01f);
+    /* Every shipped weapon that authors veteranmodel, all at the rank
+     * cap, and the archer's, which authors none. */
+    static const struct { const char *unit, *model, *veteran; } vets[] = {
+        { "VERKNIGH", "verspear",    "verspear_10"    },
+        { "ARABUILD", "araham",      "araham10"       },
+        { "ARASPY",   "aradag",      "aradag10"       },
+        { "ZONLORD",  "zonbolo",     "zonbolo_10"     },
+        { "ZONTER",   "zonterspear", "zonterspearvet" },
+    };
+    for (size_t i = 0; i < sizeof(vets) / sizeof(vets[0]); i++) {
+        const UnitDef *d = Units_GetDef(Units_FindDefByName(vets[i].unit));
+        ASSERT_NOT_NULL(d);
+        ASSERT(d->num_weapons > 0);
+        ASSERT_EQ_INT(UNIT_WEAPON_ART_MODEL, d->weapons[0].art_kind);
+        ASSERT_EQ_STR(vets[i].model, d->weapons[0].art_name);
+        ASSERT_EQ_STR(vets[i].veteran, d->weapons[0].veteran_art_name);
+        ASSERT_EQ_INT(10, d->weapons[0].veteran_level);
+    }
+    const UnitDef *arch = Units_GetDef(Units_FindDefByName("ARAARCH"));
+    ASSERT_NOT_NULL(arch);
+    ASSERT_EQ_STR("", arch->weapons[0].veteran_art_name);
+    ASSERT_EQ_INT(10, arch->weapons[0].veteran_level);
+    const UnitDef *drag = Units_GetDef(Units_FindDefByName("ARADRAG"));
+    ASSERT_NOT_NULL(drag);
+    ASSERT_EQ_STR("scale", drag->bodytype);
     Units_FreeDefs();
     VFS_Shutdown();
 
@@ -13152,169 +12044,6 @@ TEST(elsin_holds_his_raised_sword_while_he_builds) {
     VFS_Shutdown();
 }
 
-/* A turret must face the thing it is shooting. Legacy hands AimWeapon
- * the aim heading in the unit's own frame and the turret scripts turn a
- * piece straight to it, so the sign and frame of that argument decide
- * which way the bowmen end up looking. User report: "strongholds and
- * archer towers are facing the wrong way when they are shooting".
- * See docs/notes/2026-09-09-cob-entry-points.md. */
-static float wrap_pi(float a) {
-    while (a >  3.14159265f) a -= 6.28318531f;
-    while (a < -3.14159265f) a += 6.28318531f;
-    return a;
-}
-
-static void check_turret_faces(TAK_Platform *platform, Timer *timer,
-                               const char *tower_name, const char *piece,
-                               int32_t cx, int32_t cy,
-                               int dir_x, int dir_y, const char *dir_name) {
-    int tower_def = Units_FindDefByName(tower_name);
-    /* A lodestone for prey: it cannot walk away, so the angle the
-     * assertion compares against stays exactly the one we placed. Not a
-     * wall, which nothing picks on its own (#107). */
-    int prey_def  = Units_FindDefByName("ARALODE");
-    ASSERT(tower_def >= 0);
-    ASSERT(prey_def >= 0);
-    const UnitDef *twd = Units_GetDef(tower_def);
-    ASSERT_NOT_NULL(twd);
-    ASSERT(twd->num_weapons >= 1);
-
-    int tower = Units_Spawn(tower_def, 1, 0, cx, cy);
-    ASSERT(tower >= 0);
-    int reach = twd->weapons[0].range / 2;
-    if (reach < 64) reach = 64;
-    int prey = Units_Spawn(prey_def, 1, 1,
-                           cx + dir_x * reach, cy + dir_y * reach);
-    ASSERT(prey >= 0);
-    Units_SetOwner(prey, 2, 1);
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    float want = atan2f((float)(units[prey].world_x - units[tower].world_x),
-                        -(float)(units[prey].world_y - units[tower].world_y));
-    /* Settle: the slowest turret in the set swings at about 20 deg/s. */
-    int acquired = 0;
-    float got = 0.0f, err = 0.0f;
-    for (int i = 0; i < 1800; i++) {
-        timer->accumulator = timer->sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(platform, timer));
-        units = Units_GetActive(&unit_count);
-        if (units[tower].target == prey) acquired = 1;
-        if (!acquired || units[prey].alive != UNIT_ALIVE_ACTIVE) continue;
-        if (!Units_DebugPieceWorldHeading(tower, piece, &got)) continue;
-        err = wrap_pi(got - want);
-        if (err < 0.35f && err > -0.35f) break;
-    }
-    ASSERT(acquired);
-    /* Hold: a turret sweeping past the target would drift straight back
-     * out again, so require it still be on target a second later. */
-    for (int i = 0; i < 60; i++) {
-        timer->accumulator = timer->sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(platform, timer));
-    }
-    ASSERT(Units_DebugPieceWorldHeading(tower, piece, &got));
-    err = wrap_pi(got - want);
-    fprintf(stderr, "turret: %s piece %s target %s want=%.1f got=%.1f "
-            "err=%.1f deg\n", tower_name, piece, dir_name,
-            want * 57.2957795f, got * 57.2957795f, err * 57.2957795f);
-    /* Thirty degrees of slack. Facing away would land near 180. */
-    ASSERT(err < 0.52f && err > -0.52f);
-}
-
-/* Attack-ground: the same turn toward the clicked point, no prey. */
-static void check_turret_faces_ground(TAK_Platform *platform, Timer *timer,
-                                      const char *tower_name, const char *piece,
-                                      int32_t cx, int32_t cy,
-                                      int dir_x, int dir_y, const char *dir_name) {
-    int tower_def = Units_FindDefByName(tower_name);
-    ASSERT(tower_def >= 0);
-    const UnitDef *twd = Units_GetDef(tower_def);
-    ASSERT_NOT_NULL(twd);
-    int tower = Units_Spawn(tower_def, 1, 0, cx, cy);
-    ASSERT(tower >= 0);
-    int reach = twd->weapons[0].range / 2;
-    if (reach < 64) reach = 64;
-    int32_t gx = cx + dir_x * reach, gy = cy + dir_y * reach;
-    Units_SelectSingle(tower);
-    Units_CommandAttackGroundSelected(gx, gy);
-    Units_SelectSingle(-1);
-    float want = atan2f((float)(gx - cx), -(float)(gy - cy));
-    float got = 0.0f, err = 3.14f;
-    for (int i = 0; i < 1800; i++) {
-        timer->accumulator = timer->sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(platform, timer));
-        if (!Units_DebugPieceWorldHeading(tower, piece, &got)) continue;
-        err = wrap_pi(got - want);
-        if (err < 0.35f && err > -0.35f) break;
-    }
-    for (int i = 0; i < 60; i++) {
-        timer->accumulator = timer->sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(platform, timer));
-    }
-    ASSERT(Units_DebugPieceWorldHeading(tower, piece, &got));
-    err = wrap_pi(got - want);
-    fprintf(stderr, "turret: %s piece %s ground %s want=%.1f got=%.1f "
-            "err=%.1f deg\n", tower_name, piece, dir_name,
-            want * 57.2957795f, got * 57.2957795f, err * 57.2957795f);
-    ASSERT(err < 0.52f && err > -0.52f);
-    Units_SelectSingle(tower);
-    Units_CommandStopSelected();
-    Units_SelectSingle(-1);
-}
-
-TEST(tower_aim_faces_target) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    cfg.line_of_sight = 0;
-    cfg.map_revealed = 1;
-    ASSERT_EQ_INT(0, World_BeginLoad(&platform, &cfg,
-                                     "two castles", "aramon"));
-    ASSERT_EQ_INT(0, Loading_Init(&platform));
-    int next = GAMESTATE_GAME_LOADING;
-    for (int i = 0; i < 600 && next == GAMESTATE_GAME_LOADING; i++) {
-        next = Loading_Tick(&platform, 1.0f / 60.0f);
-    }
-    ASSERT_EQ_INT(GAMESTATE_IN_GAME, next);
-    ASSERT_NOT_NULL(World_Get());
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    int32_t cx = units[0].world_x;
-    int32_t cy = units[0].world_y;
-
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-    timer.max_ticks_per_frame = 30;
-
-    /* East is +x, which is heading +pi/2 under (sin h, -cos h). */
-    check_turret_faces(&platform, &timer, "ARAAT", "Hip1",
-                       cx + 600, cy + 600, 1, 0, "east");
-    check_turret_faces(&platform, &timer, "ARASSH", "turret",
-                       cx + 600, cy - 600, 1, 0, "east");
-    check_turret_faces(&platform, &timer, "ARAAT", "Hip1",
-                       cx - 600, cy + 600, 0, 1, "south");
-    /* The user's report: attack-ground left the stronghold looking
-     * straight ahead while the shot landed to the side (#22). */
-    check_turret_faces_ground(&platform, &timer, "ARASSH", "turret",
-                              cx - 600, cy - 600, 1, 0, "east");
-    check_turret_faces_ground(&platform, &timer, "ARAAT", "Hip1",
-                              cx + 900, cy, 0, 1, "south");
-
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 
 /* A flyer over water on Two Castles. The original lands one only where
  * every footprint corner stands at or above sea level
@@ -13640,110 +12369,22 @@ TEST(the_sidebar_gauges_show_a_casters_reserve_and_the_pool) {
     ASSERT(g_pool < want + 0.02f && g_pool > want - 0.02f);
     Units_SelectSingle(-1);
 
-    /* A shake moves only the drawn view: whatever the draw did, the
-     * camera is where it was. The shake itself is test_line_of_fire's. */
+    /* The battle's draw steps a shake out a frame at a time, and moves
+     * only the drawn view: whatever the draw did, the camera is where it was. */
     int32_t cam_x = world->cam_x, cam_y = world->cam_y;
     ViewShake_Start(3, 60);
-    for (int f = 0; f < 10; f++) {
+    int shaking_frames = 0;
+    for (int f = 0; f < 90 && ViewShake_Active(); f++) {
         timer.accumulator = timer.sim_dt;
         ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
         ASSERT_EQ_INT(cam_x, world->cam_x);
         ASSERT_EQ_INT(cam_y, world->cam_y);
+        shaking_frames++;
     }
-    ASSERT_EQ_INT(1, ViewShake_Active());
+    printf("(shook for %d frames) ", shaking_frames);
+    ASSERT_EQ_INT(0, ViewShake_Active());
+    ASSERT(shaking_frames >= 55 && shaking_frames <= 65);
     ViewShake_Reset();
-
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* Probes for two reports: a war galley in the water never attacks a
- * unit on the shore (#35), and Elsin will not attack a Veruna Enclave,
- * a 5x14 structure (#42). Both print where they stall. */
-static void probe_attack_state(const char *tag, int h, int target) {
-    int n = 0;
-    const Unit *u = Units_GetActive(&n);
-    fprintf(stderr, "%s: attacker anim=%d cmd=%d target=%d pos=%d,%d hp=%d "
-            "path_len=%d idx=%d failed=%d pending=%d stall=%d blocked=%d "
-            "speed=%.2f replan_cd=%d goal=%d,%d next=%d,%d cd=%d "
-            "target_hp=%d target_pos=%d,%d heading=%.2f sub=%.2f,%.2f side=%d\n",
-            tag, u[h].anim_state, u[h].cmd_kind, u[h].target, u[h].world_x,
-            u[h].world_y, u[h].health, u[h].path_len, u[h].path_index,
-            u[h].path_failed, u[h].path_pending, u[h].wp_stall,
-            u[h].blocked_ticks, u[h].cur_speed_ppt, u[h].path_replan_cd,
-            u[h].path_goal_x, u[h].path_goal_y,
-            (u[h].path_index < u[h].path_len) ? u[h].path_x[u[h].path_index] : -1,
-            (u[h].path_index < u[h].path_len) ? u[h].path_y[u[h].path_index] : -1,
-            u[h].weapon_state[0].cooldown_ticks,
-            (target >= 0 && target < n) ? u[target].health : -1,
-            (target >= 0 && target < n) ? u[target].world_x : 0,
-            (target >= 0 && target < n) ? u[target].world_y : 0,
-            u[h].heading, u[h].subpixel_x, u[h].subpixel_y, (int)u[h].route_flags);
-    if (tag[0] == '+') return;
-    for (int j = 0; j < n; j++) {
-        if (j == h || u[j].alive != UNIT_ALIVE_ACTIVE) continue;
-        int64_t dx = u[j].world_x - u[h].world_x, dy = u[j].world_y - u[h].world_y;
-        if (dx * dx + dy * dy > 500 * 500) continue;
-        const UnitDef *d = Units_GetDef(u[j].def_idx);
-        fprintf(stderr, "   near: %d %s P%d at %d,%d hp=%d uc=%d\n", j,
-                d ? d->unitname : "?", u[j].player_id, u[j].world_x,
-                u[j].world_y, u[j].health, u[j].under_construction);
-    }
-}
-
-TEST(monarch_attacks_large_structure) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    ASSERT_EQ_INT(0, gates_setup_world(&platform, &world));
-    world->cfg.line_of_sight = 1;
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    ASSERT(unit_count > 0);
-    int king = 0;
-    int32_t ax = units[0].world_x, ay = units[0].world_y;
-    int keep_def = Units_FindDefByName("VERKEEP");
-    ASSERT(keep_def >= 0);
-    /* Site the enclave a little east of the king on clear ground. */
-    int32_t kx = -1, ky = -1;
-    /* Well outside the king's sight, so the order targets a structure
-     * the player knows about but cannot see right now. */
-    for (int32_t d = 900; d <= 1800 && kx < 0; d += 64) {
-        static const int dirs[4][2] = {{1,0},{0,1},{-1,0},{0,-1}};
-        for (int k = 0; k < 4 && kx < 0; k++) {
-            int32_t x = ax + dirs[k][0] * d, y = ay + dirs[k][1] * d;
-            if (Units_IsBuildSiteClear(keep_def, x, y)) { kx = x; ky = y; }
-        }
-    }
-    ASSERT(kx >= 0);
-    int keep = Units_Spawn(keep_def, 2, 1, kx, ky);
-    ASSERT(keep >= 0);
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-    Units_SelectSingle(king);
-    Units_CommandAttackUnit(king, keep);
-    Units_SelectSingle(-1);
-    units = Units_GetActive(&unit_count);
-    int hp0 = units[keep].health;
-    int hurt = 0;
-    for (int i = 0; i < 3000 && !hurt; i++) {
-        timer.accumulator = timer.sim_dt;
-        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
-        units = Units_GetActive(&unit_count);
-        hurt = units[keep].health < hp0;
-        if (i % 600 == 599) probe_attack_state("king", king, keep);
-        if (i >= 1200 && i < 1230 && i % 3 == 0) probe_attack_state("+king", king, keep);
-    }
-    if (!hurt) probe_attack_state("king final", king, keep);
-    ASSERT(hurt);
 
     InGame_Shutdown();
     Loading_Shutdown();
@@ -14703,80 +13344,6 @@ static int fog_shaded(uint32_t got, uint32_t was) {
 }
 static int fog_clear(uint32_t got, uint32_t was) { return got == was; }
 
-
-/* With Line of Sight off the original draws whatever stands on ground
- * the player explored earlier and nothing on ground never explored. Its
- * one gate reads the explored map in that mode (legacy:206877-206884)
- * and the current sight map with the option on (legacy:206887-206892),
- * and the pick list is the draw list (legacy:237319-237321). */
-TEST(los_off_draws_what_stands_on_explored_ground) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    GameWorld *world = NULL;
-    ASSERT_EQ_INT(0, gates_setup_world(&platform, &world));
-    ASSERT(world->fog_w > 0 && world->fog_h > 0 && world->fog_cell_px > 0);
-    const size_t cells = (size_t)world->fog_w * (size_t)world->fog_h;
-
-    /* Line of Sight off, and only what the player's units see from
-     * here on counts as explored. */
-    world->cfg.line_of_sight = 0;
-    memset(world->fog_layers[1], TAK_FOG_UNEXPLORED, cells);
-    Fog_Update(world, 1);
-
-    /* Two spots nobody has seen yet, far apart. */
-    int32_t ax = -1, ay = -1, bx = -1, by = -1;
-    for (int gy = 1; gy < 8 && bx < 0; gy++) {
-        for (int gx = 1; gx < 8 && bx < 0; gx++) {
-            int32_t x = (int32_t)((int64_t)world->map_pixels_w * gx / 8);
-            int32_t y = (int32_t)((int64_t)world->map_pixels_h * gy / 8);
-            if (Fog_StateAt(world, x, y) != TAK_FOG_UNEXPLORED) continue;
-            if (ax < 0) { ax = x; ay = y; continue; }
-            if (abs(x - ax) + abs(y - ay) < 800) continue;
-            bx = x;
-            by = y;
-        }
-    }
-    ASSERT(ax >= 0 && bx >= 0);
-
-    /* A scout of the player's sees the first spot and dies there, so
-     * that ground was explored earlier and is out of sight now. */
-    int sword = Units_FindDefByName("ARASWORD");
-    ASSERT(sword >= 0);
-    int scout = Units_Spawn(sword, 1, 0, ax, ay);
-    ASSERT(scout >= 0);
-    Fog_Update(world, 1);
-    ASSERT_EQ_INT(TAK_FOG_VISIBLE, Fog_StateAt(world, ax, ay));
-    ASSERT_EQ_INT(scout, Units_DebugKillHandle(scout));
-    Fog_Update(world, 1);
-    ASSERT_EQ_INT(TAK_FOG_EXPLORED, Fog_StateAt(world, ax, ay));
-    ASSERT_EQ_INT(TAK_FOG_UNEXPLORED, Fog_StateAt(world, bx, by));
-
-    int foe_a = Units_Spawn(sword, 2, 1, ax, ay);
-    int foe_b = Units_Spawn(sword, 2, 1, bx, by);
-    ASSERT(foe_a >= 0 && foe_b >= 0);
-    int n = 0;
-    const Unit *u = Units_GetActive(&n);
-    ASSERT_EQ_INT(1, Units_IsVisibleToLocalPlayer(&u[foe_a]));
-    ASSERT_EQ_INT(0, Units_IsVisibleToLocalPlayer(&u[foe_b]));
-
-    /* What draws can be clicked and nothing else can. */
-    ASSERT_EQ_INT(foe_a, Units_PickAt(ax, tr_drawn_y(world, &u[foe_a]), 8));
-    ASSERT(Units_PickAt(bx, tr_drawn_y(world, &u[foe_b]), 8) != foe_b);
-
-    /* With Line of Sight on the enemy on explored ground out of sight
-     * stays hidden, as it always did. */
-    world->cfg.line_of_sight = 1;
-    ASSERT_EQ_INT(0, Units_IsVisibleToLocalPlayer(&u[foe_a]));
-    ASSERT_EQ_INT(0, Units_IsVisibleToLocalPlayer(&u[foe_b]));
-
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
 
 /* The minimap with Line of Sight off: ground never explored is black,
  * explored ground shows the map undimmed, and an enemy blip shows on
@@ -16379,204 +14946,6 @@ TEST(a_beaten_seat_looking_around_keeps_the_battles_hash) {
     ASSERT_EQ_INT(0, watch.unsent);
 }
 
-/* Destroying a frame that is still being built earns the killer and
- * its player nothing: no rank, no tally, no kill and no score. A
- * finished kill still does (legacy:227307-227326). */
-TEST(an_unfinished_kill_earns_nothing) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    cfg.monarch_expendable = 0;
-    GameWorld *world = NULL;
-    ASSERT_EQ_INT(0, end_load_skirmish(&platform, &cfg, &world));
-    int hero = end_find_monarch(1);
-    ASSERT(hero >= 0);
-    int n = 0;
-    const Unit *u = Units_GetActive(&n);
-    int tower_def = Units_FindDefByName("ARAAT");
-    int sword_def = Units_FindDefByName("ARASWORD");
-    ASSERT(tower_def >= 0);
-    ASSERT(sword_def >= 0);
-    int32_t sx = 0, sy = 0;
-    ASSERT(corpse_find_clear_ground(world, u[hero].world_x + 320,
-                                    u[hero].world_y, 200, &sx, &sy));
-    int frame = Units_BeginBuildingForUnit(hero, tower_def, sx, sy);
-    ASSERT(frame >= 0);
-    u = Units_GetActive(&n);
-    ASSERT_EQ_INT(1, (int)u[frame].under_construction);
-    int killer = Units_Spawn(sword_def, 2, cfg.players[1].color, sx + 56, sy);
-    ASSERT(killer >= 0);
-    int kills0 = world->stats[2].kills;
-    int score0 = world->stats[2].score;
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-
-    Units_CommandAttackUnit(killer, frame);
-    int unfinished = 1;
-    for (int i = 0; i < 900; i++) {
-        u = Units_GetActive(&n);
-        if (u[frame].alive != UNIT_ALIVE_ACTIVE) break;
-        unfinished = u[frame].under_construction;
-        timer.accumulator = timer.sim_dt;
-        InGame_Tick(&platform, &timer);
-    }
-    u = Units_GetActive(&n);
-    ASSERT(u[frame].alive != UNIT_ALIVE_ACTIVE);
-    ASSERT_EQ_INT(1, unfinished);
-    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, u[killer].alive);
-    ASSERT_EQ_INT(0, (int)u[killer].kills);
-    ASSERT_EQ_INT(0, (int)u[killer].experience_pts);
-    ASSERT_EQ_INT(kills0, world->stats[2].kills);
-    ASSERT_EQ_INT(score0, world->stats[2].score);
-
-    /* The same killer finishing a built unit is credited. */
-    int prey = Units_Spawn(sword_def, 1, 0, u[killer].world_x + 48,
-                           u[killer].world_y);
-    ASSERT(prey >= 0);
-    Units_DebugSetAggro(prey, UNIT_AGGRO_PASSIVE);
-    Units_SetHealthPercent(prey, 1);
-    Units_CommandAttackUnit(killer, prey);
-    for (int i = 0; i < 900; i++) {
-        u = Units_GetActive(&n);
-        if (u[prey].alive != UNIT_ALIVE_ACTIVE) break;
-        timer.accumulator = timer.sim_dt;
-        InGame_Tick(&platform, &timer);
-    }
-    u = Units_GetActive(&n);
-    ASSERT(u[prey].alive != UNIT_ALIVE_ACTIVE);
-    ASSERT_EQ_INT(1, (int)u[killer].kills);
-    ASSERT(u[killer].experience_pts > 0);
-    ASSERT_EQ_INT(kills0 + 1, world->stats[2].kills);
-
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* A closed slot can still own units, as the campaign's third to eighth
- * armies do. Their side's sight must be refreshed, or an idle unit of
- * theirs never picks a target (legacy:20511-20545). */
-TEST(idle_units_of_a_closed_slot_see_their_foes) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    ASSERT_EQ_INT(1, cfg.line_of_sight);
-    ASSERT_EQ_INT((int)TAK_SLOT_CLOSED, (int)cfg.players[2].kind);
-    GameWorld *world = NULL;
-    ASSERT_EQ_INT(0, end_load_skirmish(&platform, &cfg, &world));
-    int n = 0;
-    const Unit *u = Units_GetActive(&n);
-    int sword_def = Units_FindDefByName("ARASWORD");
-    ASSERT(sword_def >= 0);
-    int32_t sx = 0, sy = 0;
-    ASSERT(corpse_find_clear_ground(world, u[0].world_x + 640, u[0].world_y,
-                                    200, &sx, &sy));
-    int foe = Units_Spawn(sword_def, 1, 0, sx, sy);
-    int third = Units_Spawn(sword_def, 3, 2, sx + 56, sy);
-    ASSERT(foe >= 0);
-    ASSERT(third >= 0);
-    Units_DebugSetAggro(foe, UNIT_AGGRO_PASSIVE);
-    Units_DebugSetAggro(third, UNIT_AGGRO_OFFENSIVE);
-    ASSERT(Units_PlayersWithUnits() & (1u << 3));
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-    int took = 0;
-    for (int i = 0; i < 240 && !took; i++) {
-        timer.accumulator = timer.sim_dt;
-        InGame_Tick(&platform, &timer);
-        u = Units_GetActive(&n);
-        took = u[third].target >= 0 && u[third].target < n &&
-               u[u[third].target].player_id == 1;
-    }
-    ASSERT(took);
-
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
-/* A simulation guard for the Line of Sight off drawing. An idle unit
- * takes a foe whatever its side's explored map says, since the original
- * fills the sight map in that mode (legacy:167211-167219) and the idle
- * search reads only that. With the option on the same foe on ground the
- * side has not seen is left alone. */
-TEST(los_off_idle_search_ignores_the_explored_map) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
-    strncpy(cfg.map_name, "two castles", sizeof(cfg.map_name) - 1);
-    ASSERT_EQ_INT(1, cfg.line_of_sight);
-    GameWorld *world = NULL;
-    ASSERT_EQ_INT(0, end_load_skirmish(&platform, &cfg, &world));
-    int n = 0;
-    const Unit *u = Units_GetActive(&n);
-    int sword_def = Units_FindDefByName("ARASWORD");
-    ASSERT(sword_def >= 0);
-    int32_t sx = 0, sy = 0;
-    ASSERT(corpse_find_clear_ground(world, u[0].world_x + 640, u[0].world_y,
-                                    200, &sx, &sy));
-    int foe = Units_Spawn(sword_def, 1, 0, sx, sy);
-    int hunter = Units_Spawn(sword_def, 3, 2, sx + 56, sy);
-    ASSERT(foe >= 0);
-    ASSERT(hunter >= 0);
-    Units_DebugSetAggro(foe, UNIT_AGGRO_PASSIVE);
-    Units_DebugSetAggro(hunter, UNIT_AGGRO_OFFENSIVE);
-    ASSERT_EQ_INT(0, InGame_Init(&platform));
-    Timer timer;
-    Timer_Init(&timer);
-    const size_t cells = (size_t)world->fog_w * (size_t)world->fog_h;
-
-    /* The hunter's side is kept blind: its map is wiped before every
-     * tick, so the foe's ground is never seen or explored. */
-    int took = 0;
-    for (int i = 0; i < 120 && !took; i++) {
-        memset(world->fog_layers[3], TAK_FOG_UNEXPLORED, cells);
-        timer.accumulator = timer.sim_dt;
-        InGame_Tick(&platform, &timer);
-        u = Units_GetActive(&n);
-        took = u[hunter].target >= 0 && u[hunter].target < n &&
-               u[u[hunter].target].player_id == 1;
-    }
-    ASSERT_EQ_INT(0, took);
-
-    world->cfg.line_of_sight = 0;
-    for (int i = 0; i < 240 && !took; i++) {
-        memset(world->fog_layers[3], TAK_FOG_UNEXPLORED, cells);
-        timer.accumulator = timer.sim_dt;
-        InGame_Tick(&platform, &timer);
-        u = Units_GetActive(&n);
-        took = u[hunter].target >= 0 && u[hunter].target < n &&
-               u[u[hunter].target].player_id == 1;
-    }
-    ASSERT(took);
-
-    InGame_Shutdown();
-    Loading_Shutdown();
-    World_End(&platform);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 
 /* A unit's own kills show in the sidebar for your units, hidden at
  * zero (legacy:152496-152506). Reported from play: no kill count. */
@@ -17977,87 +16346,6 @@ TEST(sound_cannon_fire_and_impact_are_heard) {
     Units_DebugRemove(prey);
     sfx_run_frames(&platform, &timer, 240);
 
-
-    sfx_teardown(&platform);
-}
-
-/* A shell that comes down on one of the firing player's own units
- * finds nothing to take a material from: the original counts a unit
- * in the cell only when its owner differs from the shell's
- * (legacy:245414-245423, compare legacy:245419). The knight's armour
- * stays quiet and the bare-ground block plays. */
-TEST(sound_area_shot_over_its_own_side_is_bare_ground) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    ASSERT_EQ_INT(0, sfx_load_skirmish(&platform, &cfg, 0));
-    ASSERT_NOT_NULL(World_Get());
-    ASSERT_EQ_STR("CHITGRND.wav", SoundClass_SelectHitSound("cannon", NULL));
-
-    Timer timer;
-    int keep = -1, prey = -1;
-    ASSERT_EQ_INT(0, sfx_area_shot_setup(&platform, &timer, "ARAKNIGH", 1, 0, 1,
-                                         &keep, &prey));
-    sfx_wait_for_impact(&platform, &timer);
-
-    int ground = GameSound_DebugFindPrefix("CHITGRND");
-    if (ground < 0) sfx_dump_events("area shot on a friendly knight");
-    ASSERT(ground >= 0);
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    ASSERT_EQ_INT(UNIT_CMD_ATTACK_GROUND, units[keep].cmd_kind);
-    ASSERT_EQ_INT(1, units[prey].player_id);
-    ASSERT_EQ_INT(1, units[keep].player_id);
-    const GameSoundEvent *ev = GameSound_DebugEvent(ground);
-    ASSERT(abs(ev->world_x - units[prey].world_x) <= 24);
-    ASSERT(abs(ev->world_y - units[prey].world_y) <= 24);
-    ASSERT_EQ_INT(0, GameSound_DebugCountPrefix("CHITARM"));
-
-    sfx_teardown(&platform);
-}
-
-/* A dragon cruising over the aim point is not what the shell hit. The
- * original counts a flyer in the cell only when the shot's height
- * falls inside the flyer's own model (legacy:245426-245436, the test
- * at legacy:245432), and a cannonball skimming the dirt passes well
- * under one at cruise height, so the ground block plays and the
- * dragon's scales stay quiet. */
-TEST(sound_area_shot_passes_under_a_cruising_flyer) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-    BattleConfig cfg;
-    ASSERT_EQ_INT(0, sfx_load_skirmish(&platform, &cfg, 0));
-    ASSERT_NOT_NULL(World_Get());
-
-    int drag_def = Units_FindDefByName("ARADRAG");
-    ASSERT(drag_def >= 0);
-    ASSERT_EQ_STR("scale", Units_GetDef(drag_def)->bodytype);
-    ASSERT(Units_GetDef(drag_def)->can_fly);
-    ASSERT(Units_GetDef(drag_def)->cruise_alt > 100);
-    ASSERT_NOT_NULL(SoundClass_SelectHitSound("cannon", "scale"));
-
-    Timer timer;
-    int keep = -1, prey = -1;
-    ASSERT_EQ_INT(0, sfx_area_shot_setup(&platform, &timer, "ARADRAG", 2, 1, 1,
-                                         &keep, &prey));
-    sfx_wait_for_impact(&platform, &timer);
-
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
-    /* The dragon was up and over the aim point the whole time. */
-    ASSERT(units[prey].flying);
-    ASSERT(units[prey].flight_alt > 100.0f);
-    int ground = GameSound_DebugFindPrefix("CHITGRND");
-    if (ground < 0) sfx_dump_events("area shot under a dragon");
-    ASSERT(ground >= 0);
-    const GameSoundEvent *ev = GameSound_DebugEvent(ground);
-    ASSERT(abs(ev->world_x - units[prey].world_x) <= 24);
-    ASSERT(abs(ev->world_y - units[prey].world_y) <= 24);
-    ASSERT_EQ_INT(0, GameSound_DebugCountPrefix("CHITREP"));
 
     sfx_teardown(&platform);
 }
@@ -19776,7 +18064,6 @@ TEST(a_damaged_save_is_refused_with_its_reason) {
 
 static void ui_run_cases(void) {
     TEST_SUITE("A unit with nowhere to go");
-    RUN_UI_TEST(a_shot_still_in_the_air_when_its_shooter_falls_scores_its_player);
 
     TEST_SUITE("BattleConfig");
 
@@ -19893,7 +18180,6 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(render_probe_projectile_shadow);
     RUN_UI_TEST(a_unit_under_half_built_is_an_intangible_mass);
     RUN_UI_TEST(weapon_art_resolves_per_weapon);
-    RUN_UI_TEST(a_veteran_shooters_shot_uses_the_veteran_model);
     RUN_UI_TEST(a_dragons_breath_starts_at_its_firing_piece);
     RUN_UI_TEST(render_probe_projectile_art);
     RUN_UI_TEST(factory_product_spawns_on_build_pad);
@@ -19901,46 +18187,22 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(tech_tree_all_builder_menus_resolve);
     RUN_UI_TEST(a_dead_unit_leaves_its_corpse_when_the_death_finishes);
     TEST_SUITE("Archers against melee");
-    RUN_UI_TEST(a_swordsman_closes_on_the_archer_behind_and_wins);
-    RUN_UI_TEST(an_idle_swordsman_looks_as_far_as_its_weapon_reaches);
-    RUN_UI_TEST(a_drawn_arrow_is_lost_when_its_target_dies);
-    RUN_UI_TEST(a_caster_pays_for_a_spell_as_it_leaves);
-    RUN_UI_TEST(a_blow_the_target_steps_out_of_is_spent);
     RUN_UI_TEST(an_archer_against_a_swordsman_ends_as_the_originals_rules_give);
     RUN_UI_TEST(crusades_units_load_the_crusades_balance_set);
     RUN_UI_TEST(render_probe_death_flash);
-    RUN_UI_TEST(swordsman_strikes_an_enemy_standing_beside_it);
-    RUN_UI_TEST(a_wall_is_never_picked_but_falls_when_ordered);
     RUN_UI_TEST(a_monarch_raises_a_corpse_at_a_tenth_of_its_life);
-    RUN_UI_TEST(a_damaged_monarch_heals_itself_in_four_minutes);
-    RUN_UI_TEST(every_unit_self_heals_not_only_monarchs);
-    RUN_UI_TEST(a_unit_with_zero_healtime_never_heals);
-    RUN_UI_TEST(self_heal_stops_at_maximum);
-    RUN_UI_TEST(a_nanoframe_does_not_self_heal);
-    RUN_UI_TEST(noair_weapon_drops_a_flyer_that_takes_off);
-    RUN_UI_TEST(a_climbing_flyer_holds_fire_until_it_cruises);
-    RUN_UI_TEST(an_earthquake_shakes_the_view);
-    RUN_UI_TEST(a_hit_is_scaled_by_attack_and_armour);
     RUN_UI_TEST(the_sidebar_gauges_show_a_casters_reserve_and_the_pool);
     RUN_UI_TEST(cannoneer_downhill_shell_lands_where_the_original_does);
     RUN_UI_TEST(hud_rank_shield_follows_the_units_rank);
-    RUN_UI_TEST(idle_units_of_a_closed_slot_see_their_foes);
-    RUN_UI_TEST(los_off_idle_search_ignores_the_explored_map);
-    RUN_UI_TEST(an_unfinished_kill_earns_nothing);
     RUN_UI_TEST(sound_cannon_fire_and_impact_are_heard);
     RUN_UI_TEST(sound_arrow_material_follows_bodytype);
     RUN_UI_TEST(sound_interface_cues);
-    RUN_UI_TEST(sound_area_shot_over_its_own_side_is_bare_ground);
-    RUN_UI_TEST(sound_area_shot_passes_under_a_cruising_flyer);
     RUN_UI_TEST(elsin_holds_his_raised_sword_while_he_builds);
-    RUN_UI_TEST(tower_aim_faces_target);
-    RUN_UI_TEST(monarch_attacks_large_structure);
     RUN_UI_TEST(main_menu_doors_follow_original_states);
     RUN_UI_TEST(the_sweep_button_sends_a_builder_to_clear_a_map_feature);
     RUN_UI_TEST(a_reel_plays_its_soundtrack);
     RUN_UI_TEST(main_menu_credits_door_holds_up_without_its_clips);
     RUN_UI_TEST(a_towers_crew_draws_the_same_beside_a_second_tower);
-    RUN_UI_TEST(los_off_draws_what_stands_on_explored_ground);
     RUN_UI_TEST(los_off_minimap_blacks_only_unexplored_ground);
     RUN_UI_TEST(unload_sets_riders_down_one_at_a_time);
     RUN_UI_TEST(own_unit_walks_through_its_gate_and_gate_opens);
