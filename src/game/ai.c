@@ -5925,10 +5925,12 @@ static void ai_plan_read_naval(const GameWorld *world, const Unit *units, int un
             c->cost[AI_ACT_TRAIN_WARSHIP] = wd->build_cost > 0 ? wd->build_cost : 1;
         }
     }
+    /* Warships too: the economy goal's partial plan can open with any step. */
     if (saving) {
         c->allowed[AI_ACT_TRAIN] = 0;
         c->allowed[AI_ACT_BUILD_FACTORY] = 0;
         c->allowed[AI_ACT_BUILD_TOWER] = 0;
+        c->allowed[AI_ACT_TRAIN_WARSHIP] = 0;
     }
     if (ai_trace())
         fprintf(stderr, "AI %d: cut off, transports %d makers %d/%d yards %d yard def %d "
