@@ -4257,10 +4257,9 @@ static int test_ai_a_yard_goes_up_on_open_water(void) {
         ASSERT_EQ_INT(1, g_begun_of[YARD]);
         ASSERT_TRUE(landing ? dx * dx + dy * dy < 300 * 300 : dx * dx + dy * dy > 300 * 300);
     }
-    /* A-019. A walking maker of a flying transport, as Zhon's Beast Lord, is
-     * a yard to the walker that summons it, and that walker's summoner is a
-     * step before. While neither is up, the walkers at home wait and the
-     * camp trains nothing. Without A-019 the camp trains on. */
+    /* A-019. Zhon's Beast Lord is a yard to the Tamer that summons it, and the
+     * Tamer's summoner is a step before. While neither is up the camp trains
+     * nothing for the walkers waiting at home. Without A-019 it trains on. */
     for (int variant = 0; variant < 4; variant++) {
         GameWorld w;
         static const int loner[5] = { 0, 2, 0, 2, 2 };

@@ -204,10 +204,9 @@ static void ai_profile_load(void) {
             n_weights, n_limits);
 }
 
-/* What a type is over the water (A-013), worked out once a match: a
- * transport of walkers by sea or air, a producer that makes one, a yard
- * (a structure that does), a builder that puts a yard up, and a walker
- * that puts up a yard or a walking maker (A-019). */
+/* What a type is over the water (A-013), worked out once a match: a transport
+ * of walkers by sea or air, its maker, a yard (a structure that is one), its
+ * builder, and a walker that puts up a yard or a walking maker (A-019). */
 enum { AI_NAVAL_TRANSPORT = 1, AI_NAVAL_MAKER = 2, AI_NAVAL_YARD = 4,
        AI_NAVAL_YARD_BUILDER = 8, AI_NAVAL_WARSHIP = 16, AI_NAVAL_WARSHIP_MAKER = 32,
        AI_NAVAL_SHIPS_ONLY = 64, AI_NAVAL_SOURCE_BUILDER = 128 };
@@ -703,10 +702,9 @@ static int32_t ai_isqrt(int64_t v) {
     return (int32_t)r;
 }
 
-/* Under A-019 a shore site is asked as the engine will work it: the builder
- * walks to a point on its own side clear of the footprint and builds within
- * the half diagonal, 12 px and its build distance of the centre
- * (builder_in_reach and unit_set_build_goal_at in units.c). */
+/* Under A-019 a shore site is asked as the engine works it: from a point on
+ * the builder's side clear of the footprint, within the half diagonal, 12 px
+ * and its build distance (builder_in_reach, unit_set_build_goal_at). */
 static int ai_shore_reachable(const Unit *units, int actor_idx, int build_def,
                               int32_t x, int32_t y) {
     const GameWorld *world = World_Get();
@@ -3855,9 +3853,9 @@ static int ai_groups_update(const GameWorld *world, const Unit *units,
 #define AI_FLEET_MAX        8
 #define AI_SEA_LOST_TICKS   18000
 #define AI_FOOTHOLD_WALKERS 4
-/* Walkers at home past which a cut off seat with no way yet to make a
- * transport saves for one (A-019). */
-#define AI_SAVE_WALKERS 4
+/* Walkers at home from which a cut off seat with no transport saves for
+ * one (A-019). */
+#define AI_SEA_SAVE_WALKERS 4
 
 static int ai_floats_at(const GameWorld *world, const MoveClassDef *mc,
                         int slope, int32_t x, int32_t y);
@@ -5775,7 +5773,7 @@ static void ai_plan_read_naval(const GameWorld *world, const Unit *units, int un
     int yard_def = -1, transport_def = -1, home = 0, warship_def = -1;
     int ashore = 0, armed = 0;
     int landing = !(g_ai_tactics_off[p] & TAK_AI_TACTIC_LANDING);
-    int sea_depth = 2, pend[8], n_pend = 0;
+    int sea_depth = 2, free_depth = 2;
     int32_t best_hold[AI_FERRIES] = { 0 };
     g_ai_kept_n[p] = 0;
     for (int i = 0; i < unit_count; i++) {
@@ -5812,7 +5810,6 @@ static void ai_plan_read_naval(const GameWorld *world, const Unit *units, int un
         }
         int way = ai_on_way_def(u);
         if (way >= 0 && ai_naval_is(way, AI_NAVAL_YARD)) s->yards_pending++;
-        if (way >= 0 && n_pend < 8) pend[n_pend++] = way;
         if (way >= 0 && ai_naval_is(way, AI_NAVAL_TRANSPORT) &&
             ai_sails_to_target(world, p, way, 0, u->cmd_x, u->cmd_y, &memo))
             s->transports++;
@@ -5821,7 +5818,6 @@ static void ai_plan_read_naval(const GameWorld *world, const Unit *units, int un
             s->transports++;
         if (u->under_construction) {
             if (ai_naval_is(di, AI_NAVAL_YARD)) s->yards_pending++;
-            else if (n_pend < 8) pend[n_pend++] = di;
             continue;
         }
         if (ai_naval_is(di, AI_NAVAL_MAKER)) {
@@ -5856,15 +5852,20 @@ static void ai_plan_read_naval(const GameWorld *world, const Unit *units, int un
             int depth = 2;
             int st = ai_sea_step_of(units, unit_count, p, di, &depth);
             if (st >= 0 && depth < sea_depth) { sea_depth = depth; yard_def = st; }
+            if (st >= 0 && depth < free_depth && !ai_unit_is_monarch(d)) free_depth = depth;
         } else if (!landing && yard_def < 0 && d->max_velocity > 0.0f &&
                    ai_naval_is(di, AI_NAVAL_YARD_BUILDER)) {
             yard_def = ai_yard_def_of(units, unit_count, p, di);
         }
     }
     g_ai_sea_depth[p] = sea_depth;
-    /* A walking step already going up is a yard pending (A-019). */
-    for (int k = 0; landing && yard_def >= 0 && k < n_pend; k++)
-        s->yards_pending += pend[k] == yard_def && !ai_naval_is(yard_def, AI_NAVAL_YARD);
+    /* A walking step already going up or on its way is a yard pending (A-019). */
+    for (int i = 0; landing && yard_def >= 0 && !ai_naval_is(yard_def, AI_NAVAL_YARD) &&
+                    i < unit_count; i++) {
+        const Unit *u = &units[i];
+        if (u->alive != UNIT_ALIVE_ACTIVE || u->player_id != p) continue;
+        s->yards_pending += (u->under_construction ? (int)u->def_idx : ai_on_way_def(u)) == yard_def;
+    }
     /* With no maker yet the goal plans through what the yard would train,
      * and without a price for that it finds no plan at all. */
     if (transport_def < 0 && yard_def >= 0)
@@ -5875,12 +5876,13 @@ static void ai_plan_read_naval(const GameWorld *world, const Unit *units, int un
     }
     /* A water build that found no shore waits before it looks again. */
     if (now < g_ai_ferry[p][0].build_until) yard_def = transport_def = -1;
-    /* With no transport, a seat with walkers enough waiting at home trains
-     * and raises nothing else until one is begun, or the yard, maker and
-     * transport never see the efficiency they wait on (A-019). */
-    int saving = landing && s->transports == 0 &&
-                 (transport_def >= 0 || yard_def >= 0 || s->yards_pending > 0) &&
-                 home >= AI_SAVE_WALKERS &&
+    /* A seat with no transport and walkers waiting saves for one, or its yard
+     * and maker never see the efficiency they wait on (A-019). A step only a
+     * kept monarch could take may find no shore, so it does not hold. */
+    int saving = landing && s->transports == 0 && transport_def >= 0 &&
+                 (s->ferry_makers > 0 || s->yards_pending > 0 ||
+                  (yard_def >= 0 && free_depth == sea_depth)) &&
+                 home >= AI_SEA_SAVE_WALKERS &&
                  !(s->exposure > 0 && s->army_home * 2 < s->threat_home * 3);
     if (yard_def >= 0) {
         const UnitDef *yd = Units_GetDef(yard_def);
@@ -5927,7 +5929,6 @@ static void ai_plan_read_naval(const GameWorld *world, const Unit *units, int un
         c->allowed[AI_ACT_TRAIN] = 0;
         c->allowed[AI_ACT_BUILD_FACTORY] = 0;
         c->allowed[AI_ACT_BUILD_TOWER] = 0;
-        c->allowed[AI_ACT_TRAIN_WARSHIP] = 0;
     }
     if (ai_trace())
         fprintf(stderr, "AI %d: cut off, transports %d makers %d/%d yards %d yard def %d "
