@@ -107,6 +107,7 @@ ui = [
   ["minimap_left_button_gives_the_field_order_over_a_unit", 1],
   ["a_sea_fort_floats_and_launches_from_its_pad", 1],
   ["render_probe_death_flash", 1],
+  ["creon_skirmish_plays_with_two_sages", 1],
 ]
 
 [[tier1]]

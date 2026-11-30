@@ -4912,9 +4912,9 @@ TEST(creon_skirmish_plays_with_two_sages) {
  * seats swapped so the ground favours nobody, under the remastered
  * battlefield rules when TAK_AI_DUEL_REMASTERED is 1, and prints what
  * each side killed and lost, the lodestones it held, the fighters it
- * raised, its walkers on the enemy's land over water and what it had
- * standing at the end. TAK_AI_DUEL_FIRST is the first seed's number,
- * TAK_AI_DUEL_PLAIN=1 or 2 plays only the games with the plain seat
+ * raised, its walkers on the enemy's land over water, what its crossings
+ * lost and killed, and what it had standing at the end. TAK_AI_DUEL_FIRST
+ * is the first seed's number, TAK_AI_DUEL_PLAIN=1 or 2 plays only the games with the plain seat
  * there, and TAK_AI_DUEL_STARTS=a,b claims the map's starts a and b for
  * the seats. It is registered only when asked for. */
 #define DUEL_DEFS 512
@@ -4941,7 +4941,14 @@ typedef struct DuelTally {
     int64_t over_s[3];
     int     over_peak[3];
     int     buildings_end[3];
+    /* The trade of a crossing: each slot as last read, a seat's losses by
+     * what they were then, and the enemy units it killed by what their
+     * last hitter was then (DUEL_*). */
+    uint32_t seen_id[TAK_MAX_UNITS], seen_hit[TAK_MAX_UNITS];
+    uint8_t  seen_seat[TAK_MAX_UNITS], seen_role[TAK_MAX_UNITS];
+    int      lost_as[3][7], killed_by[3][7];
 } DuelTally;
+enum { DUEL_HOME, DUEL_ASHORE, DUEL_ABOARD, DUEL_TRANSPORT, DUEL_SHIP, DUEL_FLYER, DUEL_UNKNOWN };
 static char g_duel_names[DUEL_DEFS][16];
 
 static int duel_is_lodestone(const UnitDef *d) {
@@ -5022,6 +5029,68 @@ static void duel_sample(DuelTally *t, int second) {
         t->lode_seconds[p] += lodes[p];
         if (second > 0 && second % 300 == 0 && second / 300 <= 4)
             t->lodes_at[p][second / 300 - 1] = lodes[p];
+    }
+}
+
+static int duel_role(int i, const Unit *u, const UnitDef *d, const int32_t *sx,
+                     const int32_t *sy) {
+    const GameWorld *world = World_Get();
+    if (u->alive == UNIT_ALIVE_TRANSPORTED) return DUEL_ABOARD;
+    if ((d->cap_flags & UNIT_CAP_TRANSPORT) && d->transport_capacity > 0 &&
+        d->max_velocity > 0.0f && !d->commander) return DUEL_TRANSPORT;
+    if (d->can_fly) return DUEL_FLYER;
+    const MoveClassDef *mc = d->movement_class[0] && world
+                           ? TAK_MoveInfo_Find(&world->moveinfo, d->movement_class) : NULL;
+    if (mc && mc->min_water_depth > 0) return DUEL_SHIP;
+    int q = 3 - u->player_id;
+    if (sx[q] >= 0 && sx[u->player_id] >= 0 &&
+        TAK_AI_DebugOverWater(i, sx[u->player_id], sy[u->player_id], sx[q], sy[q]))
+        return DUEL_ASHORE;
+    return DUEL_HOME;
+}
+
+/* Losses and kills by what the unit, and its last hitter, was a second ago. */
+static void duel_sample_trade(DuelTally *t) {
+    int count = 0;
+    const Unit *units = Units_GetActive(&count);
+    const GameWorld *world = World_Get();
+    int32_t sx[3] = { -1, -1, -1 }, sy[3] = { -1, -1, -1 };
+    for (int s = 0; world && s < world->num_start_positions; s++) {
+        int q = world->start_positions[s].player;
+        if (q < 1 || q > 2) continue;
+        sx[q] = world->start_positions[s].x * 16;
+        sy[q] = world->start_positions[s].z * 16;
+    }
+    static int gone[TAK_MAX_UNITS];
+    int n = 0;
+    for (int i = 0; i < TAK_MAX_UNITS; i++) {
+        if (!t->seen_id[i]) continue;
+        const Unit *u = i < count ? &units[i] : NULL;
+        if (u && u->stable_id == t->seen_id[i] &&
+            (u->alive == UNIT_ALIVE_ACTIVE || u->alive == UNIT_ALIVE_TRANSPORTED)) continue;
+        gone[n++] = i;
+    }
+    for (int g = 0; g < n; g++) {
+        int i = gone[g], seat = t->seen_seat[i], role = DUEL_UNKNOWN;
+        t->lost_as[seat][t->seen_role[i]]++;
+        for (int k = 0; t->seen_hit[i] && k < TAK_MAX_UNITS; k++)
+            if (t->seen_id[k] == t->seen_hit[i] && t->seen_seat[k] == 3 - seat) {
+                role = t->seen_role[k];
+                break;
+            }
+        t->killed_by[3 - seat][role]++;
+    }
+    for (int g = 0; g < n; g++) t->seen_id[gone[g]] = 0;
+    for (int i = 0; i < count && i < TAK_MAX_UNITS; i++) {
+        const Unit *u = &units[i];
+        if ((u->alive != UNIT_ALIVE_ACTIVE && u->alive != UNIT_ALIVE_TRANSPORTED) ||
+            u->player_id < 1 || u->player_id > 2 || u->under_construction) continue;
+        const UnitDef *d = Units_GetDef(u->def_idx);
+        if (!d) continue;
+        t->seen_id[i] = u->stable_id;
+        t->seen_hit[i] = u->hit_by;
+        t->seen_seat[i] = (uint8_t)u->player_id;
+        t->seen_role[i] = (uint8_t)duel_role(i, u, d, sx, sy);
     }
 }
 
@@ -5154,6 +5223,7 @@ static void ai_duel_once(TAK_Platform *platform, int plain_seat, int mask,
             fire_seconds += world->features[i].fx == FEATURE_FX_BURNING;
         duel_sample(tally, t / 60 + 1);
         duel_sample_crowd(tally);
+        duel_sample_trade(tally);
         if (t % 3600 == 0) duel_read_base(tally);
     }
     duel_read_base(tally);
@@ -5217,6 +5287,13 @@ static void ai_duel_once(TAK_Platform *platform, int plain_seat, int mask,
                 "buildings %d at the end of %d at most, ferries sunk %d\n", p,
                 (long long)tally->over_s[p], tally->over_peak[p], tally->buildings_end[p],
                 tally->buildings[p], TAK_AI_DebugCount(p, TAK_AI_COUNT_FERRIES_SUNK));
+        const int *la = tally->lost_as[p], *kb = tally->killed_by[p];
+        fprintf(stderr, "duel:   seat %d lost aboard %d ashore %d transports %d ships %d "
+                "flyers %d home %d, killed by its walkers ashore %d transports %d ships %d "
+                "flyers %d home %d unknown %d\n", p, la[DUEL_ABOARD], la[DUEL_ASHORE],
+                la[DUEL_TRANSPORT], la[DUEL_SHIP], la[DUEL_FLYER], la[DUEL_HOME],
+                kb[DUEL_ASHORE], kb[DUEL_TRANSPORT], kb[DUEL_SHIP], kb[DUEL_FLYER],
+                kb[DUEL_HOME] + kb[DUEL_ABOARD], kb[DUEL_UNKNOWN]);
         fprintf(stderr, "duel:   seat %d monarch %s, %lld s past 1280 px of home, sent home %d, "
                 "took secondary %d special %d\n", p,
                 tally->monarch_lost[p] ? "lost" : "standing",

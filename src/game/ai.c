@@ -204,12 +204,12 @@ static void ai_profile_load(void) {
             n_weights, n_limits);
 }
 
-/* What a type is over the water (A-013), worked out once a match: a
- * transport of walkers by sea or air, a producer that makes one, a yard
- * (a structure that does), a builder that puts a yard up. */
+/* What a type is over the water (A-013), worked out once a match: a transport
+ * of walkers by sea or air, its maker, a yard (a structure that is one), its
+ * builder, and a walker that puts up a yard or a walking maker (A-019). */
 enum { AI_NAVAL_TRANSPORT = 1, AI_NAVAL_MAKER = 2, AI_NAVAL_YARD = 4,
        AI_NAVAL_YARD_BUILDER = 8, AI_NAVAL_WARSHIP = 16, AI_NAVAL_WARSHIP_MAKER = 32,
-       AI_NAVAL_SHIPS_ONLY = 64 };
+       AI_NAVAL_SHIPS_ONLY = 64, AI_NAVAL_SOURCE_BUILDER = 128 };
 static uint8_t g_ai_def_naval[AI_MAX_DEFS];
 static int     g_ai_naval_ready;
 
@@ -251,6 +251,10 @@ static void ai_naval_defs(void) {
                 }
                 if (pass == 1 && (f & AI_NAVAL_YARD))
                     g_ai_def_naval[i] |= AI_NAVAL_YARD_BUILDER;
+                const UnitDef *kd = Units_GetDef(kids[k]);
+                if (pass == 1 && d->max_velocity > 0.0f && kids[k] != i && kd &&
+                    ((f & AI_NAVAL_YARD) || ((f & AI_NAVAL_MAKER) && kd->max_velocity > 0.0f)))
+                    g_ai_def_naval[i] |= AI_NAVAL_SOURCE_BUILDER;
                 if (pass == 0 && (f & AI_NAVAL_WARSHIP))
                     g_ai_def_naval[i] |= AI_NAVAL_WARSHIP_MAKER;
             }
@@ -683,6 +687,58 @@ static int ai_site_reachable(const Unit *units, int actor_idx,
     int32_t reach = ad->build_distance > 0 ? ad->build_distance : 32;
     return ai_within(path.x[n - 1], path.y[n - 1], x, y,
                      (fx + fz) * 8 + 12 + reach);
+}
+
+/* The floor of the square root, in whole numbers for the simulation. */
+static int32_t ai_isqrt(int64_t v) {
+    if (v <= 0) return 0;
+    int64_t r = 0, bit = (int64_t)1 << 62;
+    while (bit > v) bit >>= 2;
+    while (bit) {
+        if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; }
+        else r >>= 1;
+        bit >>= 2;
+    }
+    return (int32_t)r;
+}
+
+/* Under A-019 a shore site is asked as the engine works it: from a point on
+ * the builder's side clear of the footprint, within the half diagonal, 12 px
+ * and its build distance (builder_in_reach, unit_set_build_goal_at). */
+static int ai_shore_reachable(const Unit *units, int actor_idx, int build_def,
+                              int32_t x, int32_t y) {
+    const GameWorld *world = World_Get();
+    const Unit *actor = &units[actor_idx];
+    const UnitDef *ad = Units_GetDef((int)actor->def_idx);
+    const UnitDef *bd = Units_GetDef(build_def);
+    if (!world || !ad || !bd) return 0;
+    if (ad->max_velocity <= 0.0f || ad->can_fly) return 1;
+    int fx = bd->footprint_x > 0 ? bd->footprint_x : 1;
+    int fz = bd->footprint_z > 0 ? bd->footprint_z : 1;
+    int32_t back = ai_isqrt(64 * (int64_t)(fx * fx + fz * fz)) + 12;
+    int32_t work = back + (ad->build_distance > 0 ? ad->build_distance : 32);
+    int64_t vx = (int64_t)actor->world_x - x, vy = (int64_t)actor->world_y - y;
+    int32_t len = ai_isqrt(vx * vx + vy * vy);
+    if (len == 0) { vx = 0; vy = 1; len = 1; }
+    int32_t gx = x + (int32_t)(vx * back / len), gy = y + (int32_t)(vy * back / len);
+    for (int k = 0; k <= 8; k++) {
+        int32_t r = back + 16 * k;
+        int32_t px = x + (int32_t)(vx * r / len), py = y + (int32_t)(vy * r / len);
+        if (Units_CanStandAt(actor_idx, px, py)) { gx = px; gy = py; break; }
+    }
+    TAK_PathQuery q;
+    memset(&q, 0, sizeof(q));
+    q.move_class = ad->movement_class[0]
+                 ? TAK_MoveInfo_Find(&world->moveinfo, ad->movement_class) : NULL;
+    q.fallback_max_slope = ad->max_slope;
+    q.player_id = actor->player_id;
+    q.self_plus1 = actor_idx + 1;
+    q.compress = 1;
+    TAK_Path path;
+    int n = TAK_PathPlanQuery(world, actor->world_x, actor->world_y, gx, gy, &q, &path);
+    if (n <= 0) return 0;
+    if (n > TAK_PATH_MAX_WAYPOINTS) n = TAK_PATH_MAX_WAYPOINTS;
+    return ai_within(path.x[n - 1], path.y[n - 1], x, y, work - 16);
 }
 
 /* The sites the seat's builders are on their way to. Nothing stands on
@@ -3754,6 +3810,8 @@ static int ai_groups_update(const GameWorld *world, const Unit *units,
 #define AI_LANDING_STANDOFF  448
 #define AI_LANDING_AVOID     256
 #define AI_LANDING_THREAT_PX 8
+/* How much of a ship's way in to a landing is weighed for arms (A-019). */
+#define AI_SEA_APPROACH_PX   1024
 /* Open water a ship waits in: tiles spare round its footprint, and px
  * kept from other ships and from yards. */
 #define AI_SEA_MARGIN   2
@@ -3795,6 +3853,9 @@ static int ai_groups_update(const GameWorld *world, const Unit *units,
 #define AI_FLEET_MAX        8
 #define AI_SEA_LOST_TICKS   18000
 #define AI_FOOTHOLD_WALKERS 4
+/* Walkers at home from which a cut off seat with no transport saves for
+ * one (A-019). */
+#define AI_SEA_SAVE_WALKERS 4
 
 static int ai_floats_at(const GameWorld *world, const MoveClassDef *mc,
                         int slope, int32_t x, int32_t y);
@@ -4162,6 +4223,8 @@ static int ai_landing_point(const GameWorld *world, const Unit *units, int unit_
      * flies over count. */
     int on_way = td->can_fly && tu->player_id <= TAK_MAX_PLAYERS && g_ai_cut_off[tu->player_id] &&
                  !(g_ai_tactics_off[tu->player_id] & TAK_AI_TACTIC_LANDING);
+    int sea_way = !td->can_fly && tu->player_id <= TAK_MAX_PLAYERS && g_ai_cut_off[tu->player_id] &&
+                  !(g_ai_tactics_off[tu->player_id] & TAK_AI_TACTIC_LANDING);
     for (int32_t y = y0; y <= ty + AI_LANDING_REACH; y += AI_LANDING_STEP) {
         if (y < 32 || y >= world->map_pixels_h - 32) continue;
         for (int32_t x = x0; x <= tx + AI_LANDING_REACH; x += AI_LANDING_STEP) {
@@ -4195,6 +4258,18 @@ static int ai_landing_point(const GameWorld *world, const Unit *units, int unit_
                                                     tu->world_x, tu->world_y, wx, wy);
                 }
                 if (!shore) continue;
+                if (sea_way) {
+                    int32_t sl = ai_approx_dist((int64_t)wx - tu->world_x, (int64_t)wy - tu->world_y);
+                    int32_t bx = wx, by = wy;
+                    if (sl > AI_SEA_APPROACH_PX) {
+                        bx = wx + (int32_t)((int64_t)(tu->world_x - wx) * AI_SEA_APPROACH_PX / sl);
+                        by = wy + (int32_t)((int64_t)(tu->world_y - wy) * AI_SEA_APPROACH_PX / sl);
+                    } else { bx = tu->world_x; by = tu->world_y; }
+                    int32_t sea = ai_guard_at(wx, wy) + ai_guard_on_way(bx, by, wx, wy);
+                    d += sea * AI_LANDING_THREAT_PX;
+                    if (far ? (found && d >= best) : (found || (near_found && d >= near_best)))
+                        continue;
+                }
             }
             if (far) { found = 1; best = d; }
             else { near_found = 1; near_best = d; }
@@ -4779,9 +4854,38 @@ static int ai_warship_def_of(const Unit *units, int unit_count, int p, int maker
     return pick;
 }
 
+/* The nearest step toward a first transport this think's builders can
+ * take, 2 for none, read by the builders that may take it. */
+static int g_ai_sea_depth[TAK_MAX_PLAYERS + 1];
+
+/* Under A-019 the step a walker of def builder_def takes toward a seat's
+ * first transport: a yard or a walking maker, as Zhon's Beast Lord, at
+ * depth 0, or a walker that puts one up, as the Beast Tamer, at depth 1. */
+static int ai_sea_step_of(const Unit *units, int unit_count, int p, int builder_def,
+                          int *depth) {
+    int kids[32];
+    int n = Units_GetBuildables(builder_def, kids, 32);
+    int best = -1, best_d = 2;
+    for (int k = 0; k < n; k++) {
+        const UnitDef *kd = Units_GetDef(kids[k]);
+        if (!kd || kids[k] == builder_def) continue;
+        int d = ai_naval_is(kids[k], AI_NAVAL_YARD) ? 0
+              : ai_naval_is(kids[k], AI_NAVAL_MAKER) && kd->max_velocity > 0.0f ? 0
+              : ai_naval_is(kids[k], AI_NAVAL_SOURCE_BUILDER) ? 1 : 2;
+        if (d >= best_d || ai_weight_of(p, kids[k]) <= 0.0f ||
+            !ai_limit_allows(units, unit_count, p, kids[k])) continue;
+        best = kids[k];
+        best_d = d;
+    }
+    if (depth) *depth = best_d;
+    return best;
+}
+
 /* The yard a builder of def builder_def puts up for the seat, or -1. */
 static int ai_yard_def_of(const Unit *units, int unit_count, int p,
                           int builder_def) {
+    if (!(g_ai_tactics_off[p] & TAK_AI_TACTIC_LANDING))
+        return ai_sea_step_of(units, unit_count, p, builder_def, NULL);
     int kids[32];
     int n = Units_GetBuildables(builder_def, kids, 32);
     for (int k = 0; k < n; k++) {
@@ -4815,6 +4919,7 @@ static int ai_shore_site(const Unit *units, int actor_idx, int p, int def_idx,
     const AiPlayer *ap = &g_ai_players[p];
     const UnitDef *sd = Units_GetDef(ship_def);
     if (!world || !ap->base_known || !sd || ap->target_handle < 0) return 0;
+    int landing = !(g_ai_tactics_off[p] & TAK_AI_TACTIC_LANDING);
     const MoveClassDef *mc = sd->movement_class[0]
                            ? TAK_MoveInfo_Find(&world->moveinfo, sd->movement_class)
                            : NULL;
@@ -4849,8 +4954,12 @@ static int ai_shore_site(const Unit *units, int actor_idx, int p, int def_idx,
                         if (!TAK_PathGroundConnected(world, mc, sd->max_slope, x, y, wx, wy))
                             continue;
                         if (room && !ai_shore_open(world, mc, sd, def_idx, x, y)) continue;
+                        /* Under A-019 not where enemy arms would kill the frame. */
+                        if (landing && ai_guard_at(x, y) > 0) continue;
                         checks--;
-                        if (!ai_site_reachable(units, actor_idx, def_idx, x, y)) continue;
+                        if (!(landing ? ai_shore_reachable(units, actor_idx, def_idx, x, y)
+                                      : ai_site_reachable(units, actor_idx, def_idx, x, y)))
+                            continue;
                         *out_x = x;
                         *out_y = y;
                         return 1;
@@ -5663,6 +5772,8 @@ static void ai_plan_read_naval(const GameWorld *world, const Unit *units, int un
     AiSeaMemo memo = { -1, 0, 0, 0 };
     int yard_def = -1, transport_def = -1, home = 0, warship_def = -1;
     int ashore = 0, armed = 0;
+    int landing = !(g_ai_tactics_off[p] & TAK_AI_TACTIC_LANDING);
+    int sea_depth = 2, free_depth = 2;
     int32_t best_hold[AI_FERRIES] = { 0 };
     g_ai_kept_n[p] = 0;
     for (int i = 0; i < unit_count; i++) {
@@ -5736,16 +5847,50 @@ static void ai_plan_read_naval(const GameWorld *world, const Unit *units, int un
                 if (warship_def < 0) warship_def = wd;
             }
         }
-        if (yard_def < 0 && d->max_velocity > 0.0f &&
+        if (!landing && yard_def < 0 && d->max_velocity > 0.0f &&
             ai_naval_is(di, AI_NAVAL_YARD_BUILDER))
             yard_def = ai_yard_def_of(units, unit_count, p, di);
+    }
+    /* The nearest step toward a first transport any walker can take, one
+     * that walks only once walkers wait at home for it (A-019). */
+    for (int i = 0; landing && i < unit_count; i++) {
+        const Unit *u = &units[i];
+        const UnitDef *d = Units_GetDef(u->def_idx);
+        if (u->alive != UNIT_ALIVE_ACTIVE || u->player_id != p || u->under_construction ||
+            !d || d->max_velocity <= 0.0f || !(d->cap_flags & UNIT_CAP_BUILDER)) continue;
+        int depth = 2;
+        int st = ai_sea_step_of(units, unit_count, p, (int)u->def_idx, &depth);
+        if (st < 0 || (!ai_naval_is(st, AI_NAVAL_YARD) && home < AI_SEA_SAVE_WALKERS)) continue;
+        if (depth < sea_depth) { sea_depth = depth; yard_def = st; }
+        if (depth < free_depth && !ai_unit_is_monarch(d)) free_depth = depth;
+    }
+    g_ai_sea_depth[p] = sea_depth;
+    /* A walking step already going up or on its way is a yard pending (A-019). */
+    for (int i = 0; landing && yard_def >= 0 && !ai_naval_is(yard_def, AI_NAVAL_YARD) &&
+                    i < unit_count; i++) {
+        const Unit *u = &units[i];
+        if (u->alive != UNIT_ALIVE_ACTIVE || u->player_id != p) continue;
+        s->yards_pending += (u->under_construction ? (int)u->def_idx : ai_on_way_def(u)) == yard_def;
     }
     /* With no maker yet the goal plans through what the yard would train,
      * and without a price for that it finds no plan at all. */
     if (transport_def < 0 && yard_def >= 0)
         transport_def = ai_transport_def_of(units, unit_count, p, yard_def);
+    if (landing && transport_def < 0 && yard_def >= 0) {
+        int st = ai_sea_step_of(units, unit_count, p, yard_def, NULL);
+        if (st >= 0) transport_def = ai_transport_def_of(units, unit_count, p, st);
+    }
     /* A water build that found no shore waits before it looks again. */
     if (now < g_ai_ferry[p][0].build_until) yard_def = transport_def = -1;
+    /* A seat with no transport and walkers waiting saves for one, or its yard
+     * and maker never see the efficiency they wait on (A-019). A step only a
+     * kept monarch could take may find no shore, so it does not hold, and
+     * nor does a mission, whose order lists may hold the maker. */
+    int saving = landing && !ai_on_mission(world) && s->transports == 0 && transport_def >= 0 &&
+                 (s->ferry_makers > 0 || s->yards_pending > 0 ||
+                  (yard_def >= 0 && free_depth == sea_depth)) &&
+                 home >= AI_SEA_SAVE_WALKERS &&
+                 !(s->exposure > 0 && s->army_home * 2 < s->threat_home * 3);
     if (yard_def >= 0) {
         const UnitDef *yd = Units_GetDef(yard_def);
         c->allowed[AI_ACT_BUILD_YARD] = 1;
@@ -5787,10 +5932,18 @@ static void ai_plan_read_naval(const GameWorld *world, const Unit *units, int un
             c->cost[AI_ACT_TRAIN_WARSHIP] = wd->build_cost > 0 ? wd->build_cost : 1;
         }
     }
+    /* Warships too: the economy goal's partial plan can open with any step. */
+    if (saving) {
+        c->allowed[AI_ACT_TRAIN] = 0;
+        c->allowed[AI_ACT_BUILD_FACTORY] = 0;
+        c->allowed[AI_ACT_BUILD_TOWER] = 0;
+        c->allowed[AI_ACT_TRAIN_WARSHIP] = 0;
+    }
     if (ai_trace())
         fprintf(stderr, "AI %d: cut off, transports %d makers %d/%d yards %d yard def %d "
-                "transport def %d\n", p, s->transports, s->ferry_makers_idle,
-                s->ferry_makers, s->yards_pending, yard_def, transport_def);
+                "transport def %d home %d depth %d saving %d\n", p, s->transports,
+                s->ferry_makers_idle, s->ferry_makers, s->yards_pending, yard_def, transport_def,
+                home, sea_depth, saving);
 }
 
 /* A build on its way counts where its frame will. */
@@ -6864,8 +7017,16 @@ static void ai_tick_player(const GameWorld *world, const Unit *units,
                 if (ps.cut_off && !(g_ai_tactics_off[p] & TAK_AI_TACTIC_FLEET) &&
                     ai_naval_is((int)u->def_idx, AI_NAVAL_SHIPS_ONLY))
                     own.allowed[AI_ACT_TRAIN] = 0;
-                if (!ai_naval_is((int)u->def_idx, AI_NAVAL_YARD_BUILDER))
+                if (!(g_ai_tactics_off[p] & TAK_AI_TACTIC_LANDING)) {
+                    /* Under A-019 the walkers that take the seat's nearest step. */
+                    int depth = 2;
+                    if (own.allowed[AI_ACT_BUILD_YARD] &&
+                        (ai_sea_step_of(units, unit_count, p, (int)u->def_idx, &depth) < 0 ||
+                         depth != g_ai_sea_depth[p]))
+                        own.allowed[AI_ACT_BUILD_YARD] = 0;
+                } else if (!ai_naval_is((int)u->def_idx, AI_NAVAL_YARD_BUILDER)) {
                     own.allowed[AI_ACT_BUILD_YARD] = 0;
+                }
                 AiAction fact = AI_ACT_NONE;
                 if (cls == AI_ACTOR_BUILDER &&
                     ai_def_is_mobile_producer((int)u->def_idx))
