@@ -4203,6 +4203,11 @@ static void guided_steer(Projectile *p, const GameWorld *gw) {
         nx = cs * cx + sn * ox;
         ny = cs * cy + sn * oy;
         nz = cs * cz + sn * oz;
+        /* Nearly straight away, o keeps a trace along c. */
+        float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+        nx /= nl;
+        ny /= nl;
+        nz /= nl;
     }
     /* Straight up or down it keeps its last heading to turn on from. */
     float nh = sqrtf(nx * nx + ny * ny);

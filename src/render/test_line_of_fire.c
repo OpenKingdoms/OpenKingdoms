@@ -1241,6 +1241,41 @@ TEST(a_guided_shot_turns_onto_its_target_at_its_weapons_turnrate) {
         ASSERT(c.speed_off < 0.01f && c.hurt);
         ASSERT(m != LF_CLIMB_UPRIGHT || c.upright <= 2);
     }
+    /* Set a hair off straight away from its target, its first step keeps
+     * its speed as well as any other. */
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int s = lf_spawn(LF_GUIDED, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 600, LF_ROW);
+    for (int i = 0; i < 4; i++) Units_TickEngines();
+    ASSERT(Units_DebugFireAt(s, 0, t));
+    int count = 0, slot = -1;
+    const Projectile *ps = Units_GetProjectiles(&count);
+    for (int i = 0; i < count; i++) if (ps[i].alive && ps[i].shooter == s) slot = i;
+    /* Its target 300 px behind it on a 3-4-5 line, level with it. */
+    ASSERT(slot >= 0 && Units_DebugPlace(t, LF_SX - 130, LF_ROW - 240) == 0);
+    float v = 350.0f / 60.0f, worst = 0.0f;
+    double away = atan2(0.8, 0.6);
+    for (int k = 0; k < 40; k++) {
+        Projectile *p = (Projectile *)&ps[slot];   /* test-only */
+        double a = 1.2e-6 + 1e-7 * k;
+        p->world_x = LF_SX + 50;
+        p->world_y = LF_ROW;
+        p->sub_x = p->sub_y = 0.0f;
+        p->height = (float)LF_GROUND + 15.0f;
+        p->dir_x = (float)cos(away + a);
+        p->dir_y = (float)sin(away + a);
+        p->speed_ppt = v;
+        p->vel_up_ppt = 0.0f;
+        Units_TickEngines();
+        ps = Units_GetProjectiles(&count);
+        if (!ps[slot].alive) break;
+        float v3 = sqrtf(ps[slot].speed_ppt * ps[slot].speed_ppt +
+                         ps[slot].vel_up_ppt * ps[slot].vel_up_ppt);
+        if (fabsf(v3 - v) > worst) worst = fabsf(v3 - v);
+    }
+    printf("(a hair off straight away, speed off by %.6f at worst) ", worst);
+    ASSERT(worst < v * 1e-5f);
+    lf_end();
 }
 
 /* Only a shot fired at the ground has a fuse at its aim point. A bolt
