@@ -560,7 +560,11 @@ static void InGame_EvaluateSkirmishRules(GameWorld *world) {
         /* The stamp the end screen prints as Time (legacy:206617). */
         world->stats[p].last_alive_tick = world->skirmish_elapsed_ticks;
         standing[n_standing++] = p;
-        if (world->cfg.players[p - 1].kind == TAK_SLOT_HUMAN) {
+        /* Outside a match the seat this machine plays counts though +AI
+         * gave it to the computer, which only changes who plays it
+         * (legacy:36211-36215). */
+        if (world->cfg.players[p - 1].kind == TAK_SLOT_HUMAN ||
+            (!ig_in_match() && p == Units_LocalPlayer())) {
             human_standing = 1;
         }
     }

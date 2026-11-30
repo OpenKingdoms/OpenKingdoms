@@ -11,7 +11,7 @@
  * blind, in three tables it registers at legacy:38938-38946: one any
  * player may use, one that needs the room's power codes, and developer
  * tooling. The developer codes here are power codes (D-008), and so is
- * +UNITNAME, which is in no table.
+ * +UNITNAME, the developer fallback for a word in no table.
  *
  * Whatever changes the battle goes out as a TAK_CMD_POWER_CODE, so
  * every machine applies it on the same tick. The rest changes this

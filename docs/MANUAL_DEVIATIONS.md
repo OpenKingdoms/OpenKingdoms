@@ -1162,7 +1162,8 @@ pull request, not here.
   - Backslash runs the last console line that took once more, where the
     pointer is now, as Keys.TDF's `DebugRepeatLast` does in the
     original's developer mode. It needs the room's power codes, shows in
-    the chat as a typed line does, and a new battle forgets it.
+    the chat as a typed line does, and a new battle forgets it. The
+    original keeps every typed line, here only one that took.
   - A refused power code leaves the typist a note, as do `+ShootAll`,
     `+Gods`, `+BurnOne`, `+BurnAll`, `+LotsaBlood`, `+Contour`,
     `+ShowRanges`, `+Logo` and `+NetStats`, which act on nothing here

@@ -1055,6 +1055,21 @@ TEST(the_ending_codes_call_the_battle_at_once) {
     ASSERT_EQ_INT(1, w->skirmish_game_over);
     ASSERT_EQ_INT(Units_PlayerTeamId(3), w->skirmish_winner_team);
     cp_end();
+
+    /* +AI on the typist's own seat hands its army to the computer, and
+     * the battle against the computer goes on. */
+    w = cp_world();
+    ASSERT_NOT_NULL(w);
+    w->cfg.power_codes = 1;
+    w->cfg.players[1].kind = TAK_SLOT_AI;
+    a = Units_Spawn(CP_DEF_WALKER, 1, 0, 400, 400);
+    b = Units_Spawn(CP_DEF_WALKER, 2, 1, 2800, 400);
+    ASSERT(a >= 0 && b >= 0);
+    ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run("AI"));
+    InGame_DebugRunSimTicks(2);
+    ASSERT_EQ_INT(TAK_SLOT_AI, (int)w->cfg.players[0].kind);
+    ASSERT_EQ_INT(0, w->skirmish_game_over);
+    cp_end();
 }
 
 /* A mana gift takes any amount above 0, fractions too, and the giver's

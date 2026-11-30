@@ -7714,6 +7714,10 @@ static int spot_free(GameWorld *world, const UnitDef *d, const UnitDef *hd,
                 const SpotBody *b = &g_spot_near[k];
                 if (b->x0 < x1 && b->x1 > x0 && b->y0 < y1 && b->y1 > y0) return 0;
             }
+    /* A flyer minds no ground, as its walk does not. The ground goes
+     * before the hulls, so a ship asked for inland fails each spot fast. */
+    if (!d->can_fly && !site_ground_clear(world, d, NULL, 0, fx, fz, slope, x0 + 8, y0 + 8))
+        return 0;
     for (int k = 0; hd && k < g_spot_ships_n; k++) {
         const Unit *o = &g_units[g_spot_ships[k]];
         if (!ship_hulls_apart(hd, x, y, 3.14159265f, def_hull(o->def_idx),
@@ -7721,9 +7725,7 @@ static int spot_free(GameWorld *world, const UnitDef *d, const UnitDef *hd,
                               UNIT_HULL_MARGIN))
             return 0;
     }
-    /* A flyer minds no ground, as its walk does not. */
-    if (d->can_fly) return 1;
-    return site_ground_clear(world, d, NULL, 0, fx, fz, slope, x0 + 8, y0 + 8);
+    return 1;
 }
 
 int Units_NearestFreeSpot(int def_idx, int32_t x, int32_t y, int max_r,
