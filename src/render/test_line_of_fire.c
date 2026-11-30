@@ -3503,7 +3503,7 @@ static int32_t lf_lead_north_of(int def, int dont_lead) {
 
 /* Every shot with a flight leads a moving target as the original does,
  * by four fifths of the flight, unless its weapon sets dontleadtargets.
- * Lightning lands the tick it fires, so it has nothing to lead over. */
+ * The engine's lightning strikes the tick it fires, so it takes none. */
 TEST(a_shot_leads_a_walking_target_unless_its_weapon_says_not) {
     static const struct { int def; const char *what; int32_t ahead; } k[] = {
         { LF_ARCHER, "arrow", 21 },    { LF_FREEZER, "freeze", 12 },

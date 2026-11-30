@@ -15503,7 +15503,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
         }
     }
     /* A shot leads a moving target unless its weapon sets
-     * dontleadtargets (legacy:249211-249250). */
+     * dontleadtargets (legacy:234045). */
     if (!wp->dont_lead && sw) shot_lead(sw, u, t, target_handle, speed, &tx, &ty);
 
     int shot = spawn_projectile(u->world_x, u->world_y,

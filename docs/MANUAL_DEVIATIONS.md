@@ -1639,7 +1639,7 @@ pull request, not here.
   shot let the reach turn near misses into captures. The barrel offset
   waits for the aim to follow the led point.
 - Citation: the lead (legacy:234031-234060, legacy:234049),
-  `dontleadtargets` (legacy:249211-249250), the cell test
+  `dontleadtargets` (legacy:234045), the cell test
   (legacy:245376-245476), the quad and span test
   (legacy:236974-237027), the line's speed (legacy:246885-246892), the
   life (legacy:246919-246922), the caster check (legacy:247710-247713),
