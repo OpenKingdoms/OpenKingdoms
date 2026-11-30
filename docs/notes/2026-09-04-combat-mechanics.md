@@ -196,9 +196,17 @@ A shot at a moving unit leads it by the target's velocity times four
 fifths of the flight time, where the flight time is the distance to
 the sweet spot over the weapon's speed (legacy:234031-234060,
 legacy:234043-234055, the multiply by 0xCCCC at legacy:234049). A
-weapon with `dontleadtargets` aims at a frozen target position instead
-of the live one (legacy:249211-249250). The engine leads only mind
-control shots, see D-038.
+weapon with `dontleadtargets` aims at the sweet spot with no lead
+(legacy:234045, the flag read at legacy:250050-250051). Four weapons
+set it, all dropped weapons on flyers: TARBEAK's Egg Bomb, VERBALL's
+cannonball and CREAERI's two cannons. The aim skips the lead only for
+a weapon class that asks to aim at the unit itself
+(legacy:249230-249244), and only Melee asks, so every other class
+leads. The engine leads every shot with a flight, Guided, remote
+effect, wandering and flame fronts among them, see D-038. Its
+lightning strikes the tick it fires and takes no lead, where the
+original's flies its straight line at its weaponvelocity to the led
+aim.
 
 A shot leaves with the unit's heading plus the slot's aim heading, the
 slot's pitch and the weapon's speed (legacy:246602-246637).
@@ -955,8 +963,8 @@ its line stood a fifth of the flight earlier. For a swordsman at 33 px
 a second and a flight of 1.7 seconds that is 11 px behind it, inside
 its quad. A faster unit, or one that turns or changes pace while the
 shot is in the air, can be missed, and a recruit keeps its side on one
-roll in five. The engine flies mind control shots this way and every
-other shot as D-038 sets out.
+roll in five. The engine flies mind control shots this way. Every
+other shot takes the same lead, with the reach D-038 sets out.
 
 ## Healing and auras
 

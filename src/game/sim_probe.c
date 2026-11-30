@@ -31,9 +31,9 @@
 #include <string.h>
 
 /* The pinned answer. Every platform in CI has to reach this. Retaken
- * when a script's sleep came to end on its tick, which retimes every
- * unit's script and so the battle. */
-#define SIM_PROBE_HASH 0x8bded75au
+ * when every shot came to lead a moving target, which moves where the
+ * probe's arced shots land. */
+#define SIM_PROBE_HASH 0x7b53f361u
 
 #define PB_TILES   192      /* 16 px tiles per side, so a 3072 px map */
 #define PB_GROUND  64       /* flat height, clear of the water line */

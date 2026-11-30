@@ -1645,26 +1645,33 @@ pull request, not here.
   button to find a location within the Mini-Map. `ig_minimap` in
   `src/ui/ingame.c`.
 
-## D-038: Every shot but mind control reaches its target and aims where it stands
+## D-038: Every shot but mind control reaches its target, and a led shot leaves off its aim
 
-- Change: a shot fired at a unit leaves for where the unit stands,
-  strikes it within 24 px of its body, bursting on the nearest point of
-  its model box so a splash does its whole damage, and crosses the
-  ground at its full weaponvelocity however steep its line. A mind
-  control shot follows the original instead. It leads its target by four
-  fifths of its flight, strikes only a unit in its own 16 px cell whose
-  turned selection quad and model span hold it, flies at its
-  weaponvelocity along its line, lasts its range at its speed across the
-  ground, and ends when its caster is seen dead or dying.
-- Why: moving every weapon to the original's reach and lead is a balance
-  change to check weapon by weapon. Mind control went first, since its
-  slow shot let the reach turn near misses into captures.
-- Citation: the lead (legacy:234031-234060, legacy:234049), the cell
-  test (legacy:245376-245476), the quad and span test
+- Change: a shot fired at a unit strikes it within 24 px of its body,
+  bursting on the nearest point of its model box so a splash does its
+  whole damage, and crosses the ground at its full weaponvelocity
+  however steep its line. A shot leads a moving target as the original
+  does, but the unit aims its body, turret and script at the target
+  where it stands, so a shot at a crossing target leaves off its
+  barrel, by more the slower the shot. Lightning strikes the tick it
+  fires and takes no lead, where the original's flies to a led aim at
+  its weaponvelocity. A mind control shot follows the
+  original's reach instead. It strikes only a unit in its own 16 px
+  cell whose turned selection quad and model span hold it, flies at its
+  weaponvelocity along its line, lasts its range at its speed across
+  the ground, and ends when its caster is seen dead or dying.
+- Why: moving every weapon to the original's reach is a balance change
+  to check weapon by weapon. Mind control went first, since its slow
+  shot let the reach turn near misses into captures. The barrel offset
+  waits for the aim to follow the led point.
+- Citation: the lead (legacy:234031-234060, legacy:234049),
+  `dontleadtargets` (legacy:234045), the cell test
+  (legacy:245376-245476), the quad and span test
   (legacy:236974-237027), the line's speed (legacy:246885-246892), the
-  life (legacy:246919-246922), the caster check (legacy:247710-247713).
-  docs/notes/2026-09-04-combat-mechanics.md, "Mind control". The manual
-  is silent.
+  life (legacy:246919-246922), the caster check (legacy:247710-247713),
+  the shot's leaving line (legacy:246602-246637).
+  docs/notes/2026-09-04-combat-mechanics.md, "Where a shot aims" and
+  "Mind control". The manual is silent.
 
 ## D-039: Where a hover attack stops closing in by the common rule
 
