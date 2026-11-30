@@ -383,7 +383,9 @@ TEST(flyers_sent_to_one_point_take_slots_round_it) {
         ASSERT(fly[i] >= 0);
         cp_cmd_unit(fly[i]);
     }
-    ASSERT_EQ_INT(N, TAK_CommandExec_Apply(&g_cmd));
+    int sent = TAK_CommandExec_Apply(&g_cmd);
+    d->can_fly = 0;
+    ASSERT_EQ_INT(N, sent);
     int32_t x[N], y[N];
     for (int i = 0; i < N; i++) {
         x[i] = cp_unit(fly[i])->cmd_x;
@@ -409,7 +411,6 @@ TEST(flyers_sent_to_one_point_take_slots_round_it) {
     ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
     ASSERT_EQ_INT(2000, cp_unit(fly[3])->cmd_x);
     ASSERT_EQ_INT(1200, cp_unit(fly[3])->cmd_y);
-    d->can_fly = 0;
     cp_end();
 }
 

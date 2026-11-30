@@ -3077,11 +3077,11 @@ TEST(a_dropped_shot_falls_onto_its_aim) {
     mv_end();
 }
 
-/* A flyer's patrol leg ends on its point (D-049) and it slows through the
- * turn there: the Wisp from units/zonflies.fbi between two points all but
- * stops to come round, never quite still, as the original's came down to
- * 0.11 of its cruise in a 166 degree patrol turn in FX Capture's grabs,
- * and makes its top speed between them. */
+/* A flyer's patrol leg makes for its point (D-049) and it carries its
+ * speed round there: the Wisp from units/zonflies.fbi between two points
+ * keeps a quarter to under half of its top speed through the reversal,
+ * where the original's came down to 0.11 (D-051), and makes its top speed
+ * between them. */
 TEST(a_patrolling_flyer_carries_its_speed_round_its_points) {
     ASSERT_NOT_NULL(mv_world());
     int harpy = mv_add_harpy();
@@ -4020,7 +4020,7 @@ TEST(a_flyer_cuts_its_queued_corners_at_speed) {
 }
 
 /* The Wisp from units/zonflies.fbi on patrol corners of 30 to 166
- * degrees. Seen in the original in FX Capture's full rate grabs: 0.80 to
+ * degrees. Seen in the original in frame grabs at its full rate: 0.80 to
  * 0.89 of cruise kept at 30 degrees, 0.61 to 0.78 at about 52, 0.32 to
  * 0.39 at 91, 0.11 at 166. Ours carries its speed round, the more the
  * slighter the turn, and never under about a third (D-051). */
@@ -4116,7 +4116,7 @@ TEST(a_hover_attacker_facing_away_comes_round_onto_its_target) {
 /* The Wisp from units/zonflies.fbi guarding a still swordsman never holds:
  * it flies straight, turns back about 544 px out, passes its charge 230
  * to 340 px off with the charge on its right and flies a triangle round it
- * in about 755 frames, as FX Capture's guard grabs of the original show. */
+ * in about 755 frames, as frame grabs of the original's guard show. */
 TEST(a_flyer_on_guard_flies_a_triangle_round_its_charge) {
     ASSERT_NOT_NULL(mv_world());
     int wisp = mv_add_harpy();

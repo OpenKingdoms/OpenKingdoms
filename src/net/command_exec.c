@@ -380,11 +380,9 @@ static void exec_air_slot(int slot, int spacing, int32_t *x, int32_t *y) {
     *y = (int32_t)(ny < 0 ? 0 : ny > max_y ? max_y : ny);
 }
 
-/* Flyers sent to one point each take a slot of their own round it, so
- * they fly there side by side and each has ground to land on. The
- * original's group move keeps them apart on the way and then has them
- * contend for the one point (M-017). Gives the slots' spacing, a
- * footprint and a cell, or 0 when the command holds under two flyers. */
+/* Flyers sent to one point each take a slot round it, where the original
+ * has them contend for the point (M-017). Gives the slots' spacing, a
+ * footprint and a cell, or 0 with under two flyers in the command. */
 static int exec_air_group(int count) {
     int flyers = 0, widest = 1;
     for (int i = 0; i < count; i++) {

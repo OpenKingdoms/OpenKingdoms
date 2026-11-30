@@ -6338,8 +6338,9 @@ TEST(crusades_balance_reads_unitscb_in_place_of_units) {
 }
 
 /* A guard whose stance lets it takes an enemy that comes near, as a unit
- * with no order does, and guards again once it is gone. One told to hold
- * its fire does not. Seen in the original. */
+ * with no order does, follows it no further than its leash and guards
+ * again once it is gone. One told to hold its fire does not. Seen in the
+ * original. */
 TEST(a_guard_takes_an_enemy_near_it_by_its_stance) {
     int kind[2], target[2], back_kind[2], back_target[2], foe[2];
     for (int passive = 0; passive < 2; passive++) {
@@ -6370,6 +6371,26 @@ TEST(a_guard_takes_an_enemy_near_it_by_its_stance) {
     ASSERT_EQ_INT(UNIT_CMD_GUARD, back_kind[0]);
     ASSERT_EQ_INT(UNIT_CMD_GUARD, kind[1]);
     ASSERT(target[1] != foe[1]);
+    /* The enemy walks 1400 px off: the guard gives it up at its leash. */
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int c = lf_spawn(LF_TARGET, 1, LF_SX - 60, LF_ROW);
+    int g = Units_Spawn(LF_ROVER, 1, 0, LF_SX, LF_ROW);
+    int s = lf_spawn(LF_TARGET, 2, LF_SX + 150, LF_ROW);
+    ASSERT(c >= 0 && g >= 0 && s >= 0);
+    ASSERT_EQ_INT(1, Units_OrderGuard(g, c));
+    for (int i = 0; i < 60; i++) Units_TickEngines();
+    ASSERT_EQ_INT(s, lf_unit(g)->target);
+    Units_CommandMoveUnit(s, LF_SX + 1550, LF_ROW);
+    int32_t out = LF_SX;
+    for (int i = 0; i < 4000; i++) {
+        Units_TickEngines();
+        if (lf_unit(g)->world_x > out) out = lf_unit(g)->world_x;
+    }
+    printf("(guard out %d, then order %d) ", out - LF_SX, lf_unit(g)->cmd_kind);
+    ASSERT(out - LF_SX >= 400 && out - LF_SX <= 560);
+    ASSERT_EQ_INT(UNIT_CMD_GUARD, lf_unit(g)->cmd_kind);
+    ASSERT_EQ_INT(c, lf_unit(g)->target);
+    lf_end();
 }
 
 int main(int argc, char **argv) {
