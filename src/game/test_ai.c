@@ -12,6 +12,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 #define MOCK_DEFS  12
@@ -23,6 +24,7 @@ static int g_unit_count;
 static int g_buildable_counts[MOCK_DEFS];
 static int g_buildables[MOCK_DEFS][4];
 static int g_begin_calls;
+static int g_begun_of[MOCK_DEFS];
 static int g_last_builder;
 static int g_last_build_def;
 static int g_site_clear = 1;
@@ -52,12 +54,14 @@ static int32_t g_mock_spend;
 static int32_t g_path_wall_x;
 static int g_path_walled;
 static int g_path_calls;
+/* With g_path_short set, a route ends that far short of its goal. */
+static int32_t g_path_short;
 
 int TAK_PathPlanQuery(const struct GameWorld *world,
                       int32_t start_x, int32_t start_y,
                       int32_t goal_x, int32_t goal_y,
                       const TAK_PathQuery *query, TAK_Path *out_path) {
-    (void)world; (void)start_x; (void)start_y; (void)query;
+    (void)world; (void)query;
     g_path_calls++;
     if (!out_path) return 0;
     memset(out_path, 0, sizeof(*out_path));
@@ -65,6 +69,12 @@ int TAK_PathPlanQuery(const struct GameWorld *world,
     out_path->count = 1;
     out_path->x[0] = goal_x;
     out_path->y[0] = goal_y;
+    int64_t dx = (int64_t)start_x - goal_x, dy = (int64_t)start_y - goal_y;
+    if (g_path_short > 0 && dx * dx + dy * dy > (int64_t)g_path_short * g_path_short) {
+        double len = sqrt((double)(dx * dx + dy * dy));
+        out_path->x[0] = goal_x + (int32_t)(dx * g_path_short / len);
+        out_path->y[0] = goal_y + (int32_t)(dy * g_path_short / len);
+    }
     return 1;
 }
 
@@ -427,6 +437,7 @@ int Units_BeginBuildingForUnit(int builder_handle,
     g_last_build_x = world_x;
     g_last_build_y = world_y;
     g_begin_calls++;
+    if (building_def_idx >= 0 && building_def_idx < MOCK_DEFS) g_begun_of[building_def_idx]++;
     g_last_builder = builder_handle;
     g_last_build_def = building_def_idx;
     if (builder_handle >= 0 && builder_handle < g_unit_count) {
@@ -482,6 +493,7 @@ static void reset_mock(GameWorld *w) {
     memset(g_buildables, 0, sizeof(g_buildables));
     g_unit_count = 0;
     g_begin_calls = 0;
+    memset(g_begun_of, 0, sizeof(g_begun_of));
     g_last_builder = -1;
     g_last_build_def = -1;
     g_site_clear = 1;
@@ -506,6 +518,7 @@ static void reset_mock(GameWorld *w) {
     g_path_wall_x = 0;
     g_path_walled = 0;
     g_path_calls = 0;
+    g_path_short = 0;
     g_conn_x = 0;
     g_conn_y = 0;
     g_conn_split = 0;
@@ -4116,6 +4129,25 @@ static int test_ai_a_builder_finds_a_shore_near_itself(void) {
     ASSERT_EQ_INT(HF_FERRY, g_last_build_def);
     ASSERT_EQ_INT(mason, g_last_builder);
     ASSERT_TRUE(g_last_build_x >= bx + 400);
+    /* A-019. Enemy arms on that shore would kill the frame, so it goes up
+     * clear of them. Without A-019 it goes up beside them. */
+    int32_t ex = g_last_build_x, ey = g_last_build_y;
+    for (int k = 0; k < 4; k++) hf_add_unit(1, HF_TROOP, ex + 16 * k, ey);
+    w.map_pixels_w = w.map_pixels_h = 8192;
+    for (int landing = 1; landing >= 0; landing--) {
+        g_units[mason].cmd_kind = UNIT_CMD_NONE;
+        g_units[mason].build_target = -1;
+        memset(g_begun_of, 0, sizeof(g_begun_of));
+        if (!landing) TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_LANDING);
+        g_path_walled = 1;
+        hf_run_ticks(&w, landing ? 120 : 2400, 1);
+        g_path_walled = 0;
+        int64_t dx = g_last_build_x - ex, dy = g_last_build_y - ey;
+        printf("[shore under arms, A-019 %s: ship %d px from them] ", landing ? "on" : "off",
+               (int)sqrt((double)(dx * dx + dy * dy)));
+        ASSERT_EQ_INT(1, g_begun_of[HF_FERRY]);
+        ASSERT_TRUE(landing ? dx * dx + dy * dy > 512 * 512 : dx * dx + dy * dy < 256 * 256);
+    }
     return 0;
 }
 
@@ -4162,6 +4194,107 @@ static int test_ai_a_yard_goes_up_on_open_water(void) {
         ASSERT_EQ_INT(YARD, g_last_build_def);
         if (variant == 0) ASSERT_TRUE(g_last_build_x - 160 >= g_open_water_x - 16);
         g_open_water_x = 0;
+    }
+    /* A-019. A builder works a yard from where its walk really ends, as the
+     * engine has it. Walks ending 220 px short, the yards near home are out
+     * of its reach and it builds by itself. Without A-019 it takes home's. */
+    for (int landing = 1; landing >= 0; landing--) {
+        GameWorld w;
+        static const int loner[5] = { 0, 2, 0, 2, 2 };
+        setup_hostility_fixture(&w, loner);
+        g_visible = 0;
+        g_conn_split = 1;
+        g_conn_x = 3100;
+        g_conn_y = 1000;
+        g_conn_climbs = 40;
+        int troop = hf_troop(2);
+        enum { YARD = 8, MASON = 9 };
+        strcpy(g_defs[HF_FERRY].unitname, "VERTRANS");
+        strcpy(g_defs[HF_FERRY].category, "VER SHIP TRANSPORT");
+        strcpy(g_defs[HF_FERRY].movement_class, "BOAT");
+        g_defs[HF_FERRY].max_velocity = 2.0f;
+        g_defs[HF_FERRY].max_slope = 40;
+        g_defs[HF_FERRY].cap_flags = UNIT_CAP_TRANSPORT;
+        g_defs[HF_FERRY].transport_capacity = 4;
+        strcpy(g_defs[YARD].unitname, "VERASY");
+        strcpy(g_defs[YARD].category, "VER FACTORY");
+        g_defs[YARD].cap_flags = UNIT_CAP_BUILDER;
+        g_defs[YARD].footprint_x = 6;
+        g_defs[YARD].footprint_z = 18;
+        g_buildable_counts[YARD] = 1;
+        g_buildables[YARD][0] = HF_FERRY;
+        strcpy(g_defs[MASON].unitname, "VERLIEGE");
+        strcpy(g_defs[MASON].category, "VER BUILDER");
+        g_defs[MASON].cap_flags = UNIT_CAP_BUILDER;
+        g_defs[MASON].max_velocity = 1.0f;
+        g_defs[MASON].build_distance = 200;
+        g_buildable_counts[MASON] = 1;
+        g_buildables[MASON][0] = YARD;
+        int32_t bx = g_units[troop].world_x, by = g_units[troop].world_y;
+        hf_add_unit(2, MASON, bx + 600, by);
+        g_path_short = 220;
+        if (!landing) TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_LANDING);
+        TAK_AI_DebugSetWaveTarget(2, 0);
+        hf_run_ticks(&w, 60, 2);
+        int64_t dx = g_last_build_x - (bx + 600), dy = g_last_build_y - by;
+        printf("[walk 220 px short, A-019 %s: yard %d px from the builder] ", landing ? "on" : "off",
+               (int)sqrt((double)(dx * dx + dy * dy)));
+        ASSERT_EQ_INT(1, g_begun_of[YARD]);
+        ASSERT_TRUE(landing ? dx * dx + dy * dy < 300 * 300 : dx * dx + dy * dy > 300 * 300);
+    }
+    /* A-019. A walking maker of a flying transport, as Zhon's Beast Lord, is
+     * a yard to the walker that summons it, and that walker's summoner is a
+     * step before. While neither is up, the walkers at home wait and the
+     * camp trains nothing. Without A-019 the camp trains on. */
+    for (int variant = 0; variant < 4; variant++) {
+        GameWorld w;
+        static const int loner[5] = { 0, 2, 0, 2, 2 };
+        setup_hostility_fixture(&w, loner);
+        g_visible = 0;
+        g_conn_split = 1;
+        g_conn_x = 3100;
+        g_conn_y = 1000;
+        int landing = variant < 2, tamer_up = variant % 2 == 0;
+        enum { LORD = 8, TAMER = 9, HAND = 10, CAMP = 11 };
+        strcpy(g_defs[HF_FERRY].unitname, "ZONROC");
+        strcpy(g_defs[HF_FERRY].category, "ZON FLYER TRANSPORT");
+        g_defs[HF_FERRY].can_fly = 1;
+        g_defs[HF_FERRY].max_velocity = 3.0f;
+        g_defs[HF_FERRY].cap_flags = UNIT_CAP_TRANSPORT;
+        g_defs[HF_FERRY].transport_capacity = 4;
+        static const char *names[4] = { "ZONLORD", "ZONTRAIN", "ZONHAND", "ZONCAMP" };
+        for (int k = 0; k < 4; k++) {
+            strcpy(g_defs[LORD + k].unitname, names[k]);
+            strcpy(g_defs[LORD + k].category, "ZON BUILDER");
+            g_defs[LORD + k].cap_flags = UNIT_CAP_BUILDER;
+            g_defs[LORD + k].max_velocity = k < 3 ? 1.0f : 0.0f;
+            g_buildable_counts[LORD + k] = 2;
+            g_buildables[LORD + k][1] = HF_TROOP;
+        }
+        g_buildables[LORD][0] = HF_FERRY;
+        g_buildables[TAMER][0] = LORD;
+        g_buildables[HAND][0] = TAMER;
+        g_buildable_counts[CAMP] = 1;
+        g_buildables[CAMP][0] = HF_TROOP;
+        int troop = hf_troop(2);
+        int32_t bx = g_units[troop].world_x, by = g_units[troop].world_y;
+        for (int k = 1; k < 4; k++) hf_add_unit(2, HF_TROOP, bx + 24 * k, by + 24);
+        int walker = hf_add_unit(2, tamer_up ? TAMER : HAND, bx - 64, by);
+        hf_add_unit(2, CAMP, bx + 96, by + 96);
+        if (!landing) TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_LANDING);
+        TAK_AI_DebugSetWaveTarget(2, 0);
+        hf_run_ticks(&w, 60, 2);
+        int step = tamer_up ? LORD : TAMER;
+        printf("[%s, A-019 %s: %d %s begun by %d, %d troops] ", tamer_up ? "tamer" : "handler",
+               landing ? "on" : "off", g_begun_of[step], names[step - LORD], g_last_builder,
+               g_begun_of[HF_TROOP]);
+        if (landing) {
+            ASSERT_EQ_INT(1, g_begun_of[step]);
+            ASSERT_EQ_INT(walker, g_units[walker].cmd_kind == UNIT_CMD_BUILD ? walker : -1);
+            ASSERT_EQ_INT(0, g_begun_of[HF_TROOP]);
+        } else {
+            ASSERT_TRUE(g_begun_of[HF_TROOP] > 0);
+        }
     }
     return 0;
 }

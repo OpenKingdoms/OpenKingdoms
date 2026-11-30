@@ -759,11 +759,24 @@ pull request, not here.
   ship, after enemy ships off home, keep within 576 px of it and go at
   enemy ships within 768 px of it. A flying transport of a cut off seat,
   carrying a wave or a builder, lands where the enemy arms at the landing
-  and the most it flies over on the way cost least.
+  and the most it flies over on the way cost least, and a ship where the
+  arms at the water it stands off at and on its last 1024 px in cost
+  least. A walking producer that makes a transport, as Zhon's Beast Lord,
+  is a yard to the walker that puts it up, and that walker is a step
+  before it, so a seat with neither raises them. A cut off seat with no
+  transport and four walkers or more waiting at home trains and raises
+  nothing else until one is begun, unless home is under threat. A yard or
+  a ship goes up on a shore no enemy arms are near, and only where the
+  builder can stand to work it as the engine has it.
 - Why: Issue #454 asks that a player on an island not be safe from the
   computer. One wader that could cross left a seat not cut off, and
   transports that held their fire or flew over defences were lost on the
-  way. The original's skirmish AI never loads a transport (A-013).
+  way. Zhon's only transport comes at the end of a chain of walking
+  producers the build draw reached late, and on a poor map a seat
+  training without pause never saw the build efficiency its yard or
+  maker waits on (legacy:17201, legacy:12127). Frames on a shore in reach
+  of an enemy warship died unfinished one after another. The original's
+  skirmish AI never loads a transport (A-013).
 - Citation: The manual describes no AI rule at this level.
 
 ## T-001: Flying transports load and unload by the ground rules
