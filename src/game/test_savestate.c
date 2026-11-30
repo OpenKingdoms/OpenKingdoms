@@ -930,9 +930,9 @@ TEST(a_save_with_shots_in_the_air_keeps_them_flying) {
     GameWorld *w = NULL;
     ASSERT_EQ_INT(0, boot_battle(&plat, &cfg, &w));
 
-    /* The longest ranged ground weapon that throws something, beams
-     * excepted: a beam applies its damage at the moment of firing and
-     * what it leaves behind is a drawing. */
+    /* The longest ranged ground weapon that throws something, Line of
+     * Sight ones excepted: most of those are beams held for their
+     * drawing. */
     int shooter_def = -1, best_range = 0;
     int n = Units_GetDefCount();
     for (int i = 0; i < n; i++) {

@@ -282,8 +282,8 @@ def half_one():
     targets, ui, problem = tier.plan_for(d, INDEX)
     names_run = [f for f, _ in ui]
     check(problem is None and any("test_fog" in t for t in targets)
-          and len(ui) >= 9
-          and "idle_units_of_a_closed_slot_see_their_foes" in names_run,
+          and len(ui) >= 4
+          and "a_feature_past_the_known_map_is_cut_by_the_fog" in names_run,
           "the fog rule should run test_fog and the sight gated cases, got "
           "%s and %d invocations" % (targets, len(ui)))
     _, d = tier_of(["src/core/test_util.c"])
@@ -343,7 +343,7 @@ def ui_cases():
 
 def half_two():
     names, bodies = ui_cases()
-    check(len(names) > 100, "the ui harness should hold the whole screen "
+    check(len(names) > 50, "the ui harness should hold the whole screen "
           "suite, found %d cases" % len(names))
     check(INDEX.ok and INDEX.declared_test_count() > 0,
           "src/CMakeLists.txt should parse into registered tests")

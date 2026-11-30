@@ -1,4 +1,5 @@
 #include "test_framework.h"
+#include "tak_battle_config.h"
 #include "tak_hpi.h"
 #include "tak_memory.h"
 #include "tak_mission.h"
@@ -174,6 +175,7 @@ TEST(loads_known_campaign_mission) {
     ASSERT_EQ_INT(2, mission.objective_count);
     ASSERT_EQ_INT(1, mission.victory_count);
     ASSERT_EQ_INT(1, mission.defeat_count);
+    ASSERT_EQ_INT(200, mission.max_units);
     ASSERT_EQ_INT(MISSION_OBJ_MOVE_UNIT_TO_RADIUS, mission.objectives[0].type);
     ASSERT_EQ_INT(MISSION_ROLE_VICTORY, mission.objectives[0].role);
     ASSERT_EQ_STR("NPCEMEN", mission.objectives[0].text);
@@ -937,6 +939,69 @@ TEST(campaign_corpus_splits_conditions_by_role) {
     ASSERT_EQ_INT(CORPUS_NO_VICTORY_CONDITION, no_way_to_win);
 }
 
+/* ── Missions as the game starts them, from the screen suite (#545) ── */
+
+/* A lobby config seeded against the file, line of sight and a revealed
+ * map as asked, so a rule that ignores the file fails. */
+static void seeded_cfg(BattleConfig *cfg, int line_of_sight, int revealed) {
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->line_of_sight = line_of_sight;
+    cfg->map_revealed = revealed;
+}
+
+/* What Mission_ApplyVisibility makes of a shipped mission's keys. The fog
+ * built from the result is test_fog's (test_map_revealed_initializes_explored
+ * and test_player_layers_are_independent). */
+static int campaign_visibility(const char *stem, int seed_los, int seed_revealed,
+                               BattleConfig *cfg) {
+    char path[128];
+    MissionData mission;
+    snprintf(path, sizeof(path), "missions/missions/%s.ota", stem);
+    seeded_cfg(cfg, seed_los, seed_revealed);
+    if (Mission_LoadOTA(path, &mission) != 0) return -1;
+    Mission_ApplyVisibility(&mission, cfg);
+    Mission_Free(&mission);
+    return 0;
+}
+
+/* takmission01_mt carries mapping=0, so its whole map starts drawn
+ * (legacy:168883, legacy:167193). */
+TEST(campaign_mapping_off_starts_the_map_explored) {
+    BattleConfig cfg;
+    ensure_vfs();
+    ASSERT_EQ_INT(0, campaign_visibility("takmission01_mt", 1, 0, &cfg));
+    ASSERT_EQ_INT(1, cfg.map_revealed);
+    ASSERT_EQ_INT(1, cfg.line_of_sight);
+}
+
+/* takmission10_dh carries mapping=1, so it starts black even when the
+ * options asked for a revealed map. */
+TEST(campaign_mapping_on_starts_the_map_black) {
+    BattleConfig cfg;
+    ensure_vfs();
+    ASSERT_EQ_INT(0, campaign_visibility("takmission10_dh", 1, 1, &cfg));
+    ASSERT_EQ_INT(0, cfg.map_revealed);
+    ASSERT_EQ_INT(1, cfg.line_of_sight);
+}
+
+/* takmission04_ph carries lineofsight=0 and mapping=0. The campaign
+ * ignores the first, so fog stays on over explored ground even when the
+ * options had line of sight off (legacy:168885). */
+TEST(campaign_keeps_line_of_sight_whatever_the_file_says) {
+    BattleConfig cfg;
+    ensure_vfs();
+    TDFFile *tdf = TDF_Open("missions/missions/takmission04_ph.ota");
+    ASSERT_NOT_NULL(tdf);
+    int los_key = -1;
+    if (TDF_Load(tdf) == 0 && TDF_PushSection(tdf, "GlobalHeader") == 0)
+        los_key = TDF_ReadInt(tdf, "lineofsight", -1);
+    TDF_Close(tdf);
+    ASSERT_EQ_INT(0, los_key);
+    ASSERT_EQ_INT(0, campaign_visibility("takmission04_ph", 0, 0, &cfg));
+    ASSERT_EQ_INT(1, cfg.line_of_sight);
+    ASSERT_EQ_INT(1, cfg.map_revealed);
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -959,6 +1024,9 @@ int main(int argc, char **argv) {
     RUN(black_peace_reads_its_seats_and_its_roster);
     RUN(the_kill_keys_count_down_from_their_number);
     RUN(a_met_condition_stays_met);
+    RUN(campaign_mapping_off_starts_the_map_explored);
+    RUN(campaign_mapping_on_starts_the_map_black);
+    RUN(campaign_keeps_line_of_sight_whatever_the_file_says);
 
     if (vfs_ready) VFS_Shutdown();
     tak_mem_shutdown();

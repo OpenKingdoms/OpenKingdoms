@@ -424,6 +424,51 @@ TEST(parse_real_battle_setup_gui) {
     VFS_Shutdown();
 }
 
+/* ── The skirmish dialog, from the screen suite (#545) ── */
+
+/* Slow Game and Units share row y=193 in the shipped dialog and Slow Game
+ * is authored invisible, so honouring the .gui's visibility flag is what
+ * keeps them from overprinting (legacy:312621). */
+TEST(battle_setup_game_info_rows_do_not_overlap) {
+    if (VFS_IsInitialized()) VFS_Shutdown();   /* left open by a failed test */
+    if (VFS_Init(TAK_GAME_DIR, TAK_DATA_DIR) != 0) {
+        SKIP("no data dir");
+    }
+    GUIDialog dlg;
+    ASSERT_EQ_INT(0, GUIDialog_Load(&dlg, "data/guis/battlemenusingle.gui"));
+
+    /* Collect the visible labels in the Game Information column. */
+    SDL_Rect rects[32];
+    int n = 0;
+    int saw_units = 0, saw_slow_game = 0;
+    for (int i = 0; i < dlg.num_children; i++) {
+        const GUIWidget *w = &dlg.children[i];
+        if (w->type != GUI_WT_LABEL) continue;
+        if (w->rect.x < 400) continue;
+        if (strcmp(w->display_text, "Units") == 0 && w->visible) saw_units = 1;
+        if (strcmp(w->display_text, "Slow Game") == 0 && w->visible) saw_slow_game = 1;
+        if (!w->visible) continue;
+        if (n < (int)(sizeof(rects) / sizeof(rects[0]))) rects[n++] = w->rect;
+    }
+    ASSERT(n > 0);
+    ASSERT_EQ_INT(1, saw_units);
+    ASSERT_EQ_INT(0, saw_slow_game);
+
+    for (int a = 0; a < n; a++) {
+        for (int b = a + 1; b < n; b++) {
+            ASSERT_EQ_INT(SDL_FALSE, SDL_HasIntersection(&rects[a], &rects[b]));
+        }
+    }
+
+    /* The hidden checkbox goes with its hidden label. */
+    GUIWidget *slow = GUIDialog_FindByName(&dlg, "SlowGame");
+    ASSERT_NOT_NULL(slow);
+    ASSERT_EQ_INT(0, slow->visible);
+
+    GUIDialog_Free(&dlg);
+    VFS_Shutdown();
+}
+
 /* ── Entry ───────────────────────────────────────────────────────────── */
 
 int main(int argc, char **argv) {
@@ -442,6 +487,7 @@ int main(int argc, char **argv) {
         RUN(parse_real_mainmenu_gui);
         RUN(parse_real_battle_setup_gui);
         RUN(parse_real_ingame_gui_keeps_widget_sounds);
+        RUN(battle_setup_game_info_rows_do_not_overlap);
     }
     TEST_REPORT();
 }

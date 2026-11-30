@@ -9,9 +9,13 @@
  */
 
 #include "test_framework.h"
+#include "tak_ambient.h"
 #include "tak_battle_config.h"
 #include "tak_features.h"
 #include "tak_fog.h"
+#include "tak_game_sound.h"
+#include "tak_hpi.h"
+#include "tak_soundclass.h"
 #include "tak_command_exec.h"
 #include "tak_command_queue.h"
 #include "tak_commands.h"
@@ -32,12 +36,23 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#define bf_mkdir(p) _mkdir(p)
+#define bf_rmdir(p) _rmdir(p)
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#define bf_mkdir(p) mkdir((p), 0755)
+#define bf_rmdir(p) rmdir(p)
+#endif
 
 #define BF_TILES  128
 #define BF_GROUND 64
 
 enum { BF_BUILDER = 0, BF_WALKER, BF_HALL, BF_CORNER, BF_LODE, BF_KEEP, BF_TOWER,
-       BF_RAISER, BF_RAMP, BF_DOCK, BF_PIER, BF_FLAT, BF_BARE, BF_DEF_COUNT };
+       BF_RAISER, BF_RAMP, BF_DOCK, BF_PIER, BF_FLAT, BF_BARE, BF_SHIP, BF_FLYER,
+       BF_DEF_COUNT };
 
 static void bf_fill(UnitDef *d, const char *name, float velocity, int fx, int fz) {
     memset(d, 0, sizeof(*d));
@@ -134,6 +149,16 @@ static GameWorld *bf_world(void) {
     defs[BF_FLAT].max_slope = 0;
     bf_fill(&defs[BF_BARE], "TESTBARE", 0.0f, 2, 2);
     defs[BF_BARE].max_slope = 0;
+    /* A mover that needs water under it, with a model, and a flyer that
+     * asks the same depth. */
+    bf_fill(&defs[BF_SHIP], "TESTSHIP", 2.0f, 2, 2);
+    defs[BF_SHIP].movement_class[0] = '\0';
+    defs[BF_SHIP].min_water_depth = 10;
+    defs[BF_SHIP].max_water_depth = 255;
+    strncpy(defs[BF_SHIP].objectname, "TESTHULL", sizeof(defs[BF_SHIP].objectname) - 1);
+    defs[BF_FLYER] = defs[BF_SHIP];
+    strncpy(defs[BF_FLYER].unitname, "TESTFLYER", sizeof(defs[BF_FLYER].unitname) - 1);
+    defs[BF_FLYER].can_fly = 1;
     FeatureDef ruins[3];
     memset(ruins, 0, sizeof ruins);
     strncpy(ruins[0].name, "TESTKEEP_dead", sizeof(ruins[0].name) - 1);
@@ -960,6 +985,313 @@ TEST(a_client_that_turns_buildings_is_kept_from_an_older_room) {
     ASSERT(TAK_ENGINE_BUILD_ID >= 3);
 }
 
+/* ── raising, ambient sound and ship hulls, from the screen suite (#545) ── */
+
+/* The original creates the unit first and takes the body away only when
+ * that worked, so a raise that cannot create leaves the body
+ * (legacy:13162-13180). Here the unit array is full as the work runs out. */
+TEST(a_raise_that_cannot_spawn_leaves_the_body) {
+    GameWorld *w = bf_world();
+    ASSERT_NOT_NULL(w);
+    int b = Units_Spawn(BF_BUILDER, 1, 0, BF_CX - 300, BF_CY);
+    int keep = Units_BeginBuildingForUnitFacing(b, BF_KEEP, BF_CX, BF_CY, 0);
+    ASSERT(keep >= 0);
+    int inst = Units_DebugLeaveCorpse(keep);
+    ASSERT(inst >= 0);
+    int cdef = w->features[inst].global_idx;
+    int cell_x = w->features[inst].tile_x, cell_z = w->features[inst].tile_z;
+    for (int t = 0; t < 10; t++) Units_TickEngines();
+    int r = Units_Spawn(BF_RAISER, 1, 0, BF_CX - 80, BF_CY);
+    ASSERT(r >= 0);
+    Units_DebugSetAggro(r, UNIT_AGGRO_PASSIVE);
+    ASSERT_EQ_INT(1, Units_OrderResurrectFeature(r, BF_CX, BF_CY));
+    /* Work until one tick is left. */
+    for (int t = 0; t < 6000; t++) {
+        if (bf_unit(r)->raise_left > 0 && bf_unit(r)->raise_left <= 65536 / 2) break;
+        Units_TickEngines();
+    }
+    ASSERT(bf_unit(r)->raise_left > 0);
+    ASSERT(bf_unit(r)->raise_left <= 65536 / 2);
+    /* Every free slot filled, far off in a corner. A seat stops at its
+     * own limit first, so it takes several. */
+    for (int p = 3; p <= TAK_MAX_PLAYERS; p++)
+        while (Units_Spawn(BF_WALKER, p, 0, 64, 64) >= 0) {}
+    int full = 0;
+    Units_GetActive(&full);
+    ASSERT_EQ_INT(TAK_MAX_UNITS, full);
+    Units_TickEngines();
+    ASSERT_EQ_INT(0, bf_count_of(BF_KEEP, 1));
+    int body = -1;
+    for (int i = 0; i < w->feature_count && body < 0; i++)
+        if (w->features[i].global_idx == cdef && w->features[i].tile_x == cell_x &&
+            w->features[i].tile_z == cell_z) body = i;
+    ASSERT(body >= 0);
+    ASSERT(bf_unit(r)->cmd_kind != UNIT_CMD_RESURRECT);
+    bf_end();
+}
+
+#define BF_AMB_ROOT "test_build_facing_amb"
+
+static int bf_write(const char *path, const void *bytes, size_t n) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    size_t put = fwrite(bytes, 1, n, f);
+    return (fclose(f) == 0 && put == n) ? 0 : -1;
+}
+
+static int bf_write_text(const char *path, const char *text) {
+    return bf_write(path, text, strlen(text));
+}
+
+/* A short silent 16 bit mono wav, so the class's sound resolves. */
+static int bf_write_wav(const char *path) {
+    uint8_t h[44 + 64];
+    memset(h, 0, sizeof h);
+    static const uint8_t fmt[36] = {
+        'R','I','F','F', 100,0,0,0, 'W','A','V','E','f','m','t',' ',
+        16,0,0,0, 1,0, 1,0, 0x22,0x56,0,0, 0x44,0xac,0,0, 2,0, 16,0 };
+    memcpy(h, fmt, sizeof fmt);
+    memcpy(h + 36, "data", 4);
+    h[40] = 64;
+    return bf_write(path, h, sizeof h);
+}
+
+static void bf_amb_cleanup(void) {
+    remove(BF_AMB_ROOT "/features/amb/amb.tdf");
+    remove(BF_AMB_ROOT "/gamedata/soundclasses/amb.tdf");
+    remove(BF_AMB_ROOT "/sounds/jungle1.wav");
+    bf_rmdir(BF_AMB_ROOT "/features/amb");
+    bf_rmdir(BF_AMB_ROOT "/features");
+    bf_rmdir(BF_AMB_ROOT "/gamedata/soundclasses");
+    bf_rmdir(BF_AMB_ROOT "/gamedata");
+    bf_rmdir(BF_AMB_ROOT "/sounds");
+    bf_rmdir(BF_AMB_ROOT);
+}
+
+static int bf_find_feature(const GameWorld *w, int def, int tile_x, int tile_z) {
+    for (int i = 0; i < w->feature_count; i++)
+        if (w->features[i].global_idx == def && w->features[i].tile_x == tile_x &&
+            w->features[i].tile_z == tile_z) return i;
+    return -1;
+}
+
+/* A noise feature plays its class on a timer while in view, flat at 0x40
+ * and priority 1 (legacy:128619-128712), and keeps its countdown in its
+ * cell as bodies come and go around it (legacy:128676-128706). */
+TEST(sound_ambient_feature_plays_on_timer) {
+    GameWorld *w = bf_world();
+    ASSERT_NOT_NULL(w);
+    bf_mkdir(BF_AMB_ROOT);
+    bf_mkdir(BF_AMB_ROOT "/features");
+    bf_mkdir(BF_AMB_ROOT "/features/amb");
+    bf_mkdir(BF_AMB_ROOT "/gamedata");
+    bf_mkdir(BF_AMB_ROOT "/gamedata/soundclasses");
+    bf_mkdir(BF_AMB_ROOT "/sounds");
+    ASSERT_EQ_INT(0, bf_write_text(BF_AMB_ROOT "/features/amb/amb.tdf",
+        "[TestAmbJungle]\n{\n\tfootprintx=1;\n\tfootprintz=1;\n\tSoundClass=jungle;\n"
+        "\tSoundDelay=2;\n\tSoundVariance=1;\n}\n"
+        "[TestBody]\n{\n\tfootprintx=1;\n\tfootprintz=1;\n}\n"));
+    ASSERT_EQ_INT(0, bf_write_text(BF_AMB_ROOT "/gamedata/soundclasses/amb.tdf",
+        "[jungle]\n{\n\t[ambient]\n\t{\n\t\tsound0=jungle1;\n\t}\n}\n"));
+    ASSERT_EQ_INT(0, bf_write_wav(BF_AMB_ROOT "/sounds/jungle1.wav"));
+    ASSERT_EQ_INT(0, VFS_Init(BF_AMB_ROOT, BF_AMB_ROOT));
+    Features_LoadAll();
+    SoundClass_LoadAll();
+    GameSound_Init();
+    GameSound_DebugRecord(1);
+    GameSound_DebugClear();
+    Ambient_Reset();
+
+    /* Seconds in the file, ticks in the def. */
+    int jungle = Features_FindByName("TestAmbJungle");
+    int body_def = Features_FindByName("TestBody");
+    const FeatureDef *fd = Features_GetByIndex(jungle);
+    ASSERT_NOT_NULL(fd);
+    ASSERT(body_def >= 0);
+    ASSERT_EQ_STR("jungle", fd->sound_class);
+    ASSERT_EQ_INT(120, fd->sound_delay_ticks);
+    ASSERT_EQ_INT(60, fd->sound_variance_ticks);
+
+    /* Sixteen bodies far off, then the emitter above them all. */
+    int bodies = 0;
+    for (int k = 0; k < 16; k++) {
+        int x = 100 + (k % 8) * 2, z = 8 + (k / 8) * 2;
+        if (Features_AddInstance(w, body_def, x, z, x * 16 + 8, z * 16 + 8, 0, -1) >= 0)
+            bodies++;
+    }
+    ASSERT_EQ_INT(16, bodies);
+    const int ex = 60, ez = 60;
+    int started_at = Features_AddInstance(w, jungle, ex, ez, ex * 16 + 8, ez * 16 + 8,
+                                          0, -1);
+    ASSERT(started_at > 0);
+    w->cam_x = ex * 16 + 8 - w->viewport_w / 2;
+    w->cam_y = ez * 16 + 8 - w->viewport_h / 2;
+
+    /* A body rots below the emitter and another falls above it, so its
+     * slot walks down the array between every two ambient steps. */
+    int added = 0, emitter = started_at;
+    for (int f = 0; f < 600; f++) {
+        if (f % 40 == 10) {
+            int victim = -1;
+            for (int i = 0; i < emitter && victim < 0; i++)
+                if (w->features[i].global_idx == body_def) victim = i;
+            if (victim >= 0) ASSERT_EQ_INT(0, Features_RemoveInstance(w, victim));
+        } else if (f % 40 == 30) {
+            int x = 100 + (added % 8) * 2, z = 48 + (added / 8) * 2;
+            if (Features_AddInstance(w, body_def, x, z, x * 16 + 8, z * 16 + 8, 0, -1) >= 0)
+                added++;
+        }
+        emitter = bf_find_feature(w, jungle, ex, ez);
+        ASSERT(emitter >= 0);
+        Ambient_Tick(w);
+    }
+    ASSERT(emitter < started_at);
+    /* First seen it arms, then plays every three to eight steps of 20. */
+    int n = GameSound_DebugCountPrefix("jungle");
+    printf("(%d plays, emitter slot %d to %d) ", n, started_at, emitter);
+    ASSERT(n >= 3 && n <= 9);
+    const GameSoundEvent *ev = GameSound_DebugEvent(GameSound_DebugFindPrefix("jungle"));
+    ASSERT_NOT_NULL(ev);
+    ASSERT_EQ_INT(0x40, ev->volume);
+    ASSERT_EQ_INT(1, ev->priority);
+    ASSERT_EQ_INT(0, ev->positional);
+    ASSERT_EQ_INT(1, ev->loaded);
+
+    w->cam_x += 4000;
+    w->cam_y += 4000;
+    GameSound_DebugClear();
+    for (int f = 0; f < 600; f++) Ambient_Tick(w);
+    int far = GameSound_DebugCountPrefix("jungle");
+
+    GameSound_DebugRecord(0);
+    GameSound_DebugClear();
+    GameSound_Shutdown();
+    SoundClass_FreeAll();
+    Ambient_Reset();
+    bf_end();
+    VFS_Shutdown();
+    bf_amb_cleanup();
+    ASSERT_EQ_INT(0, far);
+}
+
+#define BF_HULL_ROOT "test_build_facing_hull"
+#define BF_PX(v) ((int32_t)((v) * 65536.0))
+
+/* One node in the shape the parser reads: header, name, vertices and
+ * primitives, each primitive one polygon over all the node's vertices
+ * taken in turn. Returns the bytes used, the node's own at `at`. */
+static size_t bf_3do_node(uint8_t *b, size_t at, const char *name,
+                          const int32_t *off, const int32_t (*verts)[3], int nv,
+                          int prims, int per_prim, uint32_t selection, size_t child) {
+    size_t name_off = at + 52, vert_off = name_off + 16;
+    size_t prim_off = vert_off + (size_t)nv * 12, idx_off = prim_off + (size_t)prims * 32;
+    uint32_t h[13] = { 1, (uint32_t)nv, (uint32_t)prims, selection,
+                       (uint32_t)off[0], (uint32_t)off[1], (uint32_t)off[2],
+                       (uint32_t)name_off, 0, (uint32_t)vert_off, (uint32_t)prim_off,
+                       0, (uint32_t)child };
+    memcpy(b + at, h, sizeof h);
+    strncpy((char *)b + name_off, name, 15);
+    memcpy(b + vert_off, verts, (size_t)nv * 12);
+    for (int p = 0; p < prims; p++) {
+        uint32_t prim[8] = { 0, (uint32_t)per_prim, 0,
+                             (uint32_t)(idx_off + (size_t)p * per_prim * 2), 0, 0, 0, 0 };
+        memcpy(b + prim_off + (size_t)p * 32, prim, sizeof prim);
+        for (int k = 0; k < per_prim; k++) {
+            uint16_t vi = (uint16_t)(p * per_prim + k);
+            memcpy(b + idx_off + (size_t)(p * per_prim + k) * 2, &vi, 2);
+        }
+    }
+    return idx_off + (size_t)prims * per_prim * 2 - at;
+}
+
+/* A ship's hull is its model's extents in whole px rounded out, pieces at
+ * their offsets, selection mesh left out, bow at -z (docs/notes/pathing.md,
+ * Ship hulls). Nothing else has one. test_obj3d holds the shipped hulls. */
+TEST(a_ship_hull_is_read_off_its_model) {
+    /* The root's selection square reaches 200 px, its hull 20.5 px across,
+     * 50 ahead and 40 astern, and a piece set 10 px ahead reaches 60 more. */
+    static const int32_t root_v[8][3] = {
+        { BF_PX(-200), 0, BF_PX(-200) }, { BF_PX(200), 0, BF_PX(-200) },
+        { BF_PX(200), 0, BF_PX(200) },   { BF_PX(-200), 0, BF_PX(200) },
+        { BF_PX(-20.5), 0, BF_PX(-50) }, { BF_PX(20.5), 0, BF_PX(-50) },
+        { BF_PX(20.5), 0, BF_PX(40) },   { BF_PX(-20.5), 0, BF_PX(40) } };
+    static const int32_t bow_v[3][3] = {
+        { 0, 0, BF_PX(-60) }, { BF_PX(5), 0, BF_PX(-60) }, { 0, 0, 0 } };
+    static const int32_t root_off[3] = { 0, 0, 0 }, bow_off[3] = { 0, 0, BF_PX(-10) };
+    static uint8_t bytes[1024];
+    memset(bytes, 0, sizeof bytes);
+    size_t root_len = 52 + 16 + 8 * 12 + 2 * 32 + 8 * 2;
+    size_t bow_len = bf_3do_node(bytes, root_len, "bow", bow_off, bow_v, 3, 1, 3,
+                                 0xFFFFFFFFu, 0);
+    ASSERT_EQ_INT((int)root_len, (int)bf_3do_node(bytes, 0, "base", root_off, root_v,
+                                                  8, 2, 4, 0, root_len));
+    bf_mkdir(BF_HULL_ROOT);
+    bf_mkdir(BF_HULL_ROOT "/objects3d");
+    ASSERT_EQ_INT(0, bf_write(BF_HULL_ROOT "/objects3d/testhull.3do", bytes,
+                              root_len + bow_len));
+    ASSERT_NOT_NULL(bf_world());
+    ASSERT_EQ_INT(0, VFS_Init(BF_HULL_ROOT, BF_HULL_ROOT));
+    int fore = 0, aft = 0, half = 0;
+    int ship = Units_DefHull(BF_SHIP, &fore, &aft, &half);
+    int flyer = Units_DefHull(BF_FLYER, NULL, NULL, NULL);
+    int walker = Units_DefHull(BF_WALKER, NULL, NULL, NULL);
+    int dock = Units_DefHull(BF_DOCK, NULL, NULL, NULL);
+    VFS_Shutdown();
+    bf_end();
+    remove(BF_HULL_ROOT "/objects3d/testhull.3do");
+    bf_rmdir(BF_HULL_ROOT "/objects3d");
+    bf_rmdir(BF_HULL_ROOT);
+    printf("(hull %d ahead, %d astern, %d abeam) ", fore, aft, half);
+    ASSERT_EQ_INT(1, ship);
+    ASSERT_EQ_INT(70, fore);
+    ASSERT_EQ_INT(40, aft);
+    ASSERT_EQ_INT(21, half);
+    ASSERT_EQ_INT(0, flyer);
+    ASSERT_EQ_INT(0, walker);
+    ASSERT_EQ_INT(0, dock);
+}
+
+/* ── a battle's kills on a mission's kill key, from the screen suite (#545) ── */
+
+/* A unit's record ending tells the mission's kill keys (legacy:227277-227286),
+ * so KillUnitType=TESTSWORD, 3 is won when the third swordsman of the second
+ * seat dies in the battle, and not before (legacy:240604-240618). */
+TEST(a_kill_key_counts_the_kills_of_a_battle) {
+    GameWorld *w = bf_world();
+    ASSERT_NOT_NULL(w);
+    MissionObjective *o = (MissionObjective *)tak_calloc(1, sizeof(*o));
+    ASSERT_NOT_NULL(o);
+    o->type = MISSION_OBJ_KILL_UNIT_TYPE;
+    o->role = MISSION_ROLE_VICTORY;
+    strncpy(o->key, "KillUnitType", sizeof(o->key) - 1);
+    strncpy(o->text, "TESTSWORD", sizeof(o->text) - 1);
+    o->a = 3;
+    w->mission.objectives = o;   /* World_End frees it */
+    w->mission.objective_count = 1;
+    w->mission.victory_count = 1;
+    int h[3];
+    for (int i = 0; i < 3; i++) {
+        h[i] = Units_Spawn(BF_WALKER, 2, 1, BF_CX + i * 64, BF_CY);
+        ASSERT(h[i] >= 0);
+        Units_DebugSetAggro(h[i], UNIT_AGGRO_PASSIVE);
+    }
+    for (int i = 0; i < 3; i++) {
+        ASSERT_EQ_INT(i, o->kills);
+        ASSERT_EQ_INT(0, Mission_VictoryMet(&w->mission, NULL, 0, 1, 0));
+        ASSERT_EQ_INT(1, Units_ScriptKill(h[i]));
+        int gone = 0;
+        for (int t = 0; t < 600 && !gone; t++) {
+            Units_TickEngines();
+            gone = !bf_unit(h[i]) || bf_unit(h[i])->alive == UNIT_ALIVE_DEAD;
+        }
+        ASSERT(gone);
+    }
+    printf("(%d of %d killed) ", o->kills, o->a);
+    ASSERT_EQ_INT(3, o->kills);
+    ASSERT_EQ_INT(1, Mission_VictoryMet(&w->mission, NULL, 0, 1, 0));
+    bf_end();
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     TEST_SUITE("Buildings placed turned");
@@ -995,5 +1327,9 @@ int main(int argc, char **argv) {
     RUN(the_turn_keys_turn_only_in_the_3d_view);
     RUN(a_build_order_carries_its_facing_to_the_tick);
     RUN(a_client_that_turns_buildings_is_kept_from_an_older_room);
+    RUN(a_raise_that_cannot_spawn_leaves_the_body);
+    RUN(sound_ambient_feature_plays_on_timer);
+    RUN(a_ship_hull_is_read_off_its_model);
+    RUN(a_kill_key_counts_the_kills_of_a_battle);
     TEST_REPORT();
 }

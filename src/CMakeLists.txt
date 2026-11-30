@@ -237,11 +237,25 @@ target_include_directories(tak-re PRIVATE
 # ── SDL2 + FFmpeg + system libraries ────────────────────────────────────────
 find_package(PkgConfig QUIET)
 find_path(AVCODEC_INCLUDE_DIR libavcodec/avcodec.h)
-find_library(AVCODEC_LIBRARY avcodec)
-find_library(AVFORMAT_LIBRARY avformat)
-find_library(AVUTIL_LIBRARY avutil)
-find_library(SWSCALE_LIBRARY swscale)
-find_library(SWRESAMPLE_LIBRARY swresample)
+# vcpkg searches its debug tree first under a multi-config generator, so
+# a Release build linked the debug FFmpeg. Take each tree for its own
+# configurations when both are there.
+foreach(_ff avcodec avformat avutil swscale swresample)
+    string(TOUPPER ${_ff} _ff_var)
+    if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
+        set(_ff_tree "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}")
+        find_library(${_ff_var}_LIBRARY_RELEASE ${_ff}
+                     PATHS "${_ff_tree}/lib" NO_DEFAULT_PATH)
+        find_library(${_ff_var}_LIBRARY_DEBUG ${_ff}
+                     PATHS "${_ff_tree}/debug/lib" NO_DEFAULT_PATH)
+    endif()
+    if(${_ff_var}_LIBRARY_RELEASE AND ${_ff_var}_LIBRARY_DEBUG)
+        set(${_ff_var}_LIBRARY optimized ${${_ff_var}_LIBRARY_RELEASE}
+                               debug ${${_ff_var}_LIBRARY_DEBUG})
+    else()
+        find_library(${_ff_var}_LIBRARY ${_ff})
+    endif()
+endforeach()
 
 target_link_libraries(tak-re PRIVATE
     SDL2::SDL2
@@ -1309,6 +1323,10 @@ add_executable(test_maps
     game/map_share.c
     game/shipped_maps.c
     game/map_fingerprint.c
+    ui/map_browser.c
+    ui/translate.c
+    core/battle_config.c
+    core/parser/tdf_parser.c
     core/sha256.c
     core/hpi/hpi.c
     core/hpi/hpi_vfs.c
@@ -1323,6 +1341,8 @@ target_include_directories(test_maps PRIVATE
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/third_party
 )
+target_compile_definitions(test_maps PRIVATE SDL_MAIN_HANDLED)
+target_link_libraries(test_maps PRIVATE SDL2::SDL2)
 
 # ── Game loop timer tests ───────────────────────────────────────────────────
 add_executable(test_gameloop
@@ -1396,6 +1416,9 @@ add_executable(test_sound
     sound/soundclass.c
     sound/game_sound.c
     sound/fallen_cue.c
+    sound/music.c
+    game/sides.c
+    core/dataset.c
     core/parser/tdf_parser.c
     core/hpi/hpi_vfs.c
     core/hpi/hpi.c
