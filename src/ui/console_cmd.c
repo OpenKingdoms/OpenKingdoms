@@ -159,27 +159,6 @@ static int seat_from_index(int index) {
     return index + 1;
 }
 
-/* Token i as up to max digits and nothing else, so "+AI one", "+AI 1x"
- * and a token the parser cut short name no player. 0 when it is not. */
-static int whole_int(const ConsoleCmdLine *l, int i, int max, int *out) {
-    if (i < 0 || i >= l->count) return 0;
-    const char *t = l->tok[i];
-    int v = 0, n = 0;
-    for (; t[n]; n++) {
-        if (n == max || t[n] < '0' || t[n] > '9') return 0;
-        v = v * 10 + (t[n] - '0');
-    }
-    if (n == 0) return 0;
-    *out = v;
-    return 1;
-}
-
-/* The seat token i names, two digits at most, or -1 when it names none. */
-static int seat_arg(const ConsoleCmdLine *l, int i) {
-    int index = 0;
-    return whole_int(l, i, 2, &index) ? seat_from_index(index) : -1;
-}
-
 /* A fraction from 0 to 1, as +ShareManaLimit and +ShareManaPct insist,
  * in 16.16 so every machine reads the same value. */
 static ConsoleRun send_fraction(unsigned code, const ConsoleCmdLine *l) {
@@ -214,32 +193,32 @@ static ConsoleRun run_power(const ConsoleCmdLine *l) {
                             : send_code(TAK_CODE_VIEW, (unsigned)seat, 0);
         }
         case CONSOLE_CMD_AI: {
-            /* +AI PLAYER flips that player's computer on or off. In a
-             * match a human seat the computer takes counts as dropped. */
-            int seat = l->count == 2 ? seat_arg(l, 1) : -1;
+            /* +AI PLAYER flips that player's computer on or off, the
+             * typist's own when left out (legacy:36198-36220). In a match
+             * a human seat the computer takes counts as dropped. */
+            int seat = seat_from_index(ConsoleCmd_Int(l, 1, Units_LocalPlayer() - 1));
             if (seat < 0) return CONSOLE_RAN_NOTHING;
             if (TAK_Match_IsLive()) return CONSOLE_RAN_NOT_IN_MATCH;
             return send_code(TAK_CODE_AI, (unsigned)seat, 0);
         }
         case CONSOLE_CMD_CONTROL: {
-            /* +Control PLAYER: this machine's orders go out as that
-             * player's. A match stamps each order with its sender's own
-             * seat, so only outside one. */
-            int seat = l->count == 2 ? seat_arg(l, 1) : -1;
+            /* +Control PLAYER, player 0 when left out: this machine's
+             * orders go out as that player's (legacy:36534-36561). A match
+             * stamps each order with its sender's own seat, so only
+             * outside one. */
+            int seat = seat_from_index(ConsoleCmd_Int(l, 1, 0));
             if (seat < 0) return CONSOLE_RAN_NOTHING;
             if (TAK_Match_IsLive()) return CONSOLE_RAN_NOT_IN_MATCH;
             Units_SetLocalPlayer(seat);
             return CONSOLE_RAN_LOCAL;
         }
         case CONSOLE_CMD_UNIT: {
-            /* +UNITNAME PLAYER, the typist when left out, then a count of
-             * our own, one when left out. Under the pointer, or mid view
-             * when it is off the map. */
+            /* +UNITNAME PLAYER, player 0 when left out (legacy:37096-37160),
+             * then a count of our own. Under the pointer, or mid view when
+             * it is off the map. */
             int def = Units_FindDefByName(l->tok[0]);
-            int seat = l->count > 3 ? -1
-                     : l->count > 1 ? seat_arg(l, 1) : Units_LocalPlayer();
-            int n = 1;
-            if (l->count > 2 && !whole_int(l, 2, 3, &n)) return CONSOLE_RAN_NOTHING;
+            int seat = seat_from_index(ConsoleCmd_Int(l, 1, 0));
+            int n = ConsoleCmd_Int(l, 2, 1);
             const GameWorld *w = World_Get();
             if (def < 0 || def > 0xffff || n < 1 || n > TAK_CODE_UNIT_MAX ||
                 seat < 0 || !w)

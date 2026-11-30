@@ -368,8 +368,11 @@ int Chat_Submit(uint32_t now_ms) {
 }
 
 int Chat_RepeatCommand(uint32_t now_ms) {
+    /* The original repeats only in its developer mode (legacy:38960-38964),
+     * which the room's power codes stand in for here. */
+    const GameWorld *w = World_Get();
     const char *last = ConsoleCmd_LastLine();
-    if (!last[0]) return 0;
+    if (!w || !w->cfg.power_codes || !last[0]) return 0;
     char line[CHAT_TEXT_MAX];
     snprintf(line, sizeof line, "+%s", last);
     chat_send_line(line, now_ms);

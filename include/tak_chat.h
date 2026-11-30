@@ -130,7 +130,8 @@ void Chat_Cancel(void);
  * Returns 1 when a message was sent. */
 int  Chat_Submit(uint32_t now_ms);
 /* The backslash key: the last console line that took, run, sent and
- * echoed again as if typed. 0 when there is none this battle. */
+ * echoed again as if typed. 0 when there is none this battle or the
+ * room has power codes off. */
 int  Chat_RepeatCommand(uint32_t now_ms);
 
 /* Editing. Text arrives as the platform collected it, already filtered
