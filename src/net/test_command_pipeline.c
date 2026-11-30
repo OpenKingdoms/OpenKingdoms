@@ -364,6 +364,55 @@ TEST(a_command_moves_only_the_units_its_seat_owns) {
     cp_end();
 }
 
+/* Flyers sent to one point each take a slot of their own round it, a
+ * footprint and a cell apart, and a flyer sent alone takes the point
+ * (M-017). */
+TEST(flyers_sent_to_one_point_take_slots_round_it) {
+    enum { N = 8 };
+    ASSERT_NOT_NULL(cp_world());
+    UnitDef *d = (UnitDef *)Units_GetDef(CP_DEF_WALKER);
+    cp_cmd(TAK_CMD_MOVE, 1);
+    g_cmd.target_x = 1600;
+    g_cmd.target_y = 1600;
+    int wide = d->footprint_x > d->footprint_z ? d->footprint_x : d->footprint_z;
+    int spacing = wide * 16 + 16;
+    int fly[N];
+    d->can_fly = 1;
+    for (int i = 0; i < N; i++) {
+        fly[i] = Units_Spawn(CP_DEF_WALKER, 1, 0, 800 + 40 * i, 800);
+        ASSERT(fly[i] >= 0);
+        cp_cmd_unit(fly[i]);
+    }
+    ASSERT_EQ_INT(N, TAK_CommandExec_Apply(&g_cmd));
+    int32_t x[N], y[N];
+    for (int i = 0; i < N; i++) {
+        x[i] = cp_unit(fly[i])->cmd_x;
+        y[i] = cp_unit(fly[i])->cmd_y;
+    }
+    /* Slot 0 is the point, six lie one spacing out and the rest two. */
+    for (int i = 0; i < N; i++) {
+        int ring = i == 0 ? 0 : i < 7 ? 1 : 2;
+        int64_t dx = x[i] - 1600, dy = y[i] - 1600;
+        int64_t lo = ring * spacing - 1, hi = ring * spacing + 1;
+        ASSERT(dx * dx + dy * dy >= (lo > 0 ? lo * lo : 0));
+        ASSERT(dx * dx + dy * dy <= hi * hi);
+        for (int k = 0; k < i; k++) {
+            int64_t ex = x[i] - x[k], ey = y[i] - y[k];
+            ASSERT(ex * ex + ey * ey >= (int64_t)(spacing - 2) * (spacing - 2));
+        }
+    }
+    /* One flyer alone is sent to the point itself. */
+    cp_cmd(TAK_CMD_MOVE, 1);
+    g_cmd.target_x = 2000;
+    g_cmd.target_y = 1200;
+    cp_cmd_unit(fly[3]);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(2000, cp_unit(fly[3])->cmd_x);
+    ASSERT_EQ_INT(1200, cp_unit(fly[3])->cmd_y);
+    d->can_fly = 0;
+    cp_end();
+}
+
 /* A seat outside the eight, and a command whose units have died. */
 TEST(a_command_with_no_standing_units_does_nothing) {
     ASSERT_NOT_NULL(cp_world());
@@ -5015,6 +5064,7 @@ int main(int argc, char **argv) {
     TEST_SUITE("The one ownership check");
     RUN(the_on_off_order_switches_a_unit_that_is_not_a_gate);
     RUN(a_command_moves_only_the_units_its_seat_owns);
+    RUN(flyers_sent_to_one_point_take_slots_round_it);
     RUN(a_command_with_no_standing_units_does_nothing);
     RUN(the_executor_runs_every_unit_command);
     RUN(the_executor_runs_the_seat_commands);

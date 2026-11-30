@@ -1159,12 +1159,19 @@ typedef struct Unit {
      * low bits are the ring a move falls back to, in 16 px: rand(5) + 5,
      * or 1 for a product off its factory, which draws none. 0 is not yet
      * drawn, and UNIT_AIR_BAND_RING is set once the move has given its
-     * point up for the ring (M-017). air_hold is the frames before the
-     * move may end or, once it has, before the flyer may land. */
+     * point up for the ring (M-017). On a patrol it is the draw of the
+     * point the leg makes for, 1 to 127, and every order clears it.
+     * air_hold is the frames before the move may end or, once it has,
+     * before the flyer may land. course is the way it travels, 65536ths
+     * of a turn, which its heading turns onto and need not match
+     * (flyer_seek). air_floor is the floor it last flew over plus 1, 0
+     * when down, so it keeps its height where the floor steps (D-060). */
     int8_t     air_crowd;
     uint8_t    air_mode;
     uint8_t    air_band;
     uint8_t    air_hold;
+    uint8_t    air_floor;
+    uint16_t   course;
     uint8_t    air_reach;
     uint8_t    air_circles;
     uint16_t   air_bearing;

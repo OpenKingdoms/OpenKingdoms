@@ -2301,7 +2301,7 @@ TEST(a_flyer_stopped_over_land_lands_where_it_is) {
     for (int t = 0; t < 4000 && landed_at < 0; t++) {
         Units_TickEngines();
         const Unit *u = mv_unit(h);
-        if (!stopped && u->flying && u->flight_alt >= 150.0f) {
+        if (!stopped && u->flying && u->flight_alt >= 21.5f) {
             Units_OrderStop(h);
             stopped = 1;
             sx = u->world_x;
@@ -2322,6 +2322,34 @@ TEST(a_flyer_stopped_over_land_lands_where_it_is) {
     mv_end();
 }
 
+/* A flyer that crosses the shore keeps its height and comes to its
+ * cruise height over the new floor at its climb, 0.5 px a tick. The
+ * floor steps 40 px up in a tile here (D-060). */
+TEST(a_flyer_keeps_its_height_over_a_step_in_the_ground) {
+    ASSERT_NOT_NULL(mv_island());
+    int h = Units_Spawn(MV_FLY_DRAG, 1, 0, MV_SHORE_TX * 16 - 400, 1500);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    Units_OrderMove(h, MV_SHORE_TX * 16 + 500, 1500);
+    float last = 0.0f, worst = -1.0f;
+    int up = 0;
+    for (int t = 0; t < 900; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        float now = Units_DebugStandHeight(h);
+        if (up && u->flying) {
+            float d = now > last ? now - last : last - now;
+            if (d > worst) worst = d;
+        }
+        if (u->flying && u->flight_alt >= 40.0f) up = 1;
+        last = now;
+    }
+    printf("(worst step in a tick: %.2f) ", (double)worst);
+    ASSERT(mv_unit(h)->world_x > MV_SHORE_TX * 16);
+    ASSERT(worst >= 0.0f && worst <= 0.51f);
+    mv_end();
+}
+
 /* BeginLanding starts the descent (legacy:24302), and setSFXoccupy says
  * 5 until the flyer is down: the script's landing loop runs on that 5. */
 TEST(a_landing_flyer_is_in_the_air_until_it_is_down) {
@@ -2335,7 +2363,7 @@ TEST(a_landing_flyer_is_in_the_air_until_it_is_down) {
     for (int t = 0; t < 4000 && !down; t++) {
         Units_TickEngines();
         const Unit *u = mv_unit(h);
-        if (!stopped && u->flying && u->flight_alt >= 150.0f) {
+        if (!stopped && u->flying && u->flight_alt >= 60.0f) {
             Units_OrderStop(h);
             stopped = 1;
         }
@@ -2357,7 +2385,7 @@ TEST(a_landing_flyer_is_in_the_air_until_it_is_down) {
            (double)began_at, not_air, descent);
     ASSERT(down);
     ASSERT_EQ_INT(1, began);
-    ASSERT(began_at > 100.0f);
+    ASSERT(began_at > 40.0f);
     ASSERT(descent > 0);
     ASSERT_EQ_INT(0, not_air);
     /* Down on dry ground it is told 1. */
@@ -3049,19 +3077,21 @@ TEST(a_dropped_shot_falls_onto_its_aim) {
     mv_end();
 }
 
-/* A flyer's patrol leg ends within 128 px of its point (legacy:26275,
- * D-049) and it slows for the turn there as on queued moves (D-051):
- * between two points it all but stops to come round, never quite still. */
-TEST(a_patrolling_flyer_slows_round_its_points) {
+/* A flyer's patrol leg ends on its point (D-049) and it slows through the
+ * turn there: the Wisp from units/zonflies.fbi between two points all but
+ * stops to come round, never quite still, as the original's came down to
+ * 0.11 of its cruise in a 166 degree patrol turn in FX Capture's grabs,
+ * and makes its top speed between them. */
+TEST(a_patrolling_flyer_carries_its_speed_round_its_points) {
     ASSERT_NOT_NULL(mv_world());
     int harpy = mv_add_harpy();
     ASSERT(harpy >= 0);
-    /* The Parrot's flight from units/verpar.fbi. */
     UnitDef *d = (UnitDef *)Units_GetDef(harpy);   /* test-only */
-    d->max_velocity = 5.0f;
-    d->acceleration = 0.2f;
-    d->brake_rate = 0.15f;
-    d->turn_rate = 1200.0f;
+    d->max_velocity = 4.0f;
+    d->acceleration = 0.5f;
+    d->brake_rate = 0.25f;
+    d->turn_rate = 1000.0f;
+    d->turn_in_place_rate = 1500.0f;
     int h = Units_Spawn(harpy, 1, 0, 1400, 1500);
     ASSERT(h >= 0);
     Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
@@ -3074,8 +3104,8 @@ TEST(a_patrolling_flyer_slows_round_its_points) {
         if (t >= 600 && u->cur_speed_ppt < low) low = u->cur_speed_ppt;
     }
     printf("(top %.2f, slowest %.2f px a tick after 10 s) ", top, low);
-    ASSERT(top >= 2.4f);
-    ASSERT(low > 0.0f && low <= top * 0.15f);
+    ASSERT(top >= 1.9f);
+    ASSERT(low >= top * 0.25f && low <= top * 0.45f);
     mv_end();
 }
 
@@ -3807,6 +3837,334 @@ TEST(a_route_cache_rebuild_tests_each_feature_once) {
     Features_FreeAll();
 }
 
+/* A flyer sent from rest to a point 30, 60, 90, 135 and 180 degrees off
+ * its facing hooks round onto it: it flies the way it faces, its way never
+ * more than 15 degrees off its facing, gaining speed as it comes round
+ * with no dip, from when the point is a quarter turn off, and ends on the
+ * point. Seen in the original on dragons: one pushes off at an angle to
+ * the point and turns into it, always accelerating (D-051). The Black
+ * Dragon's rates, units/tardrag.fbi. */
+TEST(a_flyer_hooks_round_onto_a_point_off_its_facing) {
+    static const float ang[5] = { 30.0f, 60.0f, 90.0f, 135.0f, 180.0f };
+    float slip = 0.0f, dip = 0.0f, wide = 0.0f, at60 = 9.0f;
+    int64_t worst_end = 0;
+    for (int k = 0; k < 5; k++) {
+        ASSERT_NOT_NULL(mv_world());
+        int w = mv_add_harpy();
+        UnitDef *d = (UnitDef *)Units_GetDef(w);   /* test-only */
+        d->max_velocity = 9.0f; d->acceleration = 0.2f; d->brake_rate = 0.15f;
+        d->turn_rate = 400.0f; d->turn_in_place_rate = 600.0f;
+        int h = Units_Spawn(w, 1, 0, 1500, 1500);
+        ASSERT(h >= 0);
+        Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+        ((Unit *)mv_unit(h))->heading = 0.0f;   /* test-only: facing north */
+        float a = ang[k] * 0.0174533f;
+        const Unit *u = mv_unit(h);
+        int32_t gx = u->world_x + (int32_t)(900.0f * sinf(a));
+        int32_t gy = u->world_y - (int32_t)(900.0f * cosf(a));
+        float px = (float)u->world_x + u->subpixel_x, py = (float)u->world_y + u->subpixel_y;
+        ASSERT(Units_OrderMove(h, gx, gy));
+        float was = 0.0f;
+        int64_t end2 = INT64_MAX;
+        for (int t = 0; t < 1800; t++) {
+            Units_TickEngines();
+            u = mv_unit(h);
+            float x = (float)u->world_x + u->subpixel_x, y = (float)u->world_y + u->subpixel_y;
+            float sx = x - px, sy = y - py;
+            px = x; py = y;
+            float step = sqrtf(sx * sx + sy * sy);
+            int64_t d2 = mv_dist2(u, gx, gy);
+            if (d2 < end2) end2 = d2;
+            /* How far it swings out from the line it began on. */
+            float out = fabsf((x - 1500.0f) * cosf(a) + (y - 1500.0f) * sinf(a));
+            if (out > wide) wide = out;
+            if (!u->flying || d2 < 300 * 300) { was = 0.0f; continue; }
+            if (step > 0.3f) {
+                float off = fabsf(remainderf(atan2f(sx, -sy) - u->heading, 6.2831853f));
+                if (off > slip) slip = off;
+            }
+            if (was - u->cur_speed_ppt > dip) dip = was - u->cur_speed_ppt;
+            was = u->cur_speed_ppt;
+            /* Its speed with the point 55 to 60 degrees off its facing,
+             * in the turns that begin further off than that. */
+            float to = fabsf(remainderf(atan2f((float)gx - x, -((float)gy - y)) - u->heading,
+                                        6.2831853f));
+            if (k >= 2 && to > 0.96f && to < 1.05f && u->cur_speed_ppt < at60)
+                at60 = u->cur_speed_ppt;
+        }
+        if (end2 > worst_end) worst_end = end2;
+        mv_end();
+    }
+    printf("(its way at most %.0f degrees off its facing, biggest loss of speed in a "
+           "tick %.3f px, at least %.2f of 4.50 px a tick with its point 60 degrees off, "
+           "swings %.0f px wide at most, ends %.0f px from its point) ",
+           (double)slip * 57.29578, (double)dip, (double)at60, (double)wide,
+           sqrt((double)worst_end));
+    /* Its turning speed is 0.99 px a tick. */
+    ASSERT(at60 > 1.2f && at60 < 4.5f);
+    ASSERT(slip < 0.35f);
+    ASSERT(dip < 0.01f);
+    ASSERT(worst_end <= 12 * 12);
+}
+
+/* The Black Dragon's rates, units/tardrag.fbi, at full speed sent to a
+ * point behind it. Far behind, it carries its speed round in a wide turn,
+ * never under four tenths of it. Close behind, it slows as far as its circle
+ * must shrink to come round onto the point, and still never stops
+ * (D-051). */
+TEST(a_dragon_sent_back_keeps_its_speed_unless_its_point_is_near) {
+    float least[2] = { 9.0f, 9.0f };
+    int32_t wide[2] = { 0, 0 };
+    for (int near = 0; near < 2; near++) {
+        ASSERT_NOT_NULL(mv_world());
+        int w = mv_add_harpy();
+        ASSERT(w >= 0);
+        UnitDef *d = (UnitDef *)Units_GetDef(w);   /* test-only */
+        d->max_velocity = 9.0f; d->acceleration = 0.2f; d->brake_rate = 0.15f;
+        d->turn_rate = 400.0f; d->turn_in_place_rate = 600.0f;
+        int h = Units_Spawn(w, 1, 0, 600, 1500);
+        ASSERT(h >= 0);
+        Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+        ((Unit *)mv_unit(h))->heading = 1.5707963f;   /* test-only: facing east */
+        ASSERT(Units_OrderMove(h, 2900, 1500));
+        for (int t = 0; t < 2000 && mv_unit(h)->world_x < 1900; t++) Units_TickEngines();
+        ASSERT(mv_unit(h)->cur_speed_ppt >= 4.0f);
+        int32_t gx = mv_unit(h)->world_x - (near ? 180 : 1100);
+        ASSERT(Units_OrderMove(h, gx, 1500));
+        for (int t = 0; t < 600; t++) {
+            Units_TickEngines();
+            const Unit *u = mv_unit(h);
+            /* Until it has come round to face west. */
+            if (sinf(u->heading) < -0.95f) break;
+            if (u->cur_speed_ppt < least[near]) least[near] = u->cur_speed_ppt;
+            if (abs(u->world_y - 1500) > wide[near]) wide[near] = abs(u->world_y - 1500);
+        }
+        mv_end();
+    }
+    printf("(point far behind: never under %.2f of 4.50 px a tick, %d px wide; near: %.2f, "
+           "%d px wide) ", (double)least[0], wide[0], (double)least[1], wide[1]);
+    ASSERT(least[0] >= 1.8f);
+    ASSERT(least[1] < least[0] && least[1] >= 0.9f);
+    ASSERT(wide[1] < wide[0]);
+}
+
+/* The Wisp from units/zonflies.fbi on queued points turning 45 then 90
+ * degrees to its right: it turns onto each from its ring, keeps more of
+ * its speed through the gentler turn, and is drawn rolled into its
+ * turns (D-051). */
+TEST(a_flyer_cuts_its_queued_corners_at_speed) {
+    ASSERT_NOT_NULL(mv_world());
+    int wisp = mv_add_harpy();
+    ASSERT(wisp >= 0);
+    UnitDef *d = (UnitDef *)Units_GetDef(wisp);   /* test-only */
+    d->max_velocity = 4.0f;
+    d->acceleration = 0.5f;
+    d->brake_rate = 0.25f;
+    d->turn_rate = 1000.0f;
+    d->bank_scale = 1.0f;
+    int h = Units_Spawn(wisp, 1, 0, 1000, 1500);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    static const int32_t wx[3] = { 1400, 1683, 1400 }, wy[3] = { 1500, 1783, 2066 };
+    for (int k = 0; k < 3; k++) {
+        UnitMoveLeg leg;
+        memset(&leg, 0, sizeof leg);
+        leg.x = wx[k];
+        leg.y = wy[k];
+        leg.kind = UNIT_LEG_MOVE;
+        ASSERT_EQ_INT(1, Units_OrderMoveLeg(h, &leg, k > 0));
+    }
+    int64_t best[2] = { INT64_MAX, INT64_MAX };
+    float slowest[2] = { 1e9f, 1e9f }, top = 0.0f, bank_hi = 0.0f, bank_lo = 0.0f;
+    float slip = 0.0f;
+    for (int t = 0; t < 1800; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (u->cur_speed_ppt > top) top = u->cur_speed_ppt;
+        /* How far its course lies off its facing by its corners. */
+        float off = fabsf(remainderf((float)u->course * (6.2831853f / 65536.0f) - u->heading,
+                                     6.2831853f));
+        if (u->flying && u->cur_speed_ppt > 1.0f && off > slip &&
+            (mv_dist2(u, wx[0], wy[0]) <= 160 * 160 || mv_dist2(u, wx[1], wy[1]) <= 160 * 160))
+            slip = off;
+        float bank = Units_DrawRoll(u);
+        if (mv_dist2(u, wx[0], wy[0]) <= 160 * 160 || mv_dist2(u, wx[1], wy[1]) <= 160 * 160) {
+            if (bank > bank_hi) bank_hi = bank;
+            if (bank < bank_lo) bank_lo = bank;
+        }
+        for (int k = 0; k < 2; k++) {
+            int64_t d2 = mv_dist2(u, wx[k], wy[k]);
+            if (d2 < best[k]) best[k] = d2;
+            if (u->flying && d2 <= 160 * 160 && u->cur_speed_ppt < slowest[k])
+                slowest[k] = u->cur_speed_ppt;
+        }
+    }
+    printf("(nearest %.0f and %.0f px, slowest by them %.2f and %.2f of %.2f, "
+           "its course at most %.0f degrees off its facing, banked %.0f to %.0f "
+           "degrees) ",
+           sqrt((double)best[0]), sqrt((double)best[1]),
+           (double)slowest[0], (double)slowest[1], (double)top, (double)slip * 57.29578,
+           (double)bank_lo * 57.29578, (double)bank_hi * 57.29578);
+    ASSERT(slip < 0.35f);
+    ASSERT(top >= 1.9f);
+    ASSERT(best[0] <= 150 * 150 && best[1] <= 150 * 150);
+    /* It hooks round both corners from its ring, carrying most of its
+     * speed, and the sharper costs it more. */
+    ASSERT(slowest[0] >= top * 0.9f);
+    ASSERT(slowest[1] >= top * 0.65f && slowest[1] < slowest[0]);
+    /* Both corners turn it right: it rolls that way, and the other way
+     * only by a small correction. */
+    ASSERT(bank_hi >= 0.25f && bank_hi <= 0.57f);
+    ASSERT(bank_lo >= -0.1f);
+    mv_end();
+}
+
+/* The Wisp from units/zonflies.fbi on patrol corners of 30 to 166
+ * degrees. Seen in the original in FX Capture's full rate grabs: 0.80 to
+ * 0.89 of cruise kept at 30 degrees, 0.61 to 0.78 at about 52, 0.32 to
+ * 0.39 at 91, 0.11 at 166. Ours carries its speed round, the more the
+ * slighter the turn, and never under about a third (D-051). */
+TEST(a_flyer_carries_its_speed_through_a_turn_by_its_size) {
+    static const float ang[5] = { 30.0f, 45.0f, 90.0f, 135.0f, 166.0f };
+    static const float lo[5] = { 0.90f, 0.85f, 0.55f, 0.35f, 0.28f };
+    static const float hi[5] = { 1.00f, 1.00f, 0.85f, 0.60f, 0.55f };
+    for (int k = 0; k < 5; k++) {
+        ASSERT_NOT_NULL(mv_world());
+        int w = mv_add_harpy();
+        UnitDef *d = (UnitDef *)Units_GetDef(w);
+        d->max_velocity = 4.0f; d->acceleration = 0.5f; d->brake_rate = 0.25f;
+        d->turn_rate = 1000.0f; d->turn_in_place_rate = 1500.0f;
+        int h = Units_Spawn(w, 1, 0, 800, 1500);
+        Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+        ((Unit *)mv_unit(h))->heading = 1.5707963f;
+        Units_OrderPatrol(h, 1216, 1500);
+        float a = ang[k] * 0.0174533f;
+        UnitMoveLeg leg; memset(&leg, 0, sizeof leg);
+        leg.kind = UNIT_LEG_PATROL;
+        leg.x = 1216 + (int32_t)(416.0f * cosf(a));
+        leg.y = 1500 + (int32_t)(416.0f * sinf(a));
+        Units_OrderLeg(h, &leg, 1);
+        float low = 9.0f; int below = 0; int64_t best = INT64_MAX;
+        for (int t = 0; t < 900; t++) {
+            Units_TickEngines();
+            const Unit *u = mv_unit(h);
+            int64_t d2 = mv_dist2(u, 1216, 1500);
+            if (d2 < best) best = d2;
+            if (t > 120 && d2 < 300 * 300) {
+                if (u->cur_speed_ppt < low) low = u->cur_speed_ppt;
+                if (u->cur_speed_ppt < 1.8f) below++;
+            }
+        }
+        printf("\n    %3.0f deg: nearest %.0f, lowest %.2f of 2.00, %d ticks under 90%%",
+               (double)ang[k], sqrt((double)best), (double)(low / 2.0f), below);
+        mv_end();
+        ASSERT(best <= 36 * 36);
+        ASSERT(low / 2.0f >= lo[k] && low / 2.0f <= hi[k]);
+    }
+    printf("\n    ");
+}
+
+/* A hover attacker that comes up facing away from a target, near or at
+ * its standoff, comes round onto it with way on and is firing in good
+ * time, by the test Harpy's rates and the Black Dragon's. One too near for
+ * its circle to come round onto turns where it is, and none circles its
+ * target (D-051). */
+TEST(a_hover_attacker_facing_away_comes_round_onto_its_target) {
+    static const int32_t off[4] = { 20, 70, 100, 150 };
+    int worst = 0;
+    float flown = 0.0f;
+    for (int dragon = 0; dragon < 2; dragon++) {
+        for (int k = 0; k < 4; k++) {
+            ASSERT_NOT_NULL(mv_world());
+            int harpy = mv_add_hover_harpy();
+            ASSERT(harpy >= 0);
+            if (dragon) {
+                UnitDef *d = (UnitDef *)Units_GetDef(harpy);   /* test-only */
+                d->max_velocity = 9.0f; d->acceleration = 0.2f; d->brake_rate = 0.15f;
+                d->turn_rate = 400.0f;
+            }
+            int post = Units_Spawn(MV_HOVER_POST, 0, 0, 1500, 1500 + off[k]);
+            int h = Units_Spawn(harpy, 1, 0, 1500, 1500);
+            ASSERT(post >= 0 && h >= 0);
+            Units_DebugSetAggro(post, UNIT_AGGRO_PASSIVE);
+            Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+            ((Unit *)mv_unit(h))->heading = 0.0f;   /* test-only: facing north */
+            ASSERT(Units_OrderAttack(h, post));
+            int shot = -1;
+            float path = 0.0f, px = 1500.0f, py = 1500.0f;
+            for (int t = 0; t < 900 && shot < 0; t++) {
+                Units_TickEngines();
+                const Unit *u = mv_unit(h);
+                float x = (float)u->world_x + u->subpixel_x, y = (float)u->world_y + u->subpixel_y;
+                path += sqrtf((x - px) * (x - px) + (y - py) * (y - py));
+                px = x; py = y;
+                if (u->weapon_state[0].cooldown_ticks == 120) shot = t;
+            }
+            mv_end();
+            ASSERT(shot >= 0);
+            if (shot > worst) worst = shot;
+            if (path > flown) flown = path;
+        }
+    }
+    printf("(first shot by tick %d at the latest, %.0f px flown at the most) ", worst,
+           (double)flown);
+    /* A half turn alone takes the Harpy 218 ticks and the dragon 164. */
+    ASSERT(worst <= 280);
+    ASSERT(flown >= 30.0f && flown <= 140.0f);
+}
+
+/* The Wisp from units/zonflies.fbi guarding a still swordsman never holds:
+ * it flies straight, turns back about 544 px out, passes its charge 230
+ * to 340 px off with the charge on its right and flies a triangle round it
+ * in about 755 frames, as FX Capture's guard grabs of the original show. */
+TEST(a_flyer_on_guard_flies_a_triangle_round_its_charge) {
+    ASSERT_NOT_NULL(mv_world());
+    int wisp = mv_add_harpy();
+    ASSERT(wisp >= 0);
+    UnitDef *d = (UnitDef *)Units_GetDef(wisp);   /* test-only */
+    d->max_velocity = 4.0f;
+    d->acceleration = 0.5f;
+    d->brake_rate = 0.25f;
+    d->turn_rate = 1000.0f;
+    d->turn_in_place_rate = 1500.0f;
+    int ward = Units_Spawn(MV_DEF_WALKER, 1, 0, 1500, 1500);
+    int h = Units_Spawn(wisp, 1, 0, 1300, 1500);
+    ASSERT(ward >= 0 && h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    ASSERT(Units_OrderGuard(h, ward));
+    int still = 0, left = 0, right = 0, turns = 0, out = 0;
+    float outmost = 0.0f, near_lo = 1e9f, slowest = 9.0f;
+    for (int t = 0; t < 6000; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (t < 600) continue;
+        float dx = 1500.0f - (float)u->world_x, dy = 1500.0f - (float)u->world_y;
+        float r = sqrtf(dx * dx + dy * dy);
+        if (u->cur_speed_ppt <= 0.0f) still++;
+        if (u->cur_speed_ppt < slowest) slowest = u->cur_speed_ppt;
+        if (r > outmost) outmost = r;
+        /* The charge to the right of the heading or the left. */
+        float side = sinf(u->heading) * dy + cosf(u->heading) * dx;
+        if (r < 400.0f) { if (side > 0.0f) right++; else left++; }
+        if (r > 500.0f && !out) { out = 1; turns++; }
+        if (r < 400.0f) out = 0;
+        if (r < near_lo) near_lo = r;
+    }
+    printf("(still %d ticks, slowest %.2f of 2.00, out to %.0f px, nearest %.0f, %d turns "
+           "in 90 s, charge on the right %d of %d near ticks) ", still, (double)slowest,
+           (double)outmost, (double)near_lo, turns, right, right + left);
+    ASSERT_EQ_INT(0, still);
+    /* The original's slows to 16 to 19 percent of its cruise in its leash
+     * turn. Ours carries its speed round (D-051). */
+    ASSERT(slowest >= 0.9f && slowest <= 1.6f);
+    ASSERT(outmost >= 520.0f && outmost <= 640.0f);
+    ASSERT(near_lo >= 150.0f && near_lo <= 360.0f);
+    ASSERT(right > left * 4);
+    /* About 755 frames a loop of three turns: 10 to 12 turns in 90 s. */
+    ASSERT(turns >= 8 && turns <= 14);
+    mv_end();
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     TEST_SUITE("Movement without game data");
@@ -3853,6 +4211,7 @@ int main(int argc, char **argv) {
     RUN(a_flyer_left_over_open_sea_stays_up);
     RUN(a_flyer_stopped_off_the_shore_lands_on_the_island);
     RUN(a_flyer_stopped_over_land_lands_where_it_is);
+    RUN(a_flyer_keeps_its_height_over_a_step_in_the_ground);
     RUN(a_landing_flyer_is_in_the_air_until_it_is_down);
     RUN(the_landing_search_repeats_exactly);
     RUN(a_flyer_cruises_over_the_sea_not_the_sea_floor);
@@ -3871,7 +4230,13 @@ int main(int argc, char **argv) {
     RUN(a_flyer_without_hoverattack_attacks_in_runs);
     RUN(a_flyer_on_an_attack_run_stays_on_the_map);
     RUN(a_dropped_shot_falls_onto_its_aim);
-    RUN(a_patrolling_flyer_slows_round_its_points);
+    RUN(a_patrolling_flyer_carries_its_speed_round_its_points);
+    RUN(a_flyer_hooks_round_onto_a_point_off_its_facing);
+    RUN(a_dragon_sent_back_keeps_its_speed_unless_its_point_is_near);
+    RUN(a_flyer_cuts_its_queued_corners_at_speed);
+    RUN(a_flyer_carries_its_speed_through_a_turn_by_its_size);
+    RUN(a_hover_attacker_facing_away_comes_round_onto_its_target);
+    RUN(a_flyer_on_guard_flies_a_triangle_round_its_charge);
     TEST_SUITE("State hash");
     RUN(a_repeated_run_hashes_the_same);
     RUN(a_cold_planner_hashes_the_same);

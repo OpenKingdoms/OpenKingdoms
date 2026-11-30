@@ -5616,10 +5616,11 @@ TEST(noair_weapon_drops_a_flyer_that_takes_off) {
     ASSERT_EQ_INT(0, held);
 }
 
-/* D-026: a flyer holds fire on the ground and while it climbs, and each
- * weapon's first shot leaves only once it cruises, where a shot as it
- * lifted off would start under its feet (legacy:24543, legacy:25797). */
-TEST(a_climbing_flyer_holds_fire_until_it_cruises) {
+/* D-026: a flyer holds fire on the ground and for its first 8 px of
+ * climb, where a shot as it lifted off would start under its feet, and
+ * each weapon's first shot leaves well short of its cruise height, as the
+ * original's does (legacy:24543, legacy:25797). */
+TEST(a_climbing_flyer_holds_fire_for_its_first_8_px) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     UnitDef *fd = lf_def(LF_HAWK);
     fd->weapons[0] = Units_GetDef(LF_ARCHER)->weapons[0];
@@ -5657,7 +5658,7 @@ TEST(a_climbing_flyer_holds_fire_until_it_cruises) {
     for (int i = 0; i < 2; i++) {
         ASSERT(first[i] >= 0);
         ASSERT_EQ_INT(i, slot[i]);
-        ASSERT(alt[i] >= 100.0f);
+        ASSERT(alt[i] >= 8.0f && alt[i] < 100.0f);
     }
 }
 
@@ -6336,6 +6337,41 @@ TEST(crusades_balance_reads_unitscb_in_place_of_units) {
     ASSERT_EQ_INT(2500, std_hp);
 }
 
+/* A guard whose stance lets it takes an enemy that comes near, as a unit
+ * with no order does, and guards again once it is gone. One told to hold
+ * its fire does not. Seen in the original. */
+TEST(a_guard_takes_an_enemy_near_it_by_its_stance) {
+    int kind[2], target[2], back_kind[2], back_target[2], foe[2];
+    for (int passive = 0; passive < 2; passive++) {
+        ASSERT_NOT_NULL(lf_world(0, 0));
+        int c = lf_spawn(LF_TARGET, 1, LF_SX, LF_ROW);
+        int g = Units_Spawn(LF_ROVER, 1, 0, LF_SX - 60, LF_ROW);
+        ASSERT(c >= 0 && g >= 0);
+        if (passive) Units_DebugSetAggro(g, UNIT_AGGRO_PASSIVE);
+        ASSERT_EQ_INT(1, Units_OrderGuard(g, c));
+        for (int i = 0; i < 60; i++) Units_TickEngines();
+        int s = lf_spawn(LF_TARGET, 2, LF_SX + 150, LF_ROW);
+        ASSERT(s >= 0);
+        foe[passive] = s;
+        for (int i = 0; i < 60; i++) Units_TickEngines();
+        kind[passive] = lf_unit(g)->cmd_kind;
+        target[passive] = lf_unit(g)->target;
+        Units_DebugRemove(s);
+        for (int i = 0; i < 60; i++) Units_TickEngines();
+        back_kind[passive] = lf_unit(g)->cmd_kind;
+        back_target[passive] = lf_unit(g)->target;
+        if (!passive) ASSERT_EQ_INT(c, back_target[0]);
+        lf_end();
+    }
+    printf("(free: order %d on %d, then %d; holding fire: order %d on %d) ", kind[0],
+           target[0], back_kind[0], kind[1], target[1]);
+    ASSERT_EQ_INT(UNIT_CMD_ATTACK, kind[0]);
+    ASSERT_EQ_INT(foe[0], target[0]);
+    ASSERT_EQ_INT(UNIT_CMD_GUARD, back_kind[0]);
+    ASSERT_EQ_INT(UNIT_CMD_GUARD, kind[1]);
+    ASSERT(target[1] != foe[1]);
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     TEST_SUITE("What the feature hook hears");
@@ -6407,6 +6443,7 @@ int main(int argc, char **argv) {
     RUN(the_computers_engage_passes_over_what_its_leash_cannot_reach);
     RUN(a_unit_that_answered_a_hit_walks_back_to_its_post);
     RUN(a_guard_attacks_what_hits_the_unit_it_guards);
+    RUN(a_guard_takes_an_enemy_near_it_by_its_stance);
     RUN(a_patroller_breaks_off_at_its_leash_and_resumes_its_route);
     RUN(a_patrolling_builder_mends_what_it_passes_and_goes_on);
     RUN(a_blade_never_strikes_a_flyer_in_the_air);
@@ -6511,7 +6548,7 @@ int main(int argc, char **argv) {
     RUN(a_wall_is_never_picked_but_falls_when_ordered);
     RUN(swordsman_strikes_an_enemy_standing_beside_it);
     RUN(noair_weapon_drops_a_flyer_that_takes_off);
-    RUN(a_climbing_flyer_holds_fire_until_it_cruises);
+    RUN(a_climbing_flyer_holds_fire_for_its_first_8_px);
     RUN(an_unfinished_kill_earns_nothing);
     RUN(monarch_attacks_large_structure);
     RUN(tower_aim_faces_target);

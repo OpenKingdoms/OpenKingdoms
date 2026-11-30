@@ -1149,10 +1149,13 @@ pull request, not here.
   choice are in the state hash and the unit record, so the choice is
   deterministic. A landing refused at the point was not taken as the
   sign, as a lone flyer sent over the sea would then give its point up.
-- Measured: Harpies sent to one point, with the flyer's own mover
-  (D-051), were all down by tick 1282 for ten, 1612 for twenty and 1826
-  for thirty. Ending on the ring alone it was 1312, 1532 and 1712, and
-  making for the point alone, before that mover, 2134, 4218 and 6042.
+- Slots: a move order for two flyers or more deals each a slot of its
+  own round the point, a footprint and a cell apart, in rings of six,
+  twelve and so on. The original's group move keeps a flock apart on
+  its way and then has it contend for the one point. A landing search
+  that finds no ground circles 32 px further out each try, to 480 px,
+  where the original circles at 160. A flyer stepping out of a crowd
+  does not count as still, however slowly it turns.
 - Citation: the manual describes no rule for it. The original was seen
   in play on 2026-11-14 and 2026-11-15.
 
@@ -1744,18 +1747,20 @@ pull request, not here.
   than that distance plus 160 px it steps out of a crowd by the other
   missions' rule, and from there on by the hover attack's own. It
   counts a point reached within 8 px. It faces the way it flies, on a
-  unit and on a point on the ground alike. Holding its point it turns
-  in place onto its target and then moves only along its heading, in
-  and out along the line to the target, with its speed kept from tick
-  to tick. Backwards it moves no faster than (2 brakerate +
-  acceleration) / (2 - acceleration / maxvelocity) a frame, and never
-  faster than its top speed, 0.05 px a tick for the Iron Beak and 0.27
-  for the Wisp. The top speed is the engine's own bound for a flyer
-  whose rates would give more. A point off that line,
-  a step out or a flight round the target, it turns and flies to. Past
-  stage 1, holding its point or flying round its target, it counts
-  toward its crowd score only the flyers sharing its cells that move
-  under 0.5 px a tick. Closing in, it counts every sharer. The score
+  unit and on a point on the ground alike. Holding its point and facing
+  away from its target it comes round with the speed it has, its point
+  riding with it (D-051). Facing the target's side it turns where it is
+  and then moves only along its heading, in and out along the line to
+  the target, with its speed kept from tick to tick. Backwards it moves
+  no faster than (2 brakerate + acceleration) / (2 - acceleration /
+  maxvelocity) a frame, and never faster than its top speed, 0.05 px a
+  tick for the Iron Beak and 0.27 for the Wisp. The top speed is the engine's own bound for a flyer
+  whose rates would give more. A point off that line, a step out or a
+  flight round the target, it turns and flies to by the flyer's own
+  mover (D-051). Past stage 1, holding its point or flying round its
+  target, it counts toward its crowd score only the flyers sharing its
+  cells that move under 0.5 px a tick, and none that is itself stepping
+  out of a crowd. Closing in, it counts every sharer. The score
   carries over when it goes back to closing in, so sharers met on the
   way back still count at its first look.
 - Why: the original sends a target that fails a reach test on the
@@ -1768,15 +1773,18 @@ pull request, not here.
   flight as holding a flyer turned onto its target near its point
   (legacy:241346-241351) and moving it off its heading at the rate
   above, read from the original's flight (legacy:183961-184057). Seen
-  in the original: no flyer ever moves across its heading, and on a
-  move order none flies backwards. Holding a hover attack, Wisps and
-  Sky Knights glide in and out along the line to their target with
-  momentum, the only time a flyer moves backwards. So the engine keeps
-  the trace's rate for that one way and none across. An Iron Beak, at 0.05 px a tick, all but
-  holds, which is what was seen of it. Stage 3 picks the standoff as
-  the trace reads it (legacy:30254-30315), so a flyer nearer than its
-  distance backs out to it at that rate. In
-  the original a flyer passing through a holding Wisp does not reliably
+  in the original: no flyer strafes. Flyers do move a little sideways
+  and backwards, dragons most plainly, at a small part of their speed.
+  Holding a hover attack, Wisps and Sky Knights glide in and out along
+  the line to their target with momentum. So the engine keeps the
+  trace's rate for backing out of a hold and for a point it creeps onto
+  in flight, and a hold moves none across. An Iron Beak, at 0.05 px a
+  tick, all but holds, which is what was seen of it. Coming round with
+  way on while it faces away is ours: turning on the spot there dropped
+  all of a dragon's speed at each new target. Stage 3 picks the
+  standoff as the trace reads it (legacy:30254-30315), so a flyer
+  nearer than its distance backs out to it at that rate. In the
+  original a flyer passing through a holding Wisp does not reliably
   push it out, and one that settles on its spot does, so passers are
   left out of the count.
 - Citation: the far test and the formation move (legacy:30139,
@@ -1939,26 +1947,23 @@ pull request, not here.
   inside the map, where the original sends a flyer near the edge 800 px
   back in. A flyer attacking another flyer stands off it and fires, as
   the engine did before, where the original hands it to another mission.
-  A flyer on patrol takes its next leg once within 128 px of its point,
-  unless that next point is as near, and flies its patrol point to
-  point.
+  A flyer on patrol flies to a point drawn within 24 px of each of its
+  points, hooking onto the next there as on queued moves (D-051), and
+  flies its patrol point to point.
 - Why: the formation move, the edge push and the air to air mission are
   missions the engine does not have yet, and the run's own legs cover
   the approach. A patrol leg walked to within 8 px braked every flyer to
-  a stop on each point, which the playtest saw on Parrots. Since
-  2026-11-15 a patroller slows for the turn onto its next leg by how
-  sharp it is, as on queued moves (D-051). In a reversal it now all but
-  stops: the Parrot's values come down to 0.04 of 2.46 px a tick, where
-  the 128 px rule alone kept about 0.6. No Parrot was measured in the
-  original. Its reversal rests on the Wisp's 136 degree reversals, which
-  came down to 0 to 0.25 of its speed, and on D-051's line for the turn
-  a flyer stops for. The Dirigible's patrol turns were judged by eye to
-  match its queued ones.
+  a stop on each point, which the playtest saw on Parrots. Frame grabs
+  of the original show a Wisp on a mission's patrol pass within 3 to 22
+  px of its points at turns of 30 to 180 degrees and turn only on or
+  after them, so a leg makes for the point itself and not for 128 px
+  short of it.
 - Citation: the run (legacy:28491-29118), the reach test and formation
   move (legacy:28572-28630), the edge push (legacy:28854-28924), the
   flying target and dropped key handed elsewhere (legacy:28524-28545),
-  the patrol leg (legacy:26275).
-  docs/notes/2026-09-04-combat-mechanics.md. The manual is silent.
+  the patrol leg (legacy:26275), whose 128 px the grabs of a mission's
+  patrol do not show. docs/notes/2026-09-04-combat-mechanics.md. The
+  manual is silent.
 
 ## D-050: W, A, S and D pan, and Attack and Stop sit on B and N
 
@@ -1974,39 +1979,57 @@ pull request, not here.
   gives N to MoveToNextUnit and binds no letter to the camera. The
   manual is silent. These are the keys of the Standard scheme (D-057).
 
-## D-051: A flyer's turns and bank follow recordings, not a traced rule
+## D-051: A flyer carries its speed round a turn and banks into it
 
-- Change: a flyer in the air slows for each turn by how sharp it is,
-  to top times 1 - turn / the turn it stops for, and never below 0.03
-  of top. The turn it stops for runs straight from 130 degrees at
-  turnrate 100 to 95 at 1000. Over that speed it shuts its thrust and
-  slows by brakerate or by its drag, whichever is more, and it turns
-  faster as it slows, up to its turninplacerate at a standstill. It
-  starts a turn of up to 120 degrees short of a point it could not
-  come round over while heading at it, and it brakes for a point inside
-  the circle it is turning on. On a patrol it brakes for where the leg
-  ends, 128 px short of the point (D-049), or for the point itself
-  while the next point is as near. A move with a queued corner ends on
-  reaching its point without waiting out the move's hold of rand(10) +
-  5 frames. It banks into a turn by 40 degrees times its `bankscale`
-  times its speed over top, peaking at the middle of the turn and coming
-  back level after it, capped at 68 degrees and none for a turn under 5.
-  The bank is drawn only and is not part of the simulation. A hover
-  attacker holding its point glides along its heading with the same
-  thrust and brake, and backs no faster than D-039 allows.
+- Change: a flyer in the air hooks round onto its point. Its facing
+  turns onto the point at its turnrate and it flies the way it faces,
+  its course leading its facing toward the point by no more than 15
+  degrees. A slow flyer gains speed to 0.22 of its top speed while the
+  point is a quarter turn or more off its facing, and from there by the
+  cosine squared of the angle to its top speed facing the point. A fast
+  one does not brake for the turn. It eases by its drag alone toward
+  the same shape with 0.3 of its top speed at its foot. It brakes only
+  to stop on a point, or as far as the circle it turns on must shrink
+  to reach its point. A point inside the smallest such circle it creeps
+  to at its backing rate (D-039), and a point close behind it that it
+  would back onto sooner than it would come round, it backs onto. So
+  none strafes, and none on a move turns on the spot.
+- Corners: a move with a queued corner ends on reaching its ring, 80 to
+  144 px short of the point, where the original's move ends
+  (legacy:25066-25110), without waiting out the move's hold of
+  rand(10) + 5 frames. A patrol leg makes for a point drawn within 24
+  px of its patrol point and ends within 8 px of it. Both reaches grow
+  to where a turn at top speed comes out on the next leg, to half that
+  leg and 320 px at the most, and from there the flyer hooks onto its
+  next point.
+- Bank: it rolls into a turn by 32 degrees times its `bankscale` times
+  the best share of its top speed it had in the turn times the share of
+  a quarter turn it has still to make, and by up to three tenths of
+  that as its course leads its facing. It rolls in by a tenth of the
+  gap a tick, 5 degrees a frame at the most, and comes back level by
+  1.5 percent a tick. It is capped at 54 degrees and there is none of
+  the first share with under 5 degrees to turn. The bank is drawn only
+  and is not part of the simulation.
 - Why: the trace's flyer mover turns all but brakerate of the speed
-  onto the heading, which reads as keeping speed round a turn.
-  Recordings of the original at 1:1, tracked frame by frame, show every
-  flyer slowing for its turns, on moves, attack runs and hover attack
-  flights, and banking. Patrol turns were judged by eye to match. The
-  rules above are fitted to those recordings. The circle and the start
-  short of a point are the engine's own, so a flyer never rings a point
-  it cannot reach. Waiting out the hold at a queued corner held a fast
-  flyer still in mid air at full speed, and the original flies on
-  through its corners.
-- Citation: the mover (legacy:183869-184070). The recordings' figures
-  are in the pull request that brought this entry in. The manual is
-  silent.
+  onto the heading, which reads as keeping speed round a turn and as
+  never moving off the heading. Frame grabs of the original show
+  otherwise: a Wisp keeps 0.80 to 0.89 of its speed through a turn of
+  30 degrees, 0.61 to 0.78 through 52, 0.32 to 0.39 through a quarter
+  turn and 0.11 in a reversal. The engine keeps the shape and is
+  deliberately gentler: about two thirds through a quarter turn and
+  four tenths in a reversal. Judged by eye on dragons beside
+  the original, a flyer that all but stops to turn reads as hanging in
+  the air, and one that carries its speed round, banked, reads as
+  flying and answers an order sooner. The original's Wisp also flies
+  onto its patrol points, passing 3 to 22 px from them, and its ring is
+  the same for a fast and a slow flyer. Ours gives a corner up early
+  enough to come out on its next leg. Waiting out the hold at a queued
+  corner held a fast flyer still in mid air.
+- Citation: the mover (legacy:183869-184070). The grabs' figures and
+  how they were taken are in the pull request that brought this entry
+  in. `a_flyer_carries_its_speed_through_a_turn_by_its_size` and
+  `a_flyer_cuts_its_queued_corners_at_speed` in
+  `src/render/test_movement.c`. The manual is silent.
 
 ## R-008: A reel's soundtrack goes through the game's mixer
 
@@ -2105,5 +2128,29 @@ pull request, not here.
   the original draws during the snort is not known.
 - Citation: `blit_change` in `src/render/main_menu.c`. The manual is
   silent.
+
+## D-060: A flyer is never under the ground it flies over
+
+- Change: a flyer climbs and comes down 0.5 px of height a tick, the
+  same for every flyer and both ways. It makes for its cruise height
+  over the ground it is over, or the sea. Where the ground under it
+  steps it keeps the height it has and comes to its cruise height over
+  the new ground at that rate, and it is never less than 1 px above the
+  ground it is over.
+- Why: the rate is the original's. Frame grabs of a Wisp, a Sky Knight
+  and a Dirigible taking off show each climb 1 px of height a frame in
+  a straight line, flying off as it climbs, to cruise heights of 150,
+  150 and 200. Coming down was compared by eye and matches. The engine
+  had climbed at half the flyer's top speed a tick, four to nine times
+  as fast, and had set a flyer straight to its height over each new
+  piece of ground. Seen in the original: a flyer that cruises low, a
+  Sky Knight, rises and falls with the ground, and one that meets a
+  cliff too tall for its climb does not clear it, its shadow showing
+  above it. The floor of 1 px is the one departure, kept so no flyer is
+  drawn in the ground. The rate is one constant, `FLYER_CLIMB_PPT`.
+- Citation: the grabs' figures are in the pull request that brought
+  this entry in. `a_flyer_keeps_its_height_over_a_step_in_the_ground`
+  in `src/render/test_movement.c`. The manual is silent on a flyer's
+  height.
 
 *(More entries added as deviations land.)*
