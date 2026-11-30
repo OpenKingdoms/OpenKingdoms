@@ -1629,7 +1629,9 @@ pull request, not here.
   however steep its line. A shot leads a moving target as the original
   does, but the unit aims its body, turret and script at the target
   where it stands, so a shot at a crossing target leaves off its
-  barrel, by more the slower the shot. A mind control shot follows the
+  barrel, by more the slower the shot. Lightning strikes the tick it
+  fires and takes no lead, where the original's flies to a led aim at
+  its weaponvelocity. A mind control shot follows the
   original's reach instead. It strikes only a unit in its own 16 px
   cell whose turned selection quad and model span hold it, flies at its
   weaponvelocity along its line, lasts its range at its speed across
