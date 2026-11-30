@@ -12,6 +12,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 #define MOCK_DEFS  12
@@ -23,6 +24,7 @@ static int g_unit_count;
 static int g_buildable_counts[MOCK_DEFS];
 static int g_buildables[MOCK_DEFS][4];
 static int g_begin_calls;
+static int g_begun_of[MOCK_DEFS];
 static int g_last_builder;
 static int g_last_build_def;
 static int g_site_clear = 1;
@@ -52,12 +54,14 @@ static int32_t g_mock_spend;
 static int32_t g_path_wall_x;
 static int g_path_walled;
 static int g_path_calls;
+/* With g_path_short set, a route ends that far short of its goal. */
+static int32_t g_path_short;
 
 int TAK_PathPlanQuery(const struct GameWorld *world,
                       int32_t start_x, int32_t start_y,
                       int32_t goal_x, int32_t goal_y,
                       const TAK_PathQuery *query, TAK_Path *out_path) {
-    (void)world; (void)start_x; (void)start_y; (void)query;
+    (void)world; (void)query;
     g_path_calls++;
     if (!out_path) return 0;
     memset(out_path, 0, sizeof(*out_path));
@@ -65,6 +69,12 @@ int TAK_PathPlanQuery(const struct GameWorld *world,
     out_path->count = 1;
     out_path->x[0] = goal_x;
     out_path->y[0] = goal_y;
+    int64_t dx = (int64_t)start_x - goal_x, dy = (int64_t)start_y - goal_y;
+    if (g_path_short > 0 && dx * dx + dy * dy > (int64_t)g_path_short * g_path_short) {
+        double len = sqrt((double)(dx * dx + dy * dy));
+        out_path->x[0] = goal_x + (int32_t)(dx * g_path_short / len);
+        out_path->y[0] = goal_y + (int32_t)(dy * g_path_short / len);
+    }
     return 1;
 }
 
@@ -93,11 +103,20 @@ int TAK_PathGroundConnected(const struct GameWorld *world,
            (ay >= g_conn_y) == (by >= g_conn_y);
 }
 
-/* Only the class a test names BOAT is found, and it needs water. */
-static MoveClassDef g_boat_class;
+/* Only the classes a test names are found: BOAT needs water, WADER walks
+ * deep water and CLIMBER only shallows. */
+static MoveClassDef g_boat_class, g_wader_class, g_climber_class;
 const MoveClassDef *TAK_MoveInfo_Find(const MoveInfoTable *table,
                                       const char *name) {
     (void)table;
+    if (name && strcmp(name, "WADER") == 0) {
+        g_wader_class.max_water_depth = 10000;
+        return &g_wader_class;
+    }
+    if (name && strcmp(name, "CLIMBER") == 0) {
+        g_climber_class.max_water_depth = 20;
+        return &g_climber_class;
+    }
     if (!name || strcmp(name, "BOAT") != 0) return NULL;
     g_boat_class.min_water_depth = 10;
     return &g_boat_class;
@@ -171,6 +190,19 @@ const UnitDef *Units_GetDef(int idx) {
 }
 int Units_GetDefCount(void) { return MOCK_DEFS; }
 
+/* As units.c counts it: the seat's live units of the type, frames too. */
+int Units_TypeCapReached(int player_id, int def_idx) {
+    if (def_idx < 0 || def_idx >= MOCK_DEFS || g_defs[def_idx].total_allowed == 0)
+        return 0;
+    if (g_defs[def_idx].total_allowed < 0) return 1;
+    int n = 0;
+    for (int i = 0; i < g_unit_count; i++)
+        n += g_units[i].player_id == player_id && g_units[i].def_idx == def_idx &&
+             (g_units[i].alive == UNIT_ALIVE_ACTIVE ||
+              g_units[i].alive == UNIT_ALIVE_TRANSPORTED);
+    return n >= g_defs[def_idx].total_allowed;
+}
+
 GameWorld *World_Get(void) { return (GameWorld *)g_world; }
 
 const Unit *Units_GetActive(int *out_count) {
@@ -208,6 +240,10 @@ int Units_PlayersAreEnemies(int a, int b) {
     if (ta <= 0 || tb <= 0) return a != b;
     return ta != tb;
 }
+
+/* No neutral seat and no order list here: they are a campaign's. */
+int Units_HoldsFireOn(int attacker, int target) { (void)attacker; (void)target; return 0; }
+int MissionOrders_Holds(int handle) { (void)handle; return 0; }
 
 int Units_CanAttackTarget(int handle, int target_handle) {
     return handle >= 0 && target_handle >= 0 && handle != target_handle;
@@ -270,7 +306,7 @@ int Units_FindByStableId(uint32_t stable_id) {
         if (g_units[i].stable_id == stable_id && g_units[i].alive >= 1) return i;
     return -1;
 }
-int Units_OrderSetWeaponSlot(int handle, int slot) {
+int Units_OrderSwitchWeapon(int handle, int slot) {
     if (handle < 0 || handle >= g_unit_count || slot < 0 || slot > 2) return 0;
     const UnitDef *d = Units_GetDef(g_units[handle].def_idx);
     if (!d || slot >= d->num_weapons) return 0;
@@ -414,6 +450,7 @@ int Units_BeginBuildingForUnit(int builder_handle,
     g_last_build_x = world_x;
     g_last_build_y = world_y;
     g_begin_calls++;
+    if (building_def_idx >= 0 && building_def_idx < MOCK_DEFS) g_begun_of[building_def_idx]++;
     g_last_builder = builder_handle;
     g_last_build_def = building_def_idx;
     if (builder_handle >= 0 && builder_handle < g_unit_count) {
@@ -469,6 +506,7 @@ static void reset_mock(GameWorld *w) {
     memset(g_buildables, 0, sizeof(g_buildables));
     g_unit_count = 0;
     g_begin_calls = 0;
+    memset(g_begun_of, 0, sizeof(g_begun_of));
     g_last_builder = -1;
     g_last_build_def = -1;
     g_site_clear = 1;
@@ -493,6 +531,7 @@ static void reset_mock(GameWorld *w) {
     g_path_wall_x = 0;
     g_path_walled = 0;
     g_path_calls = 0;
+    g_path_short = 0;
     g_conn_x = 0;
     g_conn_y = 0;
     g_conn_split = 0;
@@ -904,7 +943,7 @@ static int test_ai_builds_economy_then_production_then_combat(void) {
  * or a hell next, because that is where eleven of its unit types come
  * from. It stopped instead, having only ever considered the first
  * factory in the builder's list. */
-static int test_ai_moves_to_the_next_factory_at_the_limit(void) {
+static int test_ai_moves_to_the_next_factory_at_the_limit(int by_total_allowed) {
     GameWorld w;
     setup_ai_progression_fixture(&w);
     g_mock_mana = 5000;
@@ -928,8 +967,10 @@ static int test_ai_moves_to_the_next_factory_at_the_limit(void) {
     g_buildables[0][2] = 4;
     g_buildable_counts[4] = 1;
     g_buildables[4][0] = 5;
-    TAK_AI_DebugSetLimit(2, 2);
+    /* The castle's own totalallowed holds it as the profile's limit does. */
+    TAK_AI_DebugSetLimit(2, by_total_allowed ? -1 : 2);
     TAK_AI_DebugSetLimit(4, 2);
+    g_defs[2].total_allowed = by_total_allowed ? 2 : 0;
     TAK_AI_DebugSetWeight(2, 10.0f);
     TAK_AI_DebugSetWeight(4, 10.0f);
 
@@ -3611,6 +3652,16 @@ static int test_htn_the_fleet_table(void) {
     ASSERT_EQ_INT(AI_TASK_STAND, AI_Htn_FleetTask(&f, NULL));
     f.mark_known = 1;
     ASSERT_EQ_INT(AI_TASK_SHELL, AI_Htn_FleetTask(&f, NULL));
+    /* A-019. A wave at sea in a ship is sailed with by whatever ships there
+     * are, after enemy ships off home. */
+    f.crossing = 1;
+    f.ships = 1;
+    ASSERT_EQ_INT(AI_TASK_ESCORT, AI_Htn_FleetTask(&f, NULL));
+    f.enemy_ships = 1;
+    f.near_home = 1;
+    ASSERT_EQ_INT(AI_TASK_HUNT, AI_Htn_FleetTask(&f, NULL));
+    f.ships = 0;
+    ASSERT_EQ_INT(AI_TASK_STAND, AI_Htn_FleetTask(&f, NULL));
     return 0;
 }
 
@@ -3707,6 +3758,160 @@ static int ferries_for_walkers(int walkers, int convoy) {
     if (TAK_AI_LoadState(buf, TAK_AI_StateBytes()) != 0) return -1;
     if (TAK_AI_DebugFerries(2) != n || TAK_SimHash_AI(TAK_SIM_HASH_SEED) != hash) return -2;
     return n;
+}
+
+/* A-019. A cut off seat's warship sails with a wave crossing in a ship and
+ * goes at an enemy ship near it, out of the reach of home, and the armed
+ * transport crosses with its fire on. With A-019 off none of it. */
+static int crossing_covered(int landing) {
+    GameWorld w;
+    static const int loner[5] = { 0, 2, 0, 2, 2 };
+    setup_hostility_fixture(&w, loner);
+    g_visible = 1;
+    g_conn_split = 1;
+    g_conn_x = 3100;
+    g_conn_y = 1000;
+    g_conn_climbs = 40;
+    g_can_carry = 1;
+    if (!landing) TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_LANDING);
+    enum { GUN = 10 };
+    int troop = hf_troop(2);
+    int32_t bx = g_units[troop].world_x, by = g_units[troop].world_y;
+    /* One more than the hold, so one stays home and the seat is still cut off. */
+    for (int k = 1; k < 5; k++) hf_add_unit(2, HF_TROOP, bx + 16 * k, by);
+    strcpy(g_defs[HF_FERRY].unitname, "VERTRANS");
+    strcpy(g_defs[HF_FERRY].category, "VER SHIP TRANSPORT");
+    strcpy(g_defs[HF_FERRY].movement_class, "BOAT");
+    g_defs[HF_FERRY].max_velocity = 2.0f;
+    g_defs[HF_FERRY].max_slope = 40;
+    g_defs[HF_FERRY].cap_flags = UNIT_CAP_TRANSPORT;
+    g_defs[HF_FERRY].transport_capacity = 4;
+    g_defs[HF_FERRY].num_weapons = 1;
+    g_defs[HF_FERRY].weapons[0].range = 200;
+    strcpy(g_defs[GUN].unitname, "VERFLAG");
+    strcpy(g_defs[GUN].category, "VER SHIP ATTACK");
+    strcpy(g_defs[GUN].movement_class, "BOAT");
+    g_defs[GUN].max_velocity = 3.0f;
+    g_defs[GUN].max_slope = 40;
+    g_defs[GUN].num_weapons = 1;
+    g_defs[GUN].weapons[0].range = 200;
+    g_defs[GUN].weapons[0].damage = 40;
+    g_defs[GUN].sight_distance = 300;
+    int ship = hf_add_unit(2, HF_FERRY, bx + 64, by + 300);
+    g_units[ship].carried_by = -1;
+    int gun = hf_add_unit(2, GUN, bx - 900, by + 900);
+    g_units[gun].carried_by = -1;
+    TAK_AI_DebugSetWaveTarget(2, 0);
+    int tick = 60;
+    for (int k = 0; k < 6 && TAK_AI_DebugFerryStage(2) == 0; k++, tick += 60)
+        hf_run_ticks(&w, tick, 1);
+    if (TAK_AI_DebugFerryStage(2) != 1) return -1;
+    int aggro = g_units[ship].aggro_mode;
+    /* The wave and its ship reach the shore, and the wave goes aboard. */
+    int riders[8], n = 0;
+    for (int i = 0; i < g_unit_count; i++) {
+        if (g_units[i].player_id != 2 || g_units[i].cmd_kind != UNIT_CMD_MOVE) continue;
+        if (i != ship && g_units[i].def_idx != HF_TROOP) continue;
+        if (i != ship && n < 8) riders[n++] = i;
+        g_units[i].world_x = g_units[i].cmd_x;
+        g_units[i].world_y = g_units[i].cmd_y;
+        g_units[i].cmd_kind = UNIT_CMD_NONE;
+    }
+    hf_run_ticks(&w, tick, 1);
+    tick += 60;
+    if (TAK_AI_DebugFerryStage(2) != 2) return -2;
+    for (int k = 0; k < n; k++) {
+        g_units[riders[k]].alive = UNIT_ALIVE_TRANSPORTED;
+        g_units[riders[k]].carried_by = (int16_t)ship;
+        g_units[ship].cargo_count++;
+    }
+    g_units[ship].cmd_kind = UNIT_CMD_NONE;
+    hf_run_ticks(&w, tick, 1);
+    tick += 60;
+    if (TAK_AI_DebugFerryStage(2) != 3) return -3;
+    /* Out at sea, past the reach of home. */
+    g_units[ship].world_x = bx - 1900;
+    g_units[ship].world_y = by + 600;
+    g_units[gun].cmd_kind = UNIT_CMD_NONE;
+    hf_run_ticks(&w, tick, 1);
+    tick += 60;
+    int64_t dx = (int64_t)g_units[gun].cmd_x - g_units[ship].world_x;
+    int64_t dy = (int64_t)g_units[gun].cmd_y - g_units[ship].world_y;
+    int covered = g_units[gun].cmd_kind == UNIT_CMD_MOVE && dx * dx + dy * dy <= 576 * 576;
+    /* An enemy ship off the crossing is gone at. */
+    int raider = hf_add_unit(1, GUN, g_units[ship].world_x - 500, g_units[ship].world_y);
+    g_units[raider].carried_by = -1;
+    hf_run_ticks(&w, tick, 1);
+    int fought = g_units[gun].cmd_kind == UNIT_CMD_ATTACK && g_units[gun].target == raider;
+    g_can_carry = 0;
+    g_conn_climbs = 0;
+    printf("[%s: %d covered, %d fought, transport stance %d] ", landing ? "on" : "off",
+           covered, fought, aggro);
+    return covered * 100 + fought * 10 + aggro;
+}
+
+static int test_ai_a_crossing_at_sea_is_covered(void) {
+    ASSERT_EQ_INT(110 + UNIT_AGGRO_DEFENSIVE, crossing_covered(1));
+    ASSERT_EQ_INT(UNIT_AGGRO_PASSIVE, crossing_covered(0));
+    return 0;
+}
+
+/* A-019. A flying transport lands its wave where it flies over the fewest
+ * enemy arms on the way, not by the shortest walk past a fortress. */
+static int flight_landing(int landing, int32_t *x, int32_t *y) {
+    GameWorld w;
+    static const int loner[5] = { 0, 2, 0, 2, 2 };
+    setup_hostility_fixture(&w, loner);
+    g_visible = 0;
+    g_conn_split = 1;
+    g_conn_x = 3100;
+    g_conn_y = 2400;
+    g_can_carry = 1;
+    if (!landing) TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_LANDING);
+    int troop = hf_troop(2);
+    int32_t bx = g_units[troop].world_x, by = g_units[troop].world_y;
+    for (int k = 1; k < 4; k++) hf_add_unit(2, HF_TROOP, bx + 16 * k, by);
+    strcpy(g_defs[HF_FERRY].unitname, "TARSHIP");
+    strcpy(g_defs[HF_FERRY].category, "TAR AIR TRANSPORT");
+    g_defs[HF_FERRY].max_velocity = 3.0f;
+    g_defs[HF_FERRY].can_fly = 1;
+    g_defs[HF_FERRY].cap_flags = UNIT_CAP_TRANSPORT;
+    g_defs[HF_FERRY].transport_capacity = 4;
+    int ferry = hf_add_unit(2, HF_FERRY, bx + 64, by);
+    g_units[ferry].carried_by = -1;
+    /* A fort on the straight line in from home to the monarch it aims at. */
+    for (int k = 0; k < 30; k++) hf_add_unit(1, HF_TROOP, 1600 + 16 * (k % 6), 128 + 16 * (k / 6));
+    TAK_AI_DebugSetWaveTarget(2, 0);
+    for (int k = 0; k < 6 && TAK_AI_DebugFerryStage(2) == 0; k++)
+        hf_run_ticks(&w, 60 + 60 * k, 1);
+    g_can_carry = 0;
+    if (TAK_AI_DebugFerryAim(2) != 0) return -1;
+    return TAK_AI_DebugFerryLanding(2, x, y);
+}
+
+/* How near the flight from (ax, ay) to (bx, by) passes the fort at (fx, fy),
+ * squared. */
+static double flight_pass(double ax, double ay, double bx, double by, double fx, double fy) {
+    double dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+    double t = len2 > 0 ? ((fx - ax) * dx + (fy - ay) * dy) / len2 : 0;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    double px = ax + t * dx - fx, py = ay + t * dy - fy;
+    return px * px + py * py;
+}
+
+static int test_ai_a_flyer_lands_clear_of_the_arms_on_its_way(void) {
+    int32_t ox = 0, oy = 0, fx = 0, fy = 0;
+    ASSERT_EQ_INT(1, flight_landing(0, &fx, &fy));
+    ASSERT_EQ_INT(1, flight_landing(1, &ox, &oy));
+    double home_x = 200 * 16 + 40 + 64, home_y = 10 * 16;
+    double off = flight_pass(home_x, home_y, fx, fy, 1640, 160);
+    double on = flight_pass(home_x, home_y, ox, oy, 1640, 160);
+    printf("[landing without the way (%d,%d) passes the fort at %.0f px squared, with it "
+           "(%d,%d) at %.0f] ", fx, fy, off, ox, oy, on);
+    ASSERT_TRUE(off < 256.0 * 256.0);
+    ASSERT_TRUE(on > 384.0 * 384.0);
+    return 0;
 }
 
 static int test_ai_a_large_army_runs_more_than_one_ferry(void) {
@@ -3939,6 +4144,25 @@ static int test_ai_a_builder_finds_a_shore_near_itself(void) {
     ASSERT_EQ_INT(HF_FERRY, g_last_build_def);
     ASSERT_EQ_INT(mason, g_last_builder);
     ASSERT_TRUE(g_last_build_x >= bx + 400);
+    /* A-019. Enemy arms on that shore would kill the frame, so it goes up
+     * clear of them. Without A-019 it goes up beside them. */
+    int32_t ex = g_last_build_x, ey = g_last_build_y;
+    for (int k = 0; k < 4; k++) hf_add_unit(1, HF_TROOP, ex + 16 * k, ey);
+    w.map_pixels_w = w.map_pixels_h = 8192;
+    for (int landing = 1; landing >= 0; landing--) {
+        g_units[mason].cmd_kind = UNIT_CMD_NONE;
+        g_units[mason].build_target = -1;
+        memset(g_begun_of, 0, sizeof(g_begun_of));
+        if (!landing) TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_LANDING);
+        g_path_walled = 1;
+        hf_run_ticks(&w, landing ? 120 : 2400, 1);
+        g_path_walled = 0;
+        int64_t dx = g_last_build_x - ex, dy = g_last_build_y - ey;
+        printf("[shore under arms, A-019 %s: ship %d px from them] ", landing ? "on" : "off",
+               (int)sqrt((double)(dx * dx + dy * dy)));
+        ASSERT_EQ_INT(1, g_begun_of[HF_FERRY]);
+        ASSERT_TRUE(landing ? dx * dx + dy * dy > 512 * 512 : dx * dx + dy * dy < 256 * 256);
+    }
     return 0;
 }
 
@@ -3985,6 +4209,111 @@ static int test_ai_a_yard_goes_up_on_open_water(void) {
         ASSERT_EQ_INT(YARD, g_last_build_def);
         if (variant == 0) ASSERT_TRUE(g_last_build_x - 160 >= g_open_water_x - 16);
         g_open_water_x = 0;
+    }
+    /* A-019. A builder works a yard from where its walk really ends, as the
+     * engine has it. Walks ending 220 px short, the yards near home are out
+     * of its reach and it builds by itself. Without A-019 it takes home's. */
+    for (int landing = 1; landing >= 0; landing--) {
+        GameWorld w;
+        static const int loner[5] = { 0, 2, 0, 2, 2 };
+        setup_hostility_fixture(&w, loner);
+        g_visible = 0;
+        g_conn_split = 1;
+        g_conn_x = 3100;
+        g_conn_y = 1000;
+        g_conn_climbs = 40;
+        int troop = hf_troop(2);
+        enum { YARD = 8, MASON = 9 };
+        strcpy(g_defs[HF_FERRY].unitname, "VERTRANS");
+        strcpy(g_defs[HF_FERRY].category, "VER SHIP TRANSPORT");
+        strcpy(g_defs[HF_FERRY].movement_class, "BOAT");
+        g_defs[HF_FERRY].max_velocity = 2.0f;
+        g_defs[HF_FERRY].max_slope = 40;
+        g_defs[HF_FERRY].cap_flags = UNIT_CAP_TRANSPORT;
+        g_defs[HF_FERRY].transport_capacity = 4;
+        strcpy(g_defs[YARD].unitname, "VERASY");
+        strcpy(g_defs[YARD].category, "VER FACTORY");
+        g_defs[YARD].cap_flags = UNIT_CAP_BUILDER;
+        g_defs[YARD].footprint_x = 6;
+        g_defs[YARD].footprint_z = 18;
+        g_buildable_counts[YARD] = 1;
+        g_buildables[YARD][0] = HF_FERRY;
+        strcpy(g_defs[MASON].unitname, "VERLIEGE");
+        strcpy(g_defs[MASON].category, "VER BUILDER");
+        g_defs[MASON].cap_flags = UNIT_CAP_BUILDER;
+        g_defs[MASON].max_velocity = 1.0f;
+        g_defs[MASON].build_distance = 200;
+        g_buildable_counts[MASON] = 1;
+        g_buildables[MASON][0] = YARD;
+        int32_t bx = g_units[troop].world_x, by = g_units[troop].world_y;
+        hf_add_unit(2, MASON, bx + 600, by);
+        g_path_short = 220;
+        if (!landing) TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_LANDING);
+        TAK_AI_DebugSetWaveTarget(2, 0);
+        hf_run_ticks(&w, 60, 2);
+        int64_t dx = g_last_build_x - (bx + 600), dy = g_last_build_y - by;
+        printf("[walk 220 px short, A-019 %s: yard %d px from the builder] ", landing ? "on" : "off",
+               (int)sqrt((double)(dx * dx + dy * dy)));
+        ASSERT_EQ_INT(1, g_begun_of[YARD]);
+        ASSERT_TRUE(landing ? dx * dx + dy * dy < 300 * 300 : dx * dx + dy * dy > 300 * 300);
+    }
+    /* A-019. Zhon's Beast Lord is a yard to the Tamer that summons it, and the
+     * Tamer's summoner is a step before. While neither is up the camp trains
+     * nothing for the walkers waiting at home. Without A-019, or on a
+     * mission, it trains on. */
+    for (int variant = 0; variant < 5; variant++) {
+        GameWorld w;
+        static const int loner[5] = { 0, 2, 0, 2, 2 };
+        setup_hostility_fixture(&w, loner);
+        g_visible = 0;
+        g_conn_split = 1;
+        g_conn_x = 3100;
+        g_conn_y = 1000;
+        int landing = variant < 2 || variant == 4, tamer_up = variant % 2 == 0;
+        if (variant == 4) {
+            w.mission.objective_count = 1;
+            w.mission.seats[2].present = w.mission.seats[2].strategic = 1;
+        }
+        enum { LORD = 8, TAMER = 9, HAND = 10, CAMP = 11 };
+        strcpy(g_defs[HF_FERRY].unitname, "ZONROC");
+        strcpy(g_defs[HF_FERRY].category, "ZON FLYER TRANSPORT");
+        g_defs[HF_FERRY].can_fly = 1;
+        g_defs[HF_FERRY].max_velocity = 3.0f;
+        g_defs[HF_FERRY].cap_flags = UNIT_CAP_TRANSPORT;
+        g_defs[HF_FERRY].transport_capacity = 4;
+        static const char *names[4] = { "ZONLORD", "ZONTRAIN", "ZONHAND", "ZONCAMP" };
+        for (int k = 0; k < 4; k++) {
+            strcpy(g_defs[LORD + k].unitname, names[k]);
+            strcpy(g_defs[LORD + k].category, "ZON BUILDER");
+            g_defs[LORD + k].cap_flags = UNIT_CAP_BUILDER;
+            g_defs[LORD + k].max_velocity = k < 3 ? 1.0f : 0.0f;
+            g_buildable_counts[LORD + k] = 2;
+            g_buildables[LORD + k][1] = HF_TROOP;
+        }
+        g_buildables[LORD][0] = HF_FERRY;
+        g_buildables[TAMER][0] = LORD;
+        g_buildables[HAND][0] = TAMER;
+        g_buildable_counts[CAMP] = 1;
+        g_buildables[CAMP][0] = HF_TROOP;
+        int troop = hf_troop(2);
+        int32_t bx = g_units[troop].world_x, by = g_units[troop].world_y;
+        for (int k = 1; k < 4; k++) hf_add_unit(2, HF_TROOP, bx + 24 * k, by + 24);
+        int walker = hf_add_unit(2, tamer_up ? TAMER : HAND, bx - 64, by);
+        hf_add_unit(2, CAMP, bx + 96, by + 96);
+        if (!landing) TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_LANDING);
+        TAK_AI_DebugSetWaveTarget(2, 0);
+        hf_run_ticks(&w, 60, 2);
+        int step = tamer_up ? LORD : TAMER;
+        printf("[%s, A-019 %s: %d %s begun by %d, %d troops] ", tamer_up ? "tamer" : "handler",
+               landing ? "on" : "off", g_begun_of[step], names[step - LORD], g_last_builder,
+               g_begun_of[HF_TROOP]);
+        if (landing && variant < 4) {
+            ASSERT_EQ_INT(1, g_begun_of[step]);
+            ASSERT_EQ_INT(walker, g_units[walker].cmd_kind == UNIT_CMD_BUILD ? walker : -1);
+            ASSERT_EQ_INT(0, g_begun_of[HF_TROOP]);
+        } else {
+            ASSERT_TRUE(g_begun_of[HF_TROOP] > 0);
+        }
     }
     return 0;
 }
@@ -4157,9 +4486,9 @@ static int test_ai_a_ship_on_other_water_is_no_boat(void) {
     return 0;
 }
 
-/* A-013. A seat one of whose walker classes walks to the target is not
- * cut off, though another cannot (#232's Lake Lokken): that one walks
- * and nothing waits for a boat. */
+/* A-013. One walker class that walks to the target leaves a seat not cut
+ * off (#232's Lake Lokken). A-019: one that only wades there, a Swamp Beast,
+ * does not while under half the walkers, and the rest are ferried. */
 static int test_ai_a_seat_one_walker_class_walks_from_is_not_cut_off(void) {
     GameWorld w;
     static const int loner[5] = { 0, 2, 0, 2, 2 };
@@ -4180,9 +4509,75 @@ static int test_ai_a_seat_one_walker_class_walks_from_is_not_cut_off(void) {
     g_defs[HF_CLIMBER].num_weapons = 1;
     g_defs[HF_CLIMBER].sight_distance = 140;
     g_defs[HF_CLIMBER].weapons[0].range = 40;
+    g_defs[HF_CLIMBER].weapons[0].damage = 40;
     hf_add_unit(2, HF_CLIMBER, g_units[hf_troop(2)].world_x, g_units[hf_troop(2)].world_y + 32);
     hf_run_ticks(&w, 120, 1);
     ASSERT_EQ_INT(-1, TAK_AI_DebugFerryAim(2));
+    /* Three troops the water stops and one wader that crosses it. */
+    for (int k = 0; k < 2; k++)
+        hf_add_unit(2, HF_TROOP, g_units[hf_troop(2)].world_x + 32 * (k + 1),
+                    g_units[hf_troop(2)].world_y);
+    hf_run_ticks(&w, 180, 1);
+    ASSERT_EQ_INT(-1, TAK_AI_DebugFerryAim(2));
+    strcpy(g_defs[HF_CLIMBER].movement_class, "WADER");
+    w.water_height = 0;
+    hf_run_ticks(&w, 240, 1);
+    ASSERT_EQ_INT(-1, TAK_AI_DebugFerryAim(2));
+    w.water_height = 40;
+    TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_LANDING);
+    hf_run_ticks(&w, 300, 1);
+    int before = TAK_AI_DebugFerryAim(2);
+    TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL);
+    hf_run_ticks(&w, 360, 1);
+    printf("[wader with three troops: aim %d, %d without A-019] ", TAK_AI_DebugFerryAim(2),
+           before);
+    ASSERT_EQ_INT(-1, before);
+    ASSERT_TRUE(TAK_AI_DebugFerryAim(2) >= 0);
+    /* Half the strength and more wading over walks, as before. */
+    for (int i = 0; i < g_unit_count; i++)
+        if (g_units[i].player_id == 2 && g_units[i].def_idx == HF_TROOP &&
+            i != hf_troop(2)) g_units[i].alive = 0;
+    hf_run_ticks(&w, 420, 1);
+    ASSERT_EQ_INT(-1, TAK_AI_DebugFerryAim(2));
+    return 0;
+}
+
+/* A-019. A seat ferried over for its waders judges the target's ground by a
+ * walker the water stops, so a rich enemy building on the seat's own ground
+ * that a wader could walk to is no aim. */
+static int test_ai_a_ferry_aims_by_a_walker_the_water_stops(void) {
+    GameWorld w;
+    static const int loner[5] = { 0, 2, 0, 2, 2 };
+    setup_hostility_fixture(&w, loner);
+    g_visible = 0;
+    g_conn_split = 1;
+    g_conn_x = 3100;
+    g_conn_y = 1000;
+    g_conn_climbs = 40;
+    w.water_height = 40;
+    enum { KEEP = 8 };
+    strcpy(g_defs[HF_CLIMBER].unitname, "ZONSWAMP");
+    strcpy(g_defs[HF_CLIMBER].category, "ZON MELEE ATTACK");
+    strcpy(g_defs[HF_CLIMBER].movement_class, "WADER");
+    g_defs[HF_CLIMBER].max_velocity = 1.0f;
+    g_defs[HF_CLIMBER].max_slope = 40;
+    g_defs[HF_CLIMBER].num_weapons = 1;
+    g_defs[HF_CLIMBER].weapons[0].range = 40;
+    strcpy(g_defs[KEEP].unitname, "ARAKEEP");
+    strcpy(g_defs[KEEP].category, "ARA");
+    g_defs[KEEP].build_cost = 5000;
+    /* The seat's first walker wades, the three after it do not. */
+    int troop = hf_troop(2);
+    g_units[troop].def_idx = HF_CLIMBER;
+    for (int k = 1; k < 4; k++)
+        hf_add_unit(2, HF_TROOP, g_units[troop].world_x + 32 * k, g_units[troop].world_y);
+    int keep = hf_add_unit(1, KEEP, 3600, 400);
+    TAK_AI_DebugSetWaveTarget(2, 0);
+    hf_run_ticks(&w, 60, 1);
+    printf("[aim %d, the keep on the seat's own ground %d] ", TAK_AI_DebugFerryAim(2), keep);
+    ASSERT_TRUE(TAK_AI_DebugFerryAim(2) >= 0);
+    ASSERT_TRUE(TAK_AI_DebugFerryAim(2) != keep);
+    g_conn_climbs = 0;
     return 0;
 }
 
@@ -5542,6 +5937,110 @@ static int test_ai_a_group_that_wins_holds_or_presses_on(void) {
     return 0;
 }
 
+/* ── losing a base, from the screen suite (#545) ── */
+
+/* Reported from play: with its base razed the AI stood idle and did not
+ * fight back. It starts over, answers a raider and builds again after the
+ * fight and after a frame dies, the mock doing units.c's share. */
+static int test_ai_rebuilds_and_fights_back_after_losing_its_base(void) {
+    GameWorld w;
+    setup_ai_progression_fixture(&w);
+    w.cfg.players[0].kind = TAK_SLOT_HUMAN;
+    w.cfg.players[0].team = 1;
+    g_mock_mana = 0;
+    g_mock_max_mana = 1000;
+    g_defs[0].num_weapons = 1;
+    g_defs[0].sight_distance = 232;
+    g_defs[0].weapons[0].range = 250;
+    /* The lodestone takes a sacred pad, and the wreck left on it blocks it. */
+    g_defs[1].yardmap_sacred = 1;
+    g_defs[1].footprint_x = 2;
+    g_defs[1].footprint_z = 2;
+    g_sacred_registered = 1;
+    g_sacred_def.sacred_site = 2.0f;
+    static struct MapFeature pad;
+    memset(&pad, 0, sizeof pad);
+    pad.tile_x = 20;
+    pad.tile_z = 20;
+    w.features = &pad;
+    w.feature_count = 1;
+    g_site_blocked_def = 1;
+    /* Its castle and its lodestone, both razed. */
+    for (int k = 1; k <= 2; k++) {
+        g_units[k].alive = UNIT_ALIVE_DEAD;
+        g_units[k].player_id = 2;
+        g_units[k].def_idx = (uint16_t)(k == 1 ? 2 : 1);
+        g_units[k].build_target = -1;
+        g_units[k].target = -1;
+    }
+    g_unit_count = 3;
+
+    /* It starts over, starved, and what it starts is a production
+     * building (legacy:17201, :235975-235983). */
+    TAK_AI_TickSkirmish(&w);
+    ASSERT_EQ_INT(1, g_begin_calls);
+    ASSERT_EQ_INT(0, g_last_builder);
+    ASSERT_EQ_INT(2, g_last_build_def);
+    ASSERT_EQ_INT(UNIT_CMD_BUILD, g_units[0].cmd_kind);
+
+    /* A raider hits the monarch on its way to work: the build is dropped
+     * so the return fire answers, and the freeze keeps the build think
+     * off the fight (legacy:15087-15100, :17257). */
+    int raider = 3;
+    g_units[raider].alive = UNIT_ALIVE_ACTIVE;
+    g_units[raider].player_id = 1;
+    g_units[raider].def_idx = 3;
+    g_units[raider].world_x = g_units[0].world_x + 64;
+    g_units[raider].world_y = g_units[0].world_y;
+    g_units[raider].build_target = -1;
+    g_units[raider].target = -1;
+    g_units[raider].stable_id = 301;
+    g_unit_count = 4;
+    TAK_AI_NotifyDamage(0, raider);
+    ASSERT_EQ_INT(1, g_stop_calls);
+    ASSERT_EQ_INT(UNIT_CMD_NONE, g_units[0].cmd_kind);
+    ASSERT_EQ_INT(-1, g_units[0].build_target);
+    g_units[0].cmd_kind = UNIT_CMD_ATTACK;
+    g_units[0].target = (int16_t)raider;
+    w.skirmish_elapsed_ticks = 120;
+    TAK_AI_TickSkirmish(&w);
+    ASSERT_EQ_INT(1, g_begin_calls);
+    ASSERT_EQ_INT(UNIT_CMD_ATTACK, g_units[0].cmd_kind);
+    ASSERT_EQ_INT(raider, g_units[0].target);
+
+    /* The raider is killed, and once the freeze is over it builds again. */
+    g_units[raider].alive = UNIT_ALIVE_DEAD;
+    g_units[0].cmd_kind = UNIT_CMD_NONE;
+    g_units[0].target = -1;
+    w.skirmish_elapsed_ticks = 120 + 1860;
+    TAK_AI_TickSkirmish(&w);
+    ASSERT_EQ_INT(2, g_begin_calls);
+    ASSERT_EQ_INT(2, g_last_build_def);
+    int frame = g_units[0].build_target;
+    ASSERT_TRUE(frame >= 0 && frame < MOCK_UNITS);
+    g_units[frame].alive = UNIT_ALIVE_ACTIVE;
+    g_units[frame].player_id = 2;
+    g_units[frame].def_idx = 2;
+    g_units[frame].under_construction = 1;
+    g_units[frame].build_target = -1;
+    g_units[frame].target = -1;
+    g_unit_count = frame + 1;
+
+    /* The frame is destroyed under it, the order ends, and it builds
+     * again where a standing frame would have held it. */
+    g_units[frame].alive = UNIT_ALIVE_DEAD;
+    g_units[0].cmd_kind = UNIT_CMD_NONE;
+    g_units[0].build_target = -1;
+    w.skirmish_elapsed_ticks = 120 + 1920;
+    TAK_AI_TickSkirmish(&w);
+    ASSERT_EQ_INT(3, g_begin_calls);
+    ASSERT_EQ_INT(2, g_last_build_def);
+    ASSERT_EQ_INT(UNIT_CMD_BUILD, g_units[0].cmd_kind);
+    w.features = NULL;
+    w.feature_count = 0;
+    return 0;
+}
+
 int main(void) {
     /* These cases step the AI at whole seconds and expect every seat. */
     TAK_AI_DebugSetStagger(0);
@@ -5559,7 +6058,8 @@ int main(void) {
     ASSERT_EQ_INT(600, TAK_AI_PursuitRadius(100, 300, 3));
     ASSERT_EQ_INT(0, TAK_AI_PursuitRadius(0, 0, 3));
     if (test_ai_builds_economy_then_production_then_combat() != 0) return 1;
-    if (test_ai_moves_to_the_next_factory_at_the_limit() != 0) return 1;
+    if (test_ai_moves_to_the_next_factory_at_the_limit(1) != 0) return 1;
+    if (test_ai_moves_to_the_next_factory_at_the_limit(0) != 0) return 1;
     if (test_ai_builds_lodestone_on_sacred_pad() != 0) return 1;
     if (test_ai_a_build_on_its_way_counts_as_a_frame() != 0) return 1;
     if (test_ai_wave_targets_follow_the_teams() != 0) return 1;
@@ -5624,6 +6124,8 @@ int main(void) {
     if (test_ai_a_group_drops_a_target_it_cannot_reach() != 0) return 1;
     if (test_ai_a_builder_finds_a_shore_near_itself() != 0) return 1;
     if (test_ai_a_large_army_runs_more_than_one_ferry() != 0) return 1;
+    if (test_ai_a_crossing_at_sea_is_covered() != 0) return 1;
+    if (test_ai_a_flyer_lands_clear_of_the_arms_on_its_way() != 0) return 1;
     if (test_ai_a_builder_rides_to_a_pad_it_cannot_walk_to() != 0) return 1;
     if (test_plan_a_cut_off_seat_trains_the_warships_it_needs() != 0) return 1;
     if (test_htn_the_fleet_table() != 0) return 1;
@@ -5635,6 +6137,7 @@ int main(void) {
     if (test_ai_a_small_island_still_builds() != 0) return 1;
     if (test_ai_units_at_home_do_not_pack_on_one_point() != 0) return 1;
     if (test_ai_a_seat_one_walker_class_walks_from_is_not_cut_off() != 0) return 1;
+    if (test_ai_a_ferry_aims_by_a_walker_the_water_stops() != 0) return 1;
     if (test_plan_cut_off_builds_a_yard_then_a_transport() != 0) return 1;
     if (test_ai_wave_waits_out_a_garrison_it_can_see() != 0) return 1;
     if (test_ai_outmatched_members_come_home() != 0) return 1;
@@ -5664,6 +6167,7 @@ int main(void) {
     if (test_htn_group_holds_or_presses_on() != 0) return 1;
     if (test_ai_settles_the_far_pads_with_cover() != 0) return 1;
     if (test_ai_a_group_that_wins_holds_or_presses_on() != 0) return 1;
+    if (test_ai_rebuilds_and_fights_back_after_losing_its_base() != 0) return 1;
 
     puts("test_ai: ok");
     return 0;

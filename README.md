@@ -248,11 +248,11 @@ These improvements are in already:
   and place, so a 1280x600 window shows what the original showed at 1280x600.
   The Resolution slider on the Visual options page picks the size, or Fit,
   which stretches the 640x480 battle screen over the window instead. In a
-  browser the page decides the size and the slider picks how many screen
-  pixels make one game pixel. `--width`, `--height`, `--scale`,
-  `--fullscreen` and `--windowed` do the same from the command line. New
-  installs start on the original's view, and players who kept options from
-  before it stay on Fit until they change it.
+  browser the slider picks how many screen pixels make one game pixel at
+  the page's size, or a fixed size the page scales to fit. `--width`,
+  `--height`, `--scale`, `--fullscreen` and `--windowed` do the same from
+  the command line. New installs start on the original's view, and players
+  who kept options from before it stay on Fit until they change it.
 - An experimental 3D view of any battle, with custom glTF models.
 - Mods side by side. TAK Enhanced works as it is, a mod can be a plain folder
   of loose files, and you choose the mod set to play from a list. Mods in
@@ -443,7 +443,7 @@ way and pull two machines apart over a match. Two gates in CI keep it that
 way, and a build old enough to predate them is still refused rather than
 desynced, listed greyed with the reason. The measurement and what was done
 about it are in
-[docs/notes/2026-09-14-float-determinism.md](docs/notes/2026-09-14-float-determinism.md).
+[docs/notes/2026-09-04-multiplayer-hapinet.md](docs/notes/2026-09-04-multiplayer-hapinet.md#which-builds-may-share-a-room).
 
 Everyone in a room has to be on the same version of the game. A room
 started on a different version is greyed in the list with the reason. The
@@ -496,7 +496,7 @@ in the [all-contributors](https://allcontributors.org) way.
     </td>
     <td align="center" valign="top" width="20%">
       <a href="https://github.com/Danvern"><img src="https://github.com/Danvern.png?size=100" width="100" alt="Artificer-111" style="border-radius: 50%"/><br /><sub><b>Artificer-111</b></sub></a><br />
-      <sub>pathing, tower aim and flyer landing</sub>
+      <sub>pathing, tower aim, flyer landing, keys and the classic view</sub>
     </td>
   </tr>
 </table>

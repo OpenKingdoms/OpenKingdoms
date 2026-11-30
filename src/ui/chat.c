@@ -290,17 +290,9 @@ const void *Chat_LastSentFrame(size_t *out_len) {
     return ch.last_frame;
 }
 
-int Chat_Submit(uint32_t now_ms) {
-    if (!ch.open) return 0;
-
-    const char *s = ch.line;
-    while (*s == ' ' || *s == '\t') s++;
-    /* An empty or whitespace only line just closes. */
-    if (!*s) {
-        chat_close();
-        return 0;
-    }
-
+/* Run a + line, send the line on and echo it, with a note when it did
+ * not take. Typed lines and the backslash key's repeats both come here. */
+static void chat_send_line(const char *s, uint32_t now_ms) {
     /* A line is a command when its first non space character is '+'.
      * The original runs it and then sends the line on like any other,
      * so everyone sees "Player: +NOWISEE" whether it took or not
@@ -316,6 +308,11 @@ int Chat_Submit(uint32_t now_ms) {
             ConsoleCmdLine l;
             ConsoleCmd_Parse(s + 1, &l);
             snprintf(note, sizeof(note), "+%s is not in yet.", ConsoleCmd_Name(l.id));
+        } else if (ran == CONSOLE_RAN_NOT_IN_MATCH) {
+            ConsoleCmdLine l;
+            ConsoleCmd_Parse(s + 1, &l);
+            snprintf(note, sizeof(note), "+%s works only outside a match.",
+                     ConsoleCmd_Name(l.id));
         }
     }
 
@@ -353,7 +350,32 @@ int Chat_Submit(uint32_t now_ms) {
     if (unsent)
         Chat_Push("That line did not reach the other players.", CHAT_TYPE_NOTICE,
                   CHAT_OWNER_SYSTEM, now_ms);
+}
+
+int Chat_Submit(uint32_t now_ms) {
+    if (!ch.open) return 0;
+
+    const char *s = ch.line;
+    while (*s == ' ' || *s == '\t') s++;
+    /* An empty or whitespace only line just closes. */
+    if (!*s) {
+        chat_close();
+        return 0;
+    }
+    chat_send_line(s, now_ms);
     chat_close();
+    return 1;
+}
+
+int Chat_RepeatCommand(uint32_t now_ms) {
+    /* The original repeats only in its developer mode (legacy:38960-38964),
+     * which the room's power codes stand in for here. */
+    const GameWorld *w = World_Get();
+    const char *last = ConsoleCmd_LastLine();
+    if (!w || !w->cfg.power_codes || !last[0]) return 0;
+    char line[CHAT_TEXT_MAX];
+    snprintf(line, sizeof line, "+%s", last);
+    chat_send_line(line, now_ms);
     return 1;
 }
 

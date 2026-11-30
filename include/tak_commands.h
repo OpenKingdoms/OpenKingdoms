@@ -55,6 +55,10 @@
  * target point, build_type_id its half size in cells, across << 8 |
  * down (legacy:238755-238767). */
 #define TAK_CMD_ARG_AREA         0x1000u
+/* In arg of the orders that take TAK_CMD_ARG_QUEUE: Ctrl+Shift, ahead of
+ * every order the unit holds, the one in hand waiting at the head of the
+ * queue (legacy:181685-181689). A factory queues it as Shift does. */
+#define TAK_CMD_ARG_FRONT        0x0800u
 /* FACTORY_ENQUEUE and FACTORY_DEQUEUE: how many in the low bits, 0
  * meaning one. TAK_FACTORY_ALL makes an enqueue run without end and a
  * dequeue take every one (the original's Ctrl click). */
@@ -175,8 +179,17 @@ typedef enum TAK_ConsoleCode {
      * value in 16.16, from 0 to 1. */
     TAK_CODE_SHARE_LIMIT,
     TAK_CODE_SHARE_PCT,
+    /* +UNITNAME: units of type build_type_id at target_x, target_y. arg
+     * high byte: how many, 0 for one, up to TAK_CODE_UNIT_MAX.
+     * target_unit_id: the seat they are for. */
+    TAK_CODE_UNIT,
+    /* +AI: arg high byte is the seat whose computer player turns on or
+     * off. */
+    TAK_CODE_AI,
     TAK_CODE_COUNT
 } TAK_ConsoleCode;
+
+#define TAK_CODE_UNIT_MAX 100
 
 /* What a TAK_CMD_SEAT_CONTROL does to its seat. */
 typedef enum TAK_SeatControl {

@@ -5,6 +5,7 @@
 #include "tak_platform.h"
 #include "tak_cob.h"      /* for CobScript */
 #include "tak_cob_vm.h"   /* for CobEngine, CobPiece */
+#include "tak_tex_atlas.h" /* for TexShadeMap */
 
 /* Forward-declared; Units_Render uses it in its signature but the
  * header doesn't dereference it. Files that actually consume a
@@ -44,7 +45,20 @@ typedef struct UnitMeshBatch {
     GPU_Texture *atlas_tex;     /* NULL = flat-color fallback batch */
     int          first_index;   /* offset into UnitMesh.indices */
     int          index_count;   /* triangle-count * 3 */
+    TexShadeMap  shade;         /* how its atlas draws each light level */
 } UnitMeshBatch;
+
+/* One 3DO primitive, lit flat as a whole each frame: its vertices are
+ * `vert_count` running from `first_vert`. */
+typedef struct UnitMeshFace {
+    float    normal[3];         /* outward unit normal, node-local */
+    uint16_t first_vert;
+    uint16_t vert_count;
+    uint16_t node;
+    uint8_t  batch;
+    uint8_t  flat_idx;          /* palette index of an untextured face */
+    uint16_t anim;              /* TexAtlas_AnimOf its texture, 0 when still */
+} UnitMeshFace;
 
 #define UNIT_MESH_MAX_BATCHES 32
 #define UNIT_MESH_MAX_NODES   128   /* shipped TAK monarchs have ≤50 */
@@ -85,15 +99,12 @@ typedef struct UnitMesh {
      * flat-fold positions. */
     float          *positions;   /* 3 * vert_count, node-local (TA units) */
     float          *uvs;         /* 2 * vert_count, atlas-space [0..1] */
-    uint32_t       *colors;      /* 1 * vert_count, RGBA8 — per-prim flat shade */
+    uint32_t       *colors;      /* 1 * vert_count, RGBA8, unlit */
     uint16_t       *indices;     /* 3 * tri_count, into positions */
     uint16_t       *vert_node_idx; /* vert_count entries; index into nodes[] */
-    /* Authored draw order per triangle (global tri index → sequence in
-     * the 3DO tree walk). The legacy renderer draws prims in model
-     * order with backface culling only — NO depth sort
-     * (legacy:197793-197807) — and artists authored prim order
-     * for correct layering (capes after torsos). Single-unit draws
-     * replay this order. */
+    /* Authored draw order per triangle in the 3DO walk (legacy:197793-197807).
+     * The original keys each pixel by height within a unit (legacy:265317),
+     * so this order decides only ties. */
     uint32_t       *tri_seq;     /* tri_count entries */
     /* An artist's model brings these. A baked 3DO leaves them NULL and
      * the 3D view makes a flat normal per triangle instead. */
@@ -101,6 +112,11 @@ typedef struct UnitMesh {
     float          *tangents;    /* 4 * vert_count, xyz and a sign, or NULL */
     int             vert_count;
     int             tri_count;
+    /* A baked 3DO's faces for the light, NULL for an artist's model.
+     * `flat_ramp`: the side palette through every level, or NULL. */
+    UnitMeshFace   *faces;
+    int             face_count;
+    const uint32_t *flat_ramp;
 
     UnitMeshBatch   batches[UNIT_MESH_MAX_BATCHES];
     int             batch_count;
@@ -152,6 +168,11 @@ typedef struct UnitWeapon {
      * frames instead of wounding it (legacy:250385-250398,
      * legacy:233857-233878). */
     uint8_t paralyzer;
+    /* lightmap: small, medium or large, UNIT_GLOW_*. Drawing only. */
+    uint8_t lightmap;
+    /* nimbus: its cast plays the side's nimbus sheet round the caster
+     * (legacy:249668-250439). Drawing only. */
+    uint8_t nimbus;
     char    explosion_class[32]; /* explosionclass */
     /* waterexplosionclass, read for a host's look. The simulation never reads it. */
     char    water_explosion_class[32];
@@ -172,9 +193,11 @@ typedef struct UnitWeapon {
     uint8_t los_kind;
     uint8_t is_los;             /* los_kind != 0 */
     int32_t emit_ticks;          /* emittime (30Hz frames) → 60Hz ticks */
+    int16_t bolt_ticks;          /* a lightning bolt's drawn life, ticks */
     uint8_t beam_inner[3];       /* innercolor RGB */
     uint8_t beam_middle[3];      /* middlecolor RGB */
     uint8_t beam_outer[3];       /* outercolor RGB */
+    uint8_t beam_add;            /* its hweffect is translucent: drawn added */
     /* Remote Effect spells, from their own keys: kind 1 lays
      * ring_count rings of sprite_count radiusart sprites, kind 2
      * rains rain_per_second weaponart drops for rain_ticks. */
@@ -185,6 +208,8 @@ typedef struct UnitWeapon {
     int32_t ring_count, ring_delay_ticks, ring_duration_ticks, sprite_count;
     int32_t buildup_ticks, decay_ticks;
     int32_t rain_per_second, rain_ticks;
+    int16_t rain_head;        /* a drop's picture drawn this far up, px, */
+    int16_t rain_head_dx;     /* and this far right, so its head meets its burst */
     int32_t water_weapon;     /* waterweapon targeting flag */
     /* unitsonly: only units stop the shot. groundbounce: it bounces
      * off the ground (legacy:250034-250036). */
@@ -222,6 +247,7 @@ typedef struct UnitWeapon {
     int32_t burst_rate_ticks; /* burstrate converted to 60Hz ticks */
     int32_t spray_angle;      /* sprayangle authored angular spread */
     int32_t reload_ticks;     /* ticks (60 Hz); converted from FBI's seconds */
+    int32_t switch_reload_ticks; /* switchreloadtime, else reload_ticks: the wait a switch to this slot sets */
     int32_t damage;           /* HP per hit (default damage; categories ignored for MVP) */
     int32_t damage_scale_count;
     UnitDamageScale damage_scales[TAK_DAMAGE_CATEGORY_MAX];
@@ -264,12 +290,18 @@ typedef struct UnitWeapon {
      * to stone or ice (legacy:249811-249826, legacy:247868-247996).
      * One of UNIT_SPELL_*, 0 for any other weapon. */
     uint8_t mind_control;
+    /* `dontleadtargets`: no lead, the shot aims at its target's sweet
+     * spot where it stands (legacy:234045, read at legacy:250050). */
+    uint8_t dont_lead;
     /* A hover attacker's standoff and height with this weapon, 0 to take
      * the unit's (legacy:250022-250024), and the `dropped` key, which
      * sends the attack another way (legacy:250054-250055, 30051). */
     int16_t hover_attack_dist;
     int16_t hover_attack_alt;
     uint8_t drop_key;
+    /* A Guided weapon's own turnrate, how fast its shot turns onto its
+     * target, in degrees a second. 0 flies straight. */
+    uint16_t turn_rate;
     /* Button icon JPEG names (no extension, no path) — resolve to
      * `data/anims/weaponpic/<lowercased>.jpg`. The legacy engine reads
      * these `buttonimage*` fields from the inline [WEAPONn] section
@@ -313,10 +345,12 @@ typedef struct Projectile {
     char     hit_sound_class[24]; /* copied from the firing weapon */
     char     hit_sound[24];
     char     water_sound[24];
-    /* LOS beam: damage already applied at fire; this entry only holds
-     * the visual for ttl_ticks. src→dest is the drawn ray. */
+    /* LOS beam: holds the visual for ttl_ticks. Lightning hit at fire,
+     * src→world is its ray. A flame's front flies from src as a shot does,
+     * age_ticks counting its life, and both speeds are 0 once it ends. */
     uint8_t  is_beam;
     uint8_t  beam_rgb[3][3];      /* [inner|middle|outer][r,g,b] */
+    uint8_t  beam_add;            /* drawn added. Drawing only, not saved. */
     int32_t  src_x, src_y;
     /* Arc + orientation. Legacy integrates gravity into the vertical
      * velocity each substep and derives pitch from the velocity vector
@@ -360,6 +394,8 @@ typedef struct Projectile {
     uint32_t wander_seed;
     int32_t  wander_left, wander_turn, wander_every;
     int16_t  wander_art[3];       /* start, loop, end sprite slots      */
+    /* A guided shot's turn onto its target, its weapon's turn_rate. */
+    uint16_t turn_rate;
 } Projectile;
 
 /* The phases of a Wandering shot: one frame waiting on its caster, its
@@ -406,6 +442,7 @@ typedef struct ProjectileEffect {
     uint16_t age_ticks;
     uint16_t life_ticks;       /* gone at this age, 0 when the height ends it */
     uint8_t  ticks_per_frame;  /* ticks each picture shows */
+    uint8_t  sheet_timed;      /* each picture holds the frames its sheet says */
     uint8_t  loops;            /* the pictures repeat instead of playing out */
     uint8_t  alive;
     int16_t  owner;            /* the unit it plays for, -1 for none */
@@ -413,6 +450,7 @@ typedef struct ProjectileEffect {
     int32_t  x_acc, y_acc;     /* the fraction of a pixel carried */
     uint16_t delay_ticks;      /* neither shown nor moved until this runs out */
     int16_t  land_explosion;   /* explosionclass played where a faller lands, -1 none */
+    int16_t  pic_dx, pic_dy;   /* its picture drawn this far right and up, px */
     uint32_t damage_owner_id;  /* damage flame: stable owner, 0 for other effects */
     int16_t  damage_node;      /* authored damage attachment in the owner's model */
     /* A puff of smoke or steam: its unit's stable id, and the picture it
@@ -427,7 +465,33 @@ typedef struct ProjectileEffect {
     uint32_t argb;
     uint8_t  wake_stage, wake_hold;
     uint16_t wake_left;
+    /* Drawn added to what is under it rather than blended over it. */
+    uint8_t  add;
+    /* A burst's fire, drawn before the other effects of its pass so the
+     * same burst's dust lies over it. */
+    uint8_t  under;
+    /* A ring particle on the far side of its unit, drawn before the units. */
+    uint8_t  behind;
+    /* Provisional: a soft oblong of light, no picture, its half width
+     * and height in px. 0 for any other effect. */
+    uint8_t  glow_w, glow_h;
+    /* Its brightness and core, 16 times the root of its size against the
+     * original Wisp's flash. */
+    uint8_t  glow_root16;
+    /* A large body's bloom: flatter in the middle than a strike's flash. */
+    uint8_t  glow_flat;
+    /* A cast's nimbus: flat on the ground under every unit. */
+    uint8_t  ground;
+    /* The stable id of the unit it follows by its ground point, 0 for none. */
+    uint32_t follow_id;
+    /* A flame of the breath in shot slot flame_beam - 1, 0 for none. */
+    int16_t  flame_beam;
+    /* Its sheet plays once over this many ticks, 0 by ticks_per_frame. */
+    uint16_t sheet_ticks;
 } ProjectileEffect;
+
+/* The light flash sizes, as a weapon's `lightmap` names them. */
+enum { UNIT_GLOW_NONE = 0, UNIT_GLOW_SMALL, UNIT_GLOW_MEDIUM, UNIT_GLOW_LARGE };
 
 /* The picture an effect shows now, whatever has played it so far. */
 int Units_EffectPicture(const ProjectileEffect *e);
@@ -479,7 +543,7 @@ typedef struct UnitDef {
     char     description[TAK_UNITDEF_DESC_MAX];
     char     category[TAK_UNITDEF_CAT_MAX];    /* free-form, e.g. "ARA Monarch" */
     char     damage_category[32];              /* damagecategory lookup key */
-    char     soundcategory[32];                /* soundclass TDF section (legacy def+0xa2) */
+    char     soundclass[32];                   /* voice class, unit_default when absent (legacy:162820) */
     char     bodytype[16];                     /* hit sound material, "default" when absent (legacy:163138) */
     float    mogrium_bounty;                   /* mana granted to the killer (def+0x222) */
     int      unitnumber;
@@ -733,6 +797,12 @@ typedef struct UnitDef {
     /* The battle's mission leaves the type off its roster, so no one
      * may make one (legacy:226872-226874). */
     uint8_t  mission_barred;
+    /* Its script runs its own walk cycle, from a watcher thread or from
+     * MoveRate, by calling or starting `walk` itself. */
+    uint8_t  script_walks;
+    /* totalallowed: the most of the type one seat may own, frames
+     * counted. 0 is no cap, as the key's absence, and below 0 none. */
+    int16_t  total_allowed;
 
     /* COB script bundle (Phase D). Loaded eagerly per-def. */
     CobScript *cob_script;
@@ -986,7 +1056,7 @@ typedef struct Unit {
     uint32_t   stable_id;   /* deterministic replay/network identity */
     int32_t    world_x;     /* pixel position, top-left of footprint */
     int32_t    world_y;
-    float      heading;     /* radians, 0 = facing south             */
+    float      heading;     /* radians, 0 = facing north, turning east */
     float      pitch, roll; /* model tilt, radians, 0 = upright      */
     int32_t    velocity;    /* current speed in COB units/sec; 0 = stationary */
     int32_t    health;      /* current HP (Sprint 1 placeholder — Phase G refines) */
@@ -1393,6 +1463,9 @@ void              Units_ClearInstances(void);
  * it is state a save has to carry. */
 void              Units_FogAnchor(int handle, int sight,
                                   int32_t *out_x, int32_t *out_y);
+/* Where a unit's sight is measured from: its eye, the height of its
+ * base plus its model's whole span, and that span (at least 1). */
+void              Units_FogEye(int handle, int32_t *out_eye, int32_t *out_tall);
 
 /* ── Restoring a battle from a save ──────────────────────────────
  *
@@ -1415,6 +1488,9 @@ uint32_t          Units_NextStableId(void);
  * after a battle ends, so it is saved rather than worked out. */
 uint32_t          Units_SimTick(void);
 void              Units_SetSimTick(uint32_t tick);
+/* The game clock in the original's 30 Hz frames, which pictures play
+ * by: half the tick. */
+uint32_t          Units_ViewFrame(void);
 /* Set every player's mana cap and income from the finished units they
  * hold, as the original does each frame (legacy:235842-235974). */
 struct GameWorld;
@@ -1457,8 +1533,22 @@ void              Units_LoadFinish(void);
 int               Units_Spawn(int def_idx, int player_id, int team_color_idx,
                                int32_t world_x, int32_t world_y);
 
-/* Times Units_Spawn refused, the seat's unit limit and an exhausted
- * slot pool together, for the probes and the tests that watch it. */
+/* Units_Spawn exempt from the seat's unit limit, for the units a
+ * mission places at its start. The type's totalallowed still holds,
+ * as every placement goes through the original's create
+ * (legacy:226875-226888). */
+int               Units_SpawnUncapped(int def_idx, int player_id,
+                                      int team_color_idx,
+                                      int32_t world_x, int32_t world_y);
+
+/* The seat's unit limit: the mission's maxunits, else the lobby's. */
+int               Units_SeatUnitCap(void);
+
+/* Whether the seat owns totalallowed of the type already. */
+int               Units_TypeCapReached(int player_id, int def_idx);
+
+/* Times Units_Spawn refused, for any cap, a barred type or an exhausted
+ * slot pool, for the probes and the tests that watch it. */
 uint32_t          Units_DebugSpawnFailures(void);
 
 /* Render a one-shot translucent "ghost" of a building at the given
@@ -1489,6 +1579,13 @@ void              Units_RenderBuildGhostFacing(struct TAK_Platform *plat,
                                                 int32_t world_x, int32_t world_y,
                                                 uint8_t alpha255, int valid,
                                                 int facing);
+/* The same at (world_x, world_y) as given, unsnapped: the armed cursor's. */
+void              Units_RenderBuildGhostFree(struct TAK_Platform *plat,
+                                              const struct GameWorld *world,
+                                              int def_idx, int color_idx,
+                                              int32_t world_x, int32_t world_y,
+                                              uint8_t alpha255, int valid,
+                                              int facing);
 
 /* ── Read only accessors for a second view ───────────────────────────
  *
@@ -1555,7 +1652,7 @@ void              Units_SetBackfaceCullInvert(int v);
  * sides of the model. */
 void              Units_DebugRotateAll(float delta_rad);
 
-/* Set one unit's heading (radians, 0 = facing south). No-op if `handle`
+/* Set one unit's heading (radians, 0 = facing north). No-op if `handle`
  * is out of range or the slot is not alive. */
 void              Units_SetHeading(int handle, float heading);
 
@@ -1666,6 +1763,16 @@ int               Units_DebugGhostMatchesUnit(int handle,
 /* Set the veteran rank outright: experience becomes rank times the
  * kind's experiencepoints. */
 void              Units_DebugSetVeteranLevel(int handle, int level);
+/* The rank a map's script gives: half way into it, as the original's
+ * setter puts it, and none for a noveteran kind (legacy:232954). */
+void              Units_SetVeteranLevel(int handle, int level);
+/* A map script's own hands on a unit: a death as from a lethal hit, a
+ * heal held to full health, a hurt with no attacker, and its health
+ * scaled by a percent that may take it past full. */
+int               Units_ScriptKill(int handle);
+int               Units_ScriptHeal(int handle, int amount);
+int               Units_ScriptHarm(int handle, int amount);
+void              Units_ScaleHealth(int handle, int pct);
 
 /* Test hook: world heading (radians, 0 = north, +x = east at pi/2) that
  * a named mesh piece faces, its authored forward composed through the
@@ -1760,6 +1867,11 @@ int         Units_SpriteArtSlot(const char *file);
 int         Units_SpriteArtPictures(int idx);
 /* Fires weapon `slot` of a unit at the ground, for tests. 1 when it fired. */
 int         Units_DebugFireGround(int handle, int slot, int32_t x, int32_t y);
+/* Lightning bolts being drawn, beams from a save among them: the beam, its
+ * age and drawn life in ticks, and its strength then out of 256. */
+int               Units_GetBoltCount(void);
+const Projectile *Units_GetBolt(int i, int *out_age, int *out_life);
+int               Units_BoltStrength(int age, int life);
 /* Weapon `slot` of unit `handle` goes off on the ground at (x, y), as a
  * shell that came down there. Returns 1 when it did. */
 int         Units_DebugBlastAt(int handle, int slot, int32_t x, int32_t y);
@@ -1784,11 +1896,6 @@ int               Units_DebugTransportSoundCount(int unload);
 int               Units_GetWeaponArtKind(int def_idx, int weapon_slot,
                                          char *out_name, int out_cap);
 
-/* Drop all per-color cached UnitDef meshes. Use after TexAtlas_Reload
- * so the next spawn re-bakes meshes against the new atlases. Active
- * unit instances remain in the array but won't render until next bake.
- * (Caller should typically Units_ClearInstances after this.) */
-void              Units_DropAllMeshCaches(void);
 /* Build the route planner's layers for every walking def now, at
  * load, rather than in the first tick that plans for each. */
 void              Units_WarmPathCaches(const struct GameWorld *w);
@@ -1798,6 +1905,11 @@ void              Units_WarmPathCaches(const struct GameWorld *w);
  * Units_LoadDefs. Lazy-bake still works for any def the eager pass
  * skipped. Returns the number of meshes successfully baked. */
 int               Units_BakeMonarchMeshes(void);
+/* The band path: note the brightest level each atlas's meshes can reach,
+ * from every unit, feature and shot model, before the first bake. */
+void              Units_PlanShadeBands(void);
+/* 1 when models draw through the GL classic path's depth. */
+int               Units_ModelDepthReady(struct TAK_Platform *plat);
 
 /* The RGBA of an authored player colour, the same one the setup
  * screen shows for that index. Out of range wraps, as
@@ -1865,12 +1977,17 @@ int               Units_OrderMoveLeg(int handle, const UnitMoveLeg *leg, int que
  * the unit's orders the way the Units_Order* call for it does. Queued it
  * goes behind the order in hand and the legs before it, as Shift does,
  * and runs when those are done (manual section IV). A unit that could
- * not take it, or a full queue, refuses it. A factory takes a move or a
- * patrol as a standing order for its products. */
+ * not take it, a full queue, or a builder holding a summons without end
+ * refuses it. A factory takes a move or a patrol as a standing order for
+ * its products. */
 int               Units_OrderLeg(int handle, const UnitMoveLeg *leg, int queued);
 /* Units_OrderLeg's queued for the manual's Ctrl-click: the order replaces
  * the one in hand and the queued ones stay behind it. */
 #define UNIT_ORDER_KEEP 2
+/* Units_OrderLeg's queued for Ctrl+Shift: the order goes in hand and the
+ * one it displaces waits ahead of the queued ones. A patrol, a load or a
+ * boarding in hand has no queued form and is replaced, as with Ctrl. */
+#define UNIT_ORDER_FRONT 3
 /* The orders a unit holds, the one in hand first and then each queued
  * leg, patrol points with the one the route comes back through, and a
  * factory's rally with its standing orders. Writes up to cap, returns
@@ -1945,6 +2062,9 @@ int               Units_BoardAtOnce(int rider, int carrier);
 int               Units_OrderStop(int handle);
 int               Units_OrderSetAggro(int handle, int aggro_mode);
 int               Units_OrderSetWeaponSlot(int handle, int slot);
+/* A weapon button or the computer's pick: a change of slot also starts
+ * the new slot's switch reload. */
+int               Units_OrderSwitchWeapon(int handle, int slot);
 /* The sweep cursor, one unit at a time. Each unit makes its own
  * choice between raising a body and clearing it. target_handle is the
  * unit under the click, or -1: it is taken only once the cell holds
@@ -2087,6 +2207,16 @@ int               Units_CanWalk(int handle);
 /* 0 for a unit the player cannot select: none there, dead, or still
  * being built, which the original never selects. */
 int               Units_IsSelectable(int handle);
+/* A selection ring in its unit's frame, px: centre and half axes across (x)
+ * and along (z). It tilts by the unit's own pitch and roll, radians. */
+typedef struct UnitSelectRing { float cx, cz, hx, hz, pitch, roll; } UnitSelectRing;
+/* The ring a selected unit shows, 0 for one that shows none: not in
+ * the selection, dead, or out of the local player's sight. */
+int               Units_SelectionRing(int handle, UnitSelectRing *out);
+/* The ring's point at angle t, tilted with the unit and turned to the
+ * heading, as a screen offset from the unit's ground point. */
+void              Units_SelectRingPoint(const UnitSelectRing *r, float heading,
+                                        float t, float *dx, float *dy);
 /* The ground under a pointer read flat off the screen. Terrain draws
  * lifted by its height times the tilt, so the world point under the
  * pointer sits further down the map than the flat reading, and a near
@@ -2116,7 +2246,6 @@ int               Units_DebugBuildSparkleRadius(int handle);
 int               Units_CanStandAt(int handle, int32_t x, int32_t y);
 /* Veteran rank 0..10 (0 = not a veteran). */
 int               Units_GetVeteranLevel(int handle);
-int               Units_GetSelectedVeteranLevel(void);
 void              Units_CommandAttackGroundSelected(int32_t world_x,
                                                     int32_t world_y);
 int               Units_SelectionHasBuilder(void);
@@ -2142,7 +2271,6 @@ int               Units_SelectionCanHelpBuild(int frame);
  * selection). Display strings are derived from the unit's anim_state
  * and def fields. The strings are static — caller must not free or
  * cache them past the next call. */
-const char       *Units_GetSelectedName(void);
 const char       *Units_GetSelectedStatus(void);
 /* The first selected unit's mission as the original names it, a key in
  * english/translate/unitmissions.tdf such as "UNITMISSIONCODE_PATROL".
@@ -2156,8 +2284,6 @@ const UnitDef    *Units_GetSelectedDef(void);   /* NULL when nothing selected */
  * or it carries none. Counted from the units recorded as carried by it,
  * the way the original walks the carrier's chain (legacy:152083-152086). */
 int               Units_GetSelectedCargoCount(void);
-/* Kills credited to the first selected unit, 0 with no selection. */
-int               Units_GetSelectedKills(void);
 /* Bit p set when player p owns a live unit. */
 uint32_t          Units_PlayersWithUnits(void);
 /* The units whose centre may lie in the box, from the simulation's
@@ -2194,6 +2320,12 @@ int               Units_BeginBuildingForUnitFacing(int builder_handle,
 int               Units_OrderBuild(int builder_handle, int def_idx,
                                    int32_t world_x, int32_t world_y,
                                    int facing, int endless);
+/* Whether a placing click's order for def reaches this unit: a builder,
+ * held to its own list when it is limited (legacy:39200-39203) or when
+ * own_list is set. 1 for one that walks, 2 for a structure, 0 for neither. */
+#define UNITS_BUILD_TAKER_WALKS     1
+#define UNITS_BUILD_TAKER_STRUCTURE 2
+int               Units_BuildOrderTaker(int handle, int def_idx, int own_list);
 /* 1 when Ctrl on a walking builder's button summons def without end,
  * which takes bmcode 1 (legacy:150077-150084). */
 int               Units_DefCanRepeat(int def_idx);
@@ -2224,6 +2356,9 @@ int               Units_GetFacing(int handle);
  * Needs a loaded world, whose move classes say what is a ship. */
 int               Units_DefHull(int def_idx, int *out_fore, int *out_aft,
                                 int *out_half_beam);
+/* The cells a walking def blocks with, from its move class, as its
+ * step stamps them. Needs a loaded world. */
+void              Units_DefMobileFootprint(int def_idx, int *out_fx, int *out_fz);
 /* How far two live ships' hulls run into each other in px, 0 when they
  * are clear or either is not a ship. For tests. */
 float             Units_DebugHullOverlap(int handle_a, int handle_b);
@@ -2303,6 +2438,12 @@ int               Units_FactoryBuildSpot(int factory_handle,
  * with no snap (legacy:14551, :218679-218912). */
 int               Units_CanSetDownAt(int def_idx, int32_t world_x,
                                      int32_t world_y);
+/* The spot nearest (x, y) within max_r px, in 8 px steps, where this def
+ * holds no cell another holds, on ground it may stand on, a ship's hull
+ * clear of others. A building takes its build site's test. 0 for none. */
+int               Units_NearestFreeSpot(int def_idx, int32_t x, int32_t y,
+                                        int max_r, int32_t *out_x,
+                                        int32_t *out_y);
 int               Units_IsBuildSiteClear(int def_idx,
                                           int32_t world_x, int32_t world_y);
 int               Units_IsBuildSiteClearFacing(int def_idx,
@@ -2353,6 +2494,17 @@ void              Units_SnapBuildSite(int def_idx,
                                        int32_t *world_x, int32_t *world_y);
 void              Units_SnapBuildSiteFacing(int def_idx, int facing,
                                              int32_t *world_x, int32_t *world_y);
+/* Where a mission puts a unit of this type given a point in pixels. A
+ * placed unit's point is its centre (legacy:169600-169615) and a script's
+ * `create` names the top-left cell of its footprint (corner,
+ * legacy:178380-178385). A building then snaps onto the cells
+ * (legacy:219464-219481). */
+void              Units_MissionPlacePoint(int def_idx, int corner,
+                                          int32_t *world_x, int32_t *world_y);
+/* The cells a build of this def turned `facing` covers, the snap's own:
+ * a walker's move class footprint, else its own, 2x2 when it names none. */
+void              Units_BuildSiteCells(int def_idx, int facing,
+                                       int *out_fx, int *out_fz);
 
 /* Yardmap cell-code bits, as the FBI parse assigns them
  * (legacy:163224-163256) and placement tests them (legacy:218804). */

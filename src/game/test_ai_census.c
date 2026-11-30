@@ -142,6 +142,19 @@ const UnitDef *Units_GetDef(int idx) {
 }
 int Units_GetDefCount(void) { return MOCK_DEFS; }
 
+/* As units.c counts it: the seat's live units of the type, frames too. */
+int Units_TypeCapReached(int player_id, int def_idx) {
+    if (def_idx < 0 || def_idx >= MOCK_DEFS || g_defs[def_idx].total_allowed == 0)
+        return 0;
+    if (g_defs[def_idx].total_allowed < 0) return 1;
+    int n = 0;
+    for (int i = 0; i < g_unit_count; i++)
+        n += g_units[i].player_id == player_id && g_units[i].def_idx == def_idx &&
+             (g_units[i].alive == UNIT_ALIVE_ACTIVE ||
+              g_units[i].alive == UNIT_ALIVE_TRANSPORTED);
+    return n >= g_defs[def_idx].total_allowed;
+}
+
 GameWorld *World_Get(void) { return (GameWorld *)g_world; }
 
 const Unit *Units_GetActive(int *out_count) {
@@ -205,6 +218,10 @@ int Units_PlayersAreEnemies(int a, int b) {
     return ta != tb;
 }
 
+/* No neutral seat and no order list here: they are a campaign's. */
+int Units_HoldsFireOn(int attacker, int target) { (void)attacker; (void)target; return 0; }
+int MissionOrders_Holds(int handle) { (void)handle; return 0; }
+
 int Units_CanAttackTarget(int handle, int target_handle) {
     return handle >= 0 && target_handle >= 0 && handle != target_handle;
 }
@@ -264,7 +281,7 @@ int Units_FindByStableId(uint32_t stable_id) {
         if (g_units[i].stable_id == stable_id && g_units[i].alive >= 1) return i;
     return -1;
 }
-int Units_OrderSetWeaponSlot(int handle, int slot) { (void)handle; (void)slot; return 0; }
+int Units_OrderSwitchWeapon(int handle, int slot) { (void)handle; (void)slot; return 0; }
 int Units_ComputeWeaponDamageForCategory(const UnitWeapon *wp, const char *category) {
     (void)category;
     return wp ? wp->damage : 0;

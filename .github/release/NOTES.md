@@ -2,42 +2,45 @@ OpenKingdoms VERSION_HERE, an engine for Total Annihilation: Kingdoms.
 
 Play in a browser at [openkingdoms.net](https://openkingdoms.net), or download below and play on the desktop.
 
-This release makes computer players much harder to beat with an early
-monarch rush, and armies now fight as they march. All players need 0.6.0:
-browser players just reload the page.
+This release is mostly combat parity from Danvern. Flames, guided shots, target leading,
+weapon switches and unit limits now work as they do in the original, and
+the main menu doors sit where the original draws them. The computer also crosses water far more often to reach a player on an island. All
+players need 0.7.1: browser players just reload the page.
 
-## Computer players
+## Combat
 
-- With Monarch Expendable off, a computer player keeps its monarch on its
-  own ground. The monarch builds near home, fights at home or where its
-  side is as strong, and turns back when outmatched or badly hurt. With
-  the option on, it plays as before. (#501)
-- Computer units switch between their attacks the way the original's
-  computer player does, so a monarch now uses its stronger magic. In
-  testing, a monarch that chooses its attack won all 50 duels against one
-  that used only its first, and a computer player came through an early
-  rush in 56 of 60 games, up from 33. (#501)
+- A flame's harm flies out to its target as a front at the weapon's
+  speed. A unit that steps into the line takes it, a target that steps
+  off is missed, and the front stops when the unit firing it dies. (#558)
+- A guided shot such as the Tracking Arrow or a dragon's fire ball turns
+  after its target at its weapon's own turn rate. (#560)
+- Every shot with a flight leads a moving target, unless its weapon
+  says not to. (#568)
+- Switching to a different weapon starts that weapon's reload, so an
+  attack ordered at once waits it out. (#559)
+- A unit type's limit in its file caps how many one player may own, so a
+  player can no longer field several dragons or gods, and a campaign
+  mission's unit limit applies in that mission. (#557)
 
-## In battle
+## The computer
 
-- Units on a move order fire at what they pass, as in the original. They
-  keep walking and never chase, and their weapons take whatever comes in
-  reach. Offensive and Defensive fire on the move and Passive holds fire.
-  (#500)
+- A computer cut off by water now lands in nearly nine of ten island
+  games. Zhon raises its Beast Lord for a Roc and crosses at about nine
+  minutes, every kingdom raises a transport on Cairbray Coast Landing,
+  and yards and boats go up on shores clear of enemy arms. (#570)
 
-## Controls
+## Power codes
 
-- Hold M while you drag a box to select every unit of yours in it except
-  your monarch. With Shift the box adds to the selection. Ctrl+M still
-  selects the monarch. (#498)
+- A unit's name typed as a power code makes that unit, and +AI and
+  +Control work as in the original's developer mode. Online they need
+  the room's power codes, and +AI is refused in a match. (#569)
 
-## Multiplayer
+## Menus and the desktop
 
-- A new room holds a dropped player's seat for 60 seconds, down from 150.
-  (#498)
-- A player who rejoins a match now sees the same ships as everyone else on
-  the first tick back. Before, an order given on that tick could put the
-  match out of step. (#499)
+- The main menu doors rest on the same picture their clips open from,
+  so a door no longer shifts when the pointer reaches it, and the
+  dragon on the K blends into the page. (#555)
+- A Windows Release build links the release FFmpeg. (#556)
 
 ## Multiplayer compatibility
 

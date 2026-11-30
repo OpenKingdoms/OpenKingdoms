@@ -159,6 +159,67 @@ static int exec_console_code(const TAK_GameCommand *cmd, GameWorld *w) {
             return exec_unit_fraction(cmd->target_x, &c->share_limit[seat]);
         case TAK_CODE_SHARE_PCT:
             return exec_unit_fraction(cmd->target_x, &c->share_pct[seat]);
+        case TAK_CODE_AI: {
+            /* +AI: the computer leaves the seat or takes it, as when a
+             * player drops in or out. */
+            if (!exec_seat_valid(param) || w->resigned[param]) return 0;
+            PlayerSlot *slot = &w->cfg.players[param - 1];
+            if (slot->kind == TAK_SLOT_AI) {
+                slot->kind = TAK_SLOT_HUMAN;
+                Units_EndComputerFights((int)param);
+            } else if (slot->kind == TAK_SLOT_HUMAN) {
+                slot->kind = TAK_SLOT_AI;
+            } else {
+                return 0;
+            }
+            return 1;
+        }
+        case TAK_CODE_UNIT: {
+            /* +UNITNAME: finished units of that type at the point, for
+             * the seat named, set out in a square. */
+            int def = (int)cmd->build_type_id;
+            unsigned owner = cmd->target_unit_id;
+            int n = param ? (int)param : 1;
+            if (!Units_GetDef(def) || !exec_seat_valid(owner) ||
+                w->cfg.players[owner - 1].kind == TAK_SLOT_CLOSED ||
+                w->resigned[owner] || n > TAK_CODE_UNIT_MAX)
+                return 0;
+            int cols = 1;
+            while (cols * cols < n) cols++;
+            /* Spaced by the cells the unit blocks with, from its move
+             * class, and a ship's hull, which spawns lying north to south.
+             * A hull no longer than its beam is a circle of that radius. */
+            int fx = 1, fz = 1, fore = 0, aft = 0, beam = 0;
+            Units_DefMobileFootprint(def, &fx, &fz);
+            int32_t gap_x = (fx > fz ? fx : fz) * 16, gap_y = gap_x;
+            if (Units_DefHull(def, &fore, &aft, &beam)) {
+                int32_t len = fore + aft > 2 * beam ? fore + aft : 2 * beam;
+                if (2 * beam > gap_x) gap_x = 2 * beam;
+                if (len > gap_y) gap_y = len;
+            }
+            /* 8 px between bodies. */
+            gap_x += 8;
+            gap_y += 8;
+            int32_t gap = gap_x > gap_y ? gap_x : gap_y;
+            int made = 0;
+            for (int k = 0; k < n; k++) {
+                int64_t x = (int64_t)cmd->target_x + (k % cols) * gap_x - (cols - 1) * gap_x / 2;
+                int64_t y = (int64_t)cmd->target_y + (k / cols) * gap_y - (cols - 1) * gap_y / 2;
+                if (x < 16) x = 16;
+                if (y < 16) y = 16;
+                if (x > w->map_pixels_w - 16) x = w->map_pixels_w - 16;
+                if (y > w->map_pixels_h - 16) y = w->map_pixels_h - 16;
+                /* Round what stands there already. The first unit with no spot
+                 * ends the batch, so a point with no room costs one search. */
+                int32_t sx, sy;
+                if (!Units_NearestFreeSpot(def, (int32_t)x, (int32_t)y,
+                                           cols * gap + 128, &sx, &sy))
+                    break;
+                if (Units_Spawn(def, (int)owner, Units_PlayerColorIndex((int)owner),
+                                sx, sy) >= 0) made++;
+            }
+            return made > 0;
+        }
         default:
             return 0;
     }
@@ -253,7 +314,24 @@ static int exec_seat_control(const TAK_GameCommand *cmd, GameWorld *w) {
  * the order in hand and keeps the rest. 0 for neither. */
 static int g_exec_mode;
 
+/* The orders that take TAK_CMD_ARG_FRONT: those a unit can queue. */
+static int exec_takes_front(int type) {
+    switch (type) {
+        case TAK_CMD_MOVE: case TAK_CMD_ATTACK: case TAK_CMD_ATTACK_GROUND:
+        case TAK_CMD_PATROL: case TAK_CMD_GUARD: case TAK_CMD_REPAIR:
+        case TAK_CMD_RECLAIM: case TAK_CMD_RECLAIM_FEATURE:
+        case TAK_CMD_RESURRECT_FEATURE: case TAK_CMD_CAPTURE:
+        case TAK_CMD_UNLOAD: case TAK_CMD_SPECIAL_WEAPON: case TAK_CMD_RALLY:
+        case TAK_CMD_BUILD:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 static int exec_mode(const TAK_GameCommand *cmd) {
+    if ((cmd->arg & TAK_CMD_ARG_FRONT) && exec_takes_front(cmd->type))
+        return UNIT_ORDER_FRONT;
     if (cmd->arg & TAK_CMD_ARG_QUEUE) return 1;
     if (cmd->arg & TAK_CMD_ARG_KEEP) return UNIT_ORDER_KEEP;
     return 0;
@@ -388,8 +466,8 @@ static int exec_unit_command(const TAK_GameCommand *cmd, int count) {
             break;
         case TAK_CMD_SET_WEAPON:
             for (int i = 0; i < count; i++)
-                applied += Units_OrderSetWeaponSlot(g_exec_handles[i],
-                                                    (int)cmd->arg);
+                applied += Units_OrderSwitchWeapon(g_exec_handles[i],
+                                                   (int)cmd->arg);
             break;
         case TAK_CMD_SPECIAL_WEAPON:
             /* Slot 2 is the special one. With a unit under the click the
@@ -448,23 +526,35 @@ static int exec_unit_command(const TAK_GameCommand *cmd, int count) {
                 applied++;
             }
             break;
-        case TAK_CMD_BUILD:
-            /* The first builder that can take the site starts it, as a
-             * click on the ghost does. */
-            for (int i = 0; i < count; i++) {
-                int took = mode
-                    ? exec_leg(g_exec_handles[i], UNIT_LEG_BUILD, cmd, -1)
-                    : Units_OrderBuild(g_exec_handles[i],
-                                       (int)cmd->build_type_id,
-                                       cmd->target_x, cmd->target_y,
-                                       (int)(cmd->arg & 3u),
-                                       (cmd->arg & TAK_CMD_ARG_ENDLESS) != 0);
-                if (took) {
+        case TAK_CMD_BUILD: {
+            /* Every walker named that can build it takes it, as the original
+             * orders each selected builder (legacy:39198-39256), else the
+             * first structure that can. */
+            int def = (int)cmd->build_type_id;
+            int walkers = 0;
+            for (int i = 0; i < count; i++)
+                walkers += Units_BuildOrderTaker(g_exec_handles[i], def, 0) ==
+                           UNITS_BUILD_TAKER_WALKS;
+            /* In a group each takes only a type its own menu offers. */
+            int own_list = walkers > 1;
+            for (int pass = UNITS_BUILD_TAKER_WALKS;
+                 pass <= UNITS_BUILD_TAKER_STRUCTURE && !applied; pass++) {
+                for (int i = 0; i < count; i++) {
+                    if (Units_BuildOrderTaker(g_exec_handles[i], def, own_list) != pass)
+                        continue;
+                    int took = mode
+                        ? exec_leg(g_exec_handles[i], UNIT_LEG_BUILD, cmd, -1)
+                        : Units_OrderBuild(g_exec_handles[i], def,
+                                           cmd->target_x, cmd->target_y,
+                                           (int)(cmd->arg & 3u),
+                                           (cmd->arg & TAK_CMD_ARG_ENDLESS) != 0);
+                    if (!took) continue;
                     applied++;
-                    break;
+                    if (pass == UNITS_BUILD_TAKER_STRUCTURE) break;
                 }
             }
             break;
+        }
         case TAK_CMD_FACTORY_ENQUEUE: {
             int n = exec_factory_count(cmd);
             int unfinished = (cmd->arg & TAK_FACTORY_UNFINISHED) != 0;
@@ -507,6 +597,9 @@ static int exec_unit_command(const TAK_GameCommand *cmd, int count) {
             for (int i = 0; i < count; i++) {
                 /* A transport with riders stays where it is (legacy:155789). */
                 if (units[g_exec_handles[i]].cargo_count > 0) continue;
+                /* Nor one the receiver owns totalallowed of already. */
+                if (Units_TypeCapReached(other, units[g_exec_handles[i]].def_idx))
+                    continue;
                 Units_SetOwner(g_exec_handles[i], other, color);
                 applied++;
             }

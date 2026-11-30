@@ -243,6 +243,11 @@ static int append_command(MissionCommand **commands,
     return 0;
 }
 
+float Mission_AngleToHeading(int angle) {
+    int east = (360 - angle % 360) % 360;
+    return (float)east * 3.14159265f / 180.0f;
+}
+
 int Mission_ParseInitialMission(const char *text,
                                 MissionCommand **out_commands,
                                 int *out_count) {
@@ -764,8 +769,18 @@ int Mission_LoadOTA(const char *vfs_path, MissionData *out) {
     parse_size_text(TDF_ReadString(tdf, "Size", ""), &out->size_x, &out->size_y);
     /* A missing key reads as 0 (legacy:168883). */
     out->mapping = TDF_ReadInt(tdf, "mapping", 0);
+    /* 250 when the key is missing, held to 20 to 500 (legacy:168656,
+     * legacy:131549-131566). */
+    out->max_units = TDF_ReadInt(tdf, "maxunits", 250);
+    if (out->max_units < 20) out->max_units = 20;
+    if (out->max_units > 500) out->max_units = 500;
     if (parse_objectives(tdf, out) != 0) goto done;
 
+    if (TDF_PushSection(tdf, "Map Data") == 0) {
+        copy_str(out->ai_profile, sizeof(out->ai_profile),
+                 TDF_ReadString(tdf, "aiprofile", ""));
+        TDF_PopSection(tdf);
+    }
     if (TDF_PushSection(tdf, "Map Data") == 0 &&
         TDF_PushSection(tdf, "units") == 0) {
         const char *section = TDF_GetFirstSection(tdf);

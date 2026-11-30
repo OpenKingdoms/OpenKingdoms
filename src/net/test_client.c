@@ -732,6 +732,67 @@ TEST(two_clients_reach_a_room_together) {
     ASSERT_EQ_STR("two castles", g_c.room.map_name);
 }
 
+/* The host's map crosses the real relay to a joiner without it, the
+ * joiner's client holding pieces in any order and the host's answering
+ * only while its out queue has room for one. */
+TEST(the_hosts_map_crosses_the_relay_to_a_joiner_a_piece_at_a_time) {
+    ASSERT_EQ_INT(0, two_in_a_room());
+    static uint8_t bundle[3 * TAK_NET_MAP_CHUNK + 999];
+    for (uint32_t i = 0; i < sizeof bundle; i++) bundle[i] = (uint8_t)(i * 31u + 7u);
+    TAK_MsgRoomEdit ed;
+    memset(&ed, 0, sizeof ed);
+    ed.field = TAK_EDIT_MAP_SHARE;
+    ed.seat = TAK_NET_SEAT_NONE;
+    ed.value = TAK_MAPSHARE_OFFERED;
+    memcpy(ed.fingerprint, MAPFP, sizeof MAPFP);
+    ASSERT_EQ_INT(0, TAK_NetClient_EditRoom(&g_c, &ed));
+    settle2(1400);
+    ASSERT_EQ_INT(TAK_MAPSHARE_OFFERED, g_c2.room.map_share);
+
+    /* Asking needs a map named first. */
+    ASSERT(TAK_NetClient_MapAsk(&g_c2, 0) != 0);
+    TAK_NetClient_MapBegin(&g_c2, MAPFP, 1400);
+    uint64_t now = 1400;
+    uint32_t pieces = (sizeof bundle + TAK_NET_MAP_CHUNK - 1) / TAK_NET_MAP_CHUNK;
+    /* The last first, then the rest, which is any order. */
+    ASSERT_EQ_INT(0, TAK_NetClient_MapAsk(&g_c2, (pieces - 1) * TAK_NET_MAP_CHUNK));
+    for (uint32_t k = 0; k + 1 < pieces; k++)
+        ASSERT_EQ_INT(0, TAK_NetClient_MapAsk(&g_c2, k * TAK_NET_MAP_CHUNK));
+    int answered = 0;
+    for (int round = 0; round < 40 && g_c2.map_in_got < sizeof bundle; round++) {
+        now += 30;
+        TAK_Relay_Tick(&g_relay, now);
+        settle2(now);
+        TAK_MsgMapRequest a;
+        while (TAK_NetClient_MapCanSend(&g_c) && TAK_NetClient_MapTakeAsk(&g_c, &a)) {
+            ASSERT_EQ_INT((int)g_c2.session_id, (int)a.client_id);
+            TAK_MsgMapData d;
+            memset(&d, 0, sizeof d);
+            d.client_id = a.client_id;
+            memcpy(d.fingerprint, a.fingerprint, sizeof d.fingerprint);
+            d.total = sizeof bundle;
+            d.offset = a.offset;
+            uint32_t left = (uint32_t)sizeof bundle - a.offset;
+            d.len = (uint16_t)(left < TAK_NET_MAP_CHUNK ? left : TAK_NET_MAP_CHUNK);
+            d.data = bundle + a.offset;
+            ASSERT_EQ_INT(0, TAK_NetClient_MapSend(&g_c, &d));
+            answered++;
+        }
+        settle2(now);
+    }
+    ASSERT_EQ_INT((int)pieces, answered);
+    ASSERT_EQ_INT((int)sizeof bundle, (int)g_c2.map_in_total);
+    ASSERT_EQ_INT((int)sizeof bundle, (int)g_c2.map_in_got);
+    ASSERT_EQ_INT(0, memcmp(g_c2.map_in, bundle, sizeof bundle));
+    for (uint32_t k = 0; k < pieces; k++)
+        ASSERT_EQ_INT(1, TAK_NetClient_MapHave(&g_c2, k * TAK_NET_MAP_CHUNK));
+    ASSERT_EQ_INT(0, g_c2.map_in_bad);
+    ASSERT_EQ_INT(0, g_c2.map_in_refused);
+    /* Leaving the room lets go of it. */
+    ASSERT_EQ_INT(0, TAK_NetClient_LeaveRoom(&g_c2));
+    ASSERT(g_c2.map_in == NULL);
+}
+
 TEST(a_match_starts_and_both_worlds_are_asked_for) {
     ASSERT_EQ_INT(0, two_in_a_room());
     ASSERT_EQ_INT(0, TAK_NetClient_Start(&g_c));
@@ -2005,22 +2066,26 @@ TEST(a_catch_up_feeds_the_queue_without_overflowing_it) {
 
 /* The relay's own entries become the command that hands a seat over, on
  * their turn's tick and after that turn's orders, and a player who sends
- * one of those itself is ignored the same way everywhere. */
+ * one of those itself, or a +AI, is ignored the same way everywhere. */
 TEST(the_relays_seat_entries_become_seat_commands_on_their_tick) {
     ASSERT_EQ_INT(0, playing_client());
     g_applied = 0;
     TAK_Match_Begin(&g_c, 0, 3);
-    TAK_GameCommand forged, move;
+    TAK_GameCommand forged, ai, move;
     memset(&forged, 0, sizeof forged);
     forged.type = TAK_CMD_SEAT_CONTROL;
     forged.arg = TAK_SEAT_TO_HUMAN;
+    memset(&ai, 0, sizeof ai);
+    ai.type = TAK_CMD_POWER_CODE;
+    ai.arg = (uint16_t)(TAK_CODE_AI | (3u << 8));
     memset(&move, 0, sizeof move);
     move.type = TAK_CMD_MOVE;
     move.unit_count = 1;
     move.unit_ids[0] = 9;
-    uint8_t fb[64], mb[64], left[8], take[8], back[8];
-    size_t fl = 0, ml = 0;
+    uint8_t fb[64], ab[64], mb[64], left[8], take[8], back[8];
+    size_t fl = 0, al = 0, ml = 0;
     ASSERT_EQ_INT(0, TAK_CommandSerialize(&forged, fb, sizeof fb, &fl));
+    ASSERT_EQ_INT(0, TAK_CommandSerialize(&ai, ab, sizeof ab, &al));
     ASSERT_EQ_INT(0, TAK_CommandSerialize(&move, mb, sizeof mb, &ml));
     size_t ll = TAK_Sys_PlayerLeft(2, TAK_LEFT_COMPUTER_TAKES_OVER, left, sizeof left);
     size_t tl = TAK_Sys_SeatTakeover(3, 0x77, take, sizeof take);
@@ -2036,9 +2101,10 @@ TEST(the_relays_seat_entries_become_seat_commands_on_their_tick) {
     t.turn = 1;
     t.entry_count = 2;
     t.entry[0].seat = 1;
-    t.entry[0].count = 2;
+    t.entry[0].count = 3;
     t.entry[0].cmd[0].data = fb; t.entry[0].cmd[0].len = (uint16_t)fl;
     t.entry[0].cmd[1].data = mb; t.entry[0].cmd[1].len = (uint16_t)ml;
+    t.entry[0].cmd[2].data = ab; t.entry[0].cmd[2].len = (uint16_t)al;
     t.entry[1].seat = TAK_NET_SEAT_SERVER;
     t.entry[1].count = 3;
     t.entry[1].cmd[0].data = left; t.entry[1].cmd[0].len = (uint16_t)ll;
@@ -2050,7 +2116,7 @@ TEST(the_relays_seat_entries_become_seat_commands_on_their_tick) {
     ASSERT_EQ_INT(2, TAK_Match_Pump());
     while (TAK_Match_CanAdvance()) TAK_CmdQueue_Run();
 
-    /* The move, then the three hand overs by seat. The forgery is gone. */
+    /* The move, then the three hand overs by seat. The forgeries are gone. */
     ASSERT_EQ_INT(4, g_applied);
     int seat_cmds = 0;
     for (int i = 0; i < g_applied; i++) {
@@ -2572,6 +2638,7 @@ int main(void) {
 
     TEST_SUITE("A match between two of them");
     RUN(two_clients_reach_a_room_together);
+    RUN(the_hosts_map_crosses_the_relay_to_a_joiner_a_piece_at_a_time);
     RUN(the_room_list_carries_the_hosts_ping);
     RUN(a_match_starts_and_both_worlds_are_asked_for);
     RUN(loading_progress_reaches_the_other_seat);

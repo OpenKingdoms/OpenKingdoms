@@ -13,17 +13,20 @@
 #include "tak_game_speed.h"
 #include "tak_ingame_debug.h"
 #include "tak_ingame_keys.h"
+#include "tak_keybinds.h"
 #include "tak_translate.h"
 #include "tak_world.h"
 #include "tak_ai.h"
 #include "tak_terrain.h"
 #include "tak_unit.h"
+#include "tak_tex_atlas.h"
 #include "tak_minimap.h"
 #include "tak_message_box.h"
 #include "tak_camera.h"
 #include "tak_ui.h"
 #include "tak_debug_panel.h"
 #include "tak_hud.h"
+#include "tak_hud_cursor.h"
 #include "tak_click_map.h"
 #include "tak_command_emit.h"
 #include "tak_command_queue.h"
@@ -32,6 +35,7 @@
 #include "tak_net_match.h"
 #include "tak_replay_session.h"
 #include "tak_fog.h"
+#include "tak_features.h"
 #include "tak_font.h"
 #include "tak_hud_text.h"
 #include "tak_game_sound.h"
@@ -47,9 +51,11 @@
 #include "tak_view3d.h"
 #include "tak_view_shake.h"
 #include "tak_mission_script.h"
+#include "tak_map_scenario.h"
 #include "tak_briefing.h"
 #include "tak_music.h"
 #include "tak_order_overlay.h"
+#include "tak_build_line.h"
 #include "tak_story.h"
 #include <SDL.h>
 #include <stdio.h>
@@ -127,6 +133,8 @@ static struct {
      * how long it is readable. */
     uint32_t view3d_notice_until;
     TAK_Platform *platform;
+    /* The play area the last frame had, 0 before the first. */
+    int32_t last_view_w, last_view_h;
 } ig;
 
 /* A battle asked to open in the 3D view (the --view3d flag). */
@@ -248,8 +256,8 @@ static void ig_play_order_ack(const GameWorld *world, const char *action) {
     (void)Units_GetSelection(&n);
     if (n <= 0 || !world) return;
     const UnitDef *def = Units_GetSelectedDef();
-    if (!def || !def->soundcategory[0]) return;
-    GameSound_UnitVoice(def->soundcategory, action);
+    if (!def || !def->soundclass[0]) return;
+    GameSound_UnitVoice(def->soundclass, action);
 }
 
 /* A box select voices the last unit it took (legacy:237800-237806). */
@@ -262,8 +270,8 @@ static void ig_play_box_select_ack(void) {
     int h = sel[n - 1];
     if (h < 0 || h >= count) return;
     const UnitDef *def = Units_GetDef(units[h].def_idx);
-    if (!def || !def->soundcategory[0]) return;
-    GameSound_UnitVoice(def->soundcategory, "select");
+    if (!def || !def->soundclass[0]) return;
+    GameSound_UnitVoice(def->soundclass, "select");
 }
 
 /* The FBI commander flag (legacy:163074), the same test the original's
@@ -493,6 +501,17 @@ static void InGame_StampStanding(GameWorld *world, int tick) {
     }
 }
 
+/* Under a scripted map a seat stands until its rules or an enemy's win
+ * call it, whatever it has left: the original skips its own checks
+ * while the map's script runs (legacy:206645). */
+static int scenario_standing(const GameWorld *world, int p) {
+    if (!player_slot_active(world, p) || world->stats[p].eliminated) return 0;
+    if (world->console.called[p] < 0) return 0;
+    for (int q = 1; q <= TAK_MAX_PLAYERS; q++)
+        if (world->console.called[q] > 0 && Units_PlayersAreEnemies(p, q)) return 0;
+    return 1;
+}
+
 static void InGame_EvaluateSkirmishRules(GameWorld *world) {
     if (!world) return;
     if (world->mission.objective_count > 0 ||
@@ -505,7 +524,8 @@ static void InGame_EvaluateSkirmishRules(GameWorld *world) {
     /* A player is named the tick their army goes, whatever the battle's
      * state. */
     for (int p = 1; p <= TAK_MAX_PLAYERS; p++) {
-        have[p] = player_units_present(world, p, units, unit_count);
+        have[p] = MapScenario_Active() ? scenario_standing(world, p)
+                                       : player_units_present(world, p, units, unit_count);
         if (ig.had_units[p] && have[p] <= 0) InGame_AnnounceFallen(world, p);
         ig.had_units[p] = (uint8_t)(have[p] > 0);
     }
@@ -540,7 +560,11 @@ static void InGame_EvaluateSkirmishRules(GameWorld *world) {
         /* The stamp the end screen prints as Time (legacy:206617). */
         world->stats[p].last_alive_tick = world->skirmish_elapsed_ticks;
         standing[n_standing++] = p;
-        if (world->cfg.players[p - 1].kind == TAK_SLOT_HUMAN) {
+        /* Outside a match the seat this machine plays counts though +AI
+         * gave it to the computer, which only changes who plays it
+         * (legacy:36211-36215). */
+        if (world->cfg.players[p - 1].kind == TAK_SLOT_HUMAN ||
+            (!ig_in_match() && p == Units_LocalPlayer())) {
             human_standing = 1;
         }
     }
@@ -795,6 +819,9 @@ static void InGame_SimulationStep(GameWorld *world) {
      * original sums its players' units at the top of its frame
      * (legacy:235842). */
     Units_RecomputeEconomy(world);
+    /* A scripted map's second, on the pool just summed: a held income
+     * stays held for everything that reads it this tick. */
+    MapScenario_Tick();
     double t0 = prof_now_ms();
     TAK_AI_TickSkirmish(world);
     double t1 = prof_now_ms();
@@ -904,6 +931,7 @@ int InGame_Init(TAK_Platform *platform) {
     Units_SetHealthBarsOn(Settings_GetInt("DisplayDamageBars", 0));
     /* Visual Options: Shadows (legacy:197182), on unless turned off. */
     Units_SetShadowsOn(Settings_GetInt("DrawShadows", 1));
+    View_ClassicSetMist(Settings_GetInt(TAK_SETTING_FOG_MIST, 1));
     ConsoleCmd_ApplySettings();
 
     GameWorld *world = World_Get();
@@ -1024,12 +1052,16 @@ int InGame_Init(TAK_Platform *platform) {
     return 0;
 }
 
+static int ig_build_line_shown(void);
+
 /* Marquee rectangle. Legacy draws a plain white outline box (four
  * quads off the solid-white texture, caller alpha — the legacy reference
  * :125401-125540); one SDL outline rect matches that look. */
 static void InGame_DrawMarquee(TAK_Platform *platform,
                                const GameWorld *world) {
     if (!ig.drag_active || !platform || !platform->renderer || !world) return;
+    /* A line of buildings shows its ghosts in place of the box. */
+    if (ig_build_line_shown()) return;
     int mx = 0, my = 0;
     SDL_GetMouseState(&mx, &my);
     int ax = (int)(ig.drag_world_x - world->cam_x);
@@ -1113,6 +1145,96 @@ static void InGame_DrawView3DNotice(TAK_Platform *platform) {
     HUD_DrawMessageLine(platform, g_view3d_notice_text);
 }
 
+/* ── A line of buildings: a Shift drag with one armed lays copies end
+ * to end. */
+
+/* The armed building a drag lays in a line, or -1. */
+static int ig_build_line_def(int shift_held) {
+    return shift_held ? HUD_GetBuildPlacementDefIdx() : -1;
+}
+
+/* The build centres a drag from (x0, y0) to (x1, y1) lays at the default
+ * facing, on the ground under each end and snapped as a click's site is. */
+static int ig_build_line_spots(int bdef, int32_t x0, int32_t y0,
+                               int32_t x1, int32_t y1, BuildLineCell *out) {
+    int fx = 0, fz = 0;
+    Units_BuildSiteCells(bdef, 0, &fx, &fz);
+    if (fx <= 0 || fz <= 0) return 0;
+    Units_GroundUnderPoint(x0, y0, &x0, &y0);
+    Units_GroundUnderPoint(x1, y1, &x1, &y1);
+    Units_SnapBuildSiteFacing(bdef, 0, &x0, &y0);
+    Units_SnapBuildSiteFacing(bdef, 0, &x1, &y1);
+    /* A summons without end lays the press end alone, as a Shift click
+     * does, since nothing queues behind it (legacy:39208-39219). */
+    int max = HUD_BuildPlacementRepeats() ? 1 : BUILD_LINE_MAX;
+    /* The snap puts a centre at cell * 16 + footprint * 8. */
+    int n = BuildLine_Cells((x0 - fx * 8) / 16, (y0 - fz * 8) / 16,
+                            (x1 - fx * 8) / 16, (y1 - fz * 8) / 16,
+                            fx, fz, out, max);
+    for (int i = 0; i < n; i++) {
+        out[i].x = out[i].x * 16 + fx * 8;
+        out[i].y = out[i].y * 16 + fz * 8;
+    }
+    return n;
+}
+
+/* Each spot the cursor's test passes is sent in order from the press, a
+ * blocked one passed over, and with Ctrl too each goes in front, so the
+ * release end is built first. 0 when the drag lays no line. */
+static int ig_build_line_drag(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                              int mods) {
+    int bdef = ig_build_line_def((mods & IG_CLICK_SHIFT) != 0);
+    if (bdef < 0) return 0;
+    int repeat = HUD_BuildPlacementRepeats();
+    int front = (mods & IG_CLICK_CTRL) != 0;
+    BuildLineCell spots[BUILD_LINE_MAX];
+    int n = ig_build_line_spots(bdef, x0, y0, x1, y1, spots);
+    int placed = 0;
+    for (int i = 0; i < n; i++) {
+        if (!Units_IsBuildSiteClearSeen(bdef, spots[i].x, spots[i].y, 0, Fog_Viewer()))
+            continue;
+        if (TAK_Cmd_EmitSelection(TAK_CMD_BUILD, spots[i].x, spots[i].y, -1,
+                                  (uint16_t)bdef, BuildLine_OrderArg(front, repeat)) != 0)
+            break;
+        placed++;
+    }
+    GameSound_PlayUI(placed > 0 ? "oktobuild" : "notoktobuild");
+    fprintf(stderr, "Build line: def=%d, %d of %d spots ordered\n", bdef, placed, n);
+    /* As after a Shift click: armed while Shift is down, and a summons
+     * without end is placed once (legacy:242531-242540). */
+    if (repeat) HUD_ClearCommandMode();
+    else ig.shift_hold = 1;
+    return 1;
+}
+
+/* A drag in hand that lays a line of buildings on its release. */
+static int ig_build_line_shown(void) {
+    const Uint8 *ks = SDL_GetKeyboardState(NULL);
+    int shift = ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT];
+    return ig.drag_active && ig_build_line_def(shift) >= 0;
+}
+
+/* The line's ghosts in the classic view, from the press to the pointer at
+ * (x1, y1), snapped where they will be placed and judged as the cursor's. */
+static void ig_draw_build_line(TAK_Platform *platform, const GameWorld *world,
+                               int32_t x1, int32_t y1) {
+    if (ig.view3d || !ig_build_line_shown()) return;
+    int bdef = HUD_GetBuildPlacementDefIdx();
+    BuildLineCell spots[BUILD_LINE_MAX];
+    int n = ig_build_line_spots(bdef, ig.drag_world_x, ig.drag_world_y, x1, y1, spots);
+    /* The builder's colours, as the cursor's ghost takes them. */
+    int color_idx = 0, n_sel = 0;
+    const int *sel = Units_GetSelection(&n_sel);
+    const Unit *active = Units_GetActive(NULL);
+    if (sel && n_sel > 0 && active) color_idx = active[sel[0]].team_color_idx;
+    for (int i = 0; i < n; i++) {
+        int valid = Units_IsBuildSiteClearSeen(bdef, spots[i].x, spots[i].y, 0,
+                                               Fog_Viewer());
+        Units_RenderBuildGhostFacing(platform, world, bdef, color_idx,
+                                     spots[i].x, spots[i].y, 140, valid, 0);
+    }
+}
+
 /* A released drag box: with Load armed and one transport selected, a
  * pickup of every unit in it (legacy:238654-238692), else a box select. */
 void InGame_WorldDrag(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
@@ -1120,6 +1242,8 @@ void InGame_WorldDrag(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
     int shift_held = (mods & IG_CLICK_SHIFT) != 0;
     GameWorld *world = World_Get();
     if (!world || !world->loaded) return;
+    /* With a building armed a Shift drag lays a line of it. */
+    if (ig_build_line_drag(x0, y0, x1, y1, mods)) return;
     if (HUD_GetCommandMode() == HUD_CMD_LOAD &&
         TAK_Cmd_EmitLoadInRect(x0, y0, x1, y1, shift_held) >= 0) {
         if (shift_held) ig.shift_hold = 1;
@@ -1135,7 +1259,9 @@ void InGame_WorldDrag(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
         int hw = (abs(bx - ax) / 2 + 15) / 16, hh = (abs(by - ay) / 2 + 15) / 16;
         if (hw > 255) hw = 255;
         if (hh > 255) hh = 255;
-        uint16_t q = shift_held ? (uint16_t)TAK_CMD_ARG_QUEUE : 0;
+        uint16_t q = !shift_held ? 0
+                   : (mods & IG_CLICK_CTRL) ? (uint16_t)TAK_CMD_ARG_FRONT
+                   : (uint16_t)TAK_CMD_ARG_QUEUE;
         if (TAK_Cmd_EmitSelection(TAK_CMD_RECLAIM_FEATURE, (ax + bx) / 2,
                                   (ay + by) / 2, -1,
                                   (uint16_t)(hw << 8 | hh),
@@ -1156,48 +1282,58 @@ void InGame_WorldDrag(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
     fprintf(stderr, "Marquee select: %d units\n", n);
 }
 
-/* An enemy under the pointer, for the selection: the best any one unit
- * answers (legacy:238791-238838). Attack when a weapon in hand can take
- * it, too far when the armed ones all cannot, and with nobody armed the
- * click is on the ground there (legacy:186135-186330). */
-static int ig_enemy_cursor(int hover) {
-    int armed = 0;
-    if (Units_SelectionCanAttack(hover, &armed) > 0) return HUD_CMD_ATTACK;
-    return armed > 0 ? HUD_CUR_TOOFAR : -1;
+/* Whether a unit of the player's own in the selection can move. */
+static int ig_selection_walks(void) {
+    int n = 0, count = 0;
+    const int *sel = Units_GetSelection(&n);
+    const Unit *units = Units_GetActive(&count);
+    for (int i = 0; sel && units && i < n; i++)
+        if (sel[i] >= 0 && sel[i] < count &&
+            units[sel[i]].alive == UNIT_ALIVE_ACTIVE &&
+            g_units_get_player(sel[i]) == Units_LocalPlayer() &&
+            Units_CanWalk(sel[i]))
+            return 1;
+    return 0;
 }
 
-/* The cursor the world shows under a point with no command armed
- * (legacy manual §IV.2): heal over your own frame or a damaged unit at
- * peace with you that the selection can mend (legacy:186541-186545),
- * attack over an enemy one of your selected units can hit, the select
- * hand over any other unit, then revive over a body the selection can
- * raise, sweep over a feature it can clear (legacy:186587-186599), and
- * the pointer otherwise. */
-int InGame_HoverCursorOn(int hover, int32_t world_x, int32_t world_y) {
-    if (hover >= 0) {
-        if (Units_SelectionCanRepair(hover)) return HUD_CMD_HEAL;
-        /* Only an enemy is something to attack. An ally's unit takes
-         * no order from us, and the sword over it said otherwise. */
-        int enemy = Units_PlayersAreEnemies(Units_LocalPlayer(),
-                                            g_units_get_player(hover));
-        /* A frame is never selected, so one nobody can help is the
-         * ground under it, as its click is (legacy:186553, 186603). */
-        if (!enemy && !Units_IsSelectable(hover)) {
-            hover = -1;
-        } else {
-            if (!enemy || Units_SelectionOwnedCount() == 0) return HUD_CUR_SELECT;
-            int cur = ig_enemy_cursor(hover);
-            if (cur >= 0) return cur;
+/* What the cursor pick reads: the selection, the unit under the pointer
+ * and the ground under it. An armed order reads only what it needs. */
+static void ig_cursor_facts(int mode, int hit, int32_t world_x, int32_t world_y,
+                            HUDCursorFacts *f) {
+    memset(f, 0, sizeof *f);
+    f->armed = mode;
+    f->own_selected = Units_SelectionOwnedCount() > 0;
+    f->own_walker = mode == HUD_CMD_NONE && f->own_selected && ig_selection_walks();
+    f->unit = hit >= 0;
+    if (f->unit) {
+        f->selectable = Units_IsSelectable(hit);
+        f->enemy = Units_PlayersAreEnemies(Units_LocalPlayer(),
+                                           g_units_get_player(hit));
+        if (mode == HUD_CMD_NONE) f->mend = Units_SelectionCanRepair(hit);
+        /* The best any one unit answers (legacy:238791-238838). */
+        if (f->enemy && f->own_selected &&
+            (mode == HUD_CMD_NONE || mode == HUD_CMD_ATTACK))
+            f->weapons_take = Units_SelectionCanAttack(hit, &f->weapons);
+        if (mode == HUD_CMD_LOAD) {
+            int carrier = Units_SelectedTransport();
+            f->load_refused = carrier >= 0 && !Units_CanCarry(carrier, hit);
         }
     }
+    if (mode != HUD_CMD_NONE && mode != HUD_CMD_CLEAR) return;
     /* Bodies are looked up on the ground under the pointer, which the
      * terrain lift puts further down the map than the flat reading. */
     int32_t gx = world_x, gy = world_y;
     Units_GroundUnderPoint(world_x, world_y, &gx, &gy);
-    if (Units_SelectionRaiseModeAt(gx, gy) >= 0)
-        return HUD_CUR_REVIVE;
-    if (Units_SelectionCanReclaimAt(gx, gy)) return HUD_CMD_CLEAR;
-    return HUD_CUR_NORMAL;
+    f->raise = Units_SelectionRaiseModeAt(gx, gy) >= 0;
+    if (mode == HUD_CMD_NONE) f->sweep = Units_SelectionCanReclaimAt(gx, gy);
+}
+
+/* The cursor the world shows under a point with no command armed: the
+ * order a click there gives (HUD_PickCursor). */
+int InGame_HoverCursorOn(int hover, int32_t world_x, int32_t world_y) {
+    HUDCursorFacts f;
+    ig_cursor_facts(HUD_CMD_NONE, hover, world_x, world_y, &f);
+    return HUD_PickCursor(&f);
 }
 
 int InGame_HoverCursorAt(int32_t world_x, int32_t world_y) {
@@ -1205,24 +1341,22 @@ int InGame_HoverCursorAt(int32_t world_x, int32_t world_y) {
                                 world_x, world_y);
 }
 
-/* The cursor an armed command shows: the sweep cursor turns to revive
- * over a body the selection would raise instead of sweep. */
+/* The cursor an armed command shows over a point. */
 int InGame_CommandCursorAt(int mode, int32_t world_x, int32_t world_y) {
     return InGame_CommandCursorOn(mode, Units_PickAt(world_x, world_y, 0),
                                   world_x, world_y);
 }
 
 int InGame_CommandCursorOn(int mode, int hit, int32_t world_x, int32_t world_y) {
-    int32_t gx = world_x, gy = world_y;
-    Units_GroundUnderPoint(world_x, world_y, &gx, &gy);
-    if (mode == HUD_CMD_CLEAR && Units_SelectionRaiseModeAt(gx, gy) >= 0)
-        return HUD_CUR_REVIVE;
-    /* An armed attack on an enemy no weapon in hand can take. */
-    if (mode == HUD_CMD_ATTACK && hit >= 0 &&
-        Units_PlayersAreEnemies(Units_LocalPlayer(), g_units_get_player(hit)) &&
-        ig_enemy_cursor(hit) == HUD_CUR_TOOFAR)
-        return HUD_CUR_TOOFAR;
-    return mode;
+    HUDCursorFacts f;
+    ig_cursor_facts(mode, hit, world_x, world_y, &f);
+    return HUD_PickCursor(&f);
+}
+
+int InGame_MapCursorOn(int mode, int hit, int32_t map_x, int32_t map_y) {
+    HUDCursorFacts f;
+    ig_cursor_facts(mode, hit, map_x, map_y, &f);
+    return HUD_PickMapCursor(&f);
 }
 
 /* One left click on the game world, in world coordinates. The tick
@@ -1376,18 +1510,24 @@ static void ig_battle_keys(int has_focus, const GameWorld *world,
 /* The direction the held keys ask the camera to move, one step an axis.
  * The tick scales it by the frame's scroll distance. */
 static void ig_scroll_dir(const Uint8 *keys, int *out_dx, int *out_dy) {
-    int dx = 0, dy = 0;
-    /* With Ctrl down W, A, S and D are select keys, not the camera. */
-    int wasd = !keys[SDL_SCANCODE_LCTRL] && !keys[SDL_SCANCODE_RCTRL];
-    if (keys[SDL_SCANCODE_LEFT]  || (wasd && keys[SDL_SCANCODE_A])) dx -= 1;
-    if (keys[SDL_SCANCODE_RIGHT] || (wasd && keys[SDL_SCANCODE_D])) dx += 1;
-    if (keys[SDL_SCANCODE_UP]    || (wasd && keys[SDL_SCANCODE_W])) dy -= 1;
-    if (keys[SDL_SCANCODE_DOWN]  || (wasd && keys[SDL_SCANCODE_S])) dy += 1;
-    *out_dx = dx;
-    *out_dy = dy;
+    InGame_PanKeys(keys, out_dx, out_dy);
 }
 
 /* Move the camera through the active view, which keeps it on the map. */
+/* A play area grown by a Resolution step or a resized window keeps the
+ * view inside the far edges, where every scroll keeps it. */
+static void ig_keep_view_on_map(GameWorld *world) {
+    int grew = ig.last_view_w && (world->viewport_w > ig.last_view_w ||
+                                  world->viewport_h > ig.last_view_h);
+    ig.last_view_w = world->viewport_w;
+    ig.last_view_h = world->viewport_h;
+    if (!grew) return;
+    int32_t max_x = world->map_pixels_w - world->viewport_w;
+    int32_t max_y = world->map_pixels_h - world->viewport_h;
+    if (max_x >= 0 && world->cam_x > max_x) world->cam_x = max_x;
+    if (max_y >= 0 && world->cam_y > max_y) world->cam_y = max_y;
+}
+
 static void ig_move_camera(GameWorld *world, int32_t dx, int32_t dy) {
     if (!world || (!dx && !dy)) return;
     ig_view()->scroll(world, dx, dy);
@@ -1435,7 +1575,7 @@ int  InGame_IsPaused(void) { return ig.paused; }
 
 void InGame_DebugToggleMenu(void) {
     if (InGameMenu_IsOpen()) InGameMenu_Close();
-    else (void)InGameMenu_Open();
+    else (void)InGameMenu_Open(ig.platform);
 }
 
 void InGame_DebugEscape(int down) {
@@ -1556,10 +1696,13 @@ void InGame_WorldClickOn(int32_t world_x, int32_t world_y, int hit, int mods) {
     if (!world || !world->loaded) return;
     int cmd = HUD_GetCommandMode();
     int shift_held = (mods & IG_CLICK_SHIFT) != 0;
-    /* Shift puts the order behind the ones the units hold, and Ctrl
-     * changes the one in hand and keeps those (manual section IV). */
-    const uint16_t q = shift_held ? (uint16_t)TAK_CMD_ARG_QUEUE
-                     : (mods & IG_CLICK_CTRL) ? (uint16_t)TAK_CMD_ARG_KEEP : 0;
+    /* Shift puts the order behind the ones the units hold, Ctrl changes
+     * the one in hand and keeps those (manual section IV), and Ctrl+Shift
+     * puts it ahead of them all (legacy:181685-181689). */
+    int ctrl_held = (mods & IG_CLICK_CTRL) != 0;
+    const uint16_t q = shift_held && ctrl_held ? (uint16_t)TAK_CMD_ARG_FRONT
+                     : shift_held ? (uint16_t)TAK_CMD_ARG_QUEUE
+                     : ctrl_held ? (uint16_t)TAK_CMD_ARG_KEEP : 0;
     int repeat = cmd == HUD_CMD_PLACE_BUILD && HUD_BuildPlacementRepeats();
     /* Every order on the ground takes the cell under the pointer, the
      * one that projects there (legacy:212277). Units draw lifted by
@@ -1615,6 +1758,13 @@ void InGame_WorldClickOn(int32_t world_x, int32_t world_y, int hit, int mods) {
                  * nothing (deviation D-015). */
                 TAK_Cmd_EmitSelection(TAK_CMD_RECLAIM_FEATURE,
                                       gx, gy, hit, 0, q);
+                break;
+            case HUD_CMD_RESURRECT:
+                /* The order a plain click on a body gives, and nothing
+                 * where there is no body to raise. */
+                if (Units_SelectionRaiseModeAt(gx, gy) >= 0)
+                    TAK_Cmd_EmitSelection(TAK_CMD_RESURRECT_FEATURE,
+                                          gx, gy, -1, 0, q);
                 break;
             case HUD_CMD_GUARD:
                 if (hit >= 0 && g_units_get_player(hit) == Units_LocalPlayer())
@@ -1867,6 +2017,7 @@ static void ig_order_key(InGameOrderKey k) {
     case IG_ORDER_UNLOAD: mode = HUD_CMD_UNLOAD; break;
     case IG_ORDER_HEAL:   mode = HUD_CMD_HEAL;   break;
     case IG_ORDER_CLEAR:  mode = HUD_CMD_CLEAR;  break;
+    case IG_ORDER_RESURRECT: mode = HUD_CMD_RESURRECT; break;
     case IG_ORDER_STOP:   mode = HUD_CMD_STOP;   break;
     case IG_ORDER_GATE:
         mode = Units_SelectedOnOffState() == 1 ? HUD_CMD_DEACTIVATE : HUD_CMD_ACTIVATE;
@@ -1954,17 +2105,22 @@ static void ig_battle_keys(int has_focus, const GameWorld *world,
 
     /* V switches between the classic view and the 3D view. The
      * original binds nothing to V (keys.tdf LOWER_V is empty). */
-    if (has_focus && !ig_alt && IG_PRESSED(SDL_SCANCODE_V)) {
+    if (has_focus && InGame_ViewKey(keys, ig.prev_keys)) {
         (void)InGame_SetView3D(!ig.view3d);
     }
 
     /* Toggle per-unit health bars on/off (keys.tdf SYMBOL_60 and
      * SYMBOL_7E, ToggleDamageBars, and manual section IV.2). */
-    if (IG_PRESSED(SDL_SCANCODE_GRAVE)) {
+    if (InGame_DamageBarsKey(keys, ig.prev_keys)) {
         Units_ToggleHealthBars();
         Settings_SetInt("DisplayDamageBars", Units_GetHealthBarsOn());
         Settings_Save();
     }
+
+    /* Backslash runs the last console line again, where the pointer is
+     * now (keys.tdf SYMBOL_5C, DebugRepeatLast). */
+    if (has_focus && InGame_RepeatCommandKey(keys, ig.prev_keys))
+        (void)Chat_RepeatCommand(SDL_GetTicks());
 
     /* Development tools. The decoder is compiled out of a shipped build
      * (tak_ingame_debug.h), so in a normal build this whole block is
@@ -2077,6 +2233,44 @@ static void ig_battle_keys(int has_focus, const GameWorld *world,
 #undef IG_PRESSED
 }
 
+/* The unit drawn under the pointer over the world, -1 for none, and 1
+ * when the pointer is over the world at all, at (x, y). */
+static int ig_pointer_unit(TAK_Platform *platform, GameWorld *world,
+                           int *unit, int32_t *x, int32_t *y) {
+    int mx = 0, my = 0;
+    *unit = -1;
+    if (platform->has_focus) SDL_GetMouseState(&mx, &my);
+    if (g_dbg_mouse_on) { mx = g_dbg_mouse_x; my = g_dbg_mouse_y; }
+    if (!platform->has_focus || Minimap_IsLarge() || InGameMenu_IsOpen() ||
+        Briefing_IsOpen() || ig.sd_ask || HUD_HitTest(mx, my, platform) ||
+        !ig_view()->pointer_to_world(world, platform, mx, my, x, y))
+        return 0;
+    *unit = ig_view()->pointer_to_unit(world, platform, mx, my);
+    return 1;
+}
+
+/* The unit, else the shown feature, under the pointer over the world,
+ * for the info panel. A feature is named only where it is drawn. */
+static void ig_info_pointer(TAK_Platform *platform, GameWorld *world) {
+    int unit = -1, feature = -1;
+    int32_t x = 0, y = 0;
+    if (ig_pointer_unit(platform, world, &unit, &x, &y)) {
+        /* A wall under the pointer is passed over (reported from play). */
+        int n = 0;
+        const Unit *units = Units_GetActive(&n);
+        const UnitDef *d = (unit >= 0 && unit < n) ? Units_GetDef(units[unit].def_idx) : NULL;
+        if (d && d->is_feature) unit = -1;
+        if (unit < 0) {
+            int32_t gx = x, gy = y;
+            Units_GroundUnderPoint(x, y, &gx, &gy);
+            feature = Features_InfoAt(world, gx, gy);
+            if (feature >= 0 && !Features_InstanceShown(world, feature))
+                feature = -1;
+        }
+    }
+    HUD_SetPointerInfo(unit, feature);
+}
+
 int InGame_Tick(TAK_Platform *platform, Timer *timer) {
     {
         static unsigned s_ticks;
@@ -2112,6 +2306,7 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
     /* HUD reserves the right sidebar + bottom strip; viewport_w/h
      * shrink to the visible game area for camera bounds + math. */
     HUD_Init(platform, world);
+    ig_keep_view_on_map(world);
 
     /* A match hears the wire before it runs a tick: the turns that
      * arrived this frame are what the next ticks are allowed to be.
@@ -2243,18 +2438,29 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
      * never while a chat line is being typed. */
     {
         const Uint8 *ks = SDL_GetKeyboardState(NULL);
-        OrderOverlay_SetShift(platform->has_focus && !Chat_IsOpen() &&
-                              (ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT]));
+        int shift = platform->has_focus && !Chat_IsOpen() &&
+                    (ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT]);
+        OrderOverlay_SetShift(shift);
+        /* The unit under the pointer is in focus too (legacy:238326).
+         * Only the classic view draws the overlay. */
+        int hover = -1;
+        int32_t hx = 0, hy = 0;
+        if (shift && !ig.view3d) (void)ig_pointer_unit(platform, world, &hover, &hx, &hy);
+        OrderOverlay_SetHover(hover);
     }
     int32_t shake_x = 0, shake_y = 0;
     ViewShake_Step(&shake_x, &shake_y);
     world->cam_x += shake_x;
     world->cam_y += shake_y;
+    /* Model textures play by the game clock, in the original's 30 Hz
+     * frames, so every display rate shows the same picture. */
+    TexAtlas_Animate(Units_ViewFrame());
     ig_view()->render(world, platform, have_clip ? &world_clip : NULL);
     world->cam_x -= shake_x;
     world->cam_y -= shake_y;
     if (have_clip) SDL_RenderSetClipRect(platform->renderer, NULL);
 
+    ig_info_pointer(platform, world);
     HUD_Draw(platform, world);
     Minimap_Draw(platform);
     InGame_DrawMarquee(platform, world);
@@ -2293,7 +2499,7 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
         Chat_Expire(SDL_GetTicks());
         Chat_Draw(chat_off);
         Chat_DrawInput(chat_off);
-        if (ConsoleCmd_ClockOn()) {
+        if (ConsoleCmd_ClockOn() || MapScenario_ClockShown()) {
             char clock[48];
             ConsoleCmd_ClockText(clock, sizeof(clock), Units_SimTick());
             Chat_DrawClock(chat_off, clock);
@@ -2327,7 +2533,7 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
                                                        platform->text_in);
     if (platform->has_focus && !console_keys && InGame_MenuKey(keys, ig.prev_keys) &&
         !InGameMenu_IsOpen() && !ig.sd_ask) {
-        (void)InGameMenu_Open();
+        (void)InGameMenu_Open(platform);
     }
     if (InGameMenu_IsOpen()) {
         int next = InGameMenu_Tick(platform);
@@ -2367,25 +2573,42 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
          * view knows: a flyer up at its height in either view. */
         int hover_unit = over_world
                        ? ig_view()->pointer_to_unit(world, platform, mx, my) : -1;
+        /* A typed command that acts at a place acts under the pointer. */
+        ConsoleCmd_SetPointer(over_world, hover_x, hover_y);
         if (over_world && HUD_GetCommandMode() != 0) {
             int mode = HUD_GetCommandMode();
             int cid = InGame_CommandCursorOn(mode, hover_unit, hover_x, hover_y);
             if (cid != mode)
                 drew_cursor = HUD_DrawCursorById(platform, cid, mx, my);
             if (!drew_cursor) {
+                ig_draw_build_line(platform, world, hover_x, hover_y);
                 HUD_DrawCommandCursor(platform, mx, my, hover_x, hover_y);
                 drew_cursor = 1;
             }
         } else if (over_world) {
             int cur_id = InGame_HoverCursorOn(hover_unit, hover_x, hover_y);
             drew_cursor = HUD_DrawCursorById(platform, cur_id, mx, my);
+        } else if (platform->has_focus &&
+                   Minimap_PointToWorld(platform, mx, my, 0, &hover_x, &hover_y)) {
+            /* The minimap and the Tab map show what a press there gives,
+             * on the blip ig_minimap hands that press. */
+            int cur_id = InGame_MapCursorOn(HUD_GetCommandMode(),
+                                            Minimap_UnitAt(platform, mx, my),
+                                            hover_x, hover_y);
+            drew_cursor = HUD_DrawCursorById(platform, cur_id, mx, my);
         }
         SDL_ShowCursor(drew_cursor ? SDL_DISABLE : SDL_ENABLE);
     }
 
-    /* Debug overlay paints onto UI canvas before UI_Present uploads. */
+    /* Debug overlay paints onto UI canvas before UI_Present uploads. It
+     * covers the game's own cursor, so over it the system's shows. */
     DebugPanel_TickFPS((float)Timer_GetFrameDT(timer));
     DebugPanel_Draw();
+    if (platform->has_focus) {
+        int pmx = 0, pmy = 0;
+        SDL_GetMouseState(&pmx, &pmy);
+        if (DebugPanel_Covers(platform, pmx, pmy)) SDL_ShowCursor(SDL_ENABLE);
+    }
 
     UI_Present(platform);
 
@@ -2432,7 +2655,13 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
 
     /* The free camera's own controls, only while the 3D view is up. */
     if (ig.view3d && platform->has_focus && !console_keys) {
-        View3D_Input(world, platform, keys, ig.prev_keys,
+        /* A selection that can raise has the Resurrect key, which the
+         * camera shares in two schemes (D-057). */
+        uint8_t cam_keys[SDL_NUM_SCANCODES];
+        memcpy(cam_keys, keys, sizeof(cam_keys));
+        if (HUD_OrderShown(HUD_CMD_RESURRECT))
+            Keybinds_ReleaseHeld(KA_ORDER_RESURRECT, cam_keys);
+        View3D_Input(world, platform, cam_keys, ig.prev_keys,
                      (float)Timer_GetFrameDT(timer), wx, wy,
                      (buttons & SDL_BUTTON(SDL_BUTTON_MIDDLE)) != 0,
                      platform->wheel_dy);
@@ -2524,6 +2753,8 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
             InGame_WorldDrag(ig.drag_world_x, ig.drag_world_y,
                              world_click_x, world_click_y,
                              (shift_held ? IG_CLICK_SHIFT : 0) |
+                             ((keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL])
+                                  ? IG_CLICK_CTRL : 0) |
                              (ig.drag_no_monarch ? IG_DRAG_NO_MONARCH : 0));
             ig.drag_tracking = 0;
             ig.drag_active   = 0;
@@ -2585,12 +2816,14 @@ void InGame_Shutdown(void) {
     Ambient_Reset();
     /* Back to the interface's own music (legacy:241870). */
     TAK_Music_UseInterfaceList();
-    /* The 3D view's GPU resources go while the renderer is still up. */
+    /* The views' GPU resources go while the renderer is still up. */
+    View_Classic()->shutdown(ig.platform);
     if (View3D_IsReady()) View_3D()->shutdown(ig.platform);
     /* The 3D view's ghost hook goes with it, or the next battle, which
      * starts in 2D, would hand its ghost to a view that is not up. */
     HUD_SetBuildGhostHook(NULL);
     OrderOverlay_SetShift(0);
+    OrderOverlay_SetHover(-1);
     g_request_view3d = 0;
     Translate_Free(&g_death_lines);
     /* A test's mouse goes with the battle it drove. */

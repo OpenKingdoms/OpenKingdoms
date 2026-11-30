@@ -19,6 +19,7 @@
 #include "tak_terrain.h"
 #include "tak_unit.h"
 #include "tak_hud.h"
+#include "tak_keybinds.h"
 #include "tak_features.h"
 #include "tak_fog.h"
 #include "tak_hpi.h"
@@ -688,8 +689,9 @@ static void draw_build_ghost(const GameWorld *world) {
     if (!def) return;
     const GpuModel *m = ModelStore_Get(def->objectname, s_ghost.color_idx);
     if (!m) return;
+    /* The cursor's ghost follows the pointer unsnapped, as the classic
+     * view's does. */
     int32_t wx = s_ghost.x, wy = s_ghost.y;
-    Units_SnapBuildSiteFacing(s_ghost.def_idx, s_ghost.facing, &wx, &wy);
     float h = Units_SiteHeight(world, s_ghost.def_idx, wx, wy);
     int n = 0;
     const CobPiece *pieces = Units_GhostPiecesFacing(s_ghost.def_idx, s_ghost.color_idx,
@@ -1065,7 +1067,7 @@ static void draw_features(const GameWorld *world, const float planes[6][4]) {
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
         if (!fd) continue;
         if (fd->object[0]) {
-            if (Fog_StateAt(world, mf->world_x, mf->world_y) == TAK_FOG_UNEXPLORED) continue;
+            if (!Features_InstanceShown(world, i)) continue;
             int c = (mf->color_idx >= 0 && mf->color_idx <= 11) ? mf->color_idx : 0;
             const GpuModel *m = ModelStore_GetPainted(fd->object, c,
                                                       Units_FeaturePaint(fd));
@@ -1083,7 +1085,7 @@ static void draw_features(const GameWorld *world, const float planes[6][4]) {
         Features_InstanceFootprint(world, i, &fp_x, &fp_z);
         int32_t wx = mf->tile_x * 16 + fp_x * 8;
         int32_t wy = mf->tile_z * 16 + fp_z * 8;
-        if (Fog_StateAt(world, wx, wy) == TAK_FOG_UNEXPLORED) continue;
+        if (!Features_InstanceShown(world, i)) continue;
         /* A sprite has no object name to find a model by, so an
          * artist's model for it goes by the sequence name: the standing
          * stones around a mana site are models3d/verhenge01.glb and so
@@ -1469,7 +1471,8 @@ static void draw_effects(const GameWorld *world, const float planes[6][4]) {
     }
     for (int i = 0; i < en; i++) {
         const ProjectileEffect *e = &es[i];
-        if (!e->alive || e->delay_ticks) continue;
+        /* The provisional light flash has no picture and no 3D form. */
+        if (!e->alive || e->delay_ticks || e->glow_w) continue;
         if (!Units_EffectShows(world, e)) continue;
         EffectTex *et = effect_tex_for(e->sprite_idx);
         if (!et) continue;
@@ -1482,7 +1485,12 @@ static void draw_effects(const GameWorld *world, const float planes[6][4]) {
         if (et->strip.fw[frame] <= 0 || et->strip.fh[frame] <= 0) continue;
         float c[3] = { (float)e->world_x, (float)e->height, (float)e->world_y };
         if (!Camera3D_SphereInFrustum(planes, c, (float)(et->strip.cell_w + et->strip.cell_h))) continue;
-        put_billboard(&bb[nb++], et, frame, c[0], c[1], c[2]);
+        put_billboard(&bb[nb], et, frame, c[0], c[1], c[2]);
+        /* Shifted on the billboard as the classic view shifts it on screen. */
+        bb[nb].off_x -= (float)e->pic_dx;
+        bb[nb].top += (float)e->pic_dy;
+        bb[nb].bottom += (float)e->pic_dy;
+        nb++;
         s_counts.effects++;
     }
     if (nb > 1) qsort(bb, (size_t)nb, sizeof(Billboard), billboard_cmp);
@@ -1525,28 +1533,25 @@ static void draw_wakes(const GameWorld *world, const float planes[6][4]) {
     if (nv > 0) GL3D_DrawSprites(v.stream_v, nv, v.stream_i, ni, NULL, 1, 0);
 }
 
-/* Beams: a jagged ribbon from muzzle to target in three widths, the
- * outer ones fainter, jittered afresh each frame the way the classic
- * rays flicker. */
+/* Lightning bolts: a jagged ribbon laid over as the classic view draws it,
+ * a core in a soft band for the bolt's life, jittered each frame. */
 #define V3_BEAM_SEGS 8
 static void draw_beams(const GameWorld *world) {
-    int pn = 0;
-    const Projectile *ps = Units_GetProjectiles(&pn);
-    int beams = 0;
-    for (int i = 0; i < pn; i++) if (ps[i].alive && ps[i].is_beam) beams++;
+    int beams = Units_GetBoltCount();
     if (beams <= 0) return;
     const int per_pass_v = (V3_BEAM_SEGS + 1) * 2, per_pass_i = V3_BEAM_SEGS * 6;
     if (ensure_stream(beams * 3 * per_pass_v, beams * 3 * per_pass_i) != 0) return;
     static unsigned flicker;
     flicker++;
     float rx = cosf(v.cam.yaw), rz = -sinf(v.cam.yaw);
-    static const float half_w[3] = { 3.0f, 2.0f, 1.0f };
-    static const float alpha[3] = { 0.35f, 0.65f, 1.0f };
+    static const float half_w[3] = { 12.0f, 2.5f, 0.75f };
+    static const float alpha[3] = { 0.12f, 0.3f, 0.85f };
     int nv = 0, ni = 0;
-    for (int i = 0; i < pn; i++) {
-        const Projectile *p = &ps[i];
-        if (!p->alive || !p->is_beam || p->visual_kind == UNIT_PROJECTILE_VIS_FLAME) continue;
-        if (!Units_ProjectileVisible(world, p)) continue;
+    for (int i = 0; i < beams; i++) {
+        int age = 0, life = 0;
+        const Projectile *p = Units_GetBolt(i, &age, &life);
+        if (!p || !Units_ProjectileVisible(world, p)) continue;
+        float fade = (float)Units_BoltStrength(age, life) / 256.0f;
         float ax = (float)p->src_x, az = (float)p->src_y;
         float ay = Units_BeamStartHeight(p);
         float bx = (float)p->world_x, bz = (float)p->world_y;
@@ -1559,10 +1564,10 @@ static void draw_beams(const GameWorld *world) {
             h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
             jitter[s] = (s == 0 || s == V3_BEAM_SEGS) ? 0.0f : ((float)(h % 1000u) / 1000.0f - 0.5f) * 10.0f;
         }
+        float r = p->beam_rgb[0][0] / 255.0f, gg = p->beam_rgb[0][1] / 255.0f,
+              b = p->beam_rgb[0][2] / 255.0f;
         for (int pass = 0; pass < 3; pass++) {
-            int ci = 2 - pass;   /* outer, middle, inner */
-            float r = p->beam_rgb[ci][0] / 255.0f, gg = p->beam_rgb[ci][1] / 255.0f,
-                  b = p->beam_rgb[ci][2] / 255.0f, a = alpha[pass], hw = half_w[pass];
+            float a = alpha[pass] * fade, hw = half_w[pass];
             int base = nv;
             for (int s = 0; s <= V3_BEAM_SEGS; s++) {
                 float t = (float)s / (float)V3_BEAM_SEGS;
@@ -1797,13 +1802,20 @@ void View3D_Input(GameWorld *world, const TAK_Platform *plat,
         retarget_from_classic(world, 0);
     float dyaw = 0.0f, dpitch = 0.0f, zoom = 1.0f;
     const float turn = 1.7f * frame_dt, tilt = 1.1f * frame_dt;
-    if (keys[SDL_SCANCODE_Q]) dyaw += turn;
-    if (keys[SDL_SCANCODE_E]) dyaw -= turn;
-    /* R turns an armed building instead while one is placed. */
-    if (keys[SDL_SCANCODE_R] && HUD_GetBuildPlacementDefIdx() < 0) dpitch -= tilt;
-    if (keys[SDL_SCANCODE_F]) dpitch += tilt;
-    if (keys[SDL_SCANCODE_Z]) zoom *= powf(0.35f, frame_dt);
-    if (keys[SDL_SCANCODE_X]) zoom *= powf(1.0f / 0.35f, frame_dt);
+    /* A turn key turns an armed building instead while one is placed. */
+    uint8_t cam_keys[SDL_NUM_SCANCODES];
+    if (HUD_GetBuildPlacementDefIdx() >= 0) {
+        memcpy(cam_keys, keys, sizeof(cam_keys));
+        Keybinds_ReleaseHeld(KA_TURN_BUILDING_CW, cam_keys);
+        Keybinds_ReleaseHeld(KA_TURN_BUILDING_CCW, cam_keys);
+        keys = cam_keys;
+    }
+    if (Keybinds_Held(KA_CAM_TURN_LEFT, keys))  dyaw += turn;
+    if (Keybinds_Held(KA_CAM_TURN_RIGHT, keys)) dyaw -= turn;
+    if (Keybinds_Held(KA_CAM_TILT_UP, keys))    dpitch -= tilt;
+    if (Keybinds_Held(KA_CAM_TILT_DOWN, keys))  dpitch += tilt;
+    if (Keybinds_Held(KA_CAM_ZOOM_IN, keys))    zoom *= powf(0.35f, frame_dt);
+    if (Keybinds_Held(KA_CAM_ZOOM_OUT, keys))   zoom *= powf(1.0f / 0.35f, frame_dt);
     if (wheel_dy) zoom *= powf(0.82f, (float)wheel_dy);
     if (middle_down) {
         if (v.dragging) {
@@ -1816,7 +1828,7 @@ void View3D_Input(GameWorld *world, const TAK_Platform *plat,
     } else {
         v.dragging = 0;
     }
-    if (keys[SDL_SCANCODE_HOME] && prev_keys && !prev_keys[SDL_SCANCODE_HOME]) {
+    if (Keybinds_Pressed(KA_CAM_RESET, keys, prev_keys)) {
         Camera3D_ClassicPreset(&v.cam, v.cam.target_x, v.cam.target_z,
                                v.viewport.w, v.viewport.h);
     }

@@ -36,6 +36,7 @@
 #include "tak_platform.h"
 #include "tak_paths.h"
 #include "tak_settings.h"
+#include "tak_keybinds.h"
 #include "tak_gameloop.h"
 #include "tak_game_speed.h"
 #include "tak_memory.h"
@@ -48,6 +49,7 @@
 #include "tak_main_menu.h"
 #include "tak_battle_setup.h"
 #include "tak_ingame.h"
+#include "tak_view.h"
 #include "tak_view3d.h"
 #include "tak_ingame_menu.h"
 #include "tak_options.h"
@@ -382,6 +384,7 @@ static int parse_cli(int argc, char **argv, TAK_DisplayConfig *cfg) {
             g_cam3d_arg = argv[++i];
         } else if (strcmp(a, "--screenshot") == 0 && i + 1 < argc) {
             g_screenshot_path = argv[++i];
+            View_ClassicSetSimClock(1);
         } else if (strcmp(a, "--screenshot-tick") == 0 && i + 1 < argc) {
             g_screenshot_tick = atoi(argv[++i]);
         } else if (strcmp(a, "--map") == 0 || strcmp(a, "--seed") == 0 ||
@@ -931,6 +934,7 @@ int main(int argc, char *argv[]) {
     FILE *had_options = fopen(Settings_FilePath(), "r");
     if (had_options) fclose(had_options);
     Settings_Load();
+    Keybinds_Init();
     Camera_ResetDefaults();
 
     /* The scale and resolution the Visual options last kept, unless the
@@ -951,6 +955,7 @@ int main(int argc, char *argv[]) {
         if (sw >= HUD_AUTHORED_W && sh >= HUD_AUTHORED_H) {
             cfg.window_w = sw;
             cfg.window_h = sh;
+            cfg.hold_size = 1;
         }
     }
 
@@ -980,6 +985,8 @@ int main(int argc, char *argv[]) {
         tak_mem_shutdown();
         return 0;
     }
+    /* Maps other players sent, beside the game's own map packs. */
+    VFS_SetReceivedMapDir(Paths_ReceivedMapDir());
     if (VFS_Init(game_dir, data_dir) != 0) {
         fprintf(stderr, "Failed to initialize VFS\n");
         tak_mem_shutdown();
@@ -1079,10 +1086,12 @@ int main(int argc, char *argv[]) {
     InGame_RequestView3D(g_start_view3d);
 
     /* --mission goes straight to loading. A capture has no use for the
-     * mission's clip, so it is not played. */
+     * mission's clips, so they are not played and the request is
+     * dropped. */
     if (g_mission_arg) {
         int next = Story_StartMissionFile(&g_app.platform, g_mission_arg);
         g_app.state = next == GAMESTATE_CREDITS ? GAMESTATE_GAME_LOADING : next;
+        Credits_Request(NULL, GAMESTATE_MENU);
     }
 
     /* --perf-probe owns the battle: build it here and go straight

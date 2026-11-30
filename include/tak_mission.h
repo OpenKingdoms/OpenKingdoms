@@ -147,6 +147,12 @@ typedef struct MissionData {
     /* The GlobalHeader mapping key. 1 starts the map black, anything
      * else starts it explored (legacy:168883). */
     int  mapping;
+    /* The computer player's profile, ai\<ai_profile>.txt, empty for the
+     * default (legacy:169124-169128). */
+    char ai_profile[32];
+    /* The GlobalHeader maxunits key, the mission's units per player,
+     * 250 when the file has none. */
+    int  max_units;
     MissionPlacement *placements;
     int placement_count;
     MissionObjective *objectives;
@@ -170,6 +176,10 @@ void Mission_ParseSeat(const char *line, int first, MissionSeat *out);
 void Mission_NoteUnitGone(MissionData *mission, const char *unitname, int owner);
 /* 1 when the roster names the type, or when there is no roster. */
 int  Mission_RosterAllows(const MissionData *mission, const char *unitname);
+/* A placed unit's Angle as a heading in radians. The file counts
+ * degrees (legacy:169614-169623) from north turning west, as the
+ * original draws them. The heading turns east. */
+float Mission_AngleToHeading(int angle);
 int  Mission_ParseInitialMission(const char *text,
                                   MissionCommand **out_commands,
                                   int *out_count);

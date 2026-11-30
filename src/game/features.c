@@ -15,12 +15,14 @@
  */
 
 #include "tak_features.h"
+#include "tak_fog.h"
 #include "tak_world.h"
 #include "tak_pathing.h"
 #include "tak_tdf.h"
 #include "tak_memory.h"
 #include "tak_util.h"
 #include "tak_hpi.h"
+#include "tak_gaf.h"
 #include "tak_sim_rand.h"
 #include "tak_terrain.h"
 #include "tak_unit.h"
@@ -80,6 +82,9 @@ static int parse_feature_tdf(const char *vfs_path) {
                 FeatureDef *f = &g_feats[g_feat_count];
                 memset(f, 0, sizeof(*f));
                 copy_str(f->name,     sizeof(f->name),     name);
+                copy_str(f->description, sizeof(f->description),
+                         TDF_ReadString(t, "description", ""));
+                f->no_display_info = (uint8_t)(TDF_ReadInt(t, "nodisplayinfo", 0) & 1);
                 copy_str(f->world,    sizeof(f->world),
                          TDF_ReadString(t, "world",    ""));
                 copy_str(f->category, sizeof(f->category),
@@ -92,6 +97,7 @@ static int parse_feature_tdf(const char *vfs_path) {
                          TDF_ReadString(t, "seqnameshad", ""));
                 f->shadtrans      = TDF_ReadInt(t, "shadtrans",      0);
                 f->no_shadow      = TDF_ReadInt(t, "noshadow",       0);
+                f->no_draw_under_gray = TDF_ReadInt(t, "nodrawundergray", 0);
                 /* `object` names a 3DO and rules out the sprite path.
                  * Legacy reads it first and only reaches filename +
                  * seqname when it is absent (legacy:127098, 127136). */
@@ -346,6 +352,23 @@ static int find_offering_at(const struct GameWorld *world,
     return best;
 }
 
+int Features_InfoAt(const struct GameWorld *world, int32_t world_x, int32_t world_y) {
+    if (!world || !world->features) return -1;
+    int best = -1;
+    int64_t best_d2 = 0;
+    for (int i = 0; i < world->feature_count; i++) {
+        const FeatureDef *fd = Features_GetByIndex(world->features[i].global_idx);
+        if (!fd || fd->no_display_info) continue;
+        if (!feat_footprint_hit(fd, &world->features[i], world_x, world_y)) continue;
+        int32_t cx, cy;
+        if (Features_InstanceCentre(world, i, &cx, &cy) != 0) continue;
+        int64_t dx = cx - world_x, dy = cy - world_y;
+        int64_t d2 = dx * dx + dy * dy;
+        if (best < 0 || d2 < best_d2) { best = i; best_d2 = d2; }
+    }
+    return best;
+}
+
 int Features_FindReclaimableAt(const struct GameWorld *world,
                                int32_t world_x, int32_t world_y) {
     return find_offering_at(world, world_x, world_y, FEAT_WANT_RECLAIM);
@@ -370,6 +393,16 @@ int Features_InstanceCentre(const struct GameWorld *world, int idx,
     if (out_x) *out_x = (int32_t)world->features[idx].tile_x * 16 + fp_x * 8;
     if (out_y) *out_y = (int32_t)world->features[idx].tile_z * 16 + fp_z * 8;
     return 0;
+}
+
+int Features_InstanceShown(const struct GameWorld *world, int idx) {
+    if (!world || !world->features) return 0;
+    if (idx < 0 || idx >= world->feature_count) return 0;
+    const struct MapFeature *mf = &world->features[idx];
+    const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
+    int32_t x = mf->world_x, y = mf->world_y;
+    if (!fd || !fd->object[0]) Features_InstanceCentre(world, idx, &x, &y);
+    return Fog_ShowsFeatureAt(world, fd ? fd->no_draw_under_gray : 0, x, y);
 }
 
 /* decompose_time holds the original's 30 Hz frames, counted down once
@@ -843,6 +876,7 @@ static int seq_read_file(const char *path, const char *key) {
     int added = 0;
     if (size >= 12 && rd32(b) == 0x00010100u) {
         uint32_t n = rd32(b + 4);
+        const GAFFile view = { (uint8_t *)data, size, n };
         for (uint32_t e = 0; e < n && 12 + 4 * (e + 1) <= size; e++) {
             uint32_t off = rd32(b + 12 + 4 * e);
             if (off + 40 > size) continue;
@@ -854,7 +888,7 @@ static int seq_read_file(const char *path, const char *key) {
             uint16_t dur[512];
             if (frames > 512) frames = 512;
             for (int f = 0; f < frames; f++)
-                dur[f] = (uint16_t)rd32(b + off + 40 + 8 * (uint32_t)f + 4);
+                dur[f] = (uint16_t)GAF_FrameHold(&view, off, f);
             if (seq_add(key, name, frames, dur) >= 0) added++;
         }
     }
@@ -1028,6 +1062,23 @@ static int remaster_breakable_hp(const FeatureDef *fd) {
         if (tak_stricmp(fd->category, kinds[i].kind) == 0)
             return (fd->damage & 0xffff) > 0 ? (fd->damage & 0xffff) : kinds[i].hp;
     return 0;
+}
+
+/* The same health feat_hit counts a blast against. */
+int Features_InstanceHealth(const struct GameWorld *world, int idx,
+                            int *out_hp, int *out_max) {
+    if (out_hp) *out_hp = 0;
+    if (out_max) *out_max = 0;
+    if (!world || idx < 0 || idx >= world->feature_count) return 0;
+    const struct MapFeature *mf = &world->features[idx];
+    const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
+    if (!fd) return 0;
+    int hp = fd->damage & 0xffff;
+    if (fd->indestructible) hp = world->cfg.remastered ? remaster_breakable_hp(fd) : 0;
+    if (hp <= 0) return 0;
+    if (out_max) *out_max = hp;
+    if (out_hp) *out_hp = hp > mf->damage_taken ? hp - mf->damage_taken : 0;
+    return 1;
 }
 
 /* A wall, a model wall or a building leaves rubble that blocks. */

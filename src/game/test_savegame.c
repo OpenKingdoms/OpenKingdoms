@@ -313,6 +313,15 @@ int TAK_AI_LoadState(const unsigned char *in, unsigned int len) {
  * number over a real world. */
 /* No mission runs here, so its section is never written or read. */
 uint32_t TAK_SimHash_Mission(uint32_t h) { return h; }
+uint32_t TAK_SimHash_Scenario(uint32_t h) { return h; }
+unsigned MapScenario_SaveSize(void) { return 0; }
+void MapScenario_SaveState(unsigned char *out) { (void)out; }
+int MapScenario_LoadState(const unsigned char *in, unsigned len) {
+    (void)in; (void)len;
+    return -1;
+}
+int MapScenario_Active(void) { return 0; }
+void MapScenario_End(void) {}
 unsigned MissionScript_SaveSize(void) { return 0; }
 void MissionScript_SaveState(unsigned char *out) { (void)out; }
 int MissionScript_LoadState(const unsigned char *in, unsigned len) {
@@ -2011,6 +2020,47 @@ TEST(a_save_that_carries_no_fingerprint_still_loads) {
     Save_ReadClose(sg);
 }
 
+/* ── mission kill counts, from the screen suite (#545) ── */
+
+/* takmission32_mt is won by KillUnitType=VERSWORD, 17, counted through a
+ * save and a load (legacy:239432-239470, legacy:240604-240618). Each kill
+ * key's count comes back onto the mission read afresh. */
+TEST(the_mission_kill_counts_come_back) {
+    char err[TAK_SAVE_ERR_MAX] = { 0 };
+    ASSERT_EQ_INT(0, setup(NULL));
+    static MissionObjective conds[3];
+    static const int kinds[3] = { MISSION_OBJ_KILL_ENEMY_COMMANDER,
+                                  MISSION_OBJ_KILL_UNIT_TYPE,
+                                  MISSION_OBJ_UNIT_TYPE_KILLED };
+    static const char *const names[3] = { "", "VERSWORD", "VERARCH" };
+    static const int need[3] = { 0, 17, 3 }, counted[3] = { 0, 5, 2 };
+    for (int i = 0; i < 3; i++) {
+        memset(&conds[i], 0, sizeof conds[i]);
+        conds[i].type = (MissionObjectiveType)kinds[i];
+        conds[i].role = i == 2 ? MISSION_ROLE_DEFEAT : MISSION_ROLE_VICTORY;
+        snprintf(conds[i].text, sizeof conds[i].text, "%s", names[i]);
+        conds[i].a = need[i];
+        conds[i].kills = counted[i];
+    }
+    g_world->mission.objectives = conds;
+    g_world->mission.objective_count = 3;
+    ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
+
+    empty_the_battle();
+    for (int i = 0; i < 3; i++) conds[i].kills = 0;
+    g_world->mission.objectives = conds;
+    g_world->mission.objective_count = 3;
+    TAK_SaveGame *sg = Save_Read(SCRATCH, err, sizeof(err));
+    ASSERT_NOT_NULL(sg);
+    int rc = Save_Apply(sg, err, sizeof(err));
+    Save_ReadClose(sg);
+    if (rc != 0) printf("(%s) ", err);
+    ASSERT_EQ_INT(0, rc);
+    g_world->mission.objectives = NULL;
+    g_world->mission.objective_count = 0;
+    for (int i = 0; i < 3; i++) ASSERT_EQ_INT(counted[i], conds[i].kills);
+}
+
 int main(int argc, char **argv) {
     /* --no-data runs only the cases that need no install, for CI. */
     int no_data = argc > 1 && strcmp(argv[1], "--no-data") == 0;
@@ -2046,6 +2096,7 @@ int main(int argc, char **argv) {
     RUN(a_unit_record_puts_the_skip_after_the_formation_legs);
     RUN(a_file_that_is_not_there_is_refused);
     RUN(a_save_that_carries_no_fingerprint_still_loads);
+    RUN(the_mission_kill_counts_come_back);
 
     if (!no_data) {
         TEST_SUITE("Map fingerprint");

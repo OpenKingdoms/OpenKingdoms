@@ -49,6 +49,10 @@ void DebugPanel_TickFPS(float frame_dt);
  * UI_Present. */
 void DebugPanel_Draw(void);
 
+/* 1 when the window point lies on the panel. The panel is drawn over
+ * the game's own cursor, so the caller shows the system's there. */
+int  DebugPanel_Covers(TAK_Platform *plat, int window_mouse_x, int window_mouse_y);
+
 #else  /* TAK_DEBUG */
 
 static inline int  DebugPanel_Init(TAK_Platform *plat)      { (void)plat; return 0; }
@@ -59,6 +63,9 @@ static inline int  DebugPanel_HandleInput(TAK_Platform *plat,
 }
 static inline void DebugPanel_TickFPS(float dt)             { (void)dt; }
 static inline void DebugPanel_Draw(void)                    {}
+static inline int  DebugPanel_Covers(TAK_Platform *plat, int wx, int wy) {
+    (void)plat; (void)wx; (void)wy; return 0;
+}
 
 #endif /* TAK_DEBUG */
 

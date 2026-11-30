@@ -57,6 +57,8 @@
 #define TAK_SECT_CMDQ TAK_SAVE_ID('C', 'M', 'D', 'Q')
 /* A campaign mission's script and order lists. Only a mission has it. */
 #define TAK_SECT_MSCR TAK_SAVE_ID('M', 'S', 'C', 'R')
+/* A scripted map's rules, timers and tallies. Only such a map has it. */
+#define TAK_SECT_SCEN TAK_SAVE_ID('S', 'C', 'E', 'N')
 /* What an end screen reads beyond the tallies (tak_battle_record.h).
  * Nothing in the simulation reads it, so it is optional and an older
  * reader skips it. */
@@ -77,7 +79,7 @@
 #define TAK_WRLD_WRITE_BYTES  (TAK_WRLD_BYTES + 4u + 2u + 11u * (TAK_MAX_PLAYERS + 1) + 39u + 72u)
 #define TAK_CAMR_BYTES          8u
 #define TAK_UNIT_RECORD_BYTES 1473u
-#define TAK_PROJ_RECORD_BYTES 279u
+#define TAK_PROJ_RECORD_BYTES 281u
 #define TAK_FEAT_RECORD_BYTES  56u
 #define TAK_ECON_BYTES        324u
 #define TAK_FOGV_HEADER_BYTES  16u
@@ -86,8 +88,8 @@
 #define TAK_CMDQ_HEADER_BYTES  16u
 #define TAK_CMDQ_ENTRY_BYTES   28u
 /* One COB piece and the fixed half of one COB thread. A thread's
- * stack follows at its live depth only: the words above the stack
- * pointer are whatever a deeper call left there. */
+ * whole stack follows, since a COB local can sit above the stack
+ * pointer. */
 #define TAK_COB_PIECE_BYTES   100u
 #define TAK_COB_THREAD_BYTES   24u
 

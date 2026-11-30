@@ -82,14 +82,29 @@ static void sd_read_side(TDFFile *tdf, TakSideInfo *s) {
             TDF_ReadString(tdf, "buildpalette", ""));
     /* Its models are drawn in this palette (legacy:164721-164729). */
     sd_copy(s->palette, sizeof(s->palette), TDF_ReadString(tdf, "palette", ""));
+    /* A nimbus weapon's cast plays this sheet (legacy:164740-164817). */
+    sd_copy(s->nimbus, sizeof(s->nimbus), TDF_ReadString(tdf, "nimbus", ""));
     if (TDF_ReadString(tdf, "stonegaf", "")[0])
         sd_copy(s->stoneanim, sizeof(s->stoneanim),
                 TDF_ReadString(tdf, "stoneanim", ""));
     if (TDF_ReadString(tdf, "frozengaf", "")[0])
         sd_copy(s->frozenanim, sizeof(s->frozenanim),
                 TDF_ReadString(tdf, "frozenanim", ""));
+    /* The alarm a unit of the side raises when hit off screen, and the
+     * seconds between two, 30 when absent (legacy:164683-164710). */
+    sd_copy(s->underattack_sound, sizeof(s->underattack_sound),
+            TDF_ReadString(tdf, "underattack_sound", ""));
+    s->underattack_delay = TDF_ReadFloat(tdf, "underattack_delay", 30.0f);
+    if (!(s->underattack_delay >= 0.0f)) s->underattack_delay = 0.0f;
+    if (s->underattack_delay > 86400.0f) s->underattack_delay = 86400.0f;
     s->music_track_count = sd_read_tracks(TDF_ReadString(tdf, "musictracks", ""),
                                           s->music_tracks, 16);
+    int rgb[3] = { 255, 255, 255 };
+    if (sscanf(TDF_ReadString(tdf, "FogColor", ""), "%d %d %d",
+               &rgb[0], &rgb[1], &rgb[2]) != 3)
+        rgb[0] = rgb[1] = rgb[2] = 255;
+    for (int k = 0; k < 3; k++)
+        s->fog_rgb[k] = (unsigned char)(rgb[k] < 0 ? 0 : rgb[k] > 255 ? 255 : rgb[k]);
 }
 
 static void sd_load(void) {

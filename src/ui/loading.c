@@ -32,6 +32,8 @@
 #include "tak_memory.h"
 #include "tak_mission.h"
 #include "tak_mission_script.h"
+#include "tak_map_scenario.h"
+#include "tak_chat.h"
 #include "tak_game_sound.h"
 #include "tak_fog.h"
 #include "tak_moveinfo.h"
@@ -275,6 +277,17 @@ static int32_t mission_seat_mana(int player_id) {
  * of its argument the priority (legacy:178318-178326). */
 static void mission_script_sound(const char *name, int flags) {
     GameSound_Play2D(name, 0x7f, flags & 7);
+}
+
+/* A scripted map's line for this machine's seat, "name> text" as the
+ * original writes it (legacy:171683-171727). */
+static void scenario_message(int to, int from, const char *text) {
+    const GameWorld *w = World_Get();
+    if (!w || to != Units_LocalPlayer() || TAK_Match_IsWatching()) return;
+    const char *name = from >= 1 && from <= TAK_MAX_PLAYERS ? w->cfg.players[from - 1].name : "";
+    char line[CHAT_TEXT_MAX];
+    snprintf(line, sizeof line, "%s> %s", name, text);
+    Chat_Push(line, CHAT_TYPE_MINE, to, SDL_GetTicks());
 }
 
 /* "missions/missions/takmission01_mt.ota" to "takmission01_mt". */
@@ -735,6 +748,7 @@ static void loading_advance_step(TAK_Platform *platform) {
         Units_LoadDefsFor(world ? world->cfg.crusades_balance : 0);
         uint64_t t_build = SDL_GetPerformanceCounter();
         Units_LoadAllBuildables();
+        Units_PlanShadeBands();
         uint64_t t_bake = SDL_GetPerformanceCounter();
         Units_ClearInstances();
         /* M6: pre-bake the canonical monarch meshes so the LS_FINALIZE
@@ -830,7 +844,15 @@ static void loading_advance_step(TAK_Platform *platform) {
             MissionScript_SetSoundHook(mission_script_sound);
             MissionScript_SetManaHook(mission_seat_mana);
             MissionScript_Begin(stem, Units_LocalPlayer(), 0);
-            MissionScript_SetUnitLimit(world->cfg.units_per_side);
+            MissionScript_SetUnitLimit(Units_SeatUnitCap());
+        }
+        /* A scripted map in a match plays its .crt, new or out of a
+         * save, in place of the monarchs (legacy:177664-177693). */
+        int scenario = 0;
+        if (world && !world->mission.path[0] && world->cfg.map_script) {
+            MapScenario_SetSpawnHook(mission_unit_joins_economy);
+            MapScenario_SetMessageHook(scenario_message);
+            scenario = MapScenario_Begin(world->map_name) == 1;
         }
         if (world && restoring) {
             fprintf(stderr,
@@ -853,15 +875,14 @@ static void loading_advance_step(TAK_Platform *platform) {
                         p->unitname, p->section);
                     continue;
                 }
-                int handle = Units_Spawn(def, p->player, color, p->x * 16, p->z * 16);
+                /* takmission18_ph places 168 units for a seat its maxunits
+                 * caps at 150, so a placement is made past the seat's limit. */
+                int32_t px = p->x * 16, pz = p->z * 16;
+                Units_MissionPlacePoint(def, 0, &px, &pz);
+                int handle = Units_SpawnUncapped(def, p->player, color, px, pz);
                 if (handle >= 0) {
                     if (handles) handles[i] = handle;
-                    /* Authored angles are in the legacy frame, where 0
-                     * faces south (the projector sends the model's -z
-                     * front down-screen, legacy:197689). Ours puts 0 at
-                     * north, so shift by half a turn. */
-                    float heading = (float)p->angle * 6.2831853f / 65536.0f
-                                  + 3.14159265f;
+                    float heading = Mission_AngleToHeading(p->angle);
                     const UnitDef *d = Units_GetDef(def);
                     Units_SetHeading(handle, heading);
                     Units_SetHealthPercent(handle, p->health_percent);
@@ -898,6 +919,8 @@ static void loading_advance_step(TAK_Platform *platform) {
             }
             tak_free(handles);
             fprintf(stderr, "LS_FINALIZE: spawned %d campaign unit(s)\n", spawned);
+        } else if (world && scenario) {
+            MapScenario_Start();
         } else if (world && world->num_start_positions > 0) {
             int has_start[TAK_MAX_PLAYERS + 1] = { 0 };
             int spawnable_slots = 0;

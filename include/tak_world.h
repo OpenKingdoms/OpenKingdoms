@@ -128,8 +128,8 @@ typedef struct GameWorld {
     uint8_t      mission_cond_celebrated[TAK_MISSION_MAX_CONDITIONS];
 
     /* Skirmish end-state. Campaign maps use MissionData objectives;
-     * skirmish maps use the original's unit-count rule (docs/notes/
-     * 2026-09-10-end-of-battle.md). */
+     * skirmish maps use the original's unit-count rule
+     * (docs/notes/gameflow.md). */
     int          skirmish_elapsed_ticks;
     int          skirmish_game_over;
     int          skirmish_winner_team;   /* 0 = none/draw, else normalized team */
@@ -254,6 +254,9 @@ typedef struct GameWorld {
     int        fog_w;
     int        fog_h;
     int        fog_cell_px;
+    /* The lowest ground in each fog cell, built from the heightmap at
+     * the first Fog_Update. NULL reads as level ground. */
+    int16_t   *fog_ground;
 
     /* 1 when this battle is played over the network. Zero for skirmish
      * and story, which is every battle today: the multiplayer lobby has
