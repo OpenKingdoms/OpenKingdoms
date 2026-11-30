@@ -5847,16 +5847,22 @@ static void ai_plan_read_naval(const GameWorld *world, const Unit *units, int un
                 if (warship_def < 0) warship_def = wd;
             }
         }
-        if (landing && d->max_velocity > 0.0f && (d->cap_flags & UNIT_CAP_BUILDER)) {
-            /* The nearest step toward a first transport any walker can take. */
-            int depth = 2;
-            int st = ai_sea_step_of(units, unit_count, p, di, &depth);
-            if (st >= 0 && depth < sea_depth) { sea_depth = depth; yard_def = st; }
-            if (st >= 0 && depth < free_depth && !ai_unit_is_monarch(d)) free_depth = depth;
-        } else if (!landing && yard_def < 0 && d->max_velocity > 0.0f &&
-                   ai_naval_is(di, AI_NAVAL_YARD_BUILDER)) {
+        if (!landing && yard_def < 0 && d->max_velocity > 0.0f &&
+            ai_naval_is(di, AI_NAVAL_YARD_BUILDER))
             yard_def = ai_yard_def_of(units, unit_count, p, di);
-        }
+    }
+    /* The nearest step toward a first transport any walker can take, one
+     * that walks only once walkers wait at home for it (A-019). */
+    for (int i = 0; landing && i < unit_count; i++) {
+        const Unit *u = &units[i];
+        const UnitDef *d = Units_GetDef(u->def_idx);
+        if (u->alive != UNIT_ALIVE_ACTIVE || u->player_id != p || u->under_construction ||
+            !d || d->max_velocity <= 0.0f || !(d->cap_flags & UNIT_CAP_BUILDER)) continue;
+        int depth = 2;
+        int st = ai_sea_step_of(units, unit_count, p, (int)u->def_idx, &depth);
+        if (st < 0 || (!ai_naval_is(st, AI_NAVAL_YARD) && home < AI_SEA_SAVE_WALKERS)) continue;
+        if (depth < sea_depth) { sea_depth = depth; yard_def = st; }
+        if (depth < free_depth && !ai_unit_is_monarch(d)) free_depth = depth;
     }
     g_ai_sea_depth[p] = sea_depth;
     /* A walking step already going up or on its way is a yard pending (A-019). */
