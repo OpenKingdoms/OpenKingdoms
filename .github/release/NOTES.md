@@ -2,60 +2,45 @@ OpenKingdoms VERSION_HERE, an engine for Total Annihilation: Kingdoms.
 
 Play in a browser at [openkingdoms.net](https://openkingdoms.net), or download below and play on the desktop.
 
-This release answers the latest playtest reports, with five changes from
-Danvern. Online rooms share player-made maps and run scripted maps,
-keys can be rebound, a group of builders works together, and the
-computer plays its side of the campaign missions and crosses water to
-reach a player on an island. All players need 0.7.0: browser players
-just reload the page.
+This release is mostly combat parity from Danvern. Flames, guided shots, target leading,
+weapon switches and unit limits now work as they do in the original, and
+the main menu doors sit where the original draws them. The computer also crosses water far more often to reach a player on an island. All
+players need 0.7.1: browser players just reload the page.
 
-## Online play
+## Combat
 
-- A player without the room's map gets the host's copy before the
-  battle when a player made it. A map that ships with the game or an
-  expansion is never sent, and the room says which release the player
-  needs. Choosing the same map again no longer clears who has it. (#551)
-- Scripted maps such as King of the Hill play their own start units and
-  rules online when the room's Use Map Script box is ticked. (#550)
-- Options opens from the online room, and the room keeps up with chat
-  and the host's start while it is open. (#547)
+- A flame's harm flies out to its target as a front at the weapon's
+  speed. A unit that steps into the line takes it, a target that steps
+  off is missed, and the front stops when the unit firing it dies. (#558)
+- A guided shot such as the Tracking Arrow or a dragon's fire ball turns
+  after its target at its weapon's own turn rate. (#560)
+- Every shot with a flight leads a moving target, unless its weapon
+  says not to. (#568)
+- Switching to a different weapon starts that weapon's reload, so an
+  attack ordered at once waits it out. (#559)
+- A unit type's limit in its file caps how many one player may own, so a
+  player can no longer field several dragons or gods, and a campaign
+  mission's unit limit applies in that mission. (#557)
 
-## Controls and display
+## The computer
 
-- Keys can be rebound in Options, starting from the current layout, the
-  original's or a modern one. (#543)
-- The arrow keys, Home, End, Page Up, Page Down and the mouse wheel walk
-  the map lists. (#547)
-- The Resolution slider works during a battle, and the browser offers
-  real screen sizes scaled to fit the page. Fit stays the default. (#549)
-- A group of builders all take a build order and raise the building
-  together. (#552)
-- Holding Shift also shows the orders of the unit under the pointer, and
-  with a builder in focus, the buildings every other builder has
-  queued. (#552)
-- The under-attack alarm sounds for units off screen, selected or not,
-  with each kingdom's own sound. (#546)
+- A computer cut off by water now lands in nearly nine of ten island
+  games. Zhon raises its Beast Lord for a Roc and crosses at about nine
+  minutes, every kingdom raises a transport on Cairbray Coast Landing,
+  and yards and boats go up on shores clear of enemy arms. (#570)
 
-## Units, fog and the classic view
+## Power codes
 
-- Units on high ground see further, and the fog is drawn where the
-  original draws it. (#541)
-- Walls are hidden on explored ground out of sight. (#542)
-- A unit under construction holds the pose its script gives it. (#540)
-- A unit stays cloaked near neutral units. (#539)
+- A unit's name typed as a power code makes that unit, and +AI and
+  +Control work as in the original's developer mode. Online they need
+  the room's power codes, and +AI is refused in a match. (#569)
 
-## Campaign and the computer
+## Menus and the desktop
 
-- Each campaign mission opens on its kingdom's shield before the
-  mission's own clip. (#546)
-- The computer plays its side of a campaign mission once each unit's
-  orders let it go, so the Aramon mage of Nightmare Legions builds and
-  the Zhon of Unwelcome Guests move. Buildings a mission places and units
-  its script makes stand where the original puts them. (#548)
-- A computer cut off by water ferries its army across even when a few of
-  its units can wade, its warships escort the crossing, its armed
-  transports fire back and its flying transports land clear of the
-  strongest defences. (#553)
+- The main menu doors rest on the same picture their clips open from,
+  so a door no longer shifts when the pointer reaches it, and the
+  dragon on the K blends into the page. (#555)
+- A Windows Release build links the release FFmpeg. (#556)
 
 ## Multiplayer compatibility
 
