@@ -103,6 +103,8 @@ static const KeyActionInfo k_info[KA_COUNT] = {
     [KA_VIEW_3D]    = { "View3D",     "Switch 3D View",     KG_GAME, LOOSE },
     [KA_DAMAGE_BARS] = { "DamageBars", "Show Damage Bars",  KG_GAME, KX_BATTLE,
                          KF_SHIFT_FREE | KF_CTRL_FREE | KF_ALT_OK | KF_GUI_OK },
+    [KA_REPEAT_COMMAND] = { "RepeatCommand", "Repeat Console Command", KG_GAME, KX_BATTLE,
+                            KF_SHIFT_FREE | KF_CTRL_FREE | KF_ALT_OK | KF_GUI_OK },
 
     [KA_TURN_BUILDING_CW]  = { "TurnBuilding",     "Turn Building",
                                KG_BUILDING, KX_PLACING, KF_GUI_OK },
@@ -199,6 +201,8 @@ static const KeyPresetRow k_otak[] = {
     { KA_RADAR,          { ANY(TAB),       NO_KEY } },
     { KA_VIEW_3D,        { ANY(V),         NO_KEY } },
     { KA_DAMAGE_BARS,    { ANY(GRAVE),     NO_KEY } },
+    /* Keys.TDF's SYMBOL_5C, DebugRepeatLast. */
+    { KA_REPEAT_COMMAND, { ANY(BACKSLASH), NO_KEY } },
 
     /* The brackets turn with Shift held too, which a builder placing a
      * row holds. Without Ctrl on R, which selects. */

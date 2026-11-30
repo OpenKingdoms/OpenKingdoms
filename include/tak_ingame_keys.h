@@ -45,6 +45,9 @@ int  InGame_WatchKey(const uint8_t *keys, const uint8_t *prev);
  * key shows or hides the damage bars (keys.tdf SYMBOL_60 and SYMBOL_7E). */
 int  InGame_ViewKey(const uint8_t *keys, const uint8_t *prev);
 int  InGame_DamageBarsKey(const uint8_t *keys, const uint8_t *prev);
+/* Backslash runs the last console line that took once more (keys.tdf
+ * SYMBOL_5C, DebugRepeatLast). */
+int  InGame_RepeatCommandKey(const uint8_t *keys, const uint8_t *prev);
 
 /* The way the held scroll keys ask the camera to go, -1, 0 or 1 an
  * axis: the arrows, and W, A, S and D beside them (D-050). */

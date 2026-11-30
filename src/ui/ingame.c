@@ -560,7 +560,11 @@ static void InGame_EvaluateSkirmishRules(GameWorld *world) {
         /* The stamp the end screen prints as Time (legacy:206617). */
         world->stats[p].last_alive_tick = world->skirmish_elapsed_ticks;
         standing[n_standing++] = p;
-        if (world->cfg.players[p - 1].kind == TAK_SLOT_HUMAN) {
+        /* Outside a match the seat this machine plays counts though +AI
+         * gave it to the computer, which only changes who plays it
+         * (legacy:36211-36215). */
+        if (world->cfg.players[p - 1].kind == TAK_SLOT_HUMAN ||
+            (!ig_in_match() && p == Units_LocalPlayer())) {
             human_standing = 1;
         }
     }
@@ -2113,6 +2117,11 @@ static void ig_battle_keys(int has_focus, const GameWorld *world,
         Settings_Save();
     }
 
+    /* Backslash runs the last console line again, where the pointer is
+     * now (keys.tdf SYMBOL_5C, DebugRepeatLast). */
+    if (has_focus && InGame_RepeatCommandKey(keys, ig.prev_keys))
+        (void)Chat_RepeatCommand(SDL_GetTicks());
+
     /* Development tools. The decoder is compiled out of a shipped build
      * (tak_ingame_debug.h), so in a normal build this whole block is
      * gone and there is no key a player can press to reach any of it.
@@ -2564,6 +2573,8 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
          * view knows: a flyer up at its height in either view. */
         int hover_unit = over_world
                        ? ig_view()->pointer_to_unit(world, platform, mx, my) : -1;
+        /* A typed command that acts at a place acts under the pointer. */
+        ConsoleCmd_SetPointer(over_world, hover_x, hover_y);
         if (over_world && HUD_GetCommandMode() != 0) {
             int mode = HUD_GetCommandMode();
             int cid = InGame_CommandCursorOn(mode, hover_unit, hover_x, hover_y);
@@ -2589,9 +2600,15 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
         SDL_ShowCursor(drew_cursor ? SDL_DISABLE : SDL_ENABLE);
     }
 
-    /* Debug overlay paints onto UI canvas before UI_Present uploads. */
+    /* Debug overlay paints onto UI canvas before UI_Present uploads. It
+     * covers the game's own cursor, so over it the system's shows. */
     DebugPanel_TickFPS((float)Timer_GetFrameDT(timer));
     DebugPanel_Draw();
+    if (platform->has_focus) {
+        int pmx = 0, pmy = 0;
+        SDL_GetMouseState(&pmx, &pmy);
+        if (DebugPanel_Covers(platform, pmx, pmy)) SDL_ShowCursor(SDL_ENABLE);
+    }
 
     UI_Present(platform);
 

@@ -1146,15 +1146,39 @@ pull request, not here.
     `+Gods`, `+BurnOne`, `+BurnAll` and `+LotsaBlood` need only the
     room's power codes, like the rest, and `+ShootAll`, beside
     `+GiveMana` in the open table, needs none.
+  - `+UNITNAME PLAYER`, `+AI PLAYER` and `+Control PLAYER` are power
+    codes too, where the original takes them only in its developer mode.
+    The player is a number from 0 as the original reads it, player 0
+    when left out, or the typist for `+AI`.
+  - `+UNITNAME` takes one unit's name, where the original takes a
+    pattern such as `+ARA*` for one of each match. It makes any type,
+    not only the sides in the battle. The units stand at the nearest
+    spot under the pointer that no other unit holds, or mid view off
+    the map, where the original lays them in a row. A count after the
+    player, up to 100, is ours.
+  - `+AI` and `+Control` work only outside a match. In one the typist
+    gets a note, and every machine drops a `+AI` that comes in anyway.
+    `+Control` changes the typing machine alone.
+  - Backslash runs the last console line that took once more, where the
+    pointer is now, as Keys.TDF's `DebugRepeatLast` does in the
+    original's developer mode. It needs the room's power codes, shows in
+    the chat as a typed line does, and a new battle forgets it. The
+    original keeps every typed line, here only one that took.
   - A refused power code leaves the typist a note, as do `+ShootAll`,
     `+Gods`, `+BurnOne`, `+BurnAll`, `+LotsaBlood`, `+Contour`,
     `+ShowRanges`, `+Logo` and `+NetStats`, which act on nothing here
     yet.
 - Why: in lockstep no machine may change the battle alone, so a power
   code is a command like a move order, and the room option that allows
-  it is checked where it runs.
+  it is checked where it runs. The engine has no developer mode, and
+  `+UNITNAME`, `+AI` and `+Control` together stage a battle scene from
+  typed lines. A match stamps each order with its sender's own seat, so
+  `+Control` cannot move one there, and it takes a human seat the
+  computer plays as a player who dropped out.
 - Citation: the command table, legacy:38938-38946. Manual §I Game
-  Options is silent on console commands.
+  Options is silent on console commands. The developer gate,
+  legacy:38953-38984, `+AI` legacy:36198-36220, `+Control`
+  legacy:36534-36561, a unit's name legacy:37096-37160.
 
 ## D-009: A save carries the command queue
 

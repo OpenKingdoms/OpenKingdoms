@@ -156,3 +156,10 @@ int TAK_Cmd_EmitSeat(uint8_t type,
     emit_begin(type, target_x, 0, -1, build_type_id, arg);
     return emit_send();
 }
+
+int TAK_Cmd_EmitSeatAt(uint8_t type, int32_t world_x, int32_t world_y,
+                       uint32_t named_seat, uint16_t build_type_id, uint16_t arg) {
+    emit_begin(type, world_x, world_y, -1, build_type_id, arg);
+    g_emit.target_unit_id = named_seat;
+    return emit_send();
+}

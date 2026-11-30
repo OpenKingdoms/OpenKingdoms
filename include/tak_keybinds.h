@@ -79,6 +79,7 @@ typedef enum KeyAction {
     KA_RADAR,
     KA_VIEW_3D,
     KA_DAMAGE_BARS,
+    KA_REPEAT_COMMAND,
 
     KA_TURN_BUILDING_CW,
     KA_TURN_BUILDING_CCW,

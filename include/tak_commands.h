@@ -179,8 +179,17 @@ typedef enum TAK_ConsoleCode {
      * value in 16.16, from 0 to 1. */
     TAK_CODE_SHARE_LIMIT,
     TAK_CODE_SHARE_PCT,
+    /* +UNITNAME: units of type build_type_id at target_x, target_y. arg
+     * high byte: how many, 0 for one, up to TAK_CODE_UNIT_MAX.
+     * target_unit_id: the seat they are for. */
+    TAK_CODE_UNIT,
+    /* +AI: arg high byte is the seat whose computer player turns on or
+     * off. */
+    TAK_CODE_AI,
     TAK_CODE_COUNT
 } TAK_ConsoleCode;
+
+#define TAK_CODE_UNIT_MAX 100
 
 /* What a TAK_CMD_SEAT_CONTROL does to its seat. */
 typedef enum TAK_SeatControl {
