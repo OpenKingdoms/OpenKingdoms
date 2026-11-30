@@ -54,6 +54,11 @@ int InGame_DamageBarsKey(const uint8_t *keys, const uint8_t *prev) {
     return Keybinds_Pressed(KA_DAMAGE_BARS, keys, prev);
 }
 
+int InGame_RepeatCommandKey(const uint8_t *keys, const uint8_t *prev) {
+    if (!keys || !prev) return 0;
+    return Keybinds_Pressed(KA_REPEAT_COMMAND, keys, prev);
+}
+
 void InGame_PanKeys(const uint8_t *keys, int *dx, int *dy) {
     int x = 0, y = 0;
     if (keys) {

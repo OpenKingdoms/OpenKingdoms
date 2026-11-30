@@ -2066,22 +2066,26 @@ TEST(a_catch_up_feeds_the_queue_without_overflowing_it) {
 
 /* The relay's own entries become the command that hands a seat over, on
  * their turn's tick and after that turn's orders, and a player who sends
- * one of those itself is ignored the same way everywhere. */
+ * one of those itself, or a +AI, is ignored the same way everywhere. */
 TEST(the_relays_seat_entries_become_seat_commands_on_their_tick) {
     ASSERT_EQ_INT(0, playing_client());
     g_applied = 0;
     TAK_Match_Begin(&g_c, 0, 3);
-    TAK_GameCommand forged, move;
+    TAK_GameCommand forged, ai, move;
     memset(&forged, 0, sizeof forged);
     forged.type = TAK_CMD_SEAT_CONTROL;
     forged.arg = TAK_SEAT_TO_HUMAN;
+    memset(&ai, 0, sizeof ai);
+    ai.type = TAK_CMD_POWER_CODE;
+    ai.arg = (uint16_t)(TAK_CODE_AI | (3u << 8));
     memset(&move, 0, sizeof move);
     move.type = TAK_CMD_MOVE;
     move.unit_count = 1;
     move.unit_ids[0] = 9;
-    uint8_t fb[64], mb[64], left[8], take[8], back[8];
-    size_t fl = 0, ml = 0;
+    uint8_t fb[64], ab[64], mb[64], left[8], take[8], back[8];
+    size_t fl = 0, al = 0, ml = 0;
     ASSERT_EQ_INT(0, TAK_CommandSerialize(&forged, fb, sizeof fb, &fl));
+    ASSERT_EQ_INT(0, TAK_CommandSerialize(&ai, ab, sizeof ab, &al));
     ASSERT_EQ_INT(0, TAK_CommandSerialize(&move, mb, sizeof mb, &ml));
     size_t ll = TAK_Sys_PlayerLeft(2, TAK_LEFT_COMPUTER_TAKES_OVER, left, sizeof left);
     size_t tl = TAK_Sys_SeatTakeover(3, 0x77, take, sizeof take);
@@ -2097,9 +2101,10 @@ TEST(the_relays_seat_entries_become_seat_commands_on_their_tick) {
     t.turn = 1;
     t.entry_count = 2;
     t.entry[0].seat = 1;
-    t.entry[0].count = 2;
+    t.entry[0].count = 3;
     t.entry[0].cmd[0].data = fb; t.entry[0].cmd[0].len = (uint16_t)fl;
     t.entry[0].cmd[1].data = mb; t.entry[0].cmd[1].len = (uint16_t)ml;
+    t.entry[0].cmd[2].data = ab; t.entry[0].cmd[2].len = (uint16_t)al;
     t.entry[1].seat = TAK_NET_SEAT_SERVER;
     t.entry[1].count = 3;
     t.entry[1].cmd[0].data = left; t.entry[1].cmd[0].len = (uint16_t)ll;
@@ -2111,7 +2116,7 @@ TEST(the_relays_seat_entries_become_seat_commands_on_their_tick) {
     ASSERT_EQ_INT(2, TAK_Match_Pump());
     while (TAK_Match_CanAdvance()) TAK_CmdQueue_Run();
 
-    /* The move, then the three hand overs by seat. The forgery is gone. */
+    /* The move, then the three hand overs by seat. The forgeries are gone. */
     ASSERT_EQ_INT(4, g_applied);
     int seat_cmds = 0;
     for (int i = 0; i < g_applied; i++) {

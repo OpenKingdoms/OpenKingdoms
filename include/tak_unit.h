@@ -290,6 +290,9 @@ typedef struct UnitWeapon {
      * to stone or ice (legacy:249811-249826, legacy:247868-247996).
      * One of UNIT_SPELL_*, 0 for any other weapon. */
     uint8_t mind_control;
+    /* `dontleadtargets`: no lead, the shot aims at its target's sweet
+     * spot where it stands (legacy:234045, read at legacy:250050). */
+    uint8_t dont_lead;
     /* A hover attacker's standoff and height with this weapon, 0 to take
      * the unit's (legacy:250022-250024), and the `dropped` key, which
      * sends the attack another way (legacy:250054-250055, 30051). */
@@ -2342,6 +2345,9 @@ int               Units_GetFacing(int handle);
  * Needs a loaded world, whose move classes say what is a ship. */
 int               Units_DefHull(int def_idx, int *out_fore, int *out_aft,
                                 int *out_half_beam);
+/* The cells a walking def blocks with, from its move class, as its
+ * step stamps them. Needs a loaded world. */
+void              Units_DefMobileFootprint(int def_idx, int *out_fx, int *out_fz);
 /* How far two live ships' hulls run into each other in px, 0 when they
  * are clear or either is not a ship. For tests. */
 float             Units_DebugHullOverlap(int handle_a, int handle_b);
@@ -2421,6 +2427,12 @@ int               Units_FactoryBuildSpot(int factory_handle,
  * with no snap (legacy:14551, :218679-218912). */
 int               Units_CanSetDownAt(int def_idx, int32_t world_x,
                                      int32_t world_y);
+/* The spot nearest (x, y) within max_r px, in 8 px steps, where this def
+ * holds no cell another holds, on ground it may stand on, a ship's hull
+ * clear of others. A building takes its build site's test. 0 for none. */
+int               Units_NearestFreeSpot(int def_idx, int32_t x, int32_t y,
+                                        int max_r, int32_t *out_x,
+                                        int32_t *out_y);
 int               Units_IsBuildSiteClear(int def_idx,
                                           int32_t world_x, int32_t world_y);
 int               Units_IsBuildSiteClearFacing(int def_idx,

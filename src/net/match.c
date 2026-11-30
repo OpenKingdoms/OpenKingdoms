@@ -247,8 +247,11 @@ int TAK_Match_Pump(void) {
                     continue;
                 }
                 /* Only the relay hands a seat over. A player's own copy
-                 * is a forgery, dropped the same way everywhere. */
+                 * is a forgery, dropped the same way everywhere, and so is
+                 * a +AI, which a match refuses where it is typed. */
                 if (cmd.type == TAK_CMD_SEAT_CONTROL) continue;
+                if (cmd.type == TAK_CMD_POWER_CODE &&
+                    (cmd.arg & 0xffu) == TAK_CODE_AI) continue;
                 cmd.seat = match_seat_to_player(turn.entry[e].seat);
                 cmd.tick = tick;
                 (void)TAK_CmdQueue_SubmitAt(&cmd);
