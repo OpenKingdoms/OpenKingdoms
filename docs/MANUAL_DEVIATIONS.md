@@ -766,7 +766,9 @@ pull request, not here.
   is a yard to the walker that puts it up, and that walker is a step
   before it, so a seat with neither raises them. A cut off seat with no
   transport and four walkers or more waiting at home trains and raises
-  nothing else until one is begun, unless home is under threat. A yard or
+  nothing else until one is begun, while it has a transport to plan for
+  and a builder other than a kept monarch to take the step, unless home
+  is under threat. A yard or
   a ship goes up on a shore no enemy arms are near, and only where the
   builder can stand to work it as the engine has it.
 - Why: Issue #454 asks that a player on an island not be safe from the
