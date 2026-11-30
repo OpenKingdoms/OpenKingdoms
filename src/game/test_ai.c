@@ -4259,8 +4259,9 @@ static int test_ai_a_yard_goes_up_on_open_water(void) {
     }
     /* A-019. Zhon's Beast Lord is a yard to the Tamer that summons it, and the
      * Tamer's summoner is a step before. While neither is up the camp trains
-     * nothing for the walkers waiting at home. Without A-019 it trains on. */
-    for (int variant = 0; variant < 4; variant++) {
+     * nothing for the walkers waiting at home. Without A-019, or on a
+     * mission, it trains on. */
+    for (int variant = 0; variant < 5; variant++) {
         GameWorld w;
         static const int loner[5] = { 0, 2, 0, 2, 2 };
         setup_hostility_fixture(&w, loner);
@@ -4268,7 +4269,11 @@ static int test_ai_a_yard_goes_up_on_open_water(void) {
         g_conn_split = 1;
         g_conn_x = 3100;
         g_conn_y = 1000;
-        int landing = variant < 2, tamer_up = variant % 2 == 0;
+        int landing = variant < 2 || variant == 4, tamer_up = variant % 2 == 0;
+        if (variant == 4) {
+            w.mission.objective_count = 1;
+            w.mission.seats[2].present = w.mission.seats[2].strategic = 1;
+        }
         enum { LORD = 8, TAMER = 9, HAND = 10, CAMP = 11 };
         strcpy(g_defs[HF_FERRY].unitname, "ZONROC");
         strcpy(g_defs[HF_FERRY].category, "ZON FLYER TRANSPORT");
@@ -4302,7 +4307,7 @@ static int test_ai_a_yard_goes_up_on_open_water(void) {
         printf("[%s, A-019 %s: %d %s begun by %d, %d troops] ", tamer_up ? "tamer" : "handler",
                landing ? "on" : "off", g_begun_of[step], names[step - LORD], g_last_builder,
                g_begun_of[HF_TROOP]);
-        if (landing) {
+        if (landing && variant < 4) {
             ASSERT_EQ_INT(1, g_begun_of[step]);
             ASSERT_EQ_INT(walker, g_units[walker].cmd_kind == UNIT_CMD_BUILD ? walker : -1);
             ASSERT_EQ_INT(0, g_begun_of[HF_TROOP]);

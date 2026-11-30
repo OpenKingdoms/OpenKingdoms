@@ -768,9 +768,9 @@ pull request, not here.
   transport and four walkers or more waiting at home trains and raises
   nothing else until one is begun, while it has a transport to plan for
   and a builder other than a kept monarch to take the step, unless home
-  is under threat. A yard or
-  a ship goes up on a shore no enemy arms are near, and only where the
-  builder can stand to work it as the engine has it.
+  is under threat or the battle is a campaign mission. A yard or a ship
+  goes up on a shore no enemy arms are near, and only where the builder
+  can stand to work it as the engine has it.
 - Why: Issue #454 asks that a player on an island not be safe from the
   computer. One wader that could cross left a seat not cut off, and
   transports that held their fire or flew over defences were lost on the

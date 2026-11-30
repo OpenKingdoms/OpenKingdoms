@@ -5884,8 +5884,9 @@ static void ai_plan_read_naval(const GameWorld *world, const Unit *units, int un
     if (now < g_ai_ferry[p][0].build_until) yard_def = transport_def = -1;
     /* A seat with no transport and walkers waiting saves for one, or its yard
      * and maker never see the efficiency they wait on (A-019). A step only a
-     * kept monarch could take may find no shore, so it does not hold. */
-    int saving = landing && s->transports == 0 && transport_def >= 0 &&
+     * kept monarch could take may find no shore, so it does not hold, and
+     * nor does a mission, whose order lists may hold the maker. */
+    int saving = landing && !ai_on_mission(world) && s->transports == 0 && transport_def >= 0 &&
                  (s->ferry_makers > 0 || s->yards_pending > 0 ||
                   (yard_def >= 0 && free_depth == sea_depth)) &&
                  home >= AI_SEA_SAVE_WALKERS &&

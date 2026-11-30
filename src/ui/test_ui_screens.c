@@ -4913,8 +4913,8 @@ TEST(creon_skirmish_plays_with_two_sages) {
  * battlefield rules when TAK_AI_DUEL_REMASTERED is 1, and prints what
  * each side killed and lost, the lodestones it held, the fighters it
  * raised, its walkers on the enemy's land over water, what its crossings
- * lost and killed, and what it had standing at the end. TAK_AI_DUEL_FIRST is the first seed's number,
- * TAK_AI_DUEL_PLAIN=1 or 2 plays only the games with the plain seat
+ * lost and killed, and what it had standing at the end. TAK_AI_DUEL_FIRST
+ * is the first seed's number, TAK_AI_DUEL_PLAIN=1 or 2 plays only the games with the plain seat
  * there, and TAK_AI_DUEL_STARTS=a,b claims the map's starts a and b for
  * the seats. It is registered only when asked for. */
 #define DUEL_DEFS 512
