@@ -3948,6 +3948,39 @@ TEST(a_dragon_sent_back_keeps_its_speed_unless_its_point_is_near) {
     ASSERT(wide[1] < wide[0]);
 }
 
+/* The Black Dragon's rates flying at the map's west edge and sent back:
+ * its turn would carry it off the map, and it slides along the 32 px rim
+ * and comes round onto its point (D-051). */
+TEST(a_flyer_turning_at_the_maps_edge_slides_along_its_rim) {
+    ASSERT_NOT_NULL(mv_world());
+    int w = mv_add_harpy();
+    ASSERT(w >= 0);
+    UnitDef *d = (UnitDef *)Units_GetDef(w);   /* test-only */
+    d->max_velocity = 9.0f; d->acceleration = 0.2f; d->brake_rate = 0.15f;
+    d->turn_rate = 400.0f; d->turn_in_place_rate = 600.0f;
+    int h = Units_Spawn(w, 1, 0, 1700, 1500);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    ((Unit *)mv_unit(h))->heading = 4.7123890f;   /* test-only: facing west */
+    ASSERT(Units_OrderMove(h, 33, 1500));
+    for (int t = 0; t < 2000 && mv_unit(h)->world_x >= 110; t++) Units_TickEngines();
+    float in = mv_unit(h)->cur_speed_ppt;
+    ASSERT(Units_OrderMove(h, 1700, 1500));
+    int32_t least = mv_unit(h)->world_x;
+    int back = -1;
+    for (int t = 0; t < 2400 && back < 0; t++) {
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (u->world_x < least) least = u->world_x;
+        if (mv_dist2(u, 1700, 1500) <= 12 * 12) back = t;
+    }
+    printf("(in at %.2f px a tick, least x %d, back after %d ticks) ", (double)in, least, back);
+    ASSERT(in >= 1.8f);
+    ASSERT(least >= 32 && least <= 40);
+    ASSERT(back >= 0);
+    mv_end();
+}
+
 /* The Wisp from units/zonflies.fbi on queued points turning 45 then 90
  * degrees to its right: it turns onto each from its ring, keeps more of
  * its speed through the gentler turn, and is drawn rolled into its
@@ -4233,6 +4266,7 @@ int main(int argc, char **argv) {
     RUN(a_patrolling_flyer_carries_its_speed_round_its_points);
     RUN(a_flyer_hooks_round_onto_a_point_off_its_facing);
     RUN(a_dragon_sent_back_keeps_its_speed_unless_its_point_is_near);
+    RUN(a_flyer_turning_at_the_maps_edge_slides_along_its_rim);
     RUN(a_flyer_cuts_its_queued_corners_at_speed);
     RUN(a_flyer_carries_its_speed_through_a_turn_by_its_size);
     RUN(a_hover_attacker_facing_away_comes_round_onto_its_target);

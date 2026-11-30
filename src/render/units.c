@@ -5959,6 +5959,9 @@ static int unit_may_mend(const Unit *u, const UnitDef *d, int h, int t) {
            !unit_players_are_enemies(u->player_id, m->player_id);
 }
 
+/* How far from its charge a flyer on guard flies, seen in the original. */
+#define GUARD_LEASH_PX 544
+
 /* A guard first answers what has just hit its charge with an attack,
  * whatever its own stance, then mends its charge or helps build it,
  * then joins the build or repair its charge is at. Each goes ahead of
@@ -6002,10 +6005,16 @@ static void guard_take_work(Unit *u, int h, const UnitDef *d) {
         int f = r <= 0 ? -1 : d->fire_at_will_random
               ? ugrid_random_enemy(u, h, r, &d->weapons[0])
               : ugrid_nearest_enemy(u, h, r, &d->weapons[0]);
-        /* Its post is its charge, so each fight starts its leash there. */
+        /* Its post is its charge, so each fight starts its leash there. A
+         * flyer takes a post only here, on its guard's leash. */
         int post = 0;
         if (f >= 0) {
             unit_post_take(u, d);
+            if (d->can_fly && d->max_velocity > 0.0f && !d->roams &&
+                u->aggro_mode == UNIT_AGGRO_OFFENSIVE) {
+                u->post_set = UNIT_POST_FIGHT;
+                u->post_leash = GUARD_LEASH_PX;
+            }
             post = u->post_set == UNIT_POST_FIGHT;
             if (post) {
                 u->post_x = charge->world_x;
@@ -15306,6 +15315,14 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     int32_t my = (int32_t)floorf(fy);
     int32_t nx = u->world_x + mx;
     int32_t ny = u->world_y + my;
+    /* A flyer keeps only the part of its step that takes it no further
+     * out into the map's rim, so it slides along the edge as it turns. */
+    if (flew && air_step_out(u->world_x, u->world_y, nx, u->world_y)) {
+        nx = u->world_x; mx = 0; fx -= floorf(fx);
+    }
+    if (flew && air_step_out(u->world_x, u->world_y, u->world_x, ny)) {
+        ny = u->world_y; my = 0; fy -= floorf(fy);
+    }
     /* A unit already standing on illegal ground (mission placement,
      * factory exit) must be allowed to step OUT, otherwise every
      * candidate fails the same predicate and it is immobilised. */
@@ -16588,6 +16605,7 @@ static void flight_tick(Unit *u, const UnitDef *def, const GameWorld *w) {
                u->cmd_kind != UNIT_CMD_NONE || u->target >= 0;
     if (!u->flying && lift) {
         u->flying = 1;
+        flyer_keep_height(u, def);   /* the floor it lifts from */
         unit_start_script(u, "BeginFlight", NULL, 0);
         occ_sync_mobile((int)(u - g_units));   /* leaves its cells */
     }
@@ -18452,7 +18470,6 @@ static UnitAnimState unit_board_tick(Unit *u, int idx, const UnitDef *def,
 /* A flyer on guard never holds. It flies straight, and once past 544 px
  * from its charge and heading away turns back to pass it 32 degrees off,
  * the charge on its right, a triangle round it as the original's flies. */
-#define GUARD_LEASH_PX 544
 static void flyer_guard_leash(Unit *u, const Unit *t, int64_t d2) {
     float wx = (float)(t->world_x - u->world_x), wy = (float)(t->world_y - u->world_y);
     float gx = (float)(u->cmd_x - u->world_x), gy = (float)(u->cmd_y - u->world_y);
@@ -18621,6 +18638,7 @@ static void Units_TickCombat(void) {
             u->cur_speed_ppt = 0.0f;
             enter_state(u, UNIT_ANIM_IDLE);
             update_move_rate(u, def, 0);
+            bank_tick(u, i, def, 0.0f);
             continue;
         }
 
@@ -18680,13 +18698,14 @@ static void Units_TickCombat(void) {
             }
             /* A fight it took on for itself ends once the unit stands its
              * leash from its post (legacy:11020, legacy:11380), unless the
-             * target is still in its reach. */
+             * target is still in its reach. A flyer's post is its guard's,
+             * and it would keep any target in reach, so its leash is all. */
             if (u->post_set == UNIT_POST_FIGHT && unit_attack_leashed(u) &&
                 (u->cmd_kind == UNIT_CMD_ATTACK ||
                  u->cmd_kind == UNIT_CMD_PATROL) &&
                 u->target < g_unit_count && !friendly_target &&
                 !unit_post_inside(u, u->world_x, u->world_y) &&
-                !unit_post_may_take(u, def, &g_units[u->target]))
+                (def->can_fly || !unit_post_may_take(u, def, &g_units[u->target])))
                 unreachable = 1;
             if (u->target >= g_unit_count || g_units[u->target].alive != 1
                 || bad_relation || !target_allowed || unreachable
@@ -19255,6 +19274,7 @@ static void Units_TickCombat(void) {
                         u->velocity = 0; u->cur_speed_ppt = 0.0f;
                     } else {
                         flyer_coast(u);
+                        flyer_keep_height(u, def);
                     }
                     if (air_leg_on) {
                         /* An air leg is no part of the order. */
@@ -21240,8 +21260,8 @@ static void transform_unit_verts(const UnitMesh *m, const struct GameWorld *worl
      * own piece state, so this is recomputed per unit. */
     compose_node_xforms(m, u->cob ? u->cob->pieces : NULL, g_scratch_node_xform);
     light_mesh_faces(m, g_scratch_node_xform, u->cob ? u->cob->pieces : NULL,
-                     u->cob ? u->cob->piece_count : 0, u->heading, u->pitch, u->roll,
-                     model_def_light(Units_GetDef(u->def_idx)));
+                     u->cob ? u->cob->piece_count : 0, u->heading, u->pitch,
+                     Units_DrawRoll(u), model_def_light(Units_GetDef(u->def_idx)));
 
     for (int v = 0; v < V; v++) {
         const NodeXform *x = &g_scratch_node_xform[m->vert_node_idx[v]];
