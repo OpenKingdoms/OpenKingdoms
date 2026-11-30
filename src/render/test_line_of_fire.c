@@ -1342,6 +1342,30 @@ TEST(a_splash_shot_that_strikes_its_target_bursts_on_it) {
     lf_end();
 }
 
+/* A lit shot that strikes a flyer flashes at the burst in the air, not
+ * on the ground under it. */
+TEST(a_lit_shot_on_a_flyer_flashes_at_the_burst) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    UnitWeapon *bw = (UnitWeapon *)&Units_GetDef(LF_BOLT)->weapons[0];
+    bw->lightmap = UNIT_GLOW_MEDIUM;   /* test-only */
+    int s = lf_spawn(LF_BOLT, 1, LF_SX, LF_ROW);
+    int h = lf_spawn(LF_HAWK, 2, LF_SX + 160, LF_ROW);
+    ASSERT(s >= 0 && h >= 0);
+    ((Unit *)lf_unit(h))->flight_alt = 100.0f;   /* test-only */
+    LfShot r = lf_fire(s, h, 120);
+    ASSERT(r.fired);
+    ASSERT(lf_unit(h)->health < 500);
+    int n = 0, glow = -1;
+    const ProjectileEffect *fx = Units_GetProjectileEffects(&n);
+    for (int i = 0; i < n; i++)
+        if (fx[i].alive && fx[i].glow_w) glow = i;
+    ASSERT(glow >= 0);
+    printf("(shot at %d, flash at %d) ", (int)r.height, (int)fx[glow].height);
+    ASSERT(fx[glow].height > LF_GROUND + 50);
+    ASSERT(fx[glow].under);
+    lf_end();
+}
+
 /* ── scenery ───────────────────────────────────────────────────────── */
 
 static int lf_place(GameWorld *w, int def, int cx, int cz) {
@@ -6452,6 +6476,7 @@ int main(int argc, char **argv) {
     RUN(a_blast_reaches_half_its_area_to_the_side_of_a_unit);
     RUN(a_small_blast_on_a_unit_hits_it_alone);
     RUN(a_splash_shot_that_strikes_its_target_bursts_on_it);
+    RUN(a_lit_shot_on_a_flyer_flashes_at_the_burst);
     TEST_SUITE("Scenery");
     RUN(a_cannon_fells_a_tree_to_its_stump);
     RUN(a_wall_drops_a_stage_then_to_rubble_that_stops_blocking);
