@@ -116,6 +116,7 @@ int Units_OrderMove(int handle, int32_t x, int32_t y) {
 
 int Units_OrderPatrol(int handle, int32_t x, int32_t y) {
     g_patrol_calls++;
+    if (g_units[handle].under_construction) return 0;
     g_units[handle].cmd_kind = UNIT_CMD_PATROL;
     g_units[handle].cmd_x = x;
     g_units[handle].cmd_y = y;
@@ -123,9 +124,9 @@ int Units_OrderPatrol(int handle, int32_t x, int32_t y) {
 }
 
 int Units_OrderLeg(int handle, const UnitMoveLeg *leg, int queued) {
-    (void)handle;
     (void)queued;
     g_leg_calls++;
+    if (g_units[handle].under_construction) return 0;
     g_last_leg_kind = leg->kind;
     g_last_leg_x = leg->x;
     g_last_leg_y = leg->y;
@@ -363,6 +364,29 @@ TEST(a_frame_that_refuses_a_d_order_is_let_go) {
     ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)g_units[u].alive);
     ASSERT_EQ_INT(0, MissionOrders_Running(u));
     ASSERT_EQ_INT(0, MissionOrders_Holds(u));
+    MissionScript_End();
+}
+
+/* Nor a patrol, of one point or of several, and the list ends. */
+TEST(a_frame_that_refuses_a_patrol_is_let_go) {
+    mock_reset();
+    int sword = mock_def("ARASWORD", 1.0f);
+    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+    int one = Units_Spawn(sword, 2, 1, 100, 100);
+    int many = Units_Spawn(sword, 2, 1, 300, 100);
+    g_units[one].under_construction = 1;
+    g_units[many].under_construction = 1;
+    ASSERT_EQ_INT(1, MissionOrders_Give(one, "p 20 20"));
+    ASSERT_EQ_INT(2, MissionOrders_Give(many, "p 20 20, p 30 30"));
+    ASSERT_EQ_INT(1, MissionOrders_Holds(one));
+    ASSERT_EQ_INT(1, MissionOrders_Holds(many));
+    ticks(2);
+    ASSERT_EQ_INT(UNIT_CMD_NONE, (int)g_units[one].cmd_kind);
+    ASSERT_EQ_INT(UNIT_CMD_NONE, (int)g_units[many].cmd_kind);
+    ASSERT_EQ_INT(0, MissionOrders_Running(one));
+    ASSERT_EQ_INT(0, MissionOrders_Holds(one));
+    ASSERT_EQ_INT(0, MissionOrders_Running(many));
+    ASSERT_EQ_INT(0, MissionOrders_Holds(many));
     MissionScript_End();
 }
 
@@ -991,6 +1015,7 @@ int main(int argc, char **argv) {
     RUN(a_list_is_worked_through_one_order_at_a_time);
     RUN(a_d_order_self_destructs_the_unit);
     RUN(a_frame_that_refuses_a_d_order_is_let_go);
+    RUN(a_frame_that_refuses_a_patrol_is_let_go);
     RUN(a_wait_ends_early_when_an_enemy_comes_near);
     RUN(an_attack_on_a_type_hunts_every_one_of_it);
     RUN(a_wait_for_attack_ends_when_the_named_unit_is_hurt);
