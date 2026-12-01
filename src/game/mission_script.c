@@ -560,8 +560,9 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     }
 
     case MS_STEP_SELF_DESTRUCT:
-        /* The self destruct's death, no blow's (legacy:228524). */
-        Units_SelfDestructNow(handle);
+        /* The self destruct's death, no blow's (legacy:228524). The engine
+         * gives a frame none, and lets the list's hold on it go. */
+        if (Units_SelfDestructNow(handle) < 0) ms_let_go(handle);
         ms_program_free(p);
         return 0;
 

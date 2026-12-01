@@ -216,6 +216,7 @@ int Units_DebugKillHandle(int handle) {
 
 int Units_SelfDestructNow(int handle) {
     g_selfd_calls++;
+    if (g_units[handle].under_construction) return -1;
     g_units[handle].alive = UNIT_ALIVE_DEAD;
     return handle;
 }
@@ -345,6 +346,23 @@ TEST(a_d_order_self_destructs_the_unit) {
     ticks(80);
     ASSERT_EQ_INT(1, g_selfd_calls);
     ASSERT_EQ_INT(0, g_kill_calls);
+    MissionScript_End();
+}
+
+/* The engine gives a frame no self destruct, and the computer gets it back. */
+TEST(a_frame_that_refuses_a_d_order_is_let_go) {
+    mock_reset();
+    int sword = mock_def("ARASWORD", 1.0f);
+    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+    int u = Units_Spawn(sword, 2, 1, 100, 100);
+    g_units[u].under_construction = 1;
+    ASSERT_EQ_INT(2, MissionOrders_Give(u, "w 1, d"));
+    ASSERT_EQ_INT(1, MissionOrders_Holds(u));
+    ticks(80);
+    ASSERT_EQ_INT(1, g_selfd_calls);
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)g_units[u].alive);
+    ASSERT_EQ_INT(0, MissionOrders_Running(u));
+    ASSERT_EQ_INT(0, MissionOrders_Holds(u));
     MissionScript_End();
 }
 
@@ -972,6 +990,7 @@ int main(int argc, char **argv) {
     TEST_SUITE("Mission order lists and map script");
     RUN(a_list_is_worked_through_one_order_at_a_time);
     RUN(a_d_order_self_destructs_the_unit);
+    RUN(a_frame_that_refuses_a_d_order_is_let_go);
     RUN(a_wait_ends_early_when_an_enemy_comes_near);
     RUN(an_attack_on_a_type_hunts_every_one_of_it);
     RUN(a_wait_for_attack_ends_when_the_named_unit_is_hurt);
