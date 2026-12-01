@@ -78,10 +78,18 @@ scales sit at +0xe0 and +0xe4 in the unit record. How they enter a
 hit is under Damage and splash, and the auras that scale them again
 are under Healing and auras.
 
-A weapon's `ManaPerShot` is discounted by the veteran multiplier
-(legacy:250539). A shot takes the weapon's `veteranmodel` in place of
-its `model` when the weapon's `veteranlevel` is at or below the unit's
-level (legacy:246620, legacy:246834, legacy:246902).
+A weapon's `ManaPerShot` is divided by the veteran multiplier
+(legacy:250539), so a level 5 caster pays two thirds and a level 10 one
+half. A Fire Mage's mana bar in the original measured the charge at
+level 5, where Fire Swirl's 300 cost 198. Level 10 extends that rule.
+Only the charge is measured. The engine has one cost routine, so the
+test for whether a shot may fire, the slot a short caster falls back
+to, the magic buttons and the computer's checks of what it can pay use
+the same discounted cost. From a player's pool the engine charges it
+in whole mana, at least one. A shot takes the weapon's
+`veteranmodel` in place of its `model` when the weapon's `veteranlevel`
+is at or below the unit's level (legacy:246620, legacy:246834,
+legacy:246902).
 [2026-09-04-rendering-visuals.md](2026-09-04-rendering-visuals.md)
 has the shipped weapons that carry the pair.
 
@@ -913,10 +921,12 @@ passes over a unit its damage table zeroes (legacy:15160). So a Harpy
 never spends a shot on a dragon, a god, a monarch, a ship or a
 building.
 
-The cost is the weapon's `manapershot` and nothing else. Each shot
-takes 300 from the Harpy's own pool whether or not the roll succeeds.
-A full pool is three shots, and after that the refill allows one shot
-every thirty seconds.
+The cost is the weapon's `manapershot`, less a veteran's discount, and
+nothing else. Each shot takes 300 from a recruit Harpy's own pool whether
+or not the roll succeeds.
+For a recruit a full pool is three shots, and after that the refill
+allows one shot every thirty seconds. A veteran pays less, so it gets
+more shots.
 
 The original has a CAPTURE button and a hotkey for units with
 `cancapture` (legacy:150652, legacy:151122, legacy:151767). None of

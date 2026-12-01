@@ -5239,7 +5239,7 @@ static int ai_builder_retreats(const Unit *units, int actor_idx, int p,
     const Unit *u = &units[actor_idx];
     if (!ap->base_known || u->max_health <= 0) return 0;
     int armed = def->num_weapons > 0 &&
-                (float)def->weapons[0].mana_per_shot <= u->mana + 0.01f;
+                Units_ShotManaCost(actor_idx, 0) <= u->mana + 0.01f;
     int mult = (u->mana_max > 0.0f && u->mana * 2.0f <= u->mana_max) ? 2 : 1;
     if (u->health >= u->max_health * mult / ((armed + 1) * 4)) return 0;
     if (AI_Influence_At(p, AI_INF_THREAT, u->world_x, u->world_y) <= 0) return 0;
@@ -6602,7 +6602,7 @@ static int ai_arms_wanted(const GameWorld *world, const Unit *units, int unit_co
     if (wp->mana_per_shot > 0) {
         float have = def->max_mana > 0 ? u->mana
                                        : (float)Economy_GetMana(&world->economy, p);
-        if (have < (float)wp->mana_per_shot) return 0;
+        if (have < Units_ShotManaCost(i, s)) return 0;
     }
     /* What units.c lets the attack take (legacy:249578-249586, :21149-21160). */
     if (tu->flying && (wp->no_air_weapon || Units_WeaponIsMelee((int)u->def_idx, s))) return 0;
