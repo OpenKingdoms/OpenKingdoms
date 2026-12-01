@@ -224,8 +224,10 @@
  * its target at its weapon's turnrate. 94: every shot with a flight leads
  * a moving target, unless its weapon sets dontleadtargets. 95: the
  * +UNITNAME and +AI power codes. 96: a computer cut off by water raises
- * its first transport and saves for it, and builds where it can. */
-#define TAK_ENGINE_BUILD_ID           96
+ * its first transport and saves for it, and builds where it can. 99: a
+ * sweep takes a frame for each energy the feature holds, and the feature
+ * whites out on its cells before it goes. */
+#define TAK_ENGINE_BUILD_ID           99
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
