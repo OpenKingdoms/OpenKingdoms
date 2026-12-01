@@ -1361,7 +1361,9 @@ TEST(a_lit_shot_on_a_flyer_flashes_at_the_burst) {
         if (fx[i].alive && fx[i].glow_w) glow = i;
     ASSERT(glow >= 0);
     printf("(shot at %d, flash at %d) ", (int)r.height, (int)fx[glow].height);
-    ASSERT(fx[glow].height > LF_GROUND + 50);
+    ASSERT(r.height > LF_GROUND + 50);
+    const int off = (int)fx[glow].height - (int)r.height;
+    ASSERT(off >= -1 && off <= 1);
     ASSERT(fx[glow].under);
     lf_end();
 }
