@@ -1268,7 +1268,7 @@ TEST(a_guided_shot_turns_onto_its_target_at_its_weapons_turnrate) {
         p->vel_up_ppt = 0.0f;
         Units_TickEngines();
         ps = Units_GetProjectiles(&count);
-        if (!ps[slot].alive) break;
+        ASSERT(ps[slot].alive);
         float v3 = sqrtf(ps[slot].speed_ppt * ps[slot].speed_ppt +
                          ps[slot].vel_up_ppt * ps[slot].vel_up_ppt);
         if (fabsf(v3 - v) > worst) worst = fabsf(v3 - v);
