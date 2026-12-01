@@ -3815,6 +3815,66 @@ TEST(the_sweep_clears_a_corpse_and_keeps_it_from_rotting) {
     oq_end();
 }
 
+/* The surface's colour at (x, y), as 0xRRGGBB. */
+static uint32_t oq_pixel(SDL_Surface *surf, int x, int y) {
+    const uint32_t *row = (const uint32_t *)((const uint8_t *)surf->pixels +
+                                             (size_t)y * (size_t)surf->pitch);
+    return row[x] & 0x00ffffffu;
+}
+
+/* A swept tall tree fades in its row, so a tall tree of the next row
+ * that overlaps it draws over its whiteout, with no unit on screen too. */
+TEST(a_tall_tree_of_a_later_row_draws_over_a_swept_ones_fade) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    FeatureDef fd[2];
+    memset(fd, 0, sizeof fd);
+    for (int k = 0; k < 2; k++) {
+        snprintf(fd[k].name, sizeof fd[k].name, "TESTTALL%d", k);
+        snprintf(fd[k].filename, sizeof fd[k].filename, "TESTTALLGAF");
+        snprintf(fd[k].seqname, sizeof fd[k].seqname, "TESTTALL%d", k);
+        fd[k].footprint_x = fd[k].footprint_z = 1;
+        fd[k].height = 40;
+    }
+    Features_DebugSetDefs(fd, 2);
+    ASSERT_EQ_INT(0, Units_DebugSetFeatureSprite("TESTTALLGAF", "TESTTALL0", 32, 32, 255, 0, 0));
+    ASSERT_EQ_INT(0, Units_DebugSetFeatureSprite("TESTTALLGAF", "TESTTALL1", 32, 32, 0, 255, 0));
+    /* The swept one in row 60, the standing one in row 61, 16 px lower. */
+    const int a = Features_AddInstance(w, 0, 60, 60, 60 * 16 + 8, 60 * 16 + 8, 0, -1);
+    const int b = Features_AddInstance(w, 1, 60, 61, 60 * 16 + 8, 61 * 16 + 8, 0, -1);
+    ASSERT(a >= 0 && b >= 0);
+    ASSERT_EQ_INT(0, Features_BeginSweep(w, a));
+    SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormat(0, 640, 480, 32,
+                                                       SDL_PIXELFORMAT_ARGB8888);
+    ASSERT_NOT_NULL(surf);
+    SDL_Renderer *r = SDL_CreateSoftwareRenderer(surf);
+    ASSERT_NOT_NULL(r);
+    TAK_Platform plat;
+    memset(&plat, 0, sizeof plat);
+    plat.renderer = r;
+    plat.renderer_gen = TAK_Platform_NewRendererGen();
+    w->cam_x = 60 * 16 + 8 - 320;
+    w->cam_y = 60 * 16 + 8 - 240;
+    Units_RenderFeatures(w, &plat);
+    Units_Render(w, &plat);
+    SDL_RenderFlush(r);
+    /* The swept one's top edge, the ground lifting both alike. */
+    int top = 0;
+    while (top < 400 && !oq_pixel(surf, 320, top)) top++;
+    const uint32_t above = oq_pixel(surf, 320, top + 8);
+    const uint32_t both = oq_pixel(surf, 320, top + 24);
+    const uint32_t below = oq_pixel(surf, 320, top + 40);
+    printf("(top %d: above %06x, both %06x, below %06x) ", top, above, both, below);
+    ASSERT(top < 400);
+    /* Its whiteout where it stands alone, the later tree where both do. */
+    ASSERT((above & 0xff) > 200 && ((above >> 8) & 0xff) > 200);
+    ASSERT_EQ_INT(0x00ff00, (int)both);
+    ASSERT_EQ_INT(0x00ff00, (int)below);
+    oq_end();
+    SDL_DestroyRenderer(r);
+    SDL_FreeSurface(surf);
+}
+
 /* A body the selection can raise shows the revive cursor, the sweep armed
  * or not, and a plain click raises it (legacy:186695-186735). A unit that
  * cannot raise, no selection or unexplored ground shows none. */
@@ -4076,6 +4136,7 @@ int main(int argc, char **argv) {
     RUN(the_sweep_takes_only_a_building_we_own);
     RUN(reclaim_clears_feature_and_pays_mana);
     RUN(the_sweep_clears_a_corpse_and_keeps_it_from_rotting);
+    RUN(a_tall_tree_of_a_later_row_draws_over_a_swept_ones_fade);
     RUN(the_revive_cursor_shows_over_a_body_the_selection_can_raise);
     RUN(cob_entry_points_fire_once);
     TEST_REPORT();

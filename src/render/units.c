@@ -24287,6 +24287,42 @@ static FeatureSprite *load_feature_sprite(const char *filename,
     return fs;
 }
 
+int Units_DebugSetFeatureSprite(const char *filename, const char *seqname,
+                                int w, int h, uint8_t red, uint8_t green, uint8_t blue) {
+    if (!filename || !seqname || w <= 0 || h <= 0) return -1;
+    if (g_feat_sprite_count >= (int)(sizeof(g_feat_sprites) / sizeof(g_feat_sprites[0])))
+        return -1;
+    FeatureSprite *fs = &g_feat_sprites[g_feat_sprite_count];
+    memset(fs, 0, sizeof(*fs));
+    snprintf(fs->filename, sizeof(fs->filename), "%s", filename);
+    snprintf(fs->seqname, sizeof(fs->seqname), "%s", seqname);
+    uint8_t *pix = (uint8_t *)tak_malloc((size_t)w * (size_t)h * 4u);
+    fs->frame_pixels = (uint32_t **)tak_calloc(1, sizeof(uint32_t *));
+    fs->frame_w = (int *)tak_calloc(1, sizeof(int));
+    fs->frame_h = (int *)tak_calloc(1, sizeof(int));
+    fs->frame_off_x = (int *)tak_calloc(1, sizeof(int));
+    fs->frame_off_y = (int *)tak_calloc(1, sizeof(int));
+    fs->hold = (uint16_t *)tak_calloc(1, sizeof(uint16_t));
+    if (!pix || !fs->frame_pixels || !fs->frame_w || !fs->frame_h ||
+        !fs->frame_off_x || !fs->frame_off_y || !fs->hold) return -1;
+    for (size_t p = 0; p < (size_t)w * (size_t)h * 4u; p += 4) {
+        pix[p] = red;
+        pix[p + 1] = green;
+        pix[p + 2] = blue;
+        pix[p + 3] = 255;
+    }
+    fs->num_frames = 1;
+    fs->frame_pixels[0] = (uint32_t *)pix;
+    fs->frame_w[0] = w;
+    fs->frame_h[0] = h;
+    fs->frame_off_x[0] = w / 2;
+    fs->frame_off_y[0] = h / 2;
+    fs->hold[0] = 1;
+    fs->loaded_ok = 1;
+    g_feat_sprite_count++;
+    return 0;
+}
+
 /* A flame, its own truecolor TAF named after it, or a GAF in mod data. */
 static FeatureSprite *load_flame_sprite(const char *name) {
     if (!name || !*name) return NULL;
@@ -24573,7 +24609,7 @@ typedef struct TallFeature {
 } TallFeature;
 static TallFeature *g_tall;
 static int          g_tall_cap, g_tall_count, g_tall_next;
-/* Screen boxes of the walkers drawn so far this frame. */
+/* Screen boxes of the walkers and tall whiteouts drawn so far this frame. */
 static SDL_Rect     g_drawn_box[TAK_MAX_UNITS];
 static int          g_drawn_count;
 
@@ -24707,9 +24743,9 @@ static void tall_tex_release(void) {
     }
 }
 
-/* Lays the tall features of every row before `row` over the walkers
- * drawn so far, clipped to each walker's box so nothing else moves. A
- * swept one's whiteout is not on the ground, so it goes down once, whole. */
+/* Lays the tall features of every row before `row` over the walkers and
+ * whiteouts drawn so far, clipped to each one's box so nothing else moves.
+ * A swept one's whiteout is not on the ground, so it goes down once, whole. */
 static void flush_tall_features(TAK_Platform *plat, int row) {
     if (!tall_feature_before(row)) return;
     depth_close();
@@ -24723,6 +24759,8 @@ static void flush_tall_features(TAK_Platform *plat, int row) {
         if (t->fade > 0) {
             if (changed) SDL_RenderSetClipRect(r, clipped ? &prev : NULL);
             changed = 0;
+            /* A tall feature of a later row goes down again over it. */
+            if (g_drawn_count < TAK_MAX_UNITS) g_drawn_box[g_drawn_count++] = t->rect;
             SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame, 1);
             if (!tex) {
                 blit_feature_frame_white(r, t->fs, t->frame, t->sx, t->sy, t->fade);
