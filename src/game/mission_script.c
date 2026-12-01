@@ -560,7 +560,8 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     }
 
     case MS_STEP_SELF_DESTRUCT:
-        Units_DebugKillHandle(handle);
+        /* The self destruct's death, no blow's (legacy:228524). */
+        Units_SelfDestructNow(handle);
         ms_program_free(p);
         return 0;
 

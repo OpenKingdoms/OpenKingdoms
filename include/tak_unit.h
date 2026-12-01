@@ -2247,6 +2247,9 @@ int               Units_CanHelpBuild(int helper, int frame);
 int               Units_ToggleSelfDestruct(const int *handles, int n);
 /* 1 while the unit counts down to its self destruct. */
 int               Units_SelfDestructing(int handle);
+/* The self destruct goes off now, as a mission's `d` order has it.
+ * Returns the handle, or -1 when there is no live finished unit there. */
+int               Units_SelfDestructNow(int handle);
 /* The cloak order, on or off, for a unit that can cloak. Returns 1 when
  * it was taken. */
 int               Units_OrderCloak(int handle, int on);

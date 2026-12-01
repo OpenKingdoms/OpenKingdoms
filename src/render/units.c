@@ -12704,8 +12704,8 @@ static void build_stance_args(const Unit *u, const UnitDef *def,
     out[0] = (site_ang - hdg_ang) & 0xffff;
 }
 
-/* The death type a dying unit's scripts hear: 0 for a blow, 5 for a
- * self destruct, which runs no Killed (legacy:227124-227127). */
+/* Why a unit dies: 0 for a blow, 5 for a self destruct, 14 and 15 for
+ * stone and ice. Only a blow runs Killed and Dying (legacy:227124-227127). */
 #define UNIT_DEATH_SELF_DESTRUCT 5
 #define UNIT_DEATH_STONE        14
 #define UNIT_DEATH_FROZEN       15
@@ -12766,20 +12766,21 @@ static void enter_state(Unit *u, UnitAnimState new_state) {
         }
         case UNIT_ANIM_DYING: {
             /* Stone and ice run neither script (legacy:227124,
-             * legacy:227241-227256). */
+             * legacy:227241-227256). Nor does a self destruct, which
+             * whites out. */
             if (g_death_kind == UNIT_DEATH_STONE ||
-                g_death_kind == UNIT_DEATH_FROZEN) break;
+                g_death_kind == UNIT_DEATH_FROZEN ||
+                g_death_kind == UNIT_DEATH_SELF_DESTRUCT) break;
             /* Killed(severity, corpse type, flags). Legacy derives
              * severity from overkill against maximum hitpoints and
              * clamps it to 1..100 (legacy:227142, legacy:227241).
              * Death scripts branch on it. */
             int32_t args[3] = { unit_death_severity(u), 0, 0 };
-            if (g_death_kind != UNIT_DEATH_SELF_DESTRUCT)
-                u->killed_thread_slot = (int8_t)unit_start_script(
-                    u, "Killed", args, 3);
+            u->killed_thread_slot = (int8_t)unit_start_script(
+                u, "Killed", args, 3);
             /* Dying(kind) follows when the script exists: the fall
-             * animation and the death cry live there, kind 0 for a
-             * plain kill (legacy:227250-227256). */
+             * animation and the death cry live there. Only a blow gets
+             * here, so kind is 0 (legacy:227250-227256). */
             int32_t dying_args[1] = { g_death_kind };
             (void)unit_start_script(u, "Dying", dying_args, 1);
             break;
@@ -13298,11 +13299,16 @@ static void apply_turned(Unit *t, int t_idx, int frozen) {
 
 /* A self destruct is death type 5: no Killed, so no body, the owner
  * counts the loss and nobody the kill, and SELFDESTRUCTAS bursts as the
- * death ends (legacy:227124-227127, 227331-227338). */
+ * death ends (legacy:227124-227127, 227331-227338). Every unit whites
+ * out and runs no Dying, as a swordsman, a knight and TARKAM do. */
 static void apply_self_destructed(Unit *t, int t_idx) {
     g_death_kind = UNIT_DEATH_SELF_DESTRUCT;
     apply_killed_as(t, t_idx, 0);
     g_death_kind = 0;
+    if (t->alive == UNIT_ALIVE_DYING) {
+        t->magic_death = 1;
+        t->magic_death_fade = UNIT_MAGIC_DEATH_TICKS;
+    }
     const UnitDef *d = Units_GetDef(t->def_idx);
     if (!d || !(d->death_weapon_set & 2u)) return;
     t->death_blast = 2;
@@ -13334,6 +13340,15 @@ int Units_ToggleSelfDestruct(const int *handles, int n) {
         changed++;
     }
     return changed;
+}
+
+/* A frame takes none, as Ctrl+D gives it none. */
+int Units_SelfDestructNow(int handle) {
+    Unit *u = order_unit(handle);
+    if (!u) return -1;
+    u->selfd_ticks = 0;
+    apply_self_destructed(u, handle);
+    return handle;
 }
 
 int Units_SelfDestructing(int handle) {

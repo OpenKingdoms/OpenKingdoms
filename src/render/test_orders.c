@@ -1287,6 +1287,44 @@ TEST(ctrl_d_self_destructs_a_building_and_again_calls_it_off) {
     oq_end();
 }
 
+/* A Killed, and a Dying that holds for a moment. */
+static const uint32_t OQ_KILLED_DYING[] = {
+    0x10022000u, 0x10022000u, 0x10022000u,         /* Killed's arguments */
+    0x10021001u, 0u, 0x10065000u,                  /* return 0 */
+    /* Dying at 6 */
+    0x10022000u, 0x10021001u, 100u, 0x10013000u,   /* sleep 100 */
+    0x10021001u, 0u, 0x10065000u
+};
+
+/* A self destruct starts neither Killed nor Dying and every unit whites
+ * out, a swordsman, a knight and TARKAM with a Dying as well. */
+TEST(a_self_destruct_with_a_dying_whites_out_and_runs_neither_script) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    static const char *const names[] = { "Killed", "Dying" };
+    static const uint32_t offsets[] = { 0, 6 };
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(OQ_HALL, OQ_KILLED_DYING,
+                                             (int)(sizeof OQ_KILLED_DYING / 4),
+                                             names, offsets, 2));
+    int hall = Units_Spawn(OQ_HALL, 1, 0, OQ_CX, OQ_CY);
+    ASSERT(hall >= 0);
+    int features = w->feature_count;
+    ASSERT_EQ_INT(1, Units_ToggleSelfDestruct(&hall, 1));
+    int t = 0;
+    while (t < 200 && oq_unit(hall)->alive == UNIT_ALIVE_ACTIVE) { oq_ticks(1); t++; }
+    ASSERT_EQ_INT(UNIT_ALIVE_DYING, (int)oq_unit(hall)->alive);
+    ASSERT_EQ_INT(1, (int)oq_unit(hall)->magic_death);
+    ASSERT_EQ_INT(0, Cob_AliveThreadCount(oq_unit(hall)->cob));
+    /* The fade took its first step on the tick the unit went. */
+    oq_ticks(UNIT_MAGIC_DEATH_TICKS - 2);
+    ASSERT_EQ_INT(UNIT_ALIVE_DYING, (int)oq_unit(hall)->alive);
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_ALIVE_DEAD, (int)oq_unit(hall)->alive);
+    ASSERT_EQ_INT(features, w->feature_count);
+    ASSERT_EQ_INT(1, (int)w->stats[1].losses);
+    oq_end();
+}
+
 static float oq_mana(int h) {
     float cur = 0.0f, max = 0.0f;
     Units_GetMana(h, &cur, &max);
@@ -3973,6 +4011,7 @@ int main(int argc, char **argv) {
     RUN(a_guard_mends_its_charge_and_joins_its_repairs);
     RUN(a_guard_keeps_its_distance_from_a_building);
     RUN(ctrl_d_self_destructs_a_building_and_again_calls_it_off);
+    RUN(a_self_destruct_with_a_dying_whites_out_and_runs_neither_script);
     RUN(a_cloaked_unit_hides_until_an_enemy_comes_near_or_it_fires);
     RUN(a_cloak_short_of_mana_comes_out_and_waits);
     RUN(a_builder_goes_round_a_ridge_as_a_move_does);

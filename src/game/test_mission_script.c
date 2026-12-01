@@ -37,7 +37,7 @@ static int g_def_count;
 static Unit g_units[MOCK_UNITS];
 static int g_unit_count;
 static uint32_t g_next_id;
-static int g_move_calls, g_attack_calls, g_patrol_calls, g_kill_calls;
+static int g_move_calls, g_attack_calls, g_patrol_calls, g_kill_calls, g_selfd_calls;
 static int g_leg_calls, g_last_leg_kind, g_ground_calls;
 static int32_t g_last_leg_x, g_last_leg_y;
 static int g_last_move_handle, g_last_attack_handle, g_last_attack_target;
@@ -49,7 +49,7 @@ static void mock_reset(void) {
     memset(g_units, 0, sizeof(g_units));
     g_def_count = g_unit_count = 0;
     g_next_id = 1;
-    g_move_calls = g_attack_calls = g_patrol_calls = g_kill_calls = 0;
+    g_move_calls = g_attack_calls = g_patrol_calls = g_kill_calls = g_selfd_calls = 0;
     g_leg_calls = g_last_leg_kind = g_ground_calls = 0;
     g_last_leg_x = g_last_leg_y = 0;
     g_last_move_handle = g_last_attack_handle = g_last_attack_target = -1;
@@ -214,6 +214,12 @@ int Units_DebugKillHandle(int handle) {
     return 0;
 }
 
+int Units_SelfDestructNow(int handle) {
+    g_selfd_calls++;
+    g_units[handle].alive = UNIT_ALIVE_DEAD;
+    return handle;
+}
+
 void Units_SetHealthPercent(int handle, int pct) {
     g_units[handle].health = g_units[handle].max_health * pct / 100;
 }
@@ -326,6 +332,19 @@ TEST(a_list_is_worked_through_one_order_at_a_time) {
     ticks(3);
     ASSERT_EQ_INT(3, g_factory_orders);
     ASSERT_EQ_INT(0, MissionOrders_Holds(keep));
+    MissionScript_End();
+}
+
+/* `d` is the self destruct's death, not a blow's (legacy:228524). */
+TEST(a_d_order_self_destructs_the_unit) {
+    mock_reset();
+    int sword = mock_def("ARASWORD", 1.0f);
+    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+    int u = Units_Spawn(sword, 2, 1, 100, 100);
+    ASSERT_EQ_INT(2, MissionOrders_Give(u, "w 1, d"));
+    ticks(80);
+    ASSERT_EQ_INT(1, g_selfd_calls);
+    ASSERT_EQ_INT(0, g_kill_calls);
     MissionScript_End();
 }
 
@@ -952,6 +971,7 @@ int main(int argc, char **argv) {
     }
     TEST_SUITE("Mission order lists and map script");
     RUN(a_list_is_worked_through_one_order_at_a_time);
+    RUN(a_d_order_self_destructs_the_unit);
     RUN(a_wait_ends_early_when_an_enemy_comes_near);
     RUN(an_attack_on_a_type_hunts_every_one_of_it);
     RUN(a_wait_for_attack_ends_when_the_named_unit_is_hurt);
