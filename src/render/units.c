@@ -24358,6 +24358,32 @@ static void blit_feature_frame(SDL_Renderer *r,
     SDL_DestroyTexture(tex);
 }
 
+/* The frame in white, its own coverage faded by `alpha`: a whiteout
+ * drawn straight onto the scene when there is no offscreen target. */
+static void blit_feature_frame_white(SDL_Renderer *r, const FeatureSprite *fs,
+                                     int frame_idx, int sx, int sy, int alpha) {
+    const uint32_t *pix = fs->frame_pixels[frame_idx];
+    const int w = fs->frame_w[frame_idx], h = fs->frame_h[frame_idx];
+    if (!pix || w <= 0 || h <= 0 || alpha <= 0) return;
+    const size_t bytes = (size_t)w * (size_t)h * 4u;
+    uint8_t *white = (uint8_t *)tak_malloc(bytes);
+    if (!white) return;
+    memcpy(white, pix, bytes);
+    for (size_t p = 0; p < bytes; p += 4) white[p] = white[p + 1] = white[p + 2] = 255;
+    SDL_Texture *tex = SDL_CreateTexture(r,
+        SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (tex) {
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureAlphaMod(tex, (Uint8)(alpha > 255 ? 255 : alpha));
+        SDL_UpdateTexture(tex, NULL, white, w * 4);
+        const SDL_Rect dst = { sx - fs->frame_off_x[frame_idx],
+                               sy - fs->frame_off_y[frame_idx], w, h };
+        SDL_RenderCopy(r, tex, NULL, &dst);
+        SDL_DestroyTexture(tex);
+    }
+    tak_free(white);
+}
+
 /* A feature dying or burning shows the frame the simulation has reached
  * of its death or burn sequence, its shadow under it, and while it burns
  * the back flame behind and the front flame before it
@@ -25556,6 +25582,7 @@ static void submit_swept_fades(TAK_Platform *plat, const struct GameWorld *world
             y < world->cam_y - 256 || y > world->cam_y + world->viewport_h + 256)
             continue;
         if (!Fog_ShowsFeatureAt(world, fd->no_draw_under_gray, x, y)) continue;
+        const int alpha = 255 * mf->swept / FEATURE_SWEPT_TICKS;
         silhouette_close(plat);
         if (fd->object[0]) {
             const int c = (mf->color_idx >= 0 && mf->color_idx <= 11) ? mf->color_idx : 0;
@@ -25571,9 +25598,8 @@ static void submit_swept_fades(TAK_Platform *plat, const struct GameWorld *world
             if (silhouette_prepare(m, m->vert_count, &box) != 0) continue;
             if (silhouette_open(plat) != 0) {
                 /* No offscreen target: white faces straight onto the scene. */
-                const uint32_t alpha = 255u * mf->swept / FEATURE_SWEPT_TICKS;
                 for (int v = 0; v < m->vert_count; v++) {
-                    const uint32_t va = (g_scratch_color[v] >> 24) * alpha / 255u;
+                    const uint32_t va = (g_scratch_color[v] >> 24) * (uint32_t)alpha / 255u;
                     g_scratch_color[v] = (va << 24) | 0x00FFFFFFu;
                 }
                 SDL_BlendMode was = SDL_BLENDMODE_BLEND;
@@ -25599,14 +25625,17 @@ static void submit_swept_fades(TAK_Platform *plat, const struct GameWorld *world
                          - (int)((float)Terrain_SampleHeight(world, wx, wy) * g_tan_tilt);
             SDL_Rect box = { sx - fs->frame_off_x[f], sy - fs->frame_off_y[f],
                              fs->frame_w[f], fs->frame_h[f] };
-            if (silhouette_open(plat) != 0) continue;
+            if (silhouette_open(plat) != 0) {
+                blit_feature_frame_white(plat->renderer, fs, f, sx, sy, alpha);
+                continue;
+            }
             const SDL_Rect all = { 0, 0, g_mass_target_w, g_mass_target_h };
             if (SDL_IntersectRect(&box, &all, &box)) {
                 blit_feature_frame(plat->renderer, fs, f, sx, sy, 0);
                 g_sil.box = box;
             }
         }
-        g_sil.alpha = 255 * mf->swept / FEATURE_SWEPT_TICKS;
+        g_sil.alpha = alpha;
         g_sil.pal = NULL;
         silhouette_close(plat);
     }

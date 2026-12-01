@@ -3806,6 +3806,7 @@ TEST(the_sweep_clears_a_corpse_and_keeps_it_from_rotting) {
     }
     printf("(no energy: at work %d, swept %d) ", at, swept);
     ASSERT(at > 0);
+    ASSERT(swept > 0);
     ASSERT(swept - at <= 1);
     ASSERT_EQ_INT(mana0, Economy_GetMana(&w->economy, 1));
     oq_end();
