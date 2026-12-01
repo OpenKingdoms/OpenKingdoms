@@ -22656,10 +22656,14 @@ static void Units_Submit(TAK_Platform *plat, const struct GameWorld *world,
                          int n) {
     if (!plat || !plat->renderer || !world) return;
     memset(g_debug_run_size, 0, sizeof(g_debug_run_size));
-    if (n <= 0) return;
+    collect_tall_features(world);
+    if (n <= 0) {
+        /* A tall whiteout goes down with no walker on screen too. */
+        flush_tall_features(plat, INT_MAX);
+        return;
+    }
     g_ov_frame++;
 
-    collect_tall_features(world);
     int run_start = 0;
     while (run_start < n) {
         const Unit *u0 = &g_units[g_draw_order[run_start]];
@@ -24479,6 +24483,11 @@ static int feature_frame_now(const FeatureSprite *fs) {
     return GAF_LoopPicture(fs->hold, fs->num_frames, Units_ViewFrame());
 }
 
+/* Scenery 10 high or more, which the row pass draws among the units. */
+static int feature_tall(const FeatureDef *fd) {
+    return (fd->height & 0xff) >= 10;
+}
+
 static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
     if (!world || !plat || !plat->renderer) return;
     if (!world->features || world->feature_count <= 0) return;
@@ -24516,8 +24525,10 @@ static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
         }
         const struct MapFeature *mf = &world->features[i];
         if (mf->swept) {
-            /* Its whiteout, where it stood, casting no shadow. */
-            blit_feature_frame_white(r, fs, feature_frame_now(fs), sx, sy, swept_alpha(mf));
+            /* Its whiteout, where it stood, casting no shadow. A tall one
+             * fades once in its row instead. */
+            if (!feature_tall(fd))
+                blit_feature_frame_white(r, fs, feature_frame_now(fs), sx, sy, swept_alpha(mf));
             continue;
         }
         if (mf->fx == FEATURE_FX_DYING || mf->fx == FEATURE_FX_BURNING) {
@@ -24549,7 +24560,8 @@ static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
  * row (legacy:210713-210733). The height kept is the low byte of the
  * feature's `height` (legacy:127053-127054). The classic view lays all
  * scenery under the fog before any unit, so a tall feature goes down
- * again, body only, over each unit that stood behind it. */
+ * again, body only, over each unit that stood behind it. A swept one
+ * is not laid with the ground and goes down once, in its row. */
 typedef struct TallFeature {
     int            row;       /* map row of the anchor cell */
     int            idx;       /* world->features index, for ties */
@@ -24589,7 +24601,7 @@ static void collect_tall_features(const struct GameWorld *world) {
         if (mf->tile_x * 16 < x0 || mf->tile_x * 16 > x1 ||
             mf->tile_z * 16 < y0 || mf->tile_z * 16 > y1) continue;
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-        if (!fd || fd->object[0] || (fd->height & 0xff) < 10) continue;
+        if (!fd || fd->object[0] || !feature_tall(fd)) continue;
         if (mf->fx == FEATURE_FX_DYING || mf->fx == FEATURE_FX_BURNING) continue;
         int sx = 0, sy = 0;
         if (!feature_screen_anchor(world, i, &sx, &sy)) continue;
@@ -24696,7 +24708,8 @@ static void tall_tex_release(void) {
 }
 
 /* Lays the tall features of every row before `row` over the walkers
- * drawn so far, clipped to each walker's box so nothing else moves. */
+ * drawn so far, clipped to each walker's box so nothing else moves. A
+ * swept one's whiteout is not on the ground, so it goes down once, whole. */
 static void flush_tall_features(TAK_Platform *plat, int row) {
     if (!tall_feature_before(row)) return;
     depth_close();
@@ -24707,13 +24720,24 @@ static void flush_tall_features(TAK_Platform *plat, int row) {
     int changed = 0;
     for (; g_tall_next < g_tall_count && g_tall[g_tall_next].row < row; g_tall_next++) {
         const TallFeature *t = &g_tall[g_tall_next];
+        if (t->fade > 0) {
+            if (changed) SDL_RenderSetClipRect(r, clipped ? &prev : NULL);
+            changed = 0;
+            SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame, 1);
+            if (!tex) {
+                blit_feature_frame_white(r, t->fs, t->frame, t->sx, t->sy, t->fade);
+                continue;
+            }
+            SDL_SetTextureAlphaMod(tex, (Uint8)t->fade);
+            SDL_RenderCopy(r, tex, NULL, &t->rect);
+            continue;
+        }
         for (int k = 0; k < g_drawn_count; k++) {
             SDL_Rect cut;
             if (!SDL_IntersectRect(&t->rect, &g_drawn_box[k], &cut)) continue;
             if (clipped && !SDL_IntersectRect(&cut, &prev, &cut)) continue;
-            SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame, t->fade > 0);
+            SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame, 0);
             if (!tex) continue;
-            if (t->fade > 0) SDL_SetTextureAlphaMod(tex, (Uint8)t->fade);
             SDL_RenderSetClipRect(r, &cut);
             SDL_RenderCopy(r, tex, NULL, &t->rect);
             changed = 1;
