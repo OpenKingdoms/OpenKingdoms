@@ -4694,14 +4694,18 @@ void Units_DebugSetVeteranLevel(int handle, int level) {
 
 /* A veteran pays manapershot over its veteran multiplier (legacy:250539),
  * in tenths as the damage scale does. A player's pool pays whole mana,
- * never less than one, so its may-fire test and its charge agree. */
+ * never less than one, so its may-fire test and its charge agree. The
+ * tenths take 64 bits, and the pool cost stops at the largest float under
+ * 2^31 so the caller's (int32_t) cast holds. */
 static float shot_mana_cost(const Unit *u, const UnitDef *def,
                             const UnitWeapon *wp) {
     if (wp->mana_per_shot <= 0) return 0.0f;
     int level = Units_GetVeteranLevel((int)(u - g_units));
+    int64_t tenths = (int64_t)wp->mana_per_shot * 10;
     if (def->max_mana > 0)
-        return (float)(wp->mana_per_shot * 10) / (float)(10 + level);
-    int32_t pool_cost = wp->mana_per_shot * 10 / (10 + level);
+        return (float)tenths / (float)(10 + level);
+    int64_t pool_cost = tenths / (10 + level);
+    if (pool_cost > 0x7FFFFF80) pool_cost = 0x7FFFFF80;
     return (float)(pool_cost < 1 ? 1 : pool_cost);
 }
 

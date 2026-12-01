@@ -5484,6 +5484,12 @@ TEST(a_veteran_pays_less_mana_a_shot) {
         ASSERT(shot >= 0);
         ASSERT_EQ_INT(99, (int)l10);
     }
+    /* A manapershot too big to scale in 32 bits is dearer than any
+     * reserve, own or pool, so it never fires and the 100 stays. */
+    for (int i = 0; i < 4; i++) {
+        int seen = lf_cast_ex(0, 100.0f, INT32_MAX, i & 1, i >> 1, 0, &d0, &l0);
+        ASSERT(seen >= 0 && l0 > 99.99f && l0 < 100.01f);
+    }
 }
 
 /* A blow the target steps out of before it lands strikes nothing, and
