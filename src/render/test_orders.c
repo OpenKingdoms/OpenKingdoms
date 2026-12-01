@@ -3766,24 +3766,27 @@ TEST(the_sweep_clears_a_corpse_and_keeps_it_from_rotting) {
     ASSERT_EQ_INT(tx, oq_unit(b)->reclaim_tile_x);
     const int work = (int)(bd->energy * FEATURE_SWEEP_TICKS_PER_ENERGY);
     int32_t mana0 = Economy_GetMana(&w->economy, 1);
-    int at = 0, gone = 0, left = -1, lone_rots = 0;
+    int at = 0, swept = 0, gone = 0, left = -1, lone_rots = 0;
     for (int t = 1; t <= 3000 && !gone; t++) {
         oq_ticks(1);
         if (!at && oq_unit(b)->anim_state == UNIT_ANIM_BUILDING) at = t;
         int now = oq_feature_on(w, tx, tz);
         if (now < 0) gone = t;
         else left = Features_InstanceDecomposeTicks(w, now);
+        /* The work ends where the fade starts, not where the body goes. */
+        if (!swept && now >= 0 && Features_InstanceSwept(w, now)) swept = t;
         int lone = oq_feature_on(w, tx, tz + 25);
         if (!lone_rots && (lone < 0 || Features_InstanceSinkTicks(w, lone) > 0))
             lone_rots = t;
     }
-    printf("(at work %d, swept %d, work %d, the other rots at %d, %d left) ",
-           at, gone, work, lone_rots, left);
+    printf("(at work %d, swept %d, gone %d, work %d, the other rots at %d, %d left) ",
+           at, swept, gone, work, lone_rots, left);
     /* Swept, not raised: nobody stands up from the body. */
     ASSERT_EQ_INT(-1, oq_other_unit(b, -1, -1));
     ASSERT(at > 0);
-    ASSERT(gone - at >= work - 1);
-    ASSERT(lone_rots > at && lone_rots < gone);
+    ASSERT(swept > 0 && gone > swept);
+    ASSERT(swept - at >= work - 1);
+    ASSERT(lone_rots > at && lone_rots < swept);
     ASSERT(left >= rot * 2 - 2);
     ASSERT_EQ_INT(1, Terrain_IsWalkable(w, cx, cy, 255));
     ASSERT_EQ_INT(UNIT_CMD_NONE, oq_unit(b)->cmd_kind);
@@ -3797,7 +3800,7 @@ TEST(the_sweep_clears_a_corpse_and_keeps_it_from_rotting) {
     ASSERT_EQ_INT(1, Units_CommandReclaimFeatureSelected(fx, fy));
     mana0 = Economy_GetMana(&w->economy, 1);
     at = 0;
-    int swept = 0;
+    swept = 0;
     for (int t = 1; t <= 600 && !swept; t++) {
         oq_ticks(1);
         if (!at && oq_unit(b)->anim_state == UNIT_ANIM_BUILDING) at = t;
