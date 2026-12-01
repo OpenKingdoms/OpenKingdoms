@@ -524,11 +524,79 @@ round and round until its height ends it. There is no fade and no
 lifetime in frames. Every shipped sparkle sheet shows each picture for
 two frames.
 
+Seen in the original in play (2026-11-30), the sparkles start on the
+ring's edge, not inside it, and one blinks out at the end of its run,
+as the loop reading has it. A capture of a keep going up agrees on the
+length: the original's sparkles were still at 12 % of their activity
+4.6 s after the keep was finished.
+
+Seen in the original (2026-11-30), the rings of ARAKEEP, VERKEEP,
+TARDUNG and ZONFIRE are clearly smaller than the half diagonal of the
+model's box, ARANGATE's, 224 px wide, is a small circle in its middle,
+and ARAKEEP's still covers the whole barracks, so it is wider than its
+box's smaller half extent, 38 px. Neither reading above fits all five.
+What fits them is the smaller half extent of the model's root piece. In
+the data that root is four points whose one face is the selection
+primitive, which is not drawn, a rectangle on the ground under the
+model. It gives ARANGATE 32 px, ARAKEEP 60, VERKEEP 40, TARDUNG 65 and
+ZONFIRE 30. CREBOMB's and CRESTER's roots are not flat, and the engine
+takes their extents the same way. The engine takes that radius, round
+the unit's origin, and the ring's height from the model box less its
+flat pad as before. Side by side with the original, these rings match
+(2026-11-30). That the original reads the root itself is inferred from
+them, and the same rule for every other unit is extended from them.
+When the root has no extent the engine takes the model box, and with no
+model the footprint.
+
+Seen in the original (2026-11-30), a building that makes a unit over
+itself sends no sparkles down its own ring, and a mobile unit being made
+holds more sparkles than the quarter of its radius the reading gives,
+about half. The engine gives a building making a unit no fallers, keeps
+the risers on the unit being made at their usual turn, and lets a mobile
+unit hold half its radius while it is being made. A mobile unit being
+mended keeps the quarter, and so does a builder's own ring, whose
+fallers fill half of that.
+
+Seen in the original (2026-11-30), a site's ring bursts all at once when
+the work starts, evenly round the whole ring, and then settles to the
+steady flow. The engine fills the site's ring to its count on the first
+work frame, the sparkles spaced evenly round it, each at a speed of its
+own. Effects are not saved, so a loaded site bursts its empty ring once
+more, thinned as its progress then asks. The burst leaves the share of
+the effect pool kept for impacts. Each burst sparkle starts at a picture
+of its own: the original's opening shows no star pattern repeated round
+the ring, which one shared picture would give. That part is inferred
+from the grab.
+
+Seen in the original (2026-11-30), fewer new sparkles start on the site
+as it nears done, so the column thins out before the finish. The
+engine's site ring holds fewer from seven eighths built, falling in a
+line to none at the finish. That point is set by eye in play. A fit to a
+capture of a gate going up gave three quarters: sparkles above the gate
+in the three tenths of build time after the finish averaged 19, 13 and 8
+in the original and 21, 13 and 6 in the engine, but the drop read too
+early and too soft in play.
+
+Seen in the original (2026-11-30), a sparkle shows exactly when the
+unit it plays for does: a site's while the site is seen, a builder's
+while the builder is. Its own place in the fog does not count, so the
+viewer's own sparkles always show, under the fog too. The engine takes
+the same rule. A raise's riser on the body plays for no unit and keeps
+the sight test at its place.
+
 Particles with a negative z draw before the unit's model and the rest
 after it, each at the unit's position plus its own, projected with the
 usual half height (legacy:201487-201543).
 
-The engine draws fewer sparkles, added and with a halo, see R-009.
+The engine draws every sparkle, added at the art's size, and fades each
+one out over its last 16 ticks instead of the blink, see R-009. There is
+no halo under the stars and no share of the ring left undrawn. In a
+capture of a gate going up (2026-11-30) the original shows about 60
+stars early in the build and 167 late. An interim engine build drawing
+every sparkle on a 30 px ring, the model box's smaller half extent,
+showed about 48 and 207, counted the same way on the same ground. The
+gate's root gives it a 32 px ring, close enough that those counts stand.
+The half diagonal the engine took before gave the gate a 116 px ring.
 
 ## Script effects
 
