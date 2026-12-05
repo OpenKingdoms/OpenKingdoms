@@ -1713,7 +1713,7 @@ pull request, not here.
 
 - Change: a flyer with `hoverattack` closes on its target and holds its
   own bearing at its `hoverattackdistance`, as the original's does, with
-  five differences.
+  six differences.
   - Beyond that distance plus 160 px it steps out of a crowd by the
     common rule, and nearer by the hover attack's own. The original
     switches at a reach test that is not known, so the line sits where
@@ -1730,15 +1730,19 @@ pull request, not here.
   - Past its first stage it counts toward its crowd only the flyers
     sharing its cells that move under 0.5 px a tick and are not stepping
     out of a crowd themselves.
-- Why: a point it stops short of would never wake the attack. In the
-  original no flyer strafes, and a holder glides in and out along the
-  line to its target. A flyer passing through a holder does not
+  - It faces the way it flies all the way to its point, where the
+    original's code turns it onto its target within 320 px of the point
+    (legacy:241346-241351).
+- Why: a point it stops short of would never wake the attack. In play
+  the original's flyer was not seen to strafe, a holder glides in and
+  out along the line to its target, and one closing on its point faces
+  its way. A flyer passing through a holder does not
   reliably push it out there. Turning on the spot while facing away
   dropped all of a dragon's speed at each new target.
 - Citation: the far test and formation move (legacy:30139,
   legacy:30467-30502, legacy:235678-235762), the step out
   (legacy:30636-30705), the move to its point (legacy:30362-30364), the
-  flight (legacy:183961-184057), the hold (legacy:241346-241351).
+  flight (legacy:183961-184057).
   docs/notes/2026-09-04-combat-mechanics.md. The manual is silent.
 
 ## D-040: A unit at its leash still fights what it reaches

@@ -14858,14 +14858,26 @@ static int unit_closing_to_strike(const Unit *u, const UnitDef *def) {
     return weapon_is_melee(&def->weapons[slot]);
 }
 
-/* A flyer's step ending in the map's 32 px rim further out than it began.
+/* The map's rim a flyer's step never goes further into, px. */
+#define AIR_RIM_PX 32
+
+/* A flyer's step ending in the map's rim further out than it began.
  * One back in from the rim is let be. */
 static int air_step_out(int32_t x0, int32_t y0, int32_t nx, int32_t ny) {
     const GameWorld *w = World_Get();
-    if (!w || w->map_pixels_w <= 64 || w->map_pixels_h <= 64) return 0;
-    int32_t mw = w->map_pixels_w - 32, mh = w->map_pixels_h - 32;
-    return (nx < 32 && nx < x0) || (ny < 32 && ny < y0) ||
+    if (!w || w->map_pixels_w <= 2 * AIR_RIM_PX || w->map_pixels_h <= 2 * AIR_RIM_PX) return 0;
+    int32_t mw = w->map_pixels_w - AIR_RIM_PX, mh = w->map_pixels_h - AIR_RIM_PX;
+    return (nx < AIR_RIM_PX && nx < x0) || (ny < AIR_RIM_PX && ny < y0) ||
            (nx > mw && nx > x0) || (ny > mh && ny > y0);
+}
+
+/* A flyer's point on the rim's inner edge, so one in the rim is reached. */
+static void air_rim_clamp(int32_t *x, int32_t *y) {
+    const GameWorld *w = World_Get();
+    if (!w || w->map_pixels_w <= 2 * AIR_RIM_PX || w->map_pixels_h <= 2 * AIR_RIM_PX) return;
+    const int32_t mw = w->map_pixels_w - AIR_RIM_PX, mh = w->map_pixels_h - AIR_RIM_PX;
+    *x = *x < AIR_RIM_PX ? AIR_RIM_PX : *x > mw ? mw : *x;
+    *y = *y < AIR_RIM_PX ? AIR_RIM_PX : *y > mh ? mh : *y;
 }
 
 /* A flyer carried on along its course at its speed for a tick in which
@@ -15066,11 +15078,7 @@ static void flyer_patrol_goal(Unit *u, int32_t *goal_x, int32_t *goal_y) {
     float r = (float)((u->air_band >> 5) + 1u) * 6.0f;
     int32_t x = *goal_x + (int32_t)(tak_sinf(a) * r);
     int32_t y = *goal_y - (int32_t)(tak_cosf(a) * r);
-    const GameWorld *w = World_Get();
-    if (w && w->map_pixels_w > 64 && w->map_pixels_h > 64) {
-        x = x < 32 ? 32 : x > w->map_pixels_w - 32 ? w->map_pixels_w - 32 : x;
-        y = y < 32 ? 32 : y > w->map_pixels_h - 32 ? w->map_pixels_h - 32 : y;
-    }
+    air_rim_clamp(&x, &y);
     *goal_x = x;
     *goal_y = y;
 }
@@ -15080,6 +15088,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     double walk_t = g_cmb_prof_on ? eng_now_ms() : 0.0;
     if (g_cmb_prof_on) g_walk_calls += 1.0;
     GameWorld *w = World_Get();
+    if (def->can_fly) air_rim_clamp(&gx, &gy);
     int self_h = (int)(u - g_units);
     const int32_t final_x = gx;
     const int32_t final_y = gy;
@@ -18479,14 +18488,10 @@ static void flyer_guard_leash(Unit *u, const Unit *t, int64_t d2) {
     float aim = tak_atan2f(wx, -wy) - 0.5585054f;
     float nx = (float)u->world_x + tak_sinf(aim) * (float)(GUARD_LEASH_PX * 2);
     float ny = (float)u->world_y - tak_cosf(aim) * (float)(GUARD_LEASH_PX * 2);
-    const GameWorld *w = World_Get();
-    if (w && w->map_pixels_w > 64 && w->map_pixels_h > 64) {
-        float mx = (float)(w->map_pixels_w - 32), my = (float)(w->map_pixels_h - 32);
-        nx = nx < 32.0f ? 32.0f : nx > mx ? mx : nx;
-        ny = ny < 32.0f ? 32.0f : ny > my ? my : ny;
-    }
-    u->cmd_x = (int32_t)nx;
-    u->cmd_y = (int32_t)ny;
+    int32_t x = (int32_t)nx, y = (int32_t)ny;
+    air_rim_clamp(&x, &y);
+    u->cmd_x = x;
+    u->cmd_y = y;
     unit_clear_path(u);
 }
 

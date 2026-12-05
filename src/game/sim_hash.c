@@ -206,9 +206,9 @@ static uint32_t hash_unit(uint32_t h, const Unit *u) {
         h = TAK_HashI32(h, u->hover_x);
         h = TAK_HashI32(h, u->hover_y);
     }
-    /* Only a flyer under way adds its course, and one in the air the floor
-     * it flew over. */
-    if (u->flying && u->cur_speed_ppt != 0.0f) {
+    /* Only a flyer in the air adds its course, and the floor it flew
+     * over. */
+    if (u->flying) {
         h = TAK_HashI32(h, 0xd00);
         h = TAK_HashU32(h, u->course);
     }

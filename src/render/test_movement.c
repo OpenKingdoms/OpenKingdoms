@@ -3909,7 +3909,8 @@ TEST(a_flyer_hooks_round_onto_a_point_off_its_facing) {
 
 /* The Black Dragon's rates flying at the map's west edge and sent back:
  * its turn would carry it off the map, and it slides along the 32 px rim
- * and comes round onto its point (D-051). */
+ * and comes round onto its point (D-051). A point in the rim is reached
+ * on its edge. */
 TEST(a_flyer_turning_at_the_maps_edge_slides_along_its_rim) {
     ASSERT_NOT_NULL(mv_world());
     int w = mv_add_harpy();
@@ -3937,6 +3938,16 @@ TEST(a_flyer_turning_at_the_maps_edge_slides_along_its_rim) {
     ASSERT(in >= 1.8f);
     ASSERT(least >= 32 && least <= 40);
     ASSERT(back >= 0);
+    /* Sent to a point inside the rim, it ends its move on the rim. */
+    ASSERT(Units_OrderMove(h, 10, 1500));
+    int done = -1, at = -1;
+    for (int t = 0; t < 2400 && done < 0; t++) {
+        Units_TickEngines();
+        if (mv_unit(h)->cmd_kind != UNIT_CMD_MOVE) { done = t; at = mv_unit(h)->world_x; }
+    }
+    printf("(a point in the rim: move ends after %d ticks at x %d) ", done, at);
+    ASSERT(done >= 0);
+    ASSERT(at >= 32 && at <= 40);
     mv_end();
 }
 
