@@ -2525,8 +2525,8 @@ static void lf_fog(GameWorld *w) {
  * reach the same answer. Retaken when the heading each aim was asked
  * for joined the hash; the volley itself did not change. Retaken again
  * when height began to buy sight, since the ridge changes what each
- * side sees. */
-#define LF_FOG_VOLLEY_HASH 0xe450f509u
+ * side sees, and when the lodestone upgrade joined the AI's hash. */
+#define LF_FOG_VOLLEY_HASH 0x5b99cee9u
 
 static uint32_t lf_fog_volley_hash(int *out_hurt) {
     GameWorld *w = lf_world(1, 1);

@@ -4951,6 +4951,13 @@ typedef struct DuelTally {
     uint32_t seen_id[TAK_MAX_UNITS], seen_hit[TAK_MAX_UNITS];
     uint8_t  seen_seat[TAK_MAX_UNITS], seen_role[TAK_MAX_UNITS];
     int      lost_as[3][7], killed_by[3][7];
+    /* Mana a second summed over the seconds, and the better pad buildings
+     * standing: the most at once and the seconds each one more came up. */
+    int64_t  regen_s[3];
+    int      better_most[3], better_up[3][4];
+    /* The seconds each lodestone upgrade (A-020) began and ended, and
+     * whether it raised the new building. */
+    int      upg_stage[3], upg_n[3], upg_from[3][8], upg_to[3][8], upg_done[3][8];
 } DuelTally;
 enum { DUEL_HOME, DUEL_ASHORE, DUEL_ABOARD, DUEL_TRANSPORT, DUEL_SHIP, DUEL_FLYER, DUEL_UNKNOWN };
 static char g_duel_names[DUEL_DEFS][16];
@@ -4984,7 +4991,7 @@ static void duel_sample(DuelTally *t, int second) {
         sy[q] = world->start_positions[s].z * 16;
         has_start[q] = 1;
     }
-    int lodes[3] = { 0, 0, 0 }, over[3] = { 0, 0, 0 };
+    int lodes[3] = { 0, 0, 0 }, over[3] = { 0, 0, 0 }, better[3] = { 0, 0, 0 };
     for (int i = 0; i < count && i < TAK_MAX_UNITS; i++) {
         const Unit *u = &units[i];
         if (u->alive != UNIT_ALIVE_ACTIVE || u->player_id < 1 || u->player_id > 2)
@@ -4992,6 +4999,7 @@ static void duel_sample(DuelTally *t, int second) {
         const UnitDef *d = Units_GetDef(u->def_idx);
         if (!d || u->under_construction) continue;
         if (duel_is_lodestone(d)) lodes[u->player_id]++;
+        if (d->yardmap_sacred && d->mogrium_income_per_sec > 10.0f) better[u->player_id]++;
         int q = 3 - u->player_id;
         if (has_start[q] && has_start[u->player_id])
             over[u->player_id] += TAK_AI_DebugOverWater(i, sx[u->player_id], sy[u->player_id],
@@ -5028,6 +5036,21 @@ static void duel_sample(DuelTally *t, int second) {
         }
     }
     for (int p = 1; p <= 2; p++) {
+        if (world) t->regen_s[p] += (int64_t)(world->economy.players[p - 1].regen_per_sec + 0.5f);
+        int st = TAK_AI_DebugUpgradeStage(p), done = TAK_AI_DebugCount(p, TAK_AI_COUNT_UPGRADES);
+        int k = t->upg_n[p] - 1;
+        if (k >= 0 && t->upg_to[p][k] < 0 && (st == 0 || done > t->upg_done[p][k])) {
+            t->upg_to[p][k] = second;
+            t->upg_done[p][k] = done > t->upg_done[p][k];
+        }
+        if (st != 0 && (k < 0 || t->upg_to[p][k] >= 0) && t->upg_n[p] < 8) {
+            t->upg_from[p][t->upg_n[p]] = second;
+            t->upg_done[p][t->upg_n[p]] = done;
+            t->upg_to[p][t->upg_n[p]++] = -1;
+        }
+        t->upg_stage[p] = st;
+        for (int k = t->better_most[p]; k < better[p] && k < 4; k++) t->better_up[p][k] = second;
+        if (better[p] > t->better_most[p]) t->better_most[p] = better[p];
         t->over_s[p] += over[p];
         if (over[p] > t->over_peak[p]) t->over_peak[p] = over[p];
         t->lode_seconds[p] += lodes[p];
@@ -5315,6 +5338,19 @@ static void ai_duel_once(TAK_Platform *platform, int plain_seat, int mask,
                 TAK_AI_DebugCount(p, TAK_AI_COUNT_LANDINGS),
                 TAK_AI_DebugFirstLanding(p) >= 0 ? TAK_AI_DebugFirstLanding(p) / 60 : -1);
         int secs = world->skirmish_elapsed_ticks / 60;
+        fprintf(stderr, "duel:   seat %d upgrades %d dropped %d builders lost %d, mana %d a "
+                "second on average, better pad buildings %d at most, up at %d %d %d %d s\n",
+                p, TAK_AI_DebugCount(p, TAK_AI_COUNT_UPGRADES),
+                TAK_AI_DebugCount(p, TAK_AI_COUNT_UPGRADES_DROPPED),
+                TAK_AI_DebugCount(p, TAK_AI_COUNT_UPGRADERS_LOST),
+                secs > 0 ? (int)(tally->regen_s[p] / secs) : 0, tally->better_most[p],
+                tally->better_up[p][0], tally->better_up[p][1], tally->better_up[p][2],
+                tally->better_up[p][3]);
+        for (int k = 0; k < tally->upg_n[p]; k++)
+            fprintf(stderr, "duel:   seat %d upgrade from %d s to %d s, %s\n", p,
+                    tally->upg_from[p][k], tally->upg_to[p][k],
+                    tally->upg_to[p][k] < 0 ? "under way" :
+                    tally->upg_done[p][k] ? "raised" : "dropped");
         int64_t fs = tally->home_s[p] + tally->away_s[p];
         fprintf(stderr, "duel:   seat %d lodestones on average %d.%02d of %d pads, at "
                 "5/10/15/20 min %d %d %d %d, fighters at home %d%% of the time, "

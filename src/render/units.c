@@ -7705,6 +7705,7 @@ static int ugrid_slack(void) {
 }
 
 static int g_site_near[TAK_MAX_UNITS];
+static int g_site_without = -1;   /* a unit the placement test passes over */
 static int  unit_def_is_structure(const UnitDef *d);
 static void unit_occ_fp(const Unit *u, int *fx, int *fz);
 static int  unit_is_mobile_occupant(const Unit *u, const UnitDef *d);
@@ -7763,7 +7764,7 @@ static int build_site_test(int def_idx, int32_t wx, int32_t wy, int facing,
                        : 0;
     for (int k = 0; k < (nn < 0 ? g_unit_count : nn); k++) {
         const Unit *u = &g_units[nn < 0 ? k : g_site_near[k]];
-        if (u->alive != 1) continue;
+        if (u->alive != 1 || (nn < 0 ? k : g_site_near[k]) == g_site_without) continue;
         const UnitDef *ud = Units_GetDef(u->def_idx);
         /* A flyer stamps the ground cells only once landed, and both
          * tests read those stamps (legacy:218217-218250, 218800, 219134). */
@@ -7801,6 +7802,13 @@ int Units_IsBuildSiteClear(int def_idx, int32_t wx, int32_t wy) {
 int Units_IsBuildSiteClearFacing(int def_idx, int32_t wx, int32_t wy, int facing) {
     return build_site_test(def_idx, wx, wy, facing,
                            !build_def_walks(Units_GetDef(def_idx)), 0);
+}
+
+int Units_IsBuildSiteClearWithout(int def_idx, int32_t wx, int32_t wy, int without) {
+    g_site_without = without;
+    int clear = Units_IsBuildSiteClearFacing(def_idx, wx, wy, 0);
+    g_site_without = -1;
+    return clear;
 }
 
 int Units_IsBuildSiteClearSeen(int def_idx, int32_t wx, int32_t wy, int facing,
