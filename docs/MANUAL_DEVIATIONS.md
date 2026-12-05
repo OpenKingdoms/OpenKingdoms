@@ -903,8 +903,7 @@ pull request, not here.
 - Change: A build or raise sparkle draws added at its art's size and
   fades out over the 16 ticks before its height ends it.
 - Why: The original's sparkle blinks out at its end, and a short fade
-  reads better. Its blend for this art is not established, and the
-  engine adds it, which matches the original's look in grabs.
+  reads better. Its blend for this art is not established.
 - Citation: docs/notes/2026-09-04-rendering-visuals.md, "Build
   sparkles". The manual is silent.
 

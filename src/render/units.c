@@ -6894,12 +6894,11 @@ static int build_sparkle_sprite(const UnitDef *d) {
 }
 
 /* The worker's ring holds this many sixteenths of its count, fitted to
- * a capture of the original's keep going up when rings were the box's half
- * diagonal. Kept, as the builder's fallers read right against the original. */
+ * a capture of the original's keep going up. */
 #define BUILD_WORKER_SHARE16 8
 
-/* From this many sixteenths built the site's ring holds fewer. Set by eye
- * against the original, later and sharper than a gate capture's fit of 12. */
+/* From this many sixteenths built the site's ring holds fewer, set by eye
+ * against the original. */
 #define BUILD_SPARKLE_TAPER16 14
 
 /* A site's ring holds one sparkle per px of radius, a mobile unit's the
