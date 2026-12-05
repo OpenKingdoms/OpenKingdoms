@@ -2061,14 +2061,15 @@ pull request, not here.
 
 ## D-060: A flyer is never under the ground it flies over
 
-- Change: a flyer climbs and comes down 0.5 px of height a tick, as the
-  original's does. Where the ground under it steps it keeps its height
-  and comes to its cruise height over the new ground at that rate, and
-  it is never less than 1 px above the ground it is over. The
-  original's flyer that meets a cliff too tall for its climb goes under
-  it.
-- Why: so no flyer is drawn in the ground. The rate is one constant,
-  `FLYER_CLIMB_PPT`.
+- Change: a flyer climbs and comes down at a quarter of its speed, 1 px
+  a frame at the least, and twice that coming down onto a point nearly
+  beneath it, as the original's does (legacy:184013-184036). Where the
+  ground under it steps it keeps its height and comes to its cruise
+  height over the new ground at that rate, and it is never less than
+  1 px above the ground it is over. The original's flyer that meets a
+  cliff too tall for its climb goes under it.
+- Why: so no flyer is drawn in the ground. The rate is
+  `flyer_climb_ppt` in `src/render/units.c`.
 - Citation: `a_flyer_keeps_its_height_over_a_step_in_the_ground` in
   `src/render/test_movement.c`. The manual is silent on a flyer's
   height.

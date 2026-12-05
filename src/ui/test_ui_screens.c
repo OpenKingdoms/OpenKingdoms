@@ -70,6 +70,7 @@
 #include "tak_briefing.h"
 #include "tak_game_info.h"
 #include "tak_view_shake.h"
+#include "tak_view.h"
 #include "tak_ai_influence.h"
 #include "tak_hud.h"
 #include "tak_hud_layout.h"
@@ -13621,6 +13622,35 @@ TEST(los_off_minimap_blacks_only_unexplored_ground) {
     SDL_FreeSurface(shot);
     SDL_FreeSurface(base);
 
+    /* All in sight at full south-east scroll, the fog drawn 64 px up leaves
+     * the view's last rows clear: the camera stops 32 px short of the east
+     * edge and 128 px of the south one (legacy:224660-224661). */
+    {
+        memset(layer, TAK_FOG_VISIBLE, cells);
+        const int32_t cam_x0 = world->cam_x, cam_y0 = world->cam_y;
+        View_Classic()->scroll(world, world->map_pixels_w, world->map_pixels_h);
+        printf("(full scroll: view %d,%d to %d,%d of %d,%d) ", (int)world->cam_x,
+               (int)world->cam_y, (int)world->cam_x + world->viewport_w,
+               (int)world->cam_y + world->viewport_h, world->map_pixels_w,
+               world->map_pixels_h);
+        ASSERT_EQ_INT(world->map_pixels_w - 32, (int)world->cam_x + world->viewport_w);
+        ASSERT_EQ_INT(world->map_pixels_h - 128, (int)world->cam_y + world->viewport_h);
+        SDL_SetRenderDrawColor(platform.renderer, 255, 255, 255, 255);
+        SDL_RenderClear(platform.renderer);
+        Fog_RenderOverlay(world, &platform);
+        SDL_Surface *corner = minimap_shoot(&platform);
+        ASSERT(corner != NULL);
+        for (int k = 1; k <= 4; k++) {
+            int px = world->viewport_w * k / 5, py = world->viewport_h - 2;
+            ASSERT_EQ_INT(0xFFFFFF, (int)minimap_px(corner, px, py));
+        }
+        ASSERT_EQ_INT(0xFFFFFF, (int)minimap_px(corner, world->viewport_w - 2,
+                                                world->viewport_h - 2));
+        SDL_FreeSurface(corner);
+        world->cam_x = cam_x0;
+        world->cam_y = cam_y0;
+    }
+
     /* The view: all dark is still one draw, and it is black. */
     memset(layer, TAK_FOG_UNEXPLORED, cells);
     uint32_t v0 = Fog_DebugOverlayDraws();
@@ -16615,15 +16645,17 @@ static int igm_frame(TAK_Platform *platform, Timer *timer) {
 }
 
 /* Where the view lands when the minimap is pressed at a window point:
- * the point centred, kept on the map. */
+ * the point centred, kept on the play area, which is what the radar
+ * pictures (legacy:224660-224661, legacy:208734-208740). */
 static void mmc_expect(const GameWorld *w, const SDL_Rect *r, int mx, int my,
                        int32_t *cx, int32_t *cy) {
-    int32_t x = (mx - r->x) * w->map_pixels_w / r->w - w->viewport_w / 2;
-    int32_t y = (my - r->y) * w->map_pixels_h / r->h - w->viewport_h / 2;
+    const int32_t pw = w->map_pixels_w - 32, ph = w->map_pixels_h - 128;
+    int32_t x = (mx - r->x) * pw / r->w - w->viewport_w / 2;
+    int32_t y = (my - r->y) * ph / r->h - w->viewport_h / 2;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
-    if (x > w->map_pixels_w - w->viewport_w) x = w->map_pixels_w - w->viewport_w;
-    if (y > w->map_pixels_h - w->viewport_h) y = w->map_pixels_h - w->viewport_h;
+    if (x > pw - w->viewport_w) x = pw - w->viewport_w;
+    if (y > ph - w->viewport_h) y = ph - w->viewport_h;
     *cx = x;
     *cy = y;
 }
@@ -16637,8 +16669,18 @@ static int mmc_frame(TAK_Platform *platform, Timer *timer) {
  * there lands on. */
 static void mmc_point(const GameWorld *w, const SDL_Rect *r, int mx, int my,
                       int32_t *x, int32_t *y) {
-    *x = (int32_t)((int64_t)(mx - r->x) * w->map_pixels_w / r->w);
-    *y = (int32_t)((int64_t)(my - r->y) * w->map_pixels_h / r->h);
+    *x = (int32_t)((int64_t)(mx - r->x) * (w->map_pixels_w - 32) / r->w);
+    *y = (int32_t)((int64_t)(my - r->y) * (w->map_pixels_h - 128) / r->h);
+}
+
+/* The minimap pixel a unit's blip is drawn at: its x, and its y lifted by
+ * half its height as the view draws it (legacy:208475-208479). */
+static void mmc_blip(const GameWorld *w, const SDL_Rect *r, const Unit *u,
+                     int *x, int *y) {
+    int32_t drawn = u->world_y - (int32_t)((float)(Terrain_SampleHeight(w, u->world_x, u->world_y)
+                                                   + Units_DrawnAlt(w, u)) * 0.5f);
+    *x = r->x + (int)((int64_t)u->world_x * r->w / (w->map_pixels_w - 32));
+    *y = r->y + (int)((int64_t)drawn * r->h / (w->map_pixels_h - 128));
 }
 static void mmc_ground(const GameWorld *w, const SDL_Rect *r, int mx, int my,
                        int32_t *gx, int32_t *gy) {
@@ -16656,8 +16698,8 @@ static int mmc_open_pixel_near(const GameWorld *w, const SDL_Rect *r, int handle
     };
     int n = 0;
     const Unit *units = Units_GetActive(&n);
-    int ux = r->x + (int)((int64_t)units[handle].world_x * r->w / w->map_pixels_w);
-    int uy = r->y + (int)((int64_t)units[handle].world_y * r->h / w->map_pixels_h);
+    int ux, uy;
+    mmc_blip(w, r, &units[handle], &ux, &uy);
     for (int d = 4; d <= 16; d++) {
         for (int k = 0; k < 8; k++) {
             int x = ux + dir[k][0] * d, y = uy + dir[k][1] * d;
@@ -16695,8 +16737,8 @@ static int mmc_pixel_on(const GameWorld *w, const SDL_Rect *r, int handle,
                         int *out_x, int *out_y) {
     int n = 0;
     const Unit *units = Units_GetActive(&n);
-    int x = r->x + (int)((int64_t)units[handle].world_x * r->w / w->map_pixels_w);
-    int y = r->y + (int)((int64_t)units[handle].world_y * r->h / w->map_pixels_h);
+    int x, y;
+    mmc_blip(w, r, &units[handle], &x, &y);
     if (x < r->x || y < r->y || x >= r->x + r->w || y >= r->y + r->h) return 0;
     *out_x = x;
     *out_y = y;
@@ -16916,6 +16958,31 @@ TEST(minimap_left_button_gives_the_field_order_over_a_unit) {
            (int)units[mine].cmd_kind, units[mine].target, UNIT_CMD_ATTACK, far);
     ASSERT_EQ_INT(UNIT_CMD_ATTACK, units[mine].cmd_kind);
     ASSERT_EQ_INT(far, units[mine].target);
+
+    /* On the large radar the ground an order lands on has its blip under
+     * the pointer, the picture being the play area as the view draws it
+     * (legacy:208475-208479, legacy:243952-243979). */
+    Minimap_SetLarge(1);
+    ASSERT_EQ_INT(GAMESTATE_IN_GAME, mmc_frame(&platform, &timer));
+    SDL_Rect big;
+    ASSERT(Minimap_DebugMapRect(&platform, &big));
+    Units_SelectSingle(mine);
+    HUD_SetCommandMode(HUD_CMD_PATROL);
+    const int bx = big.x + big.w * 2 / 3, by = big.y + big.h * 3 / 4;
+    InGame_DebugMouse(1, bx, by, SDL_BUTTON(SDL_BUTTON_LEFT));
+    ASSERT_EQ_INT(GAMESTATE_IN_GAME, mmc_frame(&platform, &timer));
+    InGame_DebugMouse(1, bx, by, 0);
+    ASSERT_EQ_INT(GAMESTATE_IN_GAME, mmc_frame(&platform, &timer));
+    TAK_CmdQueue_Run();
+    units = Units_GetActive(&n);
+    ASSERT_EQ_INT(UNIT_CMD_PATROL, units[mine].cmd_kind);
+    SDL_Rect dot;
+    ASSERT_EQ_INT(1, Minimap_DebugDotRect(&platform, units[mine].cmd_x,
+                                          units[mine].cmd_y, &dot));
+    const SDL_Point at = { bx, by };
+    printf("(large radar: pointer %d,%d, blip at %d,%d) ", bx, by, dot.x + 1, dot.y + 1);
+    ASSERT(SDL_PointInRect(&at, &dot));
+    Minimap_SetLarge(0);
     InGame_DebugMouse(0, 0, 0, 0);
     igm_teardown(&platform);
 }
@@ -18051,8 +18118,9 @@ TEST(loading_a_save_reaches_a_running_battle) {
     GameWorld *world = World_Get();
     ASSERT_NOT_NULL(world);
     InGame_DebugRunSimTicks(120);
+    /* A camera the play area holds, which a load keeps to. */
     world->cam_x += 64;
-    world->cam_y += 32;
+    world->cam_y -= 32;
     int want_ticks = world->skirmish_elapsed_ticks;
     int want_cam_x = world->cam_x;
     int want_cam_y = world->cam_y;

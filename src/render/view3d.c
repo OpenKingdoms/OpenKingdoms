@@ -91,6 +91,11 @@ static struct {
     GL3D_Texture **chunk_tex;
     int chunk_count;
     float map_w, map_h;
+    /* The play area the camera keeps to, the map less its border, and each
+     * column's open rows, top to end less one. */
+    float play_w, play_h;
+    int16_t *col_top, *col_end;
+    int cols, rows;
 
     /* Fog lookup. */
     GL3D_Texture *fog_tex;
@@ -163,8 +168,8 @@ static void write_classic_cam(GameWorld *world) {
     if (!world) return;
     int32_t cx = (int32_t)v.cam.target_x - world->viewport_w / 2;
     int32_t cy = (int32_t)v.cam.target_z - world->viewport_h / 2;
-    int32_t max_x = world->map_pixels_w - world->viewport_w;
-    int32_t max_y = world->map_pixels_h - world->viewport_h;
+    int32_t max_x = World_CamMaxX(world);
+    int32_t max_y = World_CamMaxY(world);
     if (cx < 0) cx = 0; else if (cx > max_x) cx = max_x;
     if (cy < 0) cy = 0; else if (cy > max_y) cy = max_y;
     world->cam_x = cx;
@@ -194,6 +199,10 @@ static void free_terrain(void) {
         v.chunk_tex = NULL;
     }
     v.chunk_count = 0;
+    tak_free(v.col_top);
+    tak_free(v.col_end);
+    v.col_top = v.col_end = NULL;
+    v.cols = v.rows = 0;
     if (v.fog_tex) { GL3D_FreeTexture(v.fog_tex); v.fog_tex = NULL; }
     if (v.fog_bytes) { tak_free(v.fog_bytes); v.fog_bytes = NULL; }
     v.fog_w = v.fog_h = 0;
@@ -243,12 +252,31 @@ static float height_at_tile(const TNTFile *t, int tx, int tz) {
     return (float)t->heightmap[tz * t->height_w + tx];
 }
 
+/* A cell the view leaves undrawn: the border, and the last row it cuts off. */
+static int v3_hidden(int cx, int cz) {
+    if (!v.col_top || cx < 0 || cx >= v.cols) return 0;
+    return cz < v.col_top[cx] || cz >= v.col_end[cx];
+}
+
 static int build_terrain(const GameWorld *world) {
     const TerrainGrid *g = world->grid;
     const TNTFile *t = &world->tnt;
     if (!g || !g->blocks || !g->chunks || !t->heightmap) return -1;
     v.map_w = (float)world->map_pixels_w;
     v.map_h = (float)world->map_pixels_h;
+    v.play_w = (float)World_PlayW(world);
+    v.play_h = (float)World_PlayH(world);
+    v.cols = t->width_tiles;
+    v.rows = t->height_tiles;
+    v.col_top = (int16_t *)tak_malloc(sizeof(int16_t) * (size_t)(v.cols > 0 ? v.cols : 1));
+    v.col_end = (int16_t *)tak_malloc(sizeof(int16_t) * (size_t)(v.cols > 0 ? v.cols : 1));
+    if (!v.col_top || !v.col_end) return -1;
+    for (int cx = 0; cx < v.cols; cx++) {
+        int top = 0, end = 0;
+        Terrain_BorderRows(world, cx, &top, &end);
+        v.col_top[cx] = (int16_t)top;
+        v.col_end[cx] = (int16_t)end;
+    }
     load_chunk_textures(g);
 
     const int bw = g->blocks_w, bh = g->blocks_h;
@@ -344,6 +372,8 @@ static int build_terrain(const GameWorld *world) {
                         uint16_t bb = (uint16_t)(a + 1);
                         uint16_t c = (uint16_t)(a + 3);
                         uint16_t d = (uint16_t)(a + 4);
+                        /* The border reads as past the map's edge. */
+                        if (v3_hidden(r->bx * 2 + gx, r->by * 2 + gz)) bb = c = d = a;
                         o[w++] = a; o[w++] = c; o[w++] = bb;
                         o[w++] = bb; o[w++] = c; o[w++] = d;
                     }
@@ -1066,6 +1096,7 @@ static void draw_features(const GameWorld *world, const float planes[6][4]) {
         const struct MapFeature *mf = &world->features[i];
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
         if (!fd) continue;
+        if (v3_hidden(mf->tile_x, mf->tile_z)) continue;
         if (fd->object[0]) {
             if (!Features_InstanceShown(world, i)) continue;
             int c = (mf->color_idx >= 0 && mf->color_idx <= 11) ? mf->color_idx : 0;
@@ -1306,6 +1337,22 @@ static void draw_selection_rings(const GameWorld *world) {
     #undef RING_CHORD
 }
 
+/* A flat quad over x0..x1 by z0..z1 at height y, one colour, onto the stream. */
+static void put_quad_xz(int *nv, int *ni, float x0, float x1, float z0, float z1,
+                        float y, float r, float g, float b, float a) {
+    float *o = v.stream_v + (size_t)*nv * 9;
+    put_vert(o,      x0, y, z0, 0, 0, r, g, b, a);
+    put_vert(o + 9,  x1, y, z0, 0, 0, r, g, b, a);
+    put_vert(o + 18, x1, y, z1, 0, 0, r, g, b, a);
+    put_vert(o + 27, x0, y, z1, 0, 0, r, g, b, a);
+    uint16_t *q = v.stream_i + *ni;
+    const uint16_t k = (uint16_t)*nv;
+    q[0] = k; q[1] = (uint16_t)(k + 1); q[2] = (uint16_t)(k + 2);
+    q[3] = k; q[4] = (uint16_t)(k + 2); q[5] = (uint16_t)(k + 3);
+    *nv += 4;
+    *ni += 6;
+}
+
 /* Past the map's edges the view is black, as the classic view and
  * unexplored ground are: a skirt down from the edge and a floor out
  * to the far plane. */
@@ -1351,20 +1398,52 @@ static void draw_map_edge(const GameWorld *world) {
         ni += 6;
     }
     GL3D_DrawSprites(v.stream_v, nv, v.stream_i, ni, NULL, 0, 0);
+    /* The border is drawn black on its own ground, so the map ends at the
+     * play area's edge with nothing showing under the ground there. */
+    enum { STRIP_V = 16384 };
+    if (!v.col_top || ensure_stream(STRIP_V, 3 * STRIP_V) != 0) return;
+    nv = ni = 0;
+    for (int cx = 0; cx < v.cols; cx++) {
+        if (nv + 2 * (v.rows + 2) > STRIP_V) {
+            GL3D_DrawSprites(v.stream_v, nv, v.stream_i, ni, NULL, 0, 0);
+            nv = ni = 0;
+        }
+        const int span[2][2] = { { 0, v.col_top[cx] }, { v.col_end[cx], v.rows } };
+        for (int k = 0; k < 2; k++) {
+            if (span[k][1] <= span[k][0]) continue;
+            for (int tz = span[k][0]; tz <= span[k][1]; tz++) {
+                for (int e = 0; e < 2; e++)
+                    put_vert(v.stream_v + (size_t)(nv++) * 9, (float)((cx + e) * V3_TILE_PX),
+                             height_at_tile(t, cx + e, tz), (float)(tz * V3_TILE_PX),
+                             0, 0, 0, 0, 0, 1);
+                if (tz == span[k][0]) continue;
+                uint16_t *q = v.stream_i + ni;
+                const uint16_t a = (uint16_t)(nv - 4);
+                q[0] = a; q[1] = (uint16_t)(a + 2); q[2] = (uint16_t)(a + 1);
+                q[3] = (uint16_t)(a + 1); q[4] = (uint16_t)(a + 2); q[5] = (uint16_t)(a + 3);
+                ni += 6;
+            }
+        }
+    }
+    if (ni > 0) GL3D_DrawSprites(v.stream_v, nv, v.stream_i, ni, NULL, 0, 0);
 }
 
 static void draw_water(const GameWorld *world) {
-    if (world->water_height <= 0) return;
-    if (ensure_stream(4, 6) != 0) return;
+    if (world->water_height <= 0 || !v.col_top || 4 * v.cols > 65535) return;
+    if (ensure_stream(4 * v.cols, 6 * v.cols) != 0) return;
     float y = (float)world->water_height;
     float r = 0.16f, g = 0.36f, b = 0.62f, a = 0.55f;
-    put_vert(v.stream_v + 0,  0.0f,    y, 0.0f,    0, 0, r, g, b, a);
-    put_vert(v.stream_v + 9,  v.map_w, y, 0.0f,    0, 0, r, g, b, a);
-    put_vert(v.stream_v + 18, v.map_w, y, v.map_h, 0, 0, r, g, b, a);
-    put_vert(v.stream_v + 27, 0.0f,    y, v.map_h, 0, 0, r, g, b, a);
-    static const uint16_t q[6] = { 0, 1, 2, 0, 2, 3 };
-    memcpy(v.stream_i, q, sizeof(q));
-    GL3D_DrawSprites(v.stream_v, 4, v.stream_i, 6, NULL, 0, 1);
+    /* The sea covers the ground drawn, a quad a run of columns alike. */
+    int nv = 0, ni = 0;
+    for (int c0 = 0, c1; c0 < v.cols; c0 = c1) {
+        for (c1 = c0 + 1; c1 < v.cols && v.col_top[c1] == v.col_top[c0] &&
+                          v.col_end[c1] == v.col_end[c0]; c1++) {}
+        if (v.col_end[c0] <= v.col_top[c0]) continue;
+        put_quad_xz(&nv, &ni, (float)(c0 * V3_TILE_PX), (float)(c1 * V3_TILE_PX),
+                    (float)(v.col_top[c0] * V3_TILE_PX), (float)(v.col_end[c0] * V3_TILE_PX),
+                    y, r, g, b, a);
+    }
+    if (ni > 0) GL3D_DrawSprites(v.stream_v, nv, v.stream_i, ni, NULL, 0, 1);
 }
 
 /* ── The view ─────────────────────────────────────────────────────── */
@@ -1656,7 +1735,7 @@ static void v3_render(const GameWorld *world, TAK_Platform *plat,
     if (v.viewport.w < 1) v.viewport.w = 1;
     if (v.viewport.h < 1) v.viewport.h = 1;
     v.cam.aspect = (float)v.viewport.w / (float)v.viewport.h;
-    Camera3D_Clamp(&v.cam, v.map_w, v.map_h, ground_height, (void *)world);
+    Camera3D_Clamp(&v.cam, v.play_w, v.play_h, ground_height, (void *)world);
 
     float vp[16], eye[3], planes[6][4];
     Camera3D_ViewProj(&v.cam, vp);
@@ -1721,6 +1800,8 @@ static int v3_pointer_to_world(const GameWorld *world, const TAK_Platform *plat,
     if (!Camera3D_RayHitGround(o, d, v.cam.far_z, ground_height, (void *)world, &gx, &gz))
         return 0;
     if (gx < 0.0f || gz < 0.0f || gx >= v.map_w || gz >= v.map_h) return 0;
+    /* Ground the view leaves undrawn takes no order. */
+    if (v3_hidden((int)gx / V3_TILE_PX, (int)gz / V3_TILE_PX)) return 0;
     /* Hand back the flat reading the order path lifts onto the ground
      * itself, the inverse of the classic lift (legacy:197689). */
     float h = ground_height((void *)world, gx, gz);
@@ -1751,7 +1832,7 @@ static void v3_scroll(GameWorld *world, int32_t dx, int32_t dy) {
     float scale = v.cam.dist / 1000.0f;
     if (scale < 0.25f) scale = 0.25f;
     Camera3D_Pan(&v.cam, (float)dx * scale, -(float)dy * scale);
-    Camera3D_Clamp(&v.cam, v.map_w, v.map_h, ground_height, world);
+    Camera3D_Clamp(&v.cam, v.play_w, v.play_h, ground_height, world);
     write_classic_cam(world);
 }
 
@@ -1838,6 +1919,6 @@ void View3D_Input(GameWorld *world, const TAK_Platform *plat,
     }
     Camera3D_Orbit(&v.cam, dyaw, dpitch);
     Camera3D_Zoom(&v.cam, zoom);
-    Camera3D_Clamp(&v.cam, v.map_w, v.map_h, ground_height, world);
+    Camera3D_Clamp(&v.cam, v.play_w, v.play_h, ground_height, world);
     write_classic_cam(world);
 }

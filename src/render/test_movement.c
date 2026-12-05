@@ -1202,6 +1202,15 @@ TEST(a_wide_unit_walks_a_corridor_its_own_width) {
     }
 }
 
+/* Whether any tile of a walker's two tile body lies in the map's border. */
+static int mv_body_in_border(const GameWorld *w, const Unit *u) {
+    int tx = (int)((u->world_x - 8) / 16), ty = (int)((u->world_y - 8) / 16);
+    for (int z = ty; z < ty + 2; z++)
+        for (int x = tx; x < tx + 2; x++)
+            if (Terrain_IsBorderCell(w, x, z)) return 1;
+    return 0;
+}
+
 /* A map closes ground with its own mark, 0xFFFC in the feature layer,
  * whatever the slope says (legacy:225023, :219659). Here the ground is
  * flat and a marked wall with one gap lies across the walker's line. */
@@ -1286,6 +1295,59 @@ TEST(ground_the_map_marks_impassable_is_walked_round) {
     ASSERT(!wall_open);
     ASSERT(gap_open);
     ASSERT_EQ_INT(0, on_mark);
+    ASSERT(arrived);
+    mv_end();
+
+    /* The border the original closes (legacy:224660-224714) stops a walker
+     * short, and one a mission sets down in it walks out. Ground 64 high
+     * closes columns 190 and 191 and rows 186 to 190. */
+    w = mv_world();
+    ASSERT_NOT_NULL(w);
+    ASSERT_EQ_INT(0, Terrain_IsBorderCell(w, 100, 185));
+    ASSERT_EQ_INT(1, Terrain_IsBorderCell(w, 100, 186));
+    ASSERT_EQ_INT(1, Terrain_IsBorderCell(w, 190, 100));
+    ASSERT_EQ_INT(0, Terrain_IsBorderCell(w, 189, 100));
+    ASSERT_EQ_INT(0, Terrain_IsWalkable(w, 100 * 16 + 8, 186 * 16 + 8, 30));
+
+    static const int32_t goal[2][2] = { { 1500, 3060 }, { 3060, 1500 } };
+    for (int k = 0; k < 2; k++) {
+        int hk = Units_Spawn(MV_DEF_WALKER, 1, 0, goal[k][0] - (k ? 400 : 0),
+                             goal[k][1] - (k ? 0 : 400));
+        ASSERT(hk >= 0);
+        Units_DebugSetAggro(hk, UNIT_AGGRO_PASSIVE);
+        Units_CommandMoveUnit(hk, goal[k][0], goal[k][1]);
+        int in_border = 0;
+        for (int i = 0; i < 1200; i++) {
+            Units_TickEngines();
+            in_border += mv_body_in_border(w, mv_unit(hk));
+        }
+        const Unit *u = mv_unit(hk);
+        printf("(sent to %d,%d, stopped at %d,%d) ", goal[k][0], goal[k][1],
+               (int)u->world_x, (int)u->world_y);
+        ASSERT_EQ_INT(0, in_border);
+        /* It gets within a few cells of the border. */
+        ASSERT(k ? u->world_x >= 3040 - 64 : u->world_y >= 2976 - 64);
+        Units_DebugRemove(hk);
+    }
+
+    /* Set down in the border, it walks in and not further out. */
+    h = Units_Spawn(MV_DEF_WALKER, 1, 0, 1500, 3020);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    Units_CommandMoveUnit(h, 1500, 3060);
+    int32_t far_y = 3020;
+    for (int i = 0; i < 300; i++) {
+        Units_TickEngines();
+        if (mv_unit(h)->world_y > far_y) far_y = mv_unit(h)->world_y;
+    }
+    printf("(set down at 1500,3020, sent out, got to y %d) ", (int)far_y);
+    ASSERT(far_y <= 3020 + 2);
+    Units_CommandMoveUnit(h, 1500, 2700);
+    arrived = 0;
+    for (int i = 0; i < 1200 && !arrived; i++) {
+        Units_TickEngines();
+        if (mv_dist2(mv_unit(h), 1500, 2700) <= 32 * 32) arrived = 1;
+    }
     ASSERT(arrived);
     mv_end();
 }
@@ -2188,9 +2250,10 @@ TEST(the_landing_test_is_the_originals) {
     ASSERT_EQ_INT(0, Units_DebugCanLandAt(drag, 800, 1504));
     ASSERT_EQ_INT(0, Units_DebugCanLandAt(drag, 125 * 16 + 32, 1504));
     ASSERT_EQ_INT(1, Units_DebugCanLandAt(drag, 128 * 16 + 32, 1504));
-    /* The footprint must stop short of the last column. */
-    ASSERT_EQ_INT(1, Units_DebugCanLandAt(drag, 187 * 16 + 32, 1504));
-    ASSERT_EQ_INT(0, Units_DebugCanLandAt(drag, 188 * 16 + 32, 1504));
+    /* The footprint must stop short of the border, the last two columns
+     * here (legacy:224662-224672). */
+    ASSERT_EQ_INT(1, Units_DebugCanLandAt(drag, 186 * 16 + 32, 1504));
+    ASSERT_EQ_INT(0, Units_DebugCanLandAt(drag, 187 * 16 + 32, 1504));
     /* One corner a step under the sea refuses its cells. */
     uint8_t *corner = &w->tnt.heightmap[100 * w->tnt.height_w + 170];
     *corner = (uint8_t)(MV_WATER - 1);
@@ -2337,31 +2400,37 @@ TEST(a_flyer_stopped_over_land_lands_where_it_is) {
     mv_end();
 }
 
-/* A flyer that crosses the shore keeps its height and comes to its
- * cruise height over the new floor at its climb, 0.5 px a tick. The
- * floor steps 40 px up in a tile here (D-060). */
+/* A flyer that crosses the shore keeps its height and comes to its cruise
+ * height over the new floor at its climb, a quarter of its speed and 1 px a
+ * frame at the least (legacy:184013-184036). The floor steps 40 px up here. */
 TEST(a_flyer_keeps_its_height_over_a_step_in_the_ground) {
     ASSERT_NOT_NULL(mv_island());
     int h = Units_Spawn(MV_FLY_DRAG, 1, 0, MV_SHORE_TX * 16 - 400, 1500);
     ASSERT(h >= 0);
     Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
     Units_OrderMove(h, MV_SHORE_TX * 16 + 500, 1500);
-    float last = 0.0f, worst = -1.0f;
+    float last = 0.0f, worst = -1.0f, bound = 0.0f;
     int up = 0;
     for (int t = 0; t < 900; t++) {
+        float speed = mv_unit(h)->cur_speed_ppt;
         Units_TickEngines();
         const Unit *u = mv_unit(h);
         float now = Units_DebugStandHeight(h);
         if (up && u->flying) {
             float d = now > last ? now - last : last - now;
             if (d > worst) worst = d;
+            float r = (speed > u->cur_speed_ppt ? speed : u->cur_speed_ppt) * 0.25f;
+            if (r > bound) bound = r;
         }
         if (u->flying && u->flight_alt >= 40.0f) up = 1;
         last = now;
     }
-    printf("(worst step in a tick: %.2f) ", (double)worst);
+    printf("(worst step in a tick: %.2f, a quarter of its speed: %.2f) ", (double)worst,
+           (double)bound);
     ASSERT(mv_unit(h)->world_x > MV_SHORE_TX * 16);
-    ASSERT(worst >= 0.0f && worst <= 0.51f);
+    /* The dragon flies fast enough to climb faster than 1 px a frame. */
+    ASSERT(worst > 0.51f);
+    ASSERT(worst <= bound + 0.01f);
     mv_end();
 }
 
@@ -2374,10 +2443,13 @@ TEST(a_landing_flyer_is_in_the_air_until_it_is_down) {
     Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
     Units_OrderMove(h, 2900, 1500);
     int stopped = 0, descent = 0, not_air = 0, down = 0, began = -1;
-    float began_at = -1.0f;
+    float began_at = -1.0f, last_alt = 0.0f, steepest = 0.0f;
     for (int t = 0; t < 4000 && !down; t++) {
+        last_alt = mv_unit(h)->flight_alt;
         Units_TickEngines();
         const Unit *u = mv_unit(h);
+        if (stopped && !u->flying && last_alt - u->flight_alt > steepest)
+            steepest = last_alt - u->flight_alt;
         if (!stopped && u->flying && u->flight_alt >= 60.0f) {
             Units_OrderStop(h);
             stopped = 1;
@@ -2396,9 +2468,13 @@ TEST(a_landing_flyer_is_in_the_air_until_it_is_down) {
     }
     mv_run(1);
     const Unit *u = mv_unit(h);
-    printf("(landing began %.0f px up, %d of %d descent ticks not in the air) ",
-           (double)began_at, not_air, descent);
+    printf("(landing began %.0f px up, %d of %d descent ticks not in the air, "
+           "down %.2f px a tick at most) ", (double)began_at, not_air, descent,
+           (double)steepest);
     ASSERT(down);
+    /* Onto the ground beneath it, it comes down at twice its climb
+     * (legacy:184019-184023). */
+    ASSERT(steepest >= 0.99f);
     ASSERT_EQ_INT(1, began);
     ASSERT(began_at > 40.0f);
     ASSERT(descent > 0);
@@ -3922,10 +3998,9 @@ TEST(a_flyer_hooks_round_onto_a_point_off_its_facing) {
     ASSERT(worst_end <= 12 * 12);
 }
 
-/* The Black Dragon's rates flying at the map's west edge and sent back:
- * its turn would carry it off the map, and it slides along the 32 px rim
- * and comes round onto its point (D-051). A point in the rim is reached
- * on its edge. */
+/* The Black Dragon's rates flying at the map's west edge and sent back: its
+ * turn carries it nearly to the edge, which alone bounds a flyer
+ * (legacy:226359-226375), and it comes round onto its point (D-051). */
 TEST(a_flyer_turning_at_the_maps_edge_slides_along_its_rim) {
     ASSERT_NOT_NULL(mv_world());
     int w = mv_add_harpy();
@@ -3937,7 +4012,7 @@ TEST(a_flyer_turning_at_the_maps_edge_slides_along_its_rim) {
     ASSERT(h >= 0);
     Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
     ((Unit *)mv_unit(h))->heading = 4.7123890f;   /* test-only: facing west */
-    ASSERT(Units_OrderMove(h, 33, 1500));
+    ASSERT(Units_OrderMove(h, 0, 1500));
     for (int t = 0; t < 2000 && mv_unit(h)->world_x >= 110; t++) Units_TickEngines();
     float in = mv_unit(h)->cur_speed_ppt;
     ASSERT(Units_OrderMove(h, 1700, 1500));
@@ -3951,18 +4026,47 @@ TEST(a_flyer_turning_at_the_maps_edge_slides_along_its_rim) {
     }
     printf("(in at %.2f px a tick, least x %d, back after %d ticks) ", (double)in, least, back);
     ASSERT(in >= 1.8f);
-    ASSERT(least >= 32 && least <= 40);
+    ASSERT(least >= 0 && least < 32);
     ASSERT(back >= 0);
-    /* Sent to a point inside the rim, it ends its move on the rim. */
-    ASSERT(Units_OrderMove(h, 10, 1500));
+    /* Sent to a point off the map, it ends its move on the edge. */
+    ASSERT(Units_OrderMove(h, -40, 1500));
     int done = -1, at = -1;
     for (int t = 0; t < 2400 && done < 0; t++) {
         Units_TickEngines();
         if (mv_unit(h)->cmd_kind != UNIT_CMD_MOVE) { done = t; at = mv_unit(h)->world_x; }
     }
-    printf("(a point in the rim: move ends after %d ticks at x %d) ", done, at);
+    printf("(a point off the map: move ends after %d ticks at x %d) ", done, at);
     ASSERT(done >= 0);
-    ASSERT(at >= 32 && at <= 40);
+    ASSERT(at >= 0 && at <= 8);
+    /* Sent at the play area's east and south edges, its speed carries it
+     * past the border, where the original's flyers go too, and it comes
+     * back (legacy:224660-224661, legacy:226359-226375). */
+    static const int32_t edge[2][2] = { { 3030, 1500 }, { 1700, 2935 } };
+    for (int k = 0; k < 2; k++) {
+        ASSERT(Units_OrderMove(h, 1700, 1500));
+        for (int t = 0; t < 2400 && mv_dist2(mv_unit(h), 1700, 1500) > 12 * 12; t++)
+            Units_TickEngines();
+        ASSERT(Units_OrderMove(h, edge[k][0], edge[k][1]));
+        int32_t far = 0;
+        for (int t = 0; t < 2400 && mv_unit(h)->cmd_kind == UNIT_CMD_MOVE; t++) {
+            Units_TickEngines();
+            int32_t p = k ? mv_unit(h)->world_y : mv_unit(h)->world_x;
+            if (p > far) far = p;
+        }
+        ASSERT(Units_OrderMove(h, 1700, 1500));
+        back = -1;
+        for (int t = 0; t < 2400 && back < 0; t++) {
+            Units_TickEngines();
+            const Unit *u = mv_unit(h);
+            int32_t p = k ? u->world_y : u->world_x;
+            if (p > far) far = p;
+            if (mv_dist2(u, 1700, 1500) <= 12 * 12) back = t;
+        }
+        printf("(%s: out to %d, back after %d ticks) ", k ? "south" : "east", far, back);
+        ASSERT(far > (k ? MV_TILES * 16 - 128 : MV_TILES * 16 - 32));
+        ASSERT(far < MV_TILES * 16);
+        ASSERT(back >= 0);
+    }
     mv_end();
 }
 

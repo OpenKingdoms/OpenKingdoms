@@ -367,23 +367,39 @@ TEST(a_mark_under_an_open_yard_cell_does_not_refuse) {
     }
 }
 
-/* A building keeps off the map's edge row on every side, flush against
- * it or not. One cell in, it stands. */
+/* A building keeps off the west edge row and wholly out of the border
+ * (legacy:224660-224714). Ground 64 high draws 32 px up, so the top two rows
+ * draw above the map and the south border runs 96 px in. */
 TEST(a_building_keeps_off_the_edge_row) {
     /* A hall is three cells wide and one deep. */
     static const struct { int32_t x, y; int ok; } sites[] = {
-        { BF_TILES * 16 - 24, BF_CY, 0 }, { BF_TILES * 16 - 40, BF_CY, 1 },
+        { BF_TILES * 16 - 24, BF_CY, 0 }, { BF_TILES * 16 - 40, BF_CY, 0 },
+        { BF_TILES * 16 - 56, BF_CY, 1 },
         { 24, BF_CY, 0 },                 { 40, BF_CY, 1 },
-        { BF_CX, BF_TILES * 16 - 8, 0 },  { BF_CX, BF_TILES * 16 - 24, 1 },
-        { BF_CX, 8, 0 },                  { BF_CX, 24, 1 },
+        { BF_CX, BF_TILES * 16 - 8, 0 },  { BF_CX, BF_TILES * 16 - 24, 0 },
+        { BF_CX, BF_TILES * 16 - 88, 0 }, { BF_CX, BF_TILES * 16 - 104, 1 },
+        { BF_CX, 8, 0 },                  { BF_CX, 24, 0 },
+        { BF_CX, 40, 1 },
     };
     GameWorld *w = bf_world();
     ASSERT_NOT_NULL(w);
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < (int)(sizeof sites / sizeof sites[0]); i++) {
         int clear = Units_IsBuildSiteClearFacing(BF_HALL, sites[i].x, sites[i].y, 0);
         if (clear != sites[i].ok) printf("(site %d,%d) ", sites[i].x, sites[i].y);
         ASSERT_EQ_INT(sites[i].ok, clear);
     }
+    bf_end();
+
+    /* High ground at the south edge draws higher, so more of it is in play. */
+    w = bf_world();
+    ASSERT_NOT_NULL(w);
+    for (int z = 110; z < w->tnt.height_h; z++)
+        memset(w->tnt.heightmap + (size_t)z * (size_t)w->tnt.height_w, 200,
+               (size_t)w->tnt.height_w);
+    TAK_PathCacheReset();
+    ASSERT_EQ_INT(1, Units_IsBuildSiteClearFacing(BF_HALL, BF_CX, BF_TILES * 16 - 88, 0));
+    ASSERT_EQ_INT(1, Units_IsBuildSiteClearFacing(BF_HALL, BF_CX, BF_TILES * 16 - 40, 0));
+    ASSERT_EQ_INT(0, Units_IsBuildSiteClearFacing(BF_HALL, BF_CX, BF_TILES * 16 - 24, 0));
     bf_end();
 }
 

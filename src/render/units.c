@@ -4841,6 +4841,10 @@ static int32_t unit_drawn_y(const GameWorld *world, const Unit *u) {
                                + Units_DrawnAlt(world, u), g_tan_tilt);
 }
 
+int32_t Units_DrawnY(const GameWorld *world, const Unit *u) {
+    return world && u ? unit_drawn_y(world, u) : 0;
+}
+
 /* Off screen: the model's box, drawn where the unit stands, misses the
  * battle view, the test the original's on screen list is made by
  * (legacy:237270-237333, legacy:237338-237356). */
@@ -15044,26 +15048,24 @@ static int unit_closing_to_strike(const Unit *u, const UnitDef *def) {
     return weapon_is_melee(&def->weapons[slot]);
 }
 
-/* The map's rim a flyer's step never goes further into, px. */
-#define AIR_RIM_PX 32
-
-/* A flyer's step ending in the map's rim further out than it began.
- * One back in from the rim is let be. */
+/* A flyer's step that leaves the map, 0 to W-1 by 0 to H-1, further than it
+ * began. The original bounds flyers by the map alone, not its border
+ * (legacy:226359-226375), so momentum can carry one past the border. */
 static int air_step_out(int32_t x0, int32_t y0, int32_t nx, int32_t ny) {
     const GameWorld *w = World_Get();
-    if (!w || w->map_pixels_w <= 2 * AIR_RIM_PX || w->map_pixels_h <= 2 * AIR_RIM_PX) return 0;
-    int32_t mw = w->map_pixels_w - AIR_RIM_PX, mh = w->map_pixels_h - AIR_RIM_PX;
-    return (nx < AIR_RIM_PX && nx < x0) || (ny < AIR_RIM_PX && ny < y0) ||
+    if (!w || w->map_pixels_w <= 0 || w->map_pixels_h <= 0) return 0;
+    const int32_t mw = w->map_pixels_w - 1, mh = w->map_pixels_h - 1;
+    return (nx < 0 && nx < x0) || (ny < 0 && ny < y0) ||
            (nx > mw && nx > x0) || (ny > mh && ny > y0);
 }
 
-/* A flyer's point on the rim's inner edge, so one in the rim is reached. */
+/* A flyer's point on the map, so one off it is reached at its edge. */
 static void air_rim_clamp(int32_t *x, int32_t *y) {
     const GameWorld *w = World_Get();
-    if (!w || w->map_pixels_w <= 2 * AIR_RIM_PX || w->map_pixels_h <= 2 * AIR_RIM_PX) return;
-    const int32_t mw = w->map_pixels_w - AIR_RIM_PX, mh = w->map_pixels_h - AIR_RIM_PX;
-    *x = *x < AIR_RIM_PX ? AIR_RIM_PX : *x > mw ? mw : *x;
-    *y = *y < AIR_RIM_PX ? AIR_RIM_PX : *y > mh ? mh : *y;
+    if (!w || w->map_pixels_w <= 0 || w->map_pixels_h <= 0) return;
+    const int32_t mw = w->map_pixels_w - 1, mh = w->map_pixels_h - 1;
+    *x = *x < 0 ? 0 : *x > mw ? mw : *x;
+    *y = *y < 0 ? 0 : *y > mh ? mh : *y;
 }
 
 /* A flyer carried on along its course at its speed for a tick in which
@@ -15511,7 +15513,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     int32_t nx = u->world_x + mx;
     int32_t ny = u->world_y + my;
     /* A flyer keeps only the part of its step that takes it no further
-     * out into the map's rim, so it slides along the edge as it turns. */
+     * off the map, so it slides along the edge as it turns. */
     if (flew && air_step_out(u->world_x, u->world_y, nx, u->world_y)) {
         nx = u->world_x; mx = 0; fx -= floorf(fx);
     }
@@ -16785,10 +16787,35 @@ static void flyers_keep_height(void) {
             flyer_keep_height(&g_units[i], Units_GetDef(g_units[i].def_idx));
 }
 
-/* How fast a flyer climbs and comes down, px of height a tick, the same
- * for every flyer: 1 px a frame in the original, measured on three
- * (D-060). */
-#define FLYER_CLIMB_PPT 0.5f
+static void hover_point(const Unit *u, int32_t *x, int32_t *y);
+static void run_point(const Unit *u, const UnitDef *def, int32_t *x, int32_t *y);
+
+/* The point a flyer comes down toward: where it lands, its hover or attack
+ * run point, or its order's point. */
+static void flyer_goal_point(const Unit *u, const UnitDef *def, int32_t *x, int32_t *y) {
+    *x = u->world_x;
+    *y = u->world_y;
+    if (!u->flying) return;
+    if (u->hover_state >= UNIT_HOVER_PICK && u->hover_state < UNIT_RUN_IN) hover_point(u, x, y);
+    else if (u->hover_state >= UNIT_RUN_IN) run_point(u, def, x, y);
+    else if (u->cmd_kind != UNIT_CMD_NONE) { *x = u->cmd_x; *y = u->cmd_y; }
+}
+
+/* How fast a flyer climbs and comes down, px of height a tick: a quarter of
+ * its speed and 1 px a frame at the least, twice that coming down onto a
+ * point less than a quarter of its height off each way (legacy:184013-184036). */
+static float flyer_climb_ppt(const Unit *u, const UnitDef *def, float above) {
+    float rate = u->cur_speed_ppt * 0.25f;
+    if (rate < 0.5f) rate = 0.5f;
+    if (above > 0.0f) {
+        int32_t px, py;
+        flyer_goal_point(u, def, &px, &py);
+        float off = above * 0.25f;
+        if (fabsf((float)(u->world_x - px)) < off && fabsf((float)(u->world_y - py)) < off)
+            rate *= 2.0f;
+    }
+    return rate;
+}
 
 static void flight_tick(Unit *u, const UnitDef *def, const GameWorld *w) {
     if (!def->can_fly) return;
@@ -16814,10 +16841,10 @@ static void flight_tick(Unit *u, const UnitDef *def, const GameWorld *w) {
         u->sfx_occupy = (uint8_t)occ;
     }
     if (u->flight_alt < target) {
-        u->flight_alt += FLYER_CLIMB_PPT;
+        u->flight_alt += flyer_climb_ppt(u, def, 0.0f);
         if (u->flight_alt > target) u->flight_alt = target;
     } else if (u->flight_alt > target) {
-        u->flight_alt -= FLYER_CLIMB_PPT;
+        u->flight_alt -= flyer_climb_ppt(u, def, u->flight_alt - target);
         if (u->flight_alt < target) u->flight_alt = target;
     }
 }
@@ -17579,7 +17606,7 @@ static void hover_glide(Unit *u, const UnitDef *def, int turning, float bearing,
     int32_t mx = (int32_t)floorf(fx), my = (int32_t)floorf(fy);
     int32_t nx = u->world_x + mx, ny = u->world_y + my;
     if (air_step_out(u->world_x, u->world_y, nx, ny)) {
-        /* The map's edge stops it, as its points stay 32 px inside. */
+        /* The map's edge stops it. */
         u->cur_speed_ppt = 0.0f;
         mx = my = 0;
         nx = u->world_x;
