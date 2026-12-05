@@ -42,6 +42,10 @@
  * the lodestone upgrade in the AI's hash. */
 #define SIM_PROBE_SIGHT_HASH 0x4f17b8a0u
 #define SIM_PROBE_SIGHT_3D_HASH 0xff2c4121u
+/* The flat battle with four walkers sent into the rows and columns the
+ * original closes, which the whole map opens (D-062). Taken with the
+ * lodestone upgrade in the AI's hash. */
+#define SIM_PROBE_WHOLE_MAP_HASH 0xf76ef25du
 
 #define PB_TILES   192      /* 16 px tiles per side, so a 3072 px map */
 #define PB_GROUND  64       /* flat height, clear of the water line */
@@ -182,10 +186,19 @@ static GameWorld *pb_world(int sight, uint32_t enhancements) {
  * every heading, direction vector and subpixel step through the
  * engine's own trigonometry, and the archers put the aim angle, the
  * spray and the arc through it. */
-static int pb_battle(int sight, uint32_t enhancements, uint32_t *out_hash,
-                     int *out_shots) {
+static int pb_battle(int sight, uint32_t enhancements, int edge,
+                     uint32_t *out_hash, int *out_shots) {
     GameWorld *w = pb_world(sight, enhancements);
     if (!w) return 0;
+    /* Walkers far from the fight, bound for the map's last cells. */
+    static const int32_t edge_to[4][2] = {
+        { 3060, 1700 }, { 3060, 3060 }, { 1700, 3060 }, { 2400, 3050 }
+    };
+    for (int i = 0; edge && i < 4; i++) {
+        int e = Units_Spawn(PB_DEF_WALKER, 1, 0, 2600 + i * 40, 2600);
+        if (e < 0) return 0;
+        Units_CommandMoveUnit(e, edge_to[i][0], edge_to[i][1]);
+    }
     const int32_t mid_x = 1600, mid_y = 1600;
     int line[8];
     for (int i = 0; i < 8; i++) {
@@ -231,10 +244,10 @@ static int pb_battle(int sight, uint32_t enhancements, uint32_t *out_hash,
 }
 
 static int pb_check(const char *what, int sight, uint32_t enhancements,
-                    uint32_t pin, int print_only) {
+                    int edge, uint32_t pin, int print_only) {
     uint32_t h = 0;
     int shots = 0;
-    if (!pb_battle(sight, enhancements, &h, &shots)) {
+    if (!pb_battle(sight, enhancements, edge, &h, &shots)) {
         fprintf(stderr, "sim probe: the synthetic battle%s would not start\n", what);
         return 1;
     }
@@ -263,9 +276,11 @@ int main(int argc, char **argv) {
      * deliberate change to the simulation gets its new pins. */
     int print_only = (argc > 1 && strcmp(argv[1], "--print") == 0);
     int failed = 0;
-    failed |= pb_check("", 0, 0, SIM_PROBE_HASH, print_only);
-    failed |= pb_check(" (sight)", 1, 0, SIM_PROBE_SIGHT_HASH, print_only);
-    failed |= pb_check(" (true 3D sight)", 1, 1u << TAK_ENH_TRUE_3D_SIGHT,
+    failed |= pb_check("", 0, 0, 0, SIM_PROBE_HASH, print_only);
+    failed |= pb_check(" (sight)", 1, 0, 0, SIM_PROBE_SIGHT_HASH, print_only);
+    failed |= pb_check(" (true 3D sight)", 1, 1u << TAK_ENH_TRUE_3D_SIGHT, 0,
                        SIM_PROBE_SIGHT_3D_HASH, print_only);
+    failed |= pb_check(" (whole map)", 0, 1u << TAK_ENH_WHOLE_MAP, 1,
+                       SIM_PROBE_WHOLE_MAP_HASH, print_only);
     return failed;
 }

@@ -79,7 +79,8 @@ int Terrain_IsWalkable(const struct GameWorld *world,
 
 /* A cell in the border the original closes after loading a map: the last two
  * columns, the rows drawn above the top and those past the camera's south
- * stop (legacy:224660-224714). Movers but flyers and build sites keep off it. */
+ * stop (legacy:224660-224714). Movers but flyers and build sites keep off it.
+ * None is closed under the whole map enhancement (D-062). */
 int Terrain_IsBorderCell(const struct GameWorld *world, int cx, int cz);
 /* A column's open rows, top to end less one. The cells past end, the last
  * row too, are the border's or cut off by it. */

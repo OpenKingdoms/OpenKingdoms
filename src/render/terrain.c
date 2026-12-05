@@ -266,6 +266,7 @@ void Terrain_BorderRows(const struct GameWorld *world, int cx, int *top, int *en
     const TNTFile *t = &world->tnt;
     const int wc = t->width_tiles, hc = t->height_tiles;
     if (wc <= 0 || hc <= 0 || cx < 0 || cx >= wc) return;
+    if (!World_BorderClosed(world)) { *end = hc; return; }
     /* The last two columns are closed whole (legacy:224662-224673). */
     if (cx >= wc - 2) return;
     /* From the top, each row that draws above the map (legacy:224675-224692). */
@@ -282,7 +283,7 @@ void Terrain_BorderRows(const struct GameWorld *world, int cx, int *top, int *en
 }
 
 int Terrain_IsBorderCell(const struct GameWorld *world, int cx, int cz) {
-    if (!world) return 0;
+    if (!world || !World_BorderClosed(world)) return 0;
     const TNTFile *t = &world->tnt;
     if (t->width_tiles <= 0 || cx < 0 || cz < 0 || cx >= t->width_tiles ||
         cz >= t->height_tiles) return 0;
