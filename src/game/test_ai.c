@@ -1,4 +1,5 @@
 #include "tak_ai.h"
+#include "tak_rules.h"
 #include "tak_ai_influence.h"
 #include "tak_ai_htn.h"
 #include "tak_ai_plan.h"
@@ -5356,7 +5357,7 @@ static int test_ai_sweeps_the_rubble_a_unit_is_stuck_at(void) {
     static const int ffa[5] = { 0, 0, 0, 0, 0 };
     for (int variant = 0; variant < 3; variant++) {
         setup_hostility_fixture(&w, ffa);
-        w.cfg.remastered = variant != 1;
+        TAK_Rules_Set(&w.cfg, TAK_ENH_REMASTERED, variant != 1);
         int t = hf_troop(2);
         memset(g_mock_feats, 0, sizeof(g_mock_feats));
         g_mock_feats[0].tile_x = (int16_t)(g_units[t].world_x / 16 + 4);
@@ -5394,7 +5395,7 @@ static int test_ai_steps_out_of_a_fire_that_hurts(void) {
     static const int ffa[5] = { 0, 0, 0, 0, 0 };
     for (int variant = 0; variant < 2; variant++) {
         setup_hostility_fixture(&w, ffa);
-        w.cfg.remastered = variant == 0;
+        TAK_Rules_Set(&w.cfg, TAK_ENH_REMASTERED, variant == 0);
         int t = hf_troop(2);
         int32_t x = g_units[t].world_x, y = g_units[t].world_y;
         memset(g_mock_feats, 0, sizeof(g_mock_feats));
@@ -5423,7 +5424,7 @@ static int test_ai_steps_out_toward_the_unit_it_attacks(void) {
     GameWorld w;
     static const int ffa[5] = { 0, 0, 0, 0, 0 };
     setup_hostility_fixture(&w, ffa);
-    w.cfg.remastered = 1;
+    TAK_Rules_Set(&w.cfg, TAK_ENH_REMASTERED, 1);
     int t = hf_troop(2);
     g_units[t].world_x = 202 * 16 + 8;
     g_units[t].world_y = 10 * 16 + 8;

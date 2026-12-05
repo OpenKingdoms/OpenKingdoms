@@ -13,12 +13,27 @@
 #include <stdio.h>
 #include <string.h>
 
+#define ROOM_BIT(id) (1u << (TAK_ROOMOPT_ENH_SHIFT + (unsigned)(id)))
+
 static const TAK_EnhInfo k_rows[] = {
+    /* A room option before the registry, so it keeps its room bit, and
+     * its rules are read in features.c, units.c, terrain.c and the
+     * computer player's sweep and fire steps (D-036). */
+    { TAK_ENH_REMASTERED, "battlefield.remastered", "Remastered Battlefield",
+      "More scenery breaks, sweeping spells reach it, fire hurts and rubble "
+      "blocks until swept",
+      "Battlefield", TAK_ENH_SIM, "D-036", "src/game/features.c",
+      TAK_IN_PRESET(TAK_PRESET_ENHANCED), TAK_ROOMOPT_REMASTERED },
     { TAK_ENH_TRUE_3D_SIGHT, "sight.true_3d", "True 3D sight",
       "Sight reaches the same way in every direction, and a unit shows when "
       "any part of it is in sight",
-      "Sight", TAK_ENH_SIM, "D-061", "src/game/fog.c", TAK_IN_PRESET(TAK_PRESET_ENHANCED) },
+      "Sight", TAK_ENH_SIM, "D-061", "src/game/fog.c",
+      TAK_IN_PRESET(TAK_PRESET_ENHANCED), ROOM_BIT(TAK_ENH_TRUE_3D_SIGHT) },
 };
+
+/* A bit no row takes, standing for one a room or file named that this
+ * build lacks, so TAK_Rules_Check refuses it. */
+#define UNKNOWN_BIT (1u << 31)
 
 #define ROW_COUNT ((int)(sizeof k_rows / sizeof k_rows[0]))
 
@@ -168,19 +183,39 @@ int TAK_Rules_Check(uint32_t mask, char *why, size_t cap) {
 }
 
 uint32_t TAK_Rules_ToRoomOptions(uint32_t mask) {
-    return (TAK_Rules_SimMask(mask) << TAK_ROOMOPT_ENH_SHIFT) & TAK_ROOMOPT_ENH_MASK;
+    uint32_t o = 0;
+    for (int i = 0; i < ROW_COUNT; i++)
+        if (k_rows[i].scope == TAK_ENH_SIM && (mask & (1u << (unsigned)k_rows[i].id)))
+            o |= k_rows[i].room_bit;
+    return o;
 }
 
 uint32_t TAK_Rules_FromRoomOptions(uint32_t options) {
-    return (options & TAK_ROOMOPT_ENH_MASK) >> TAK_ROOMOPT_ENH_SHIFT;
+    uint32_t m = 0, taken = 0;
+    for (int i = 0; i < ROW_COUNT; i++) {
+        taken |= k_rows[i].room_bit;
+        if (options & k_rows[i].room_bit) m |= 1u << (unsigned)k_rows[i].id;
+    }
+    if (options & TAK_ROOMOPT_ENH_MASK & ~taken) m |= UNKNOWN_BIT;
+    return m;
+}
+
+uint32_t TAK_Rules_RoomBits(void) {
+    uint32_t b = TAK_ROOMOPT_ENH_MASK;
+    for (int i = 0; i < ROW_COUNT; i++) b |= k_rows[i].room_bit;
+    return b;
 }
 
 int TAK_Rules_SetHost(const char *spec, int lock, char *why, size_t cap) {
     uint32_t m = 0;
     if (TAK_Rules_Parse(spec, &m, why, cap) != 0) return -1;
-    s_host_mask = m;
-    s_host_locked = lock != 0;
+    TAK_Rules_SetHostMask(m, lock);
     return 0;
+}
+
+void TAK_Rules_SetHostMask(uint32_t mask, int lock) {
+    s_host_mask = mask & TAK_Rules_KnownMask();
+    s_host_locked = lock != 0;
 }
 
 uint32_t TAK_Rules_HostMask(void) { return s_host_mask; }

@@ -689,14 +689,19 @@ TEST(start_game_and_load_messages_round_trip) {
  * relay passes them untouched and every seat builds the same rules. A
  * host game locked to its rules refuses a room on others, with why. */
 TEST(a_room_carries_its_enhancements_and_a_locked_host_refuses_other_rules) {
-    /* The registry: stable ids under the wire's limit, unique keys, and
-     * no local row before the accessor reads one (tak_rules.h). */
-    uint32_t seen = 0;
+    /* The registry: stable ids under the wire's limit, unique keys and
+     * room bits, each at 16 plus its id but remastered's old one, and no
+     * local row before the accessor reads one (tak_rules.h). */
+    uint32_t seen = 0, bits = 0;
     for (int i = 0; i < TAK_Rules_Count(); i++) {
         const TAK_EnhInfo *e = TAK_Rules_At(i);
         ASSERT((unsigned)e->id < (unsigned)TAK_ENH_ID_END);
         ASSERT((seen & (1u << (unsigned)e->id)) == 0);
         seen |= 1u << (unsigned)e->id;
+        ASSERT_EQ_INT((int)(e->id == TAK_ENH_REMASTERED ? TAK_ROOMOPT_REMASTERED
+                            : 1u << (TAK_ROOMOPT_ENH_SHIFT + (unsigned)e->id)), (int)e->room_bit);
+        ASSERT((bits & e->room_bit) == 0);
+        bits |= e->room_bit;
         ASSERT_EQ_INT(TAK_ENH_SIM, e->scope);
         ASSERT(TAK_Rules_ByKey(e->key) == e);
         ASSERT(e->deviation && e->owner && e->description[0]);
@@ -737,7 +742,16 @@ TEST(a_room_carries_its_enhancements_and_a_locked_host_refuses_other_rules) {
     ASSERT_EQ_INT(0, TAK_Msg_StartGameDecode(&b, f.payload, f.payload_len));
     ASSERT_EQ_INT((int)all, (int)TAK_Rules_FromRoomOptions(b.options));
     ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_MAP_SCRIPT),
-                  (int)(b.options & ~TAK_ROOMOPT_ENH_MASK));
+                  (int)(b.options & ~TAK_Rules_RoomBits()));
+    /* Remastered keeps the bit older builds, the relay's pages and the
+     * ledger know, both ways, and its id's own slot is never a rule. */
+    uint32_t rem = 1u << TAK_ENH_REMASTERED;
+    ASSERT_EQ_INT((int)TAK_ROOMOPT_REMASTERED, (int)TAK_Rules_ToRoomOptions(rem));
+    ASSERT(b.options & TAK_ROOMOPT_REMASTERED);
+    ASSERT_EQ_INT((int)rem, (int)TAK_Rules_FromRoomOptions(TAK_ROOMOPT_REMASTERED |
+                                                           TAK_ROOMOPT_LINE_OF_SIGHT));
+    ASSERT_EQ_INT(-1, TAK_Rules_Check(TAK_Rules_FromRoomOptions(
+        1u << (TAK_ROOMOPT_ENH_SHIFT + TAK_ENH_REMASTERED)), why, sizeof why));
 
     /* An open lobby plays any room it knows the rules of. */
     uint32_t classic_room = TAK_ROOMOPT_LINE_OF_SIGHT;

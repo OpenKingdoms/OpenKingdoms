@@ -102,7 +102,6 @@ static const struct { const char *widget; uint32_t bit; } mp_rules[] = {
     { "CheatCodes",     TAK_ROOMOPT_POWER_CODES },
     { "SlowGame",       TAK_ROOMOPT_SLOW_GAME },
     { "Crusades",       TAK_ROOMOPT_CRUSADES_BALANCE },
-    { "Remastered",     TAK_ROOMOPT_REMASTERED },
     { "MapScript",      TAK_ROOMOPT_MAP_SCRIPT },
 };
 #define MP_RULES ((int)(sizeof mp_rules / sizeof mp_rules[0]))
@@ -751,9 +750,9 @@ static void mp_fill_room_fields(void) {
     static uint32_t pushed_rev;
     uint32_t own = TAK_Rules_ToRoomOptions(TAK_Rules_HostMask());
     if (mp_is_host() && TAK_Rules_HostLocked() &&
-        (rs->options & TAK_ROOMOPT_ENH_MASK) != own && pushed_rev != rs->revision) {
+        (rs->options & TAK_Rules_RoomBits()) != own && pushed_rev != rs->revision) {
         pushed_rev = rs->revision;
-        mp_edit_room(TAK_EDIT_OPTIONS, (rs->options & ~TAK_ROOMOPT_ENH_MASK) | own);
+        mp_edit_room(TAK_EDIT_OPTIONS, (rs->options & ~TAK_Rules_RoomBits()) | own);
     }
     char why[128];
     if (TAK_Rules_RoomRefusal(rs->options, why, sizeof why) != 0) mp_say(why);
@@ -842,7 +841,8 @@ static void mp_pick_first_map(void) {
     TAK_Maps_Free(found);
 }
 
-/* The remastered battlefield row under the original's rules (D-036). */
+/* The Enhancements row under the original's rules, the remastered
+ * battlefield (D-036) among them. */
 static void mp_add_rows(SimpleScreen *s) {
     /* Iron Plague's file names its row CrusadesBalance. */
     /* Use Map Script heads the column and the new row goes at its foot,
@@ -852,9 +852,6 @@ static void mp_add_rows(SimpleScreen *s) {
     for (int i = 0; i < MP_RULES; i++)
         if (mp_rules[i].bit != TAK_ROOMOPT_MAP_SCRIPT) rows[n++] = mp_rules[i].widget;
     rows[n++] = "CrusadesBalance";
-    GUIDialog_AddOptionRow(&s->dialog, rows, n, "Remastered",
-                           TAK_REMASTERED_CAPTION, TAK_REMASTERED_TOOLTIP);
-    /* Ours, under it: the room's enhancements, which open their dialog. */
     char caption[64];
     RulesDialog_RowCaption(0, caption, (int)sizeof caption);
     GUIDialog_AddOptionRow(&s->dialog, rows, n, "Enhancements", caption,
@@ -943,7 +940,6 @@ static void mp_rules_to_config(uint32_t options, BattleConfig *cfg) {
     cfg->power_codes            = (options & TAK_ROOMOPT_POWER_CODES) != 0;
     cfg->slow_game              = (options & TAK_ROOMOPT_SLOW_GAME) != 0;
     cfg->crusades_balance       = (options & TAK_ROOMOPT_CRUSADES_BALANCE) != 0;
-    cfg->remastered             = (options & TAK_ROOMOPT_REMASTERED) != 0;
     cfg->map_script             = (options & TAK_ROOMOPT_MAP_SCRIPT) != 0;
     cfg->enhancements           = TAK_Rules_FromRoomOptions(options);
 }
@@ -1319,7 +1315,7 @@ static int mp_rules_tick(TAK_Platform *platform) {
     uint32_t mask = 0;
     TAK_NetClient *c = NetSession_Client();
     if (RulesDialog_Kept(&mask) && c && mp_is_host() && !TAK_Rules_HostLocked()) {
-        uint32_t options = (c->room.options & ~TAK_ROOMOPT_ENH_MASK) |
+        uint32_t options = (c->room.options & ~TAK_Rules_RoomBits()) |
                            TAK_Rules_ToRoomOptions(mask);
         if (options != c->room.options) mp_edit_room(TAK_EDIT_OPTIONS, options);
     }

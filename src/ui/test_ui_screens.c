@@ -2797,37 +2797,34 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     ASSERT_EQ_INT(0, Settings_Load());
     ASSERT_EQ_INT(0, BattleSetup_Init(&platform));
     BattleConfig next = *BattleSetup_Config();
-    /* The Remastered Battlefield row is ours (D-036), one row under the
-     * original's last rule, and it sets the rule. Iron Plague only. */
+    /* The Enhancements row is ours, one row under the original's last
+     * rule (Iron Plague's Crusades). It names the preset and opens the
+     * dialog, where the remastered battlefield (D-036) is one box. */
     int ip = install_has_iron_plague_files();
     GUIRuntime *rt = BattleSetup_Runtime();
-    int box = widget_index_named(rt, "Remastered");
-    int crus = widget_index_named(rt, "CrusadesBalance");
-    int cap = widget_index_named(rt, "RemasteredText");
-    SDL_Rect rb = { 0 }, rc = { 0 };
-    if (box >= 0) rb = GUIRuntime_WidgetAt(rt, box)->rect;
-    if (crus >= 0) rc = GUIRuntime_WidgetAt(rt, crus)->rect;
-    int remastered_before = BattleSetup_Config()->remastered;
-    BattleSetup_Press("Remastered");
-    int remastered_after = BattleSetup_Config()->remastered;
-    (void)BattleSetup_Tick(&platform, 1.0f / 60.0f);
-    (void)save_and_check_canvas("test_render_remastered_skirmish.bmp");
-    /* The Enhancements row under it names the preset and opens the
-     * dialog, whose Enhanced and Ok the skirmish keeps. */
     int ebox = widget_index_named(rt, "Enhancements");
+    int crus = widget_index_named(rt, "CrusadesBalance");
+    int cap = widget_index_named(rt, "EnhancementsText");
+    SDL_Rect rb = { 0 }, rc = { 0 };
+    if (ebox >= 0) rb = GUIRuntime_WidgetAt(rt, ebox)->rect;
+    if (crus >= 0) rc = GUIRuntime_WidgetAt(rt, crus)->rect;
     const GUIWidget *ecw = GUIRuntime_WidgetByName(rt, "EnhancementsText");
     char ecap[64] = "";
     if (ecw) snprintf(ecap, sizeof ecap, "%s", ecw->display_text);
     uint32_t enh_before = BattleSetup_Config()->enhancements;
     BattleSetup_Press("Enhancements");
     int rules_opened = BattleSetup_RulesOpen();
+    RulesDialog_Press("battlefield.remastered");
+    int remastered_box = (int)RulesDialog_Mask();
     RulesDialog_Press("Enhanced");
     uint32_t enh_shown = RulesDialog_Mask();
     (void)BattleSetup_Tick(&platform, 1.0f / 60.0f);
     (void)save_and_check_canvas("test_render_rules_dialog.bmp");
     RulesDialog_Press("Ok");
     (void)BattleSetup_Tick(&platform, 1.0f / 60.0f);
+    (void)save_and_check_canvas("test_render_remastered_skirmish.bmp");
     uint32_t enh_after = BattleSetup_Config()->enhancements;
+    int remastered_after = TAK_Rules_On(BattleSetup_Config(), TAK_ENH_REMASTERED);
     int rules_closed = !BattleSetup_RulesOpen();
     BattleSetup_Shutdown();
     char enh_kept[32];
@@ -2890,18 +2887,10 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     (void)TAK_NetClient_OnMessage(c, msg, n, 1200);
     (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
     (void)save_and_check_canvas("test_render_remastered_room.bmp");
-    /* The room's Remastered box sends the rule as an option bit. */
+    /* The host's Enhancements dialog sends the room's word with the
+     * enhancements changed and the original's bits as they were. The
+     * remastered battlefield stays on its old bit. */
     mp_drain(c);
-    int mbox = widget_index_named(mrt, "Remastered");
-    TAK_MsgRoomEdit re;
-    memset(&re, 0, sizeof re);
-    int took_remastered = -1;
-    if (mbox >= 0) {
-        (void)Multiplayer_HandleClick("Remastered", mbox);
-        took_remastered = mp_take_edit(c, &re);
-    }
-    /* The host's Enhancements dialog sends the room's word with its high
-     * half changed and the original's bits as they were. */
     TAK_MsgRoomEdit ee;
     memset(&ee, 0, sizeof ee);
     int ehost = widget_index_named(mrt, "Enhancements"), took_enh = -1, room_rules = 0;
@@ -2990,35 +2979,30 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     /* A dropped player's seat waits a minute by default. */
     ASSERT_EQ_INT(60, (int)cr.timeout_secs);
     if (!ip) {
-        SKIP_MARK("install has no Iron Plague, so no Remastered row");
+        SKIP_MARK("install has no Iron Plague, so no Enhancements row");
         return;
     }
-    ASSERT(box >= 0 && crus >= 0 && cap >= 0);
+    ASSERT(ebox >= 0 && crus >= 0 && cap >= 0);
     ASSERT_EQ_INT(rc.x, rb.x);
-    /* The panel has the Units row under Crusades, so the rows close up. */
     ASSERT(rb.y > rc.y + 13 && rb.y + 13 < 193);
-    ASSERT_EQ_INT(0, remastered_before);
-    ASSERT_EQ_INT(1, remastered_after);
-    ASSERT(mbox >= 0);
-    ASSERT_EQ_INT(0, took_remastered);
-    ASSERT_EQ_INT(TAK_EDIT_OPTIONS, (int)re.field);
-    ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_REMASTERED | enh_room),
-                  (int)re.value);
     /* Enhancements: Classic by default, Enhanced kept as its name. */
-    ASSERT(ebox >= 0);
     ASSERT_EQ_STR("Enhancements: Classic", ecap);
     ASSERT_EQ_INT(0, (int)enh_before);
     ASSERT_EQ_INT(1, rules_opened);
+    ASSERT_EQ_INT((int)(1u << TAK_ENH_REMASTERED), remastered_box);
     ASSERT_EQ_INT((int)TAK_Rules_KnownMask(), (int)enh_shown);
     ASSERT_EQ_INT((int)TAK_Rules_KnownMask(), (int)enh_after);
+    ASSERT_EQ_INT(1, remastered_after);
     ASSERT_EQ_INT(1, rules_closed);
     ASSERT_EQ_STR("Enhanced", enh_kept);
+    /* The room on Enhanced, with remastered on 0x0080, takes 3D sight off. */
+    ASSERT_EQ_INT((int)(TAK_ROOMOPT_REMASTERED |
+                        TAK_Rules_ToRoomOptions(1u << TAK_ENH_TRUE_3D_SIGHT)), (int)enh_room);
     ASSERT(ehost >= 0);
     ASSERT_EQ_INT(1, room_rules);
     ASSERT_EQ_INT(0, took_enh);
     ASSERT_EQ_INT(TAK_EDIT_OPTIONS, (int)ee.field);
-    /* The room was on it, so the box takes it off and leaves the rest. */
-    ASSERT_EQ_INT((int)TAK_ROOMOPT_LINE_OF_SIGHT, (int)ee.value);
+    ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_REMASTERED), (int)ee.value);
     ASSERT_EQ_STR("Enhanced", kept_enh);
 }
 
@@ -5246,7 +5230,7 @@ static void ai_duel_once(TAK_Platform *platform, int plain_seat, int mask,
     BattleConfig_SetDefaults(&cfg);
     strncpy(cfg.map_name, map, sizeof(cfg.map_name) - 1);
     cfg.seed = seed;
-    cfg.remastered = remastered;
+    TAK_Rules_Set(&cfg, TAK_ENH_REMASTERED, remastered);
     if (getenv("TAK_AI_DUEL_EXPENDABLE"))
         cfg.monarch_expendable = atoi(getenv("TAK_AI_DUEL_EXPENDABLE")) != 0;
     if (sides) sscanf(sides, "%d,%d", &cfg.players[0].side, &cfg.players[1].side);
@@ -8376,7 +8360,7 @@ static void forest_fire_run(int tree, int remastered, int gap, uint32_t seed,
     *burnt = *total = 0;
     BattleConfig cfg;
     BattleConfig_SetDefaults(&cfg);
-    cfg.remastered = remastered;
+    TAK_Rules_Set(&cfg, TAK_ENH_REMASTERED, remastered);
     if (World_BeginLoad(NULL, &cfg, "synthetic", "aramon") != 0) return;
     GameWorld *w = World_Get();
     if (!w) { World_End(NULL); return; }
@@ -8726,7 +8710,7 @@ static int fire_run_map(const char *path, int remastered, int wind, uint32_t see
     memset(r, 0, sizeof *r);
     BattleConfig cfg;
     BattleConfig_SetDefaults(&cfg);
-    cfg.remastered = remastered;
+    TAK_Rules_Set(&cfg, TAK_ENH_REMASTERED, remastered);
     if (World_BeginLoad(NULL, &cfg, "synthetic", "aramon") != 0) return -1;
     GameWorld *w = World_Get();
     if (!w || TNT_Load(&w->tnt, path, rgba) != 0) { World_End(NULL); return -1; }
@@ -8835,7 +8819,7 @@ static void fire_run_square(int tree, int gap, int speed, uint32_t seed, double 
     memset(out, 0, 8 * sizeof(double));
     BattleConfig cfg;
     BattleConfig_SetDefaults(&cfg);
-    cfg.remastered = 1;
+    TAK_Rules_Set(&cfg, TAK_ENH_REMASTERED, 1);
     if (World_BeginLoad(NULL, &cfg, "synthetic", "aramon") != 0) return;
     GameWorld *w = World_Get();
     World_SeedRand(seed);

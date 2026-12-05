@@ -20,6 +20,7 @@
  */
 
 #include "tak_terrain.h"
+#include "tak_rules.h"
 #include "tak_gpu.h"
 #include "tak_types.h"
 #include "tak_hpi.h"
@@ -374,7 +375,8 @@ static void walk_stamp(const struct GameWorld *world, int x0, int z0, int x1, in
 }
 
 static int walk_keyed(const struct GameWorld *world) {
-    return g_walk.world == world && g_walk.remastered == world->cfg.remastered &&
+    return g_walk.world == world &&
+           g_walk.remastered == TAK_Rules_On(&world->cfg, TAK_ENH_REMASTERED) &&
            g_walk.map_w == world->map_pixels_w && g_walk.map_h == world->map_pixels_h;
 }
 
@@ -399,7 +401,7 @@ static int walk_ready(const struct GameWorld *world) {
     walk_stamp(world, 0, 0, tw, th);
     g_walk.src = world->features;
     g_walk.count = world->feature_count;
-    g_walk.remastered = world->cfg.remastered;
+    g_walk.remastered = TAK_Rules_On(&world->cfg, TAK_ENH_REMASTERED);
     g_walk.map_w = world->map_pixels_w;
     g_walk.map_h = world->map_pixels_h;
     g_walk.world = world;

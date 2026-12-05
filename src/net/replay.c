@@ -76,8 +76,9 @@ static void header_encode(const TAK_ReplayHeader *h, uint8_t out[TAK_REPLAY_HEAD
                             (h->cfg.map_script ? TAK_REPLAYF_MAP_SCRIPT : 0)));
     TAK_BW_U8(&w, h->local_seat);
     TAK_BW_U8(&w, h->turn_ticks);
-    /* Once a spare byte: the remastered battlefield rules (D-036). */
-    TAK_BW_U8(&w, (uint8_t)(h->cfg.remastered != 0));
+    /* Once a spare byte: the remastered battlefield rules (D-036), which
+     * the mask before the checksum carries too. */
+    TAK_BW_U8(&w, (uint8_t)TAK_Rules_On(&h->cfg, TAK_ENH_REMASTERED));
     TAK_BW_U64(&w, h->recorded_at_utc);
     TAK_BW_Str(&w, h->cfg.map_name, sizeof h->cfg.map_name);
     TAK_BW_Str(&w, h->map_kingdom, sizeof h->map_kingdom);
@@ -141,7 +142,7 @@ static int header_decode(const uint8_t *in, TAK_ReplayHeader *h, char *err, size
     h->cfg.map_script = (h->flags & TAK_REPLAYF_MAP_SCRIPT) != 0;
     h->local_seat = TAK_BR_U8(&r);
     h->turn_ticks = TAK_BR_U8(&r);
-    h->cfg.remastered = TAK_BR_U8(&r);
+    uint8_t remastered = TAK_BR_U8(&r);
     h->recorded_at_utc = TAK_BR_U64(&r);
     TAK_BR_Str(&r, h->cfg.map_name, sizeof h->cfg.map_name);
     TAK_BR_Str(&r, h->map_kingdom, sizeof h->map_kingdom);
@@ -167,9 +168,11 @@ static int header_decode(const uint8_t *in, TAK_ReplayHeader *h, char *err, size
     }
     h->end_tick = TAK_BR_U32(&r);
     h->command_count = TAK_BR_U32(&r);
-    /* Format 1 is from before enhancements, the original's rules. */
+    /* Format 1 is from before enhancements: the original's rules, and the
+     * remastered ones when its byte says so. */
     if (h->version >= 2) h->cfg.enhancements = TAK_BR_U32(&r);
-    if (!TAK_BR_Ok(&r) || !TAK_Replay_HeaderValid(h)) {
+    if (remastered == 1) TAK_Rules_Set(&h->cfg, TAK_ENH_REMASTERED, 1);
+    if (!TAK_BR_Ok(&r) || remastered > 1 || !TAK_Replay_HeaderValid(h)) {
         set_err(err, cap, "This replay's header is damaged.");
         return -1;
     }
@@ -200,8 +203,7 @@ int TAK_Replay_HeaderValid(const TAK_ReplayHeader *h) {
     if (!toggle_ok(c->line_of_sight) || !toggle_ok(c->map_revealed) ||
         !toggle_ok(c->monarch_expendable) || !toggle_ok(c->random_start_locations) ||
         !toggle_ok(c->power_codes) || !toggle_ok(c->slow_game) ||
-        !toggle_ok(c->crusades_balance) || !toggle_ok(c->numbered_starts) ||
-        !toggle_ok(c->remastered)) return 0;
+        !toggle_ok(c->crusades_balance) || !toggle_ok(c->numbered_starts)) return 0;
     if (h->flags & (uint8_t)~TAK_REPLAYF_KNOWN) return 0;
     if (h->turn_ticks > TAK_REPLAY_TURN_TICKS_MAX) return 0;
     if (c->units_per_side < TAK_UNITS_PER_SIDE_MIN ||
@@ -233,7 +235,6 @@ void TAK_Replay_Normalize(TAK_ReplayHeader *h) {
     c->slow_game = c->slow_game != 0;
     c->crusades_balance = c->crusades_balance != 0;
     c->numbered_starts = c->numbered_starts != 0;
-    c->remastered = c->remastered != 0;
     /* A replay carries the battle's rules, never the recorder's view. */
     c->enhancements = TAK_Rules_SimMask(c->enhancements);
 }

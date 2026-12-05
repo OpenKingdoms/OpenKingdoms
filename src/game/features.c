@@ -15,6 +15,7 @@
  */
 
 #include "tak_features.h"
+#include "tak_rules.h"
 #include "tak_fog.h"
 #include "tak_world.h"
 #include "tak_pathing.h"
@@ -426,7 +427,7 @@ int Features_InstanceBlocks(const struct GameWorld *world, int idx) {
     if (!world || !world->features || idx < 0 || idx >= world->feature_count) return 0;
     const FeatureDef *fd = Features_GetByIndex(world->features[idx].global_idx);
     if (fd && fd->blocking) return 1;
-    return world->features[idx].rubble && world->cfg.remastered;
+    return world->features[idx].rubble && TAK_Rules_On(&world->cfg, TAK_ENH_REMASTERED);
 }
 
 int Features_AddInstance(struct GameWorld *world, int global_idx,
@@ -1074,7 +1075,8 @@ int Features_InstanceHealth(const struct GameWorld *world, int idx,
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
     if (!fd) return 0;
     int hp = fd->damage & 0xffff;
-    if (fd->indestructible) hp = world->cfg.remastered ? remaster_breakable_hp(fd) : 0;
+    if (fd->indestructible)
+        hp = TAK_Rules_On(&world->cfg, TAK_ENH_REMASTERED) ? remaster_breakable_hp(fd) : 0;
     if (hp <= 0) return 0;
     if (out_max) *out_max = hp;
     if (out_hp) *out_hp = hp > mf->damage_taken ? hp - mf->damage_taken : 0;
@@ -1172,7 +1174,7 @@ static void feat_replace(struct GameWorld *w, int idx, int next, int kind) {
     int was_blocking = Features_InstanceBlocks(w, idx);
     /* A wall's or a building's next stage that would let units through
      * blocks until it is swept, under the remastered rules (D-036). */
-    uint8_t rubble = (uint8_t)(w->cfg.remastered && !nd->blocking &&
+    uint8_t rubble = (uint8_t)(TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED) && !nd->blocking &&
                                (mf->rubble || remaster_leaves_rubble(od)));
     mf->global_idx = next;
     /* A stage drawn from a GAF stands on its cells' centre, a model
@@ -1223,8 +1225,8 @@ static void feat_ignite(struct GameWorld *w, int idx) {
     mf->fx = FEATURE_FX_BURNING;
     mf->fx_serial = ++w->feat_fx_serial;
     mf->damage_taken = 0;
-    mf->spark = spark_delay(fd, w->cfg.remastered);
-    mf->sparks = (uint8_t)(w->cfg.remastered ? FEATURE_SPARKS - 1 : 0);
+    mf->spark = spark_delay(fd, TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED));
+    mf->sparks = (uint8_t)(TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED) ? FEATURE_SPARKS - 1 : 0);
     anim_start(x->seq[FSEQ_BURN], &mf->anim_on, &mf->anim_frame, &mf->anim_wait);
     anim_start(x->seq[FSEQ_FRONT], &mf->front_on, &mf->front_frame, &mf->front_wait);
     anim_start(x->seq[FSEQ_BACK], &mf->back_on, &mf->back_frame, &mf->back_wait);
@@ -1265,7 +1267,7 @@ static void feat_hit(struct GameWorld *w, int idx, int damage, int fire) {
     if (!fd) return;
     uint32_t hp = (uint32_t)fd->damage & 0xffffu;
     if (fd->indestructible) {
-        int breakable = w->cfg.remastered ? remaster_breakable_hp(fd) : 0;
+        int breakable = TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED) ? remaster_breakable_hp(fd) : 0;
         if (!breakable) {
             feat_event(w, FEATURE_EVENT_HIT, idx, mf->global_idx, -1, 0, 0, 0);
             return;
@@ -1728,7 +1730,7 @@ void Features_TickFrame(struct GameWorld *w) {
         anim_step(x->seq[FSEQ_BACK], 0, &mf->back_on, &mf->back_frame, &mf->back_wait);
         /* Under the remastered rules a fire burns on until its spark, a
          * flame that ends starting over, so the spark spreads it (D-036). */
-        if (w->cfg.remastered && mf->spark != 0) {
+        if (TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED) && mf->spark != 0) {
             if (x->seq[FSEQ_FRONT] >= 0 && !mf->front_on)
                 anim_start(x->seq[FSEQ_FRONT], &mf->front_on, &mf->front_frame, &mf->front_wait);
             if (x->seq[FSEQ_BACK] >= 0 && !mf->back_on)
@@ -1743,12 +1745,13 @@ void Features_TickFrame(struct GameWorld *w) {
         }
         /* Under the remastered rules the fire hurts what stands in it,
          * the TreeBurn the files name and never define (D-036). */
-        if (w->cfg.remastered && (w->feat_frame + mf->fx_serial) % FEATURE_BURN_EVERY == 0) {
+        if (TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED) &&
+            (w->feat_frame + mf->fx_serial) % FEATURE_BURN_EVERY == 0) {
             int32_t bx, by;
             if (Features_InstanceCentre(w, i, &bx, &by) == 0)
                 Units_ScorchAt(bx, by, FEATURE_BURN_REACH, FEATURE_BURN_DAMAGE);
         }
-        if (!w->cfg.remastered) {
+        if (!TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED)) {
             if (mf->spark != 0 && --mf->spark == 0) {
                 int sx = mf->tile_x, sz = mf->tile_z;
                 feat_spread(w, sx, sz);

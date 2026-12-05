@@ -364,7 +364,7 @@ TEST(another_format_version_is_refused) {
 }
 
 /* A format 1 file, from before enhancements, still lists and opens, and
- * plays the original's rules. */
+ * plays the original's rules with the remastered ones when it says so. */
 TEST(a_format_one_replay_plays_the_original_rules) {
     ASSERT_EQ_INT(0, rp_write(RP_FILE, 40, 1, NULL));
     static uint8_t buf[1 << 16];
@@ -395,7 +395,8 @@ TEST(a_format_one_replay_plays_the_original_rules) {
     TAK_Replay_Close(r);
     remove(RP_FILE);
     ASSERT_EQ_INT(1, got.version);
-    ASSERT_EQ_INT(0, (int)got.cfg.enhancements);
+    /* Format 1 carried only the remastered rules, as a byte. */
+    ASSERT_EQ_INT((int)(1u << TAK_ENH_REMASTERED), (int)got.cfg.enhancements);
     ASSERT_EQ_STR("Two Rivers", got.cfg.map_name);
     ASSERT_EQ_INT(40, commands);
 }

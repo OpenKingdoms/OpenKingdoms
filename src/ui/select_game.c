@@ -522,10 +522,10 @@ static void host_game(void) {
         (defaults.power_codes            ? TAK_ROOMOPT_POWER_CODES      : 0u) |
         (defaults.slow_game              ? TAK_ROOMOPT_SLOW_GAME        : 0u) |
         (defaults.crusades_balance       ? TAK_ROOMOPT_CRUSADES_BALANCE : 0u) |
-        (defaults.remastered             ? TAK_ROOMOPT_REMASTERED       : 0u) |
         /* On, as the original turns it on for a scripted map
          * (legacy:138696). It changes nothing on any other. */
         TAK_ROOMOPT_MAP_SCRIPT |
+        /* The remastered battlefield rides on its old bit among them. */
         TAK_Rules_ToRoomOptions(defaults.enhancements);
     if (first_map(cr.map_name, sizeof cr.map_name, cr.map_fingerprint) != 0) {
         /* Without a map the server would take the room and then refuse
@@ -824,17 +824,12 @@ static void fill_info(void) {
         snprintf(line, sizeof line, "That game plays %s, the same as you.",
                  want[0] ? want : TAK_ModSet_ActiveName());
         set_status(line);
-    } else if (r && r->compat == 0 && ((r->options & TAK_ROOMOPT_REMASTERED) ||
-                                       TAK_Rules_FromRoomOptions(r->options))) {
+    } else if (r && r->compat == 0 && TAK_Rules_FromRoomOptions(r->options)) {
         uint32_t enh = TAK_Rules_FromRoomOptions(r->options);
         const char *preset = TAK_Rules_PresetName(
             TAK_Rules_PresetOf(enh, TAK_Rules_ScopeMask(TAK_ENH_SIM)));
-        int rem = (r->options & TAK_ROOMOPT_REMASTERED) != 0;
         char line[SG_STATUS_MAX];
-        if (rem && enh)
-            snprintf(line, sizeof line, "That game plays the remastered battlefield rules "
-                     "and the %s enhancements.", preset);
-        else if (rem)
+        if (enh == (1u << TAK_ENH_REMASTERED))
             snprintf(line, sizeof line, "That game plays the remastered battlefield rules.");
         else
             snprintf(line, sizeof line, "That game plays the %s rules.", preset);
@@ -882,14 +877,14 @@ int SelectGame_RowText(int index, char *out, size_t cap) {
     TAK_ModSet_Label(s->mod_name, s->mod_version, mod, sizeof mod);
     const char *name = s->name[0] ? s->name : "(no name)";
     /* A room on the remastered battlefield rules says so (D-036), and one
-     * with enhancements names their preset. */
+     * with other enhancements names their preset. */
     char rules[48] = "";
     uint32_t enh = TAK_Rules_FromRoomOptions(s->options);
-    const char *preset = enh ? TAK_Rules_PresetName(
+    uint32_t rem = enh & (1u << TAK_ENH_REMASTERED);
+    const char *preset = (enh & ~rem) ? TAK_Rules_PresetName(
         TAK_Rules_PresetOf(enh, TAK_Rules_ScopeMask(TAK_ENH_SIM))) : "";
-    snprintf(rules, sizeof rules, "%s%s%s",
-             (s->options & TAK_ROOMOPT_REMASTERED) ? "Remastered" : "",
-             (s->options & TAK_ROOMOPT_REMASTERED) && preset[0] ? ", " : "", preset);
+    snprintf(rules, sizeof rules, "%s%s%s", rem ? "Remastered" : "",
+             rem && preset[0] ? ", " : "", preset);
     if (mod[0] && rules[0]) snprintf(out, cap, "%s (%s, %s)", name, mod, rules);
     else if (mod[0]) snprintf(out, cap, "%s (%s)", name, mod);
     else if (rules[0]) snprintf(out, cap, "%s (%s)", name, rules);

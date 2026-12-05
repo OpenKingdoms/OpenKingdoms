@@ -26,12 +26,16 @@ An enhancement that changes what the simulation computes has sim scope.
 Every machine in a match has to play it the same way, so it travels with the
 battle:
 
-- in the room's options word, the high 16 bits, one bit for each id
+- in the room's options word, the high 16 bits, one bit for each id, except
+  Remastered Battlefield, which keeps the bit it had as a room option
+  before the registry (`TAK_ROOMOPT_REMASTERED`), so older builds, the
+  relay's pages and the ledger read it as they always did
 - in START_GAME, so a rejoin, a drop in and a watcher build the same world
 - in a saved game's CFGB section, and so in the snapshots a match resyncs from
 - in the replay header
 - in the state hash, folded in only when any is on, so a battle on the
-  original's rules hashes exactly as it did before enhancements existed
+  original's rules, or on the remastered ones alone, hashes exactly as it
+  did before enhancements existed
 
 Local scope, for view, sound or interface changes on one machine, is
 reserved. The first local enhancement will make `TAK_Rules_On` read its bit
@@ -42,10 +46,35 @@ row is sim scope, and the protocol test fails on a local row.
 
 | Key | Name | What a player reads | Scope | Deviation |
 | --- | --- | --- | --- | --- |
+| `battlefield.remastered` | Remastered Battlefield | More scenery breaks, sweeping spells reach it, fire hurts and rubble blocks until swept | sim | D-036 |
 | `sight.true_3d` | True 3D sight | Sight reaches the same way in every direction, and a unit shows when any part of it is in sight | sim | D-061 |
 
-The Remastered Battlefield room option (D-036) predates this system and is
-not an enhancement yet. Enhanced does not turn it on.
+Remastered Battlefield was a room option of its own before the registry. A
+save, a snapshot or a replay that recorded it that way loads with the
+enhancement on. Its five rules are read where scenery, blasts, the walk grid
+and the computer's sweep and fire steps live, the one exception to a single
+owner path.
+
+## Considered and left always on
+
+These deviations were weighed as enhancements and left as they are, on in
+every game, by the owner's call.
+
+- D-024: an ally stops a shot and takes nothing from it.
+- D-021: clearing a tree or a rock pays its mana.
+- D-015: the sweep clears a building you own.
+- D-040: a unit at its leash still fights what it reaches.
+- D-048: a ranged unit turns on a flyer hitting a friend.
+- D-025: a unit lets go of a target its shots cannot reach.
+- M-012: ships keep apart by their hulls.
+- M-013: several builders take one building together.
+- M-009: a frame is held while a helper walks to it.
+- D-034: a lost skirmish plays on between the computers.
+- D-022: a building can be placed turned.
+- D-023: a formation move from a front end.
+- D-027: a factory still being built can take a queue.
+- D-037, D-041 and D-047: the minimap's left button, the Ctrl+D question and
+  the larger battle chat, which would need local scope.
 
 ## In code
 
@@ -102,9 +131,11 @@ file, under `Skirmish_GameOptions.Enhancements` and
 `Netgame_GameOptions.Enhancements`.
 
 The embedding API on the `unity-embed` branch is to wrap the call as
-`okx_set_enhancements(spec, lock)`, next to `okx_set_remastered`, when that
-branch next takes in main. Stars of Darien would then call it with
-"Enhanced" and lock 1.
+`okx_set_enhancements(spec, lock)` when that branch next takes in main. A
+host uses it from then on: Stars of Darien calls it with "Enhanced" and
+lock 1, which takes in Remastered Battlefield. `okx_set_remastered` stays
+for an older binding and only turns that one enhancement on or off in the
+host's rules, so it and an Enhanced spec can never disagree.
 
 ## Adding an enhancement
 

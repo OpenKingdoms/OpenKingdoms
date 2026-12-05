@@ -112,26 +112,16 @@ typedef struct BattleConfig {
      * stands on the start numbered for it, as it did when it was saved. */
     int numbered_starts;
 
-    /* The remastered battlefield rules (D-036): rocks, ruins, spires and
-     * grass break, the sweeping spells reach scenery, burning scenery
-     * hurts, and a wall's or a building's rubble blocks until swept.
-     * A room option, off by default. */
-    int remastered;
-
     /* 1 runs a scripted map's .crt, the room's Use Map Script
      * (legacy:139234). Only a match sets it: the original runs one in a
      * multiplayer game alone (legacy:177664). */
     int map_script;
 
-    /* The enhancements on, a bit for each by id (tak_rules.h). 0 is the
-     * original's rules. Code asks TAK_Rules_On, never the bits. */
+    /* The enhancements on, a bit for each by id (tak_rules.h), the
+     * remastered battlefield rules (D-036) among them. 0 is the original's
+     * rules. Code asks TAK_Rules_On, never the bits. */
     uint32_t enhancements;
 } BattleConfig;
-
-/* The lobby row that turns them on, and its help line. */
-#define TAK_REMASTERED_CAPTION "Remastered Battlefield"
-#define TAK_REMASTERED_TOOLTIP \
-    "More scenery breaks, sweeping spells reach it, fire hurts and rubble blocks until swept"
 
 
 /* Fill `cfg` with sensible skirmish defaults: 1 human (Aramon) + 1 AI

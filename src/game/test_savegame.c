@@ -1069,7 +1069,8 @@ TEST(a_save_keeps_its_enhancements_and_an_older_one_plays_classic) {
     Save_Close(r);
     ASSERT_EQ_INT(2, version);
     ASSERT_EQ_INT((int)all, (int)whole.enhancements);
-    ASSERT_EQ_INT(0, (int)older.enhancements);
+    /* Before the mask, the remastered rules were a flag, and still are. */
+    ASSERT_EQ_INT((int)(1u << TAK_ENH_REMASTERED), (int)older.enhancements);
     ASSERT_EQ_INT(0, older.numbered_starts);
 
     empty_the_battle();
@@ -1097,6 +1098,21 @@ TEST(a_save_keeps_its_enhancements_and_an_older_one_plays_classic) {
     ASSERT_NOT_NULL(Save_Section(r, TAK_SECT_CFGB, &version, &len));
     Save_Close(r);
     ASSERT_EQ_INT(1, version);
+
+    /* The remastered rules alone are what an older build knows, so CFGB 1
+     * with its flag, and they load as the enhancement. */
+    TAK_Rules_Set(&g_world->cfg, TAK_ENH_REMASTERED, 1);
+    ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
+    g_world->cfg.enhancements = 0;
+    r = Save_OpenFile(SCRATCH, err, sizeof(err));
+    ASSERT_NOT_NULL(r);
+    cfgb = Save_Section(r, TAK_SECT_CFGB, &version, &len);
+    ASSERT_NOT_NULL(cfgb);
+    memset(&older, 0, sizeof older);
+    Save_DebugReadConfig(cfgb, TAK_CFGB_WRITE_BYTES - 4, &older);
+    Save_Close(r);
+    ASSERT_EQ_INT(1, version);
+    ASSERT_EQ_INT(1, TAK_Rules_On(&older, TAK_ENH_REMASTERED));
 }
 
 TEST(every_world_scalar_survives) {

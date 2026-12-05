@@ -7,7 +7,8 @@ deviation needs a recorded reason.
 Some deviations are enhancements: off by default, so the original's rule
 plays, and on when a player or a game built on the engine chooses them.
 [ENHANCEMENTS.md](ENHANCEMENTS.md) lists them with their keys and says how
-to add one. Today that is D-061, true 3D sight.
+to add one. Today that is D-036, the remastered battlefield, and D-061,
+true 3D sight.
 
 Format per entry, in a few lines. Measurements and history go in the
 pull request, not here.
@@ -1608,12 +1609,13 @@ pull request, not here.
 - Citation: `wind_step` and `wind_rand` in `src/game/features.c`, the
   FEAT and WRLD sections in `src/game/savegame.c`.
 
-## D-036: Remastered battlefield rules, a room option
+## D-036: Remastered battlefield rules, an enhancement
 
-- Change: a row of our own on the skirmish screen and in the battle room
-  turns on the remastered battlefield rules. They are off by default,
-  always on in Stars of Darien, and the game list marks a room that
-  plays them. With them on:
+- Change: the Remastered Battlefield enhancement (`battlefield.remastered`,
+  docs/ENHANCEMENTS.md), a box in the Enhancements dialog of the skirmish
+  screen and the battle room, turns on the remastered battlefield rules.
+  It is off in Classic, on in Enhanced and in Stars of Darien, and the game
+  list marks a room that plays it. With it on:
   - Rocks, ruins, spires and grass break, at the damage their file gives
     or else 3000, 4000, 2000 and 200, and leave nothing. Lodestones,
     sacred sites, waves and sound emitters never break. The original
@@ -1643,14 +1645,13 @@ pull request, not here.
     model wall wrecks let units through.
 - Why: the rules make the field matter more, and they stay a choice so
   the original's game is the default everywhere but Stars of Darien.
-- Citation: `remastered` on the BattleConfig, TAK_ROOMOPT_REMASTERED on
-  CREATE_ROOM and START_GAME, the save's CFGB section, the replay header
-  and the state hash carry the option. `remaster_breakable_hp`,
+- Citation: `TAK_ENH_REMASTERED` in `src/core/rules.c`, carried as
+  TAK_ROOMOPT_REMASTERED on CREATE_ROOM and START_GAME, the CFGB flag, the
+  replay header and the state hash as before. `remaster_breakable_hp`,
   `remaster_leaves_rubble`, `Features_InstanceBlocks`,
   `Features_TickFrame` and `feat_spark_remastered` in
-  `src/game/features.c`, `blast_scenery` and `Units_ScorchAt` in
-  `src/render/units.c`, and `GUIDialog_AddOptionRow` in
-  `src/ui/gui_loader.c`.
+  `src/game/features.c`, and `blast_scenery` and `Units_ScorchAt` in
+  `src/render/units.c`.
 
 ## D-037: The minimap's left button looks when nothing of yours is selected
 

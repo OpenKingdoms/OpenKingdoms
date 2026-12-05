@@ -21,13 +21,15 @@
  * never reused, not even after its enhancement is retired. */
 typedef enum TAK_EnhId {
     TAK_ENH_TRUE_3D_SIGHT = 0,
+    TAK_ENH_REMASTERED = 1,
     /* One past the last id ever given. A new enhancement takes this and
      * moves it on. */
-    TAK_ENH_ID_END = 1
+    TAK_ENH_ID_END = 2
 } TAK_EnhId;
 
-/* A room carries the sim bits in the high half of its options word, so
- * ids stop here until the wire gives them a field of their own. */
+/* A room carries an enhancement in the high half of its options word, at
+ * 16 plus its id, so ids stop here until the wire gives them a field of
+ * their own. Remastered keeps the bit it had before, TAK_ROOMOPT_REMASTERED. */
 #define TAK_ENH_ID_LIMIT 16
 
 /* Local scope is reserved: the first local enhancement makes TAK_Rules_On
@@ -59,6 +61,7 @@ typedef struct TAK_EnhInfo {
     const char  *deviation;    /* its docs/MANUAL_DEVIATIONS.md entry */
     const char  *owner;        /* the one file that asks TAK_Rules_On for it */
     uint32_t     presets;      /* TAK_IN_PRESET of each preset it is in */
+    uint32_t     room_bit;     /* its bit in a room's options word */
 } TAK_EnhInfo;
 
 /* The one question the engine asks. NULL is the original's rules. Sim
@@ -66,6 +69,13 @@ typedef struct TAK_EnhInfo {
 static inline int TAK_Rules_On(const BattleConfig *rules, TAK_EnhId id) {
     return rules && (unsigned)id < TAK_ENH_ID_LIMIT &&
            ((rules->enhancements >> (unsigned)id) & 1u) != 0;
+}
+
+/* Turn one on or off, for a battle set up in code. */
+static inline void TAK_Rules_Set(BattleConfig *rules, TAK_EnhId id, int on) {
+    if (!rules || (unsigned)id >= TAK_ENH_ID_LIMIT) return;
+    if (on) rules->enhancements |= 1u << (unsigned)id;
+    else    rules->enhancements &= ~(1u << (unsigned)id);
 }
 
 /* The registry, in menu order. */
@@ -99,14 +109,18 @@ void TAK_Rules_Format(uint32_t mask, char *out, size_t cap);
 /* 0 when every bit is registered, else -1 and a reason a player reads. */
 int TAK_Rules_Check(uint32_t mask, char *why, size_t cap);
 
-/* The sim bits as they ride in a room's options word, and back. */
+/* The sim bits as they ride in a room's options word, and back. A bit of
+ * the high half no row takes reads back as one this build lacks. */
 uint32_t TAK_Rules_ToRoomOptions(uint32_t mask);
 uint32_t TAK_Rules_FromRoomOptions(uint32_t options);
+/* Every bit of the options word the enhancements own, to replace them. */
+uint32_t TAK_Rules_RoomBits(void);
 
 /* The host game's rules, docs/ENHANCEMENTS.md. Lock 0 is where a lobby
  * starts, lock 1 is every battle with the lobby read only and other rooms
  * refused. 0, or -1 with the reason. TA: Kingdoms never calls it. */
 int      TAK_Rules_SetHost(const char *spec, int lock, char *why, size_t cap);
+void     TAK_Rules_SetHostMask(uint32_t mask, int lock);
 uint32_t TAK_Rules_HostMask(void);
 int      TAK_Rules_HostLocked(void);
 /* What a lobby starts on: the host's mask when locked, else the kept spec

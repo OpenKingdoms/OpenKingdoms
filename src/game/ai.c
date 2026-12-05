@@ -1,4 +1,5 @@
 #include "tak_ai.h"
+#include "tak_rules.h"
 #include "tak_terrain.h"
 #include "tak_ai_influence.h"
 #include "tak_ai_squad.h"
@@ -5282,7 +5283,8 @@ static int ai_unit_stuck(const Unit *u) {
 static void ai_find_rubble(const GameWorld *world, const Unit *units,
                            int unit_count, int p) {
     g_ai_rubble_n = 0;
-    if (!world->cfg.remastered || (g_ai_tactics_off[p] & TAK_AI_TACTIC_SWEEP)) return;
+    if (!TAK_Rules_On(&world->cfg, TAK_ENH_REMASTERED) ||
+        (g_ai_tactics_off[p] & TAK_AI_TACTIC_SWEEP)) return;
     for (int i = 0; world->features && i < world->feature_count &&
                     g_ai_rubble_n < AI_RUBBLE_MAX; i++) {
         const struct MapFeature *mf = &world->features[i];
@@ -5344,7 +5346,8 @@ static int     g_ai_fire_n;
 
 static void ai_find_fires(const GameWorld *world, int p) {
     g_ai_fire_n = 0;
-    if (!world->cfg.remastered || (g_ai_tactics_off[p] & TAK_AI_TACTIC_FIRE)) return;
+    if (!TAK_Rules_On(&world->cfg, TAK_ENH_REMASTERED) ||
+        (g_ai_tactics_off[p] & TAK_AI_TACTIC_FIRE)) return;
     for (int i = 0; world->features && i < world->feature_count &&
                     g_ai_fire_n < AI_FIRE_MAX; i++) {
         if (world->features[i].fx != FEATURE_FX_BURNING) continue;

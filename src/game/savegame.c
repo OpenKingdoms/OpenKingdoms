@@ -657,9 +657,9 @@ _Static_assert(CT_END == TAK_COB_THREAD_BYTES,
 
 /* The reader understands each section up to this version. */
 #define VER_DEFS 1
-/* CFGB 2 carries enhancements. A save on the original's rules is still
- * written as 1, so an older build reads it, and one with any is refused
- * there rather than played on the wrong rules. */
+/* CFGB 2 carries enhancements. A save with none but the remastered rules,
+ * which version 1 carries as a flag, is still written as 1, so an older
+ * build reads it, and one with others is refused there. */
 #define VER_CFGB 2
 #define VER_WRLD 1
 #define VER_CAMR 1
@@ -2731,9 +2731,13 @@ static void encode_cfgb(uint8_t *p, const BattleConfig *cfg) {
         p[CFGB_STARTS + i] = (uint8_t)(sp > 0 && sp <= 255 ? sp : 0);
     }
     p[CFGB_FLAGS] = (uint8_t)((cfg->numbered_starts ? CFGB_F_NUMBERED : 0) |
-                              (cfg->remastered ? CFGB_F_REMASTERED : 0) |
+                              (TAK_Rules_On(cfg, TAK_ENH_REMASTERED) ? CFGB_F_REMASTERED : 0) |
                               (cfg->map_script ? CFGB_F_MAP_SCRIPT : 0));
     tak_put_u32(p + CFGB_ENH, cfg->enhancements);
+}
+
+static uint16_t cfgb_version(const BattleConfig *cfg) {
+    return (cfg->enhancements & ~(1u << TAK_ENH_REMASTERED)) ? VER_CFGB : 1;
 }
 
 static void decode_cfgb(const uint8_t *p, size_t len, BattleConfig *cfg) {
@@ -2764,10 +2768,11 @@ static void decode_cfgb(const uint8_t *p, size_t len, BattleConfig *cfg) {
         for (int i = 0; i < TAK_MAX_PLAYERS; i++)
             cfg->players[i].start_pos = p[CFGB_STARTS + i];
         cfg->numbered_starts = (p[CFGB_FLAGS] & CFGB_F_NUMBERED) ? 1 : 0;
-        cfg->remastered = (p[CFGB_FLAGS] & CFGB_F_REMASTERED) ? 1 : 0;
+        TAK_Rules_Set(cfg, TAK_ENH_REMASTERED, (p[CFGB_FLAGS] & CFGB_F_REMASTERED) != 0);
         cfg->map_script = (p[CFGB_FLAGS] & CFGB_F_MAP_SCRIPT) ? 1 : 0;
-        /* Saved before enhancements: the original's rules. */
-        if (len >= CFGB_WRITE_BYTES) cfg->enhancements = tak_get_u32(p + CFGB_ENH);
+        /* Saved before enhancements: the original's rules, and the
+         * remastered ones when its flag says so. */
+        if (len >= CFGB_WRITE_BYTES) cfg->enhancements |= tak_get_u32(p + CFGB_ENH);
     } else {
         /* Saved before claims: the seats stand where they were dealt then. */
         cfg->numbered_starts = 1;
@@ -3166,7 +3171,7 @@ static TAK_SaveWriter *save_compose(int keep, char *err, size_t err_cap) {
                                       TAK_SECT_F_REQUIRED, (uint32_t)written,
                                       TAK_DEFS_RECORD_BYTES, defs);
     if (rc == 0) rc = Save_AddSection(writer, TAK_SECT_CFGB,
-                                      w->cfg.enhancements ? VER_CFGB : 1,
+                                      cfgb_version(&w->cfg),
                                       TAK_SECT_F_REQUIRED, cfgb, sizeof(cfgb));
     if (rc == 0) rc = Save_AddSection(writer, TAK_SECT_WRLD, VER_WRLD,
                                       TAK_SECT_F_REQUIRED, wrld, sizeof(wrld));
