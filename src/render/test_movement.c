@@ -3970,10 +3970,9 @@ TEST(a_flyer_hooks_round_onto_a_point_off_its_facing) {
     ASSERT(worst_end <= 12 * 12);
 }
 
-/* The Black Dragon's rates flying at the map's west edge and sent back:
- * its turn would carry it off the map, and it slides along the 32 px rim
- * and comes round onto its point (D-051). A point in the rim is reached
- * on its edge. */
+/* The Black Dragon's rates flying at the map's west edge and sent back: its
+ * turn carries it nearly to the edge, which alone bounds a flyer
+ * (legacy:226359-226375), and it comes round onto its point (D-051). */
 TEST(a_flyer_turning_at_the_maps_edge_slides_along_its_rim) {
     ASSERT_NOT_NULL(mv_world());
     int w = mv_add_harpy();
@@ -3985,7 +3984,7 @@ TEST(a_flyer_turning_at_the_maps_edge_slides_along_its_rim) {
     ASSERT(h >= 0);
     Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
     ((Unit *)mv_unit(h))->heading = 4.7123890f;   /* test-only: facing west */
-    ASSERT(Units_OrderMove(h, 33, 1500));
+    ASSERT(Units_OrderMove(h, 0, 1500));
     for (int t = 0; t < 2000 && mv_unit(h)->world_x >= 110; t++) Units_TickEngines();
     float in = mv_unit(h)->cur_speed_ppt;
     ASSERT(Units_OrderMove(h, 1700, 1500));
@@ -3999,18 +3998,47 @@ TEST(a_flyer_turning_at_the_maps_edge_slides_along_its_rim) {
     }
     printf("(in at %.2f px a tick, least x %d, back after %d ticks) ", (double)in, least, back);
     ASSERT(in >= 1.8f);
-    ASSERT(least >= 32 && least <= 40);
+    ASSERT(least >= 0 && least < 32);
     ASSERT(back >= 0);
-    /* Sent to a point inside the rim, it ends its move on the rim. */
-    ASSERT(Units_OrderMove(h, 10, 1500));
+    /* Sent to a point off the map, it ends its move on the edge. */
+    ASSERT(Units_OrderMove(h, -40, 1500));
     int done = -1, at = -1;
     for (int t = 0; t < 2400 && done < 0; t++) {
         Units_TickEngines();
         if (mv_unit(h)->cmd_kind != UNIT_CMD_MOVE) { done = t; at = mv_unit(h)->world_x; }
     }
-    printf("(a point in the rim: move ends after %d ticks at x %d) ", done, at);
+    printf("(a point off the map: move ends after %d ticks at x %d) ", done, at);
     ASSERT(done >= 0);
-    ASSERT(at >= 32 && at <= 40);
+    ASSERT(at >= 0 && at <= 8);
+    /* Sent at the play area's east and south edges, its speed carries it
+     * past the border, where the original's flyers go too, and it comes
+     * back (legacy:224660-224661, legacy:226359-226375). */
+    static const int32_t edge[2][2] = { { 3030, 1500 }, { 1700, 2935 } };
+    for (int k = 0; k < 2; k++) {
+        ASSERT(Units_OrderMove(h, 1700, 1500));
+        for (int t = 0; t < 2400 && mv_dist2(mv_unit(h), 1700, 1500) > 12 * 12; t++)
+            Units_TickEngines();
+        ASSERT(Units_OrderMove(h, edge[k][0], edge[k][1]));
+        int32_t far = 0;
+        for (int t = 0; t < 2400 && mv_unit(h)->cmd_kind == UNIT_CMD_MOVE; t++) {
+            Units_TickEngines();
+            int32_t p = k ? mv_unit(h)->world_y : mv_unit(h)->world_x;
+            if (p > far) far = p;
+        }
+        ASSERT(Units_OrderMove(h, 1700, 1500));
+        back = -1;
+        for (int t = 0; t < 2400 && back < 0; t++) {
+            Units_TickEngines();
+            const Unit *u = mv_unit(h);
+            int32_t p = k ? u->world_y : u->world_x;
+            if (p > far) far = p;
+            if (mv_dist2(u, 1700, 1500) <= 12 * 12) back = t;
+        }
+        printf("(%s: out to %d, back after %d ticks) ", k ? "south" : "east", far, back);
+        ASSERT(far > (k ? MV_TILES * 16 - 128 : MV_TILES * 16 - 32));
+        ASSERT(far < MV_TILES * 16);
+        ASSERT(back >= 0);
+    }
     mv_end();
 }
 

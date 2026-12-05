@@ -15027,26 +15027,24 @@ static int unit_closing_to_strike(const Unit *u, const UnitDef *def) {
     return weapon_is_melee(&def->weapons[slot]);
 }
 
-/* The map's rim a flyer's step never goes further into, px. */
-#define AIR_RIM_PX 32
-
-/* A flyer's step ending in the map's rim further out than it began.
- * One back in from the rim is let be. */
+/* A flyer's step that leaves the map, 0 to W-1 by 0 to H-1, further than it
+ * began. The original bounds flyers by the map alone, not its border
+ * (legacy:226359-226375), so momentum can carry one past the border. */
 static int air_step_out(int32_t x0, int32_t y0, int32_t nx, int32_t ny) {
     const GameWorld *w = World_Get();
-    if (!w || w->map_pixels_w <= 2 * AIR_RIM_PX || w->map_pixels_h <= 2 * AIR_RIM_PX) return 0;
-    int32_t mw = w->map_pixels_w - AIR_RIM_PX, mh = w->map_pixels_h - AIR_RIM_PX;
-    return (nx < AIR_RIM_PX && nx < x0) || (ny < AIR_RIM_PX && ny < y0) ||
+    if (!w || w->map_pixels_w <= 0 || w->map_pixels_h <= 0) return 0;
+    const int32_t mw = w->map_pixels_w - 1, mh = w->map_pixels_h - 1;
+    return (nx < 0 && nx < x0) || (ny < 0 && ny < y0) ||
            (nx > mw && nx > x0) || (ny > mh && ny > y0);
 }
 
-/* A flyer's point on the rim's inner edge, so one in the rim is reached. */
+/* A flyer's point on the map, so one off it is reached at its edge. */
 static void air_rim_clamp(int32_t *x, int32_t *y) {
     const GameWorld *w = World_Get();
-    if (!w || w->map_pixels_w <= 2 * AIR_RIM_PX || w->map_pixels_h <= 2 * AIR_RIM_PX) return;
-    const int32_t mw = w->map_pixels_w - AIR_RIM_PX, mh = w->map_pixels_h - AIR_RIM_PX;
-    *x = *x < AIR_RIM_PX ? AIR_RIM_PX : *x > mw ? mw : *x;
-    *y = *y < AIR_RIM_PX ? AIR_RIM_PX : *y > mh ? mh : *y;
+    if (!w || w->map_pixels_w <= 0 || w->map_pixels_h <= 0) return;
+    const int32_t mw = w->map_pixels_w - 1, mh = w->map_pixels_h - 1;
+    *x = *x < 0 ? 0 : *x > mw ? mw : *x;
+    *y = *y < 0 ? 0 : *y > mh ? mh : *y;
 }
 
 /* A flyer carried on along its course at its speed for a tick in which
@@ -15494,7 +15492,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     int32_t nx = u->world_x + mx;
     int32_t ny = u->world_y + my;
     /* A flyer keeps only the part of its step that takes it no further
-     * out into the map's rim, so it slides along the edge as it turns. */
+     * off the map, so it slides along the edge as it turns. */
     if (flew && air_step_out(u->world_x, u->world_y, nx, u->world_y)) {
         nx = u->world_x; mx = 0; fx -= floorf(fx);
     }
@@ -17560,7 +17558,7 @@ static void hover_glide(Unit *u, const UnitDef *def, int turning, float bearing,
     int32_t mx = (int32_t)floorf(fx), my = (int32_t)floorf(fy);
     int32_t nx = u->world_x + mx, ny = u->world_y + my;
     if (air_step_out(u->world_x, u->world_y, nx, ny)) {
-        /* The map's edge stops it, as its points stay 32 px inside. */
+        /* The map's edge stops it. */
         u->cur_speed_ppt = 0.0f;
         mx = my = 0;
         nx = u->world_x;
