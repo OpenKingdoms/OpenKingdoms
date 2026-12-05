@@ -5489,20 +5489,22 @@ TEST(a_drawn_arrow_is_lost_when_its_target_dies) {
     ASSERT_EQ_INT(other, next);
 }
 
-/* A caster with 200 mana drawing a spell of 50 at a target, killed
- * kill_at ticks into the draw when kill_at > 0. Its mana at the draw
- * and 150 ticks on, -1 when it never drew. */
-static int lf_cast(int kill_at, float *at_draw, float *later) {
+/* A caster of veteran level `level` with `mana` drawing a spell of 50 at
+ * a target, killed kill_at ticks into the draw when kill_at > 0. Its mana
+ * at the draw and 150 ticks on, -1 when it never drew. */
+static int lf_cast_ex(int level, float mana, int kill_at, float *at_draw, float *later) {
     *at_draw = *later = -1.0f;
     if (!lf_world(0, 0) || lf_drawing(LF_FIREBALL) != 0) return -1;
     UnitDef *d = lf_def(LF_FIREBALL);
     d->max_mana = 200;
+    d->kill_xp_value = 10;
     d->weapons[0].mana_per_shot = 50;
     int c = lf_spawn(LF_FIREBALL, 1, LF_SX, LF_ROW);
     int t = lf_spawn(LF_TARGET, 2, LF_SX + 160, LF_ROW);
     if (c < 0 || t < 0) return -1;
+    Units_DebugSetVeteranLevel(c, level);
     lf_ticks(2);
-    Units_DebugSetMana(c, 200.0f);
+    Units_DebugSetMana(c, mana);
     if (!Units_OrderAttack(c, t)) return -1;
     int prev = 0, draw = -1;
     for (int i = 0; i < 600; i++) {
@@ -5524,9 +5526,14 @@ static int lf_cast(int kill_at, float *at_draw, float *later) {
     return draw;
 }
 
+static int lf_cast(int kill_at, float *at_draw, float *later) {
+    return lf_cast_ex(0, 200.0f, kill_at, at_draw, later);
+}
+
 /* A caster pays for a drawn spell when it leaves, not when the draw
  * starts (legacy:249341-249342, legacy:249460-249461), so one whose
- * target dies during the cast keeps its mana. */
+ * target dies during the cast keeps its mana. A veteran pays manapershot
+ * over its veteran multiplier (legacy:250539-250547), half at level 10. */
 TEST(a_caster_pays_for_a_spell_as_it_leaves) {
     float at_draw = 0, later = 0, lost_at_draw = 0, lost_later = 0;
     int draw = lf_cast(0, &at_draw, &later);
@@ -5538,6 +5545,18 @@ TEST(a_caster_pays_for_a_spell_as_it_leaves) {
     ASSERT(later < 199.0f);
     ASSERT(lost_at_draw >= 199.0f);
     ASSERT(lost_later >= 199.0f);
+
+    float d10 = 0, l10 = 0, d0 = 0, l0 = 0;
+    ASSERT(lf_cast_ex(10, 200.0f, 0, &d10, &l10) >= 0);
+    printf("(after a cast at level 10: %.2f) ", l10);
+    ASSERT(l10 - later > 24.99f && l10 - later < 25.01f);
+    /* With 30 mana a spell of 50 is too dear for a recruit, not at
+     * level 10. */
+    (void)lf_cast_ex(0, 30.0f, 0, &d0, &l0);
+    ASSERT(lf_cast_ex(10, 30.0f, 0, &d10, &l10) >= 0);
+    printf("(30 mana left: %.2f a recruit, %.2f at level 10) ", l0, l10);
+    ASSERT(l0 > 29.99f);
+    ASSERT(l10 > 4.99f && l10 < 5.01f);
 }
 
 /* A blow the target steps out of before it lands strikes nothing, and

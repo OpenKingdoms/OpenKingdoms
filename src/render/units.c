@@ -4740,6 +4740,31 @@ void Units_DebugSetVeteranLevel(int handle, int level) {
     u->experience_pts = level * d->kill_xp_value;
 }
 
+/* A veteran pays manapershot over its veteran multiplier (legacy:250539),
+ * in tenths as the damage scale does. A player's pool pays whole mana,
+ * never less than one, so its may-fire test and its charge agree. The
+ * tenths take 64 bits, and the pool cost stops at the largest float under
+ * 2^31 so the caller's (int32_t) cast holds. */
+static float shot_mana_cost(const Unit *u, const UnitDef *def,
+                            const UnitWeapon *wp) {
+    if (wp->mana_per_shot <= 0) return 0.0f;
+    int level = Units_GetVeteranLevel((int)(u - g_units));
+    int64_t tenths = (int64_t)wp->mana_per_shot * 10;
+    if (def->max_mana > 0)
+        return (float)tenths / (float)(10 + level);
+    int64_t pool_cost = tenths / (10 + level);
+    if (pool_cost > 0x7FFFFF80) pool_cost = 0x7FFFFF80;
+    return (float)(pool_cost < 1 ? 1 : pool_cost);
+}
+
+float Units_ShotManaCost(int handle, int slot) {
+    if (handle < 0 || handle >= g_unit_count) return 0.0f;
+    const Unit *u = &g_units[handle];
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!d || slot < 0 || slot >= d->num_weapons) return 0.0f;
+    return shot_mana_cost(u, d, &d->weapons[slot]);
+}
+
 static int unit_terrain_walkable(const GameWorld *w, const UnitDef *def,
                                  int32_t x, int32_t y);
 static const MoveClassDef *unit_move_class(const GameWorld *w,
@@ -16218,13 +16243,13 @@ static void tick_weapon_draw(Unit *u, int shooter_idx, int slot,
     /* The shot pays as it leaves, what there is to pay with
      * (legacy:249460-249461). */
     if (wp->mana_per_shot > 0) {
+        float cost = shot_mana_cost(u, def, wp);
         if (def->max_mana > 0) {
-            if (u->mana >= (float)wp->mana_per_shot)
-                u->mana -= (float)wp->mana_per_shot;
+            if (u->mana >= cost) u->mana -= cost;
         } else {
             GameWorld *w = World_Get();
             if (w) (void)Economy_TrySpend(&w->economy, u->player_id,
-                                          wp->mana_per_shot);
+                                          (int32_t)cost);
         }
     }
     if (ground) {
@@ -17271,19 +17296,20 @@ static void unit_fire_slot(Unit *u, int i, const UnitDef *def, int slot,
                     (ground || tgt >= 0);
         int may_fire = 1;
         if (wp->mana_per_shot > 0) {
+            float cost = shot_mana_cost(u, def, wp);
             if (def->max_mana > 0) {
-                if (u->mana < (float)wp->mana_per_shot) may_fire = 0;
-                else if (!draws) u->mana -= (float)wp->mana_per_shot;
+                if (u->mana < cost) may_fire = 0;
+                else if (!draws) u->mana -= cost;
             } else {
                 GameWorld *w = World_Get();
                 if (!w) {
                     may_fire = 0;
                 } else if (draws) {
-                    if (Economy_GetMana(&w->economy, u->player_id) <
-                        wp->mana_per_shot) may_fire = 0;
+                    if ((float)Economy_GetMana(&w->economy, u->player_id) <
+                        cost) may_fire = 0;
                 } else if (!Economy_TrySpend(&w->economy,
                                              u->player_id,
-                                             wp->mana_per_shot)) {
+                                             (int32_t)cost)) {
                     may_fire = 0;
                 }
             }
@@ -17473,10 +17499,9 @@ static void caster_weapon_fallback(Unit *u, const UnitDef *def) {
     if (slot < 0 || slot >= def->num_weapons) slot = 0;
     float mana = -1.0f;
     while (slot > 0) {
-        int32_t cost = def->weapons[slot].mana_per_shot;
-        if (cost <= 0) break;
+        if (def->weapons[slot].mana_per_shot <= 0) break;
         if (mana < 0.0f) mana = caster_mana_available(u, def);
-        if (mana >= (float)cost) break;
+        if (mana >= shot_mana_cost(u, def, &def->weapons[slot])) break;
         slot--;
     }
     int from = u->weapon_slot;

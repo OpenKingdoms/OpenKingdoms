@@ -2108,6 +2108,10 @@ int               Units_DebugHealthBarRect(int handle, SDL_Rect *out);
 int               Units_GetHealthBarsOn(void);
 /* The unit's own mana reserve. Returns 0 for a unit without one. */
 int               Units_GetMana(int handle, float *out_cur, float *out_max);
+/* What one shot of weapon `slot` costs this unit in mana, a veteran's
+ * discount taken off, in whole mana and at least 1 from a player's pool.
+ * 0 for a weapon that costs none. */
+float             Units_ShotManaCost(int handle, int slot);
 /* The scales a mission's script sets with SetAttribute, in percent.
  * A set clamps to 1..10000. 100 is the unit as authored. */
 int               Units_SetAttackPercent(int handle, int pct);
