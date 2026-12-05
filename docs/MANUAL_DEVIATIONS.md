@@ -1054,6 +1054,9 @@ pull request, not here.
     the pad to its cell test (legacy:9363-9382).
   - An aura between two ships reaches from hull line to hull line, not
     centre to centre (legacy:237131-237139).
+  - A blade between two ships reaches once their hulls come within half
+    a cell, where the original's blade reaches once the cells touch
+    (legacy:246390-246403).
 - Why: the original keeps units apart by their move class's cells alone
   (legacy:163193-163195, legacy:219329-219340), and a ship's class is a
   square one and a half to three times shorter than its hull, so fleets

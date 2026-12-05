@@ -13679,6 +13679,17 @@ static int ship_hulls_apart(const UnitDef *d, int32_t x, int32_t y,
     return ship_hull_d2(&a, &b) >= need * need;
 }
 
+/* Two ships touch once their hulls come within half a cell. The hulls
+ * hold them further apart than the original's cells would (M-012). */
+#define UNIT_HULL_CONTACT_PX 8.0f
+static int ships_touch(const Unit *u, const Unit *t) {
+    const UnitDef *ud = def_hull(u->def_idx);
+    const UnitDef *td = ud ? def_hull(t->def_idx) : NULL;
+    return td && !ship_hulls_apart(ud, u->world_x, u->world_y, u->heading, td,
+                                   t->world_x, t->world_y, t->heading,
+                                   UNIT_HULL_CONTACT_PX);
+}
+
 /* Whether ship d sails from (x0, y0) straight to (x1, y1) without coming
  * closer to another hull than margin, past any it starts against. */
 static int ship_lane_clear(const UnitDef *d, int self, int32_t x0, int32_t y0,
@@ -15200,10 +15211,11 @@ static int64_t unit_reach_d2(const Unit *u, const Unit *t) {
 /* Squared gap between the tiles two walkers hold, zero when they touch.
  * Walkers hold their cells here, so two bodies in contact can stand
  * up to 47 px apart centre to centre (M-005). A structure keeps
- * unit_reach_d2's footprint measure. */
+ * unit_reach_d2's footprint measure. Two ships touch by their hulls. */
 static int64_t unit_body_gap_d2(const Unit *u, const Unit *t) {
     const UnitDef *td = Units_GetDef(t->def_idx);
     if (!td || td->max_velocity <= 0.0f) return unit_reach_d2(u, t);
+    if (ships_touch(u, t)) return 0;
     int ufx, ufz, tfx, tfz;
     unit_occ_fp(u, &ufx, &ufz);
     unit_occ_fp(t, &tfx, &tfz);
