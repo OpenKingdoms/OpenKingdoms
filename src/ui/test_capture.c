@@ -213,7 +213,9 @@ TEST(the_scout_walks_in_a_skirmish_and_never_in_a_match) {
 
     ASSERT_EQ_INT(1, Capture_ScoutTick(w, 2, 1000));
     ASSERT_EQ_INT(0, Capture_ScoutTick(w, 3, 1000));
-    int32_t max_x = w->map_pixels_w - w->viewport_w, max_y = w->map_pixels_h - w->viewport_h;
+    /* Short of the border, the play area's corner (legacy:224660-224661). */
+    int32_t max_x = w->map_pixels_w - 32 - w->viewport_w;
+    int32_t max_y = w->map_pixels_h - 128 - w->viewport_h;
     ASSERT(w->cam_x >= 0 && w->cam_x <= max_x);
     ASSERT(w->cam_y >= 0 && w->cam_y <= max_y);
     /* Half the capture in, the walk turns back. */

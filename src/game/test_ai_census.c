@@ -360,9 +360,28 @@ int Units_OrderUnload(int handle, int32_t world_x, int32_t world_y) {
 }
 
 int Units_WeaponIsMelee(int def_idx, int slot) { (void)def_idx; (void)slot; return 0; }
+/* A recruit's cost: the mock units have no veteran level. */
+float Units_ShotManaCost(int handle, int slot) {
+    if (handle < 0 || handle >= g_unit_count) return 0.0f;
+    const UnitDef *d = Units_GetDef(g_units[handle].def_idx);
+    if (!d || slot < 0 || slot >= d->num_weapons) return 0.0f;
+    return (float)d->weapons[slot].mana_per_shot;
+}
 int Units_CanStandAt(int handle, int32_t world_x, int32_t world_y) {
     (void)handle; (void)world_x; (void)world_y;
     return 1;
+}
+
+int Units_ToggleSelfDestruct(const int *handles, int n) { (void)handles; return n; }
+int Units_SelfDestructing(int handle) { (void)handle; return 0; }
+int Units_OrderRepair(int handle, int target_handle) {
+    (void)handle; (void)target_handle;
+    return 1;
+}
+int Units_IsBuildSiteClearWithout(int def_idx, int32_t world_x, int32_t world_y,
+                                  int without) {
+    (void)without;
+    return Units_IsBuildSiteClear(def_idx, world_x, world_y);
 }
 
 /* As units.c: the lowest dead slot, else a new one, under construction

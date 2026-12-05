@@ -438,10 +438,43 @@ int Units_OrderUnload(int handle, int32_t world_x, int32_t world_y) {
 
 static int g_melee_def = -1;
 int Units_WeaponIsMelee(int def_idx, int slot) { (void)slot; return def_idx == g_melee_def; }
+/* A recruit's cost: the mock units have no veteran level. */
+float Units_ShotManaCost(int handle, int slot) {
+    if (handle < 0 || handle >= g_unit_count) return 0.0f;
+    const UnitDef *d = Units_GetDef(g_units[handle].def_idx);
+    if (!d || slot < 0 || slot >= d->num_weapons) return 0.0f;
+    return (float)d->weapons[slot].mana_per_shot;
+}
 static int g_stand_nowhere;
 int Units_CanStandAt(int handle, int32_t world_x, int32_t world_y) {
     (void)handle; (void)world_x; (void)world_y;
     return !g_stand_nowhere;
+}
+
+/* The self destructs the AI asked for, by handle, and the repairs. */
+static int g_selfd[MOCK_UNITS];
+static int g_selfd_calls;
+static int g_repair_calls;
+int Units_ToggleSelfDestruct(const int *handles, int n) {
+    for (int k = 0; k < n; k++) {
+        if (handles[k] < 0 || handles[k] >= MOCK_UNITS) continue;
+        g_selfd[handles[k]] = !g_selfd[handles[k]];
+        g_selfd_calls++;
+    }
+    return n;
+}
+int Units_SelfDestructing(int handle) {
+    return handle >= 0 && handle < MOCK_UNITS && g_selfd[handle];
+}
+int Units_OrderRepair(int handle, int target_handle) {
+    (void)handle; (void)target_handle;
+    g_repair_calls++;
+    return 1;
+}
+int Units_IsBuildSiteClearWithout(int def_idx, int32_t world_x, int32_t world_y,
+                                  int without) {
+    (void)without;
+    return Units_IsBuildSiteClear(def_idx, world_x, world_y);
 }
 
 int Units_BeginBuildingForUnit(int builder_handle,
@@ -506,6 +539,9 @@ static void reset_mock(GameWorld *w) {
     memset(g_buildable_counts, 0, sizeof(g_buildable_counts));
     memset(g_buildables, 0, sizeof(g_buildables));
     g_unit_count = 0;
+    memset(g_selfd, 0, sizeof(g_selfd));
+    g_selfd_calls = 0;
+    g_repair_calls = 0;
     g_begin_calls = 0;
     memset(g_begun_of, 0, sizeof(g_begun_of));
     g_last_builder = -1;
@@ -1068,6 +1104,50 @@ static int test_ai_builds_lodestone_on_sacred_pad(void) {
 
     TAK_AI_TickSkirmish(&w);
     ASSERT_EQ_INT(0, g_begin_calls);
+
+    /* A captured builder beside a free pad takes it while the monarch
+     * far off leaves it, and a caster the monarch can raise is no
+     * lodestone (legacy:163237). */
+    setup_ai_progression_fixture(&w);
+    w.cfg.monarch_expendable = 1;
+    g_defs[1].yardmap_sacred = 1;
+    g_defs[1].footprint_x = 2;
+    g_defs[1].footprint_z = 2;
+    g_buildables[0][1] = 5;
+    strcpy(g_defs[4].unitname, "TARTB");
+    strcpy(g_defs[4].category, "TAR BUILDER");
+    g_defs[4].cap_flags = UNIT_CAP_BUILDER;
+    g_defs[4].max_velocity = 1.4f;
+    g_defs[4].worker_time = 10.0f;
+    g_buildable_counts[4] = 1;
+    g_buildables[4][0] = 1;
+    strcpy(g_defs[5].unitname, "ZONHARP");
+    strcpy(g_defs[5].category, "ZON ATTACK");
+    g_defs[5].max_velocity = 3.5f;
+    g_defs[5].num_weapons = 1;
+    g_defs[5].max_mana = 1000;
+    g_sacred_registered = 1;
+    g_sacred_def.sacred_site = 2.0f;
+    g_sacred_def.footprint_x = 2;
+    g_sacred_def.footprint_z = 2;
+    w.features = &pad;
+    w.feature_count = 1;
+    g_unit_count = 3;
+    g_units[0].world_x = 4000;
+    g_units[0].world_y = 4000;
+    g_units[1] = g_units[0];
+    g_units[1].def_idx = 4;
+    g_units[1].world_x = 40 * 16 + 16;
+    g_units[1].world_y = 24 * 16 + 64;
+    g_units[2] = g_units[0];
+    g_units[2].def_idx = 5;
+    g_units[2].world_x = 3000;
+    g_units[2].world_y = 3000;
+
+    TAK_AI_TickSkirmish(&w);
+    ASSERT_EQ_INT(1, g_begin_calls);
+    ASSERT_EQ_INT(1, g_last_builder);
+    ASSERT_EQ_INT(1, g_last_build_def);
     return 0;
 }
 
@@ -2707,6 +2787,8 @@ static int test_ai_remembers_a_site_its_builder_gave_up_on(void) {
 static int test_ai_failed_sites_are_hashed_and_saved(void) {
     GameWorld w;
     setup_ai_progression_fixture(&w);
+    /* A seat without the upgrades keeps no readings (A-020). */
+    TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_UPGRADE);
     TAK_AI_TickSkirmish(&w);
     uint32_t before = TAK_SimHash_AI(TAK_SIM_HASH_SEED);
     TAK_AI_NotifyGiveUp(0);
@@ -2726,6 +2808,9 @@ static int test_ai_failed_sites_are_hashed_and_saved(void) {
     /* What a build before this one wrote is this payload's prefix: the
      * groups and who is in them first, then the strength seen at the
      * target, then the wave reachability tail, then the failed sites. */
+    /* A build before the upgrades wrote none of theirs. */
+    ASSERT_EQ_INT(0, TAK_AI_LoadState(buf, TAK_AI_DebugStateBytesBeforeUpgrade()));
+    ASSERT_TRUE(TAK_SimHash_AI(TAK_SIM_HASH_SEED) == after);
     /* A build with one ferry a seat wrote none of the rest. */
     ASSERT_EQ_INT(0, TAK_AI_LoadState(buf, TAK_AI_DebugStateBytesBeforeSea()));
     ASSERT_TRUE(TAK_SimHash_AI(TAK_SIM_HASH_SEED) == after);
@@ -2755,6 +2840,134 @@ static int test_ai_failed_sites_are_hashed_and_saved(void) {
     ASSERT_TRUE(TAK_SimHash_AI(TAK_SIM_HASH_SEED) == before);
     ASSERT_EQ_INT(-1, TAK_AI_LoadState(buf, old_n - 1u));
     free(buf);
+    return 0;
+}
+
+/* A-020. A seat at peace and growing with no free pad takes down its
+ * basic lodestone nearest home, and only that, and its tier II builder
+ * raises the better one on the same pad. What is under way is in the
+ * hash and the save. Mode 0 is without the tactic, 2 with a free pad. */
+static int test_ai_upgrades_a_home_lodestone(int mode) {
+    GameWorld w;
+    setup_ai_progression_fixture(&w);
+    if (mode == 0) TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_UPGRADE);
+    w.num_start_positions = 1;
+    w.start_positions[0].player = 2;
+    w.start_positions[0].x = 64;
+    w.start_positions[0].z = 64;
+    g_defs[1].yardmap_sacred = 1;
+    g_defs[1].footprint_x = 2;
+    g_defs[1].footprint_z = 2;
+    strcpy(g_defs[6].unitname, "TARPRIES");
+    strcpy(g_defs[6].category, "TAR BUILDER");
+    g_defs[6].cap_flags = UNIT_CAP_BUILDER;
+    g_defs[6].max_velocity = 1.0f;
+    g_defs[6].worker_time = 10.0f;
+    g_buildable_counts[6] = 1;
+    g_buildables[6][0] = 7;
+    strcpy(g_defs[7].unitname, "TARMANA");
+    strcpy(g_defs[7].category, "TAR");
+    g_defs[7].yardmap_sacred = 1;
+    g_defs[7].footprint_x = 3;
+    g_defs[7].footprint_z = 3;
+    g_defs[7].mogrium_storage = 1000;
+    g_defs[7].mogrium_income_per_sec = 20.0f;
+    g_buildable_counts[0] = 0;
+    g_sacred_registered = 1;
+    g_sacred_def.sacred_site = 1.0f;
+    g_sacred_def.footprint_x = 2;
+    g_sacred_def.footprint_z = 2;
+    static struct MapFeature pads[3];
+    memset(pads, 0, sizeof(pads));
+    pads[0].tile_x = 100;   /* the far one */
+    pads[0].tile_z = 64;
+    pads[1].tile_x = 70;    /* the one nearest home */
+    pads[1].tile_z = 64;
+    pads[2].tile_x = 40;    /* free */
+    pads[2].tile_z = 120;
+    w.features = pads;
+    w.feature_count = 2;
+    g_unit_count = 5;
+    g_units[0].world_x = 1024;
+    g_units[0].world_y = 900;
+    for (int k = 1; k < 5; k++) g_units[k] = g_units[0];
+    g_units[1].def_idx = 1;
+    g_units[1].world_x = 100 * 16 + 16;
+    g_units[1].world_y = 64 * 16 + 16;
+    g_units[2].def_idx = 1;
+    g_units[2].world_x = 70 * 16 + 16;
+    g_units[2].world_y = 64 * 16 + 16;
+    g_units[3].def_idx = 6;
+    g_units[3].world_x = 1300;
+    g_units[3].world_y = 1300;
+    g_units[4].def_idx = 2;    /* a castle, never to be taken down */
+    g_units[4].world_x = 900;
+    g_units[4].world_y = 1100;
+
+    /* Two minutes with nothing grown: nothing is taken down. */
+    int t = hf_run_ticks(&w, 120, 130);
+    ASSERT_EQ_INT(0, TAK_AI_DebugUpgradeStage(2));
+    g_units[5] = g_units[0];
+    g_units[5].def_idx = 3;
+    g_unit_count = 6;
+    if (mode == 2) w.feature_count = 3;
+    t = hf_run_ticks(&w, t + 60, 4);
+    if (mode != 1) {
+        ASSERT_EQ_INT(0, TAK_AI_DebugUpgradeStage(2));
+        ASSERT_EQ_INT(0, g_selfd_calls);
+        return 0;
+    }
+    /* Grown and at peace: the priest walks to the pad nearest home. */
+    ASSERT_EQ_INT(1, TAK_AI_DebugUpgradeStage(2));
+    ASSERT_EQ_INT(3, g_last_move_handle);
+    ASSERT_EQ_INT(0, g_selfd_calls);
+
+    /* Beside it, the lodestone counts down, and nothing else. */
+    g_units[3].world_x = 70 * 16 + 16;
+    g_units[3].world_y = 64 * 16 + 88;
+    g_units[3].cmd_kind = UNIT_CMD_NONE;
+    t = hf_run_ticks(&w, t + 60, 1);
+    ASSERT_EQ_INT(2, TAK_AI_DebugUpgradeStage(2));
+    ASSERT_EQ_INT(1, g_selfd_calls);
+    ASSERT_EQ_INT(1, g_selfd[2]);
+
+    /* It is in the hash and comes back from a save. */
+    uint32_t h = TAK_SimHash_AI(TAK_SIM_HASH_SEED);
+    unsigned int n = TAK_AI_StateBytes();
+    unsigned char *buf = (unsigned char *)malloc(n);
+    ASSERT_TRUE(buf != NULL);
+    TAK_AI_SaveState(buf);
+    TAK_AI_BeginMatch(0);
+    ASSERT_TRUE(TAK_SimHash_AI(TAK_SIM_HASH_SEED) != h);
+    ASSERT_EQ_INT(0, TAK_AI_LoadState(buf, n));
+    free(buf);
+    ASSERT_EQ_INT(2, TAK_AI_DebugUpgradeStage(2));
+    ASSERT_TRUE(TAK_SimHash_AI(TAK_SIM_HASH_SEED) == h);
+
+    /* Gone: the priest raises the divine one, the pad's top left cell its own. */
+    g_units[2].alive = 0;
+    int begun = g_begin_calls;
+    t = hf_run_ticks(&w, t + 60, 1);
+    ASSERT_EQ_INT(3, TAK_AI_DebugUpgradeStage(2));
+    ASSERT_EQ_INT(begun + 1, g_begin_calls);
+    ASSERT_EQ_INT(3, g_last_builder);
+    ASSERT_EQ_INT(7, g_last_build_def);
+    ASSERT_EQ_INT(70 * 16 + 24, g_last_build_x);
+    ASSERT_EQ_INT(64 * 16 + 24, g_last_build_y);
+
+    /* Up and finished: done, one upgrade. */
+    g_units[6] = g_units[0];
+    g_units[6].def_idx = 7;
+    g_units[6].world_x = 70 * 16 + 24;
+    g_units[6].world_y = 64 * 16 + 24;
+    g_unit_count = 7;
+    g_units[3].cmd_kind = UNIT_CMD_NONE;
+    g_units[3].build_target = -1;
+    hf_run_ticks(&w, t + 60, 1);
+    ASSERT_EQ_INT(0, TAK_AI_DebugUpgradeStage(2));
+    ASSERT_EQ_INT(1, TAK_AI_DebugCount(2, TAK_AI_COUNT_UPGRADES));
+    ASSERT_EQ_INT(1, g_selfd_calls);
+    ASSERT_EQ_INT(0, g_selfd[4] + g_selfd[1] + g_selfd[0]);
     return 0;
 }
 
@@ -5449,29 +5662,22 @@ static int test_ai_steps_out_toward_the_unit_it_attacks(void) {
     return 0;
 }
 
-/* A-012. A fighter the profile does not name weighs what the named
- * fighters in its build list weigh on average, so a castle's unnamed
- * Centaur is not most of what it trains. The original gives such a
- * type 100 (legacy:19792), and with the bit off it keeps our old 50. */
-static int test_ai_an_unnamed_fighter_weighs_as_its_peers(void) {
+/* A profile weight multiplies the 100 every type starts at and clamps
+ * it, so 1 or more is 100 and only 0 keeps a type out (legacy:19792,
+ * legacy:20087-20095). */
+static int test_ai_a_profile_weight_switches_a_type_on_or_off(void) {
     GameWorld w;
     setup_ai_progression_fixture(&w);
-    for (int d = 4; d <= 5; d++) {
-        g_defs[d] = g_defs[3];
-        g_buildables[2][d - 3] = d;
-    }
+    for (int d = 4; d <= 6; d++) g_defs[d] = g_defs[3];
     strcpy(g_defs[4].unitname, "VERCEN");
     strcpy(g_defs[5].unitname, "VERKNIGH");
-    g_buildable_counts[2] = 3;
-    g_mock_profile = "weight TARTROOP 8\nweight VERKNIGH 4\n";
+    strcpy(g_defs[6].unitname, "VERPAL");
+    g_mock_profile = "weight TARTROOP 8\nweight VERKNIGH 0\nweight VERPAL 0.5\n";
     TAK_AI_ResetProfile();
-    ASSERT_EQ_INT(6, (int)TAK_AI_DebugWeightOf(2, 4));
-    ASSERT_EQ_INT(8, (int)TAK_AI_DebugWeightOf(2, 3));
-    ASSERT_EQ_INT(4, (int)TAK_AI_DebugWeightOf(2, 5));
-    /* A type that is no fighter keeps the default. */
-    ASSERT_EQ_INT(50, (int)TAK_AI_DebugWeightOf(2, 2));
-    TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_MIX);
-    ASSERT_EQ_INT(50, (int)TAK_AI_DebugWeightOf(2, 4));
+    ASSERT_EQ_INT(100, (int)TAK_AI_DebugWeightOf(2, 3));
+    ASSERT_EQ_INT(100, (int)TAK_AI_DebugWeightOf(2, 4));
+    ASSERT_EQ_INT(0, (int)TAK_AI_DebugWeightOf(2, 5));
+    ASSERT_EQ_INT(50, (int)TAK_AI_DebugWeightOf(2, 6));
     return 0;
 }
 
@@ -6101,6 +6307,8 @@ int main(void) {
     if (test_ai_a_starved_castle_passes_over_a_dear_troop() != 0) return 1;
     if (test_ai_a_walking_producer_is_paced_as_a_castle() != 0) return 1;
     if (test_ai_failed_sites_are_hashed_and_saved() != 0) return 1;
+    for (int mode = 0; mode < 3; mode++)
+        if (test_ai_upgrades_a_home_lodestone(mode) != 0) return 1;
     if (test_ai_expands_to_a_pad_it_can_walk_to() != 0) return 1;
     if (test_ai_factory_trains_a_builder_by_the_originals_weight() != 0) return 1;
     if (test_htn_decomposes_the_attack() != 0) return 1;
@@ -6164,7 +6372,7 @@ int main(void) {
     if (test_ai_sweeps_the_rubble_a_unit_is_stuck_at() != 0) return 1;
     if (test_ai_steps_out_of_a_fire_that_hurts() != 0) return 1;
     if (test_ai_steps_out_toward_the_unit_it_attacks() != 0) return 1;
-    if (test_ai_an_unnamed_fighter_weighs_as_its_peers() != 0) return 1;
+    if (test_ai_a_profile_weight_switches_a_type_on_or_off() != 0) return 1;
     if (test_htn_group_holds_or_presses_on() != 0) return 1;
     if (test_ai_settles_the_far_pads_with_cover() != 0) return 1;
     if (test_ai_a_group_that_wins_holds_or_presses_on() != 0) return 1;

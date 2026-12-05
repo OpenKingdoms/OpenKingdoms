@@ -315,7 +315,7 @@ static int feat_footprint_hit(const FeatureDef *fd,
  * and every cursor check reads the instance bit as well as the def's
  * (legacy:129476-129480, 129501-129505). */
 static int feat_instance_rotting(const struct MapFeature *mf) {
-    return mf->sink_ticks > 0;
+    return mf->sink_ticks > 0 || mf->swept > 0;
 }
 
 #define FEAT_WANT_RECLAIM   0
@@ -401,6 +401,7 @@ int Features_InstanceShown(const struct GameWorld *world, int idx) {
     if (idx < 0 || idx >= world->feature_count) return 0;
     const struct MapFeature *mf = &world->features[idx];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
+    if (mf->swept) return 0;   /* drawn as its whiteout */
     int32_t x = mf->world_x, y = mf->world_y;
     if (!fd || !fd->object[0]) Features_InstanceCentre(world, idx, &x, &y);
     return Fog_ShowsFeatureAt(world, fd ? fd->no_draw_under_gray : 0, x, y);
@@ -554,6 +555,10 @@ void Features_TickDecompose(struct GameWorld *world) {
      * keeps the untouched entries where they are. */
     for (int i = world->feature_count - 1; i >= 0; i--) {
         struct MapFeature *mf = &world->features[i];
+        if (mf->swept) {
+            if (--mf->swept == 0) Features_SweepInstance(world, i);
+            continue;
+        }
         if (mf->decompose_ticks > 0 && --mf->decompose_ticks == 0) {
             /* Rotted: the body starts sinking and takes no more
              * orders (legacy:128403-128405). */
@@ -654,6 +659,23 @@ int Features_SweepInstance(struct GameWorld *world, int idx) {
     int r = Features_RemoveInstance(world, idx);
     g_remove_kind = FEATURE_EVENT_REMOVED;
     return r;
+}
+
+static void fx_clear(struct MapFeature *mf);
+
+int Features_BeginSweep(struct GameWorld *world, int idx) {
+    if (!world || !world->features) return -1;
+    if (idx < 0 || idx >= world->feature_count) return -1;
+    /* A death or a burn under way stops: the feature only fades now. */
+    fx_clear(&world->features[idx]);
+    world->features[idx].swept = FEATURE_SWEPT_TICKS;
+    return 0;
+}
+
+int Features_InstanceSwept(const struct GameWorld *world, int idx) {
+    if (!world || !world->features) return 0;
+    if (idx < 0 || idx >= world->feature_count) return 0;
+    return world->features[idx].swept;
 }
 
 static void feat_top_stale(struct GameWorld *w) { w->feat_top_clean = 0; }
@@ -1186,6 +1208,7 @@ static void feat_replace(struct GameWorld *w, int idx, int next, int kind) {
     if (!nd->object[0]) mf->heading = mf->pitch = mf->roll = 0;
     mf->decompose_ticks = decompose_ticks_for(nd);
     mf->sink_ticks = 0;
+    mf->swept = 0;
     fx_clear(mf);
     mf->rubble = rubble;
     int fx_w = ofx > nfx ? ofx : nfx, fx_h = ofz > nfz ? ofz : nfz;
@@ -1264,7 +1287,7 @@ static void feat_kill(struct GameWorld *w, int idx) {
 static void feat_hit(struct GameWorld *w, int idx, int damage, int fire) {
     struct MapFeature *mf = &w->features[idx];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-    if (!fd) return;
+    if (!fd || mf->swept) return;   /* swept: it only fades now */
     uint32_t hp = (uint32_t)fd->damage & 0xffffu;
     if (fd->indestructible) {
         int breakable = TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED) ? remaster_breakable_hp(fd) : 0;
@@ -1345,6 +1368,7 @@ void Features_Blast(struct GameWorld *w, int32_t x, int32_t y, float height,
     for (int i = 0; i < ww * wh; i++) cell[i] = -1;
     for (int i = 0; i < w->feature_count; i++) {
         const struct MapFeature *mf = &w->features[i];
+        if (mf->swept) continue;
         int fx, fz;
         inst_fp(Features_GetByIndex(mf->global_idx), mf, &fx, &fz);
         int ax = mf->tile_x > x0 ? mf->tile_x : x0;
@@ -1428,7 +1452,7 @@ static void spark_try(struct GameWorld *w, int x, int z) {
     if (j < 0) return;
     const struct MapFeature *mf = &w->features[j];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-    if (!fx_is_sprite(fd) || mf->fx != FEATURE_FX_NONE || !fd->flamable) return;
+    if (!fx_is_sprite(fd) || mf->fx != FEATURE_FX_NONE || !fd->flamable || mf->swept) return;
     if ((int)World_Rand(100) < (fd->spread_chance & 0xff)) feat_ignite(w, j);
 }
 
@@ -1463,7 +1487,7 @@ static int spark_can_catch(const struct GameWorld *w, int j) {
     const struct MapFeature *mf = &w->features[j];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
     const FeatFxDef *x = fx_def(mf->global_idx);
-    return fx_is_sprite(fd) && mf->fx == FEATURE_FX_NONE && fd->flamable && x &&
+    return fx_is_sprite(fd) && mf->fx == FEATURE_FX_NONE && !mf->swept && fd->flamable && x &&
            x->seq[FSEQ_BURN] >= 0 && (fd->spread_chance & 0xff) != 0;
 }
 
