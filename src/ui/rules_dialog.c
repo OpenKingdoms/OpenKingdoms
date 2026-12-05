@@ -59,7 +59,7 @@ static struct {
     int         items;
     int         scroll;
 
-    uint32_t    start, mask;
+    uint32_t    mask;
     int         editable;
     char        why_fixed[96];
     char        note[160];       /* a refused press, until the pointer moves */
@@ -454,7 +454,7 @@ int RulesDialog_Open(uint32_t mask, int editable, const char *why_fixed) {
     }
 
     rd_build_items();
-    rd.start = rd.mask = mask & TAK_Rules_KnownMask();
+    rd.mask = mask & TAK_Rules_KnownMask();
     rd.editable = editable != 0;
     snprintf(rd.why_fixed, sizeof rd.why_fixed, "%s", why_fixed ? why_fixed : "");
     /* A key or a button held from the press that opened it is spent. */

@@ -194,6 +194,17 @@ static void set_status(const char *text) {
     sg.status[n] = '\0';
 }
 
+/* A line another screen leaves for this one, shown when it opens. */
+static char g_pending_status[SG_STATUS_MAX];
+
+void SelectGame_SetStatus(const char *text) {
+    snprintf(g_pending_status, sizeof g_pending_status, "%s", text ? text : "");
+    if (sg.open) {
+        set_status(g_pending_status);
+        g_pending_status[0] = '\0';
+    }
+}
+
 static void cache_indices(void) {
     sg.idx_list = sg.idx_track = sg.idx_thumb = sg.idx_inc = sg.idx_dec = -1;
     for (int i = 0; i < sg.dialog.num_children; i++) {
@@ -729,6 +740,10 @@ int SelectGame_Init(TAK_Platform *platform) {
     } else {
         set_status("Type the address of a server to join.");
     }
+    if (g_pending_status[0]) {
+        set_status(g_pending_status);
+        g_pending_status[0] = '\0';
+    }
     sg.open = 1;
     return 0;
 }
@@ -809,13 +824,20 @@ static void fill_info(void) {
         snprintf(line, sizeof line, "That game plays %s, the same as you.",
                  want[0] ? want : TAK_ModSet_ActiveName());
         set_status(line);
-    } else if (r && r->compat == 0 && (r->options & TAK_ROOMOPT_REMASTERED)) {
-        set_status("That game plays the remastered battlefield rules.");
-    } else if (r && r->compat == 0 && TAK_Rules_FromRoomOptions(r->options)) {
+    } else if (r && r->compat == 0 && ((r->options & TAK_ROOMOPT_REMASTERED) ||
+                                       TAK_Rules_FromRoomOptions(r->options))) {
+        uint32_t enh = TAK_Rules_FromRoomOptions(r->options);
+        const char *preset = TAK_Rules_PresetName(
+            TAK_Rules_PresetOf(enh, TAK_Rules_ScopeMask(TAK_ENH_SIM)));
+        int rem = (r->options & TAK_ROOMOPT_REMASTERED) != 0;
         char line[SG_STATUS_MAX];
-        snprintf(line, sizeof line, "That game plays the %s rules.",
-                 TAK_Rules_PresetName(TAK_Rules_PresetOf(TAK_Rules_FromRoomOptions(r->options),
-                                                         TAK_Rules_ScopeMask(TAK_ENH_SIM))));
+        if (rem && enh)
+            snprintf(line, sizeof line, "That game plays the remastered battlefield rules "
+                     "and the %s enhancements.", preset);
+        else if (rem)
+            snprintf(line, sizeof line, "That game plays the remastered battlefield rules.");
+        else
+            snprintf(line, sizeof line, "That game plays the %s rules.", preset);
         set_status(line);
     }
     /* A game this one may not play says why, over anything else. */
@@ -917,7 +939,8 @@ static void join_go(TAK_Platform *platform, TAK_NetClient *c) {
     if (MP_RebuildMatchWorld(platform) == 0) {
         sg.next_state = GAMESTATE_GAME_LOADING;
     } else {
-        set_status("That game could not be built here.");
+        set_status(MP_BuildRefusal()[0] ? MP_BuildRefusal()
+                                        : "That game could not be built here.");
         Settings_SetStr("RejoinMatch", "");
         Settings_Save();
         (void)TAK_NetClient_LeaveRoom(c);
@@ -962,7 +985,8 @@ static void take_events(TAK_Platform *platform) {
                 sg.next_state = GAMESTATE_GAME_LOADING;
             } else {
                 WebStats_Error("a multiplayer battle could not be built here");
-                set_status(c->start.your_seat < TAK_NET_SEATS
+                set_status(MP_BuildRefusal()[0] ? MP_BuildRefusal()
+                           : c->start.your_seat < TAK_NET_SEATS
                            ? "Your game could not be rebuilt here."
                            : "That game could not be built here.");
                 Settings_SetStr("RejoinMatch", "");

@@ -2733,7 +2733,7 @@ static void encode_cfgb(uint8_t *p, const BattleConfig *cfg) {
     p[CFGB_FLAGS] = (uint8_t)((cfg->numbered_starts ? CFGB_F_NUMBERED : 0) |
                               (cfg->remastered ? CFGB_F_REMASTERED : 0) |
                               (cfg->map_script ? CFGB_F_MAP_SCRIPT : 0));
-    tak_put_u32(p + CFGB_ENH, TAK_Rules_SimMask(cfg->enhancements));
+    tak_put_u32(p + CFGB_ENH, cfg->enhancements);
 }
 
 static void decode_cfgb(const uint8_t *p, size_t len, BattleConfig *cfg) {
@@ -3166,7 +3166,7 @@ static TAK_SaveWriter *save_compose(int keep, char *err, size_t err_cap) {
                                       TAK_SECT_F_REQUIRED, (uint32_t)written,
                                       TAK_DEFS_RECORD_BYTES, defs);
     if (rc == 0) rc = Save_AddSection(writer, TAK_SECT_CFGB,
-                                      TAK_Rules_SimMask(w->cfg.enhancements) ? VER_CFGB : 1,
+                                      w->cfg.enhancements ? VER_CFGB : 1,
                                       TAK_SECT_F_REQUIRED, cfgb, sizeof(cfgb));
     if (rc == 0) rc = Save_AddSection(writer, TAK_SECT_WRLD, VER_WRLD,
                                       TAK_SECT_F_REQUIRED, wrld, sizeof(wrld));

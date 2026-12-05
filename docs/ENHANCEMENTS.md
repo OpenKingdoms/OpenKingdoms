@@ -88,20 +88,23 @@ in any case. "Enhanced" means every enhancement the build has, so a game
 that asks for Enhanced takes in each new one as it lands. A game that wants
 a fixed set names the keys.
 
-With `lock` 0 the spec is only where a fresh lobby starts, and the player
-may change it. With `lock` 1 every battle and every hosted room plays it,
+With `lock` 0 the spec is where a fresh lobby starts, and the player may
+change it. With `lock` 1 every skirmish, mission and hosted room plays it,
 the lobby shows the rules read only, and a room on other rules is refused
-with the reason: the room list and the join say why, and the client will
-not ready up for them. Watching any room is still allowed.
+with the reason: the room list and the join say why, the client will not
+ready up for them, and a host that inherits such a room puts its own rules
+on it. Watching any room is still allowed. A mission has no lobby, so it
+always plays the host game's rules.
 
 A desktop TA: Kingdoms never calls it, so it starts on Classic with the
 lobby open. The lobby keeps the player's choice as a spec in the settings
 file, under `Skirmish_GameOptions.Enhancements` and
 `Netgame_GameOptions.Enhancements`.
 
-The embedding API on the `unity-embed` branch wraps the call as
-`okx_set_enhancements(spec, lock)`, next to `okx_set_remastered`. Stars of
-Darien calls it with "Enhanced" and lock 1.
+The embedding API on the `unity-embed` branch is to wrap the call as
+`okx_set_enhancements(spec, lock)`, next to `okx_set_remastered`, when that
+branch next takes in main. Stars of Darien would then call it with
+"Enhanced" and lock 1.
 
 ## Adding an enhancement
 

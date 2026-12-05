@@ -750,20 +750,26 @@ TEST(a_room_carries_its_enhancements_and_a_locked_host_refuses_other_rules) {
     ASSERT_EQ_INT(-1, TAK_Rules_Check(TAK_Rules_FromRoomOptions(unknown_room), why, sizeof why));
 
     /* A host game locked to Enhanced: its lobby starts there whatever was
-     * kept, and a Classic room is refused in words a player reads. */
-    ASSERT_EQ_INT(-1, TAK_Rules_SetHost("Enhanced, sight.none", 1, why, sizeof why));
-    ASSERT_EQ_INT(0, TAK_Rules_HostLocked());
-    ASSERT_EQ_INT(0, TAK_Rules_SetHost("Enhanced", 1, why, sizeof why));
-    ASSERT_EQ_INT((int)all, (int)TAK_Rules_LobbyStart("Classic"));
-    ASSERT_EQ_INT(0, TAK_Rules_RoomRefusal(enhanced_room, why, sizeof why));
+     * kept, and a Classic room is refused in words a player reads. Read
+     * first and reset, so no failure leaves the host locked. */
+    int bad = TAK_Rules_SetHost("Enhanced, sight.none", 1, why, sizeof why);
+    int locked_by_bad = TAK_Rules_HostLocked();
+    int set = TAK_Rules_SetHost("Enhanced", 1, why, sizeof why);
+    uint32_t locked_start = TAK_Rules_LobbyStart("Classic");
+    int same_refused = TAK_Rules_RoomRefusal(enhanced_room, why, sizeof why);
     int refused = TAK_Rules_RoomRefusal(classic_room, why, sizeof why);
     char said[160];
     snprintf(said, sizeof said, "%s", why);
     /* Left open, the host's choice is only where a fresh lobby starts. */
-    ASSERT_EQ_INT(0, TAK_Rules_SetHost("Enhanced", 0, why, sizeof why));
+    (void)TAK_Rules_SetHost("Enhanced", 0, why, sizeof why);
     uint32_t fresh = TAK_Rules_LobbyStart(""), kept = TAK_Rules_LobbyStart("Classic");
     int open_refused = TAK_Rules_RoomRefusal(classic_room, why, sizeof why);
     ASSERT_EQ_INT(0, TAK_Rules_SetHost("Classic", 0, why, sizeof why));
+    ASSERT_EQ_INT(-1, bad);
+    ASSERT_EQ_INT(0, locked_by_bad);
+    ASSERT_EQ_INT(0, set);
+    ASSERT_EQ_INT((int)all, (int)locked_start);
+    ASSERT_EQ_INT(0, same_refused);
     ASSERT_EQ_INT(-1, refused);
     ASSERT_EQ_STR("That game plays the Classic rules. This game plays only Enhanced.", said);
     ASSERT_EQ_INT((int)all, (int)fresh);

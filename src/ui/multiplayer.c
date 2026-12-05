@@ -746,7 +746,15 @@ static void mp_fill_room_fields(void) {
     RulesDialog_RowCaption(enh, caption, (int)sizeof caption);
     GUIRuntime_SetWidgetText(mp.rt, "EnhancementsText", caption);
     GUIRuntime_SetFrameOverride(mp.rt, "Enhancements", enh ? 4 : 3);
-    /* Rules this machine may not play say so, and its Go is refused. */
+    /* A host game that fixed its rules puts them on a room it comes to
+     * host, once a snapshot. Rules this machine may not play say so. */
+    static uint32_t pushed_rev;
+    uint32_t own = TAK_Rules_ToRoomOptions(TAK_Rules_HostMask());
+    if (mp_is_host() && TAK_Rules_HostLocked() &&
+        (rs->options & TAK_ROOMOPT_ENH_MASK) != own && pushed_rev != rs->revision) {
+        pushed_rev = rs->revision;
+        mp_edit_room(TAK_EDIT_OPTIONS, (rs->options & ~TAK_ROOMOPT_ENH_MASK) | own);
+    }
     char why[128];
     if (TAK_Rules_RoomRefusal(rs->options, why, sizeof why) != 0) mp_say(why);
     char units[16];
@@ -988,9 +996,32 @@ static void mp_local_seat(const TAK_MsgStartGame *sg) {
     Fog_SetSeeAll(1);
 }
 
+/* Why the last match world was not built, for the status line. */
+static char mp_refusal[128];
+
+const char *MP_BuildRefusal(void) { return mp_refusal; }
+
+/* Rules this build lacks, or a seat a host game may not play. Watching
+ * needs only the rules known. */
+static int mp_rules_refused(const TAK_MsgStartGame *sg) {
+    mp_refusal[0] = '\0';
+    if (TAK_Rules_Check(TAK_Rules_FromRoomOptions(sg->options), NULL, 0) == 0 &&
+        (sg->your_seat >= TAK_NET_SEATS ||
+         TAK_Rules_RoomRefusal(sg->options, mp_refusal, sizeof mp_refusal) == 0)) {
+        mp_refusal[0] = '\0';
+        return 0;
+    }
+    if (!mp_refusal[0])
+        snprintf(mp_refusal, sizeof mp_refusal, "%s",
+                 "That game plays an enhancement this build does not have.");
+    fprintf(stderr, "Match: %s\n", mp_refusal);
+    return 1;
+}
+
 int MP_RebuildMatchWorld(TAK_Platform *platform) {
     TAK_NetClient *c = NetSession_Client();
     if (!c) return -1;
+    if (mp_rules_refused(&c->start)) return -1;
     c->resync = 0;
     TAK_Match_End();
     mp_snap_armed = 0;
@@ -1071,15 +1102,7 @@ int MP_RebuiltFromSnapshot(void) { return mp_snap_used; }
  * a message and a way back rather than a screen that never finishes. */
 int MP_BeginMatchWorld(TAK_Platform *platform, const TAK_MsgStartGame *sg) {
     if (!sg->map_name[0]) return -1;
-    /* Rules this build lacks, or a seat a host game may not play. */
-    char why[128];
-    uint32_t enh = TAK_Rules_FromRoomOptions(sg->options);
-    if (TAK_Rules_Check(enh, why, sizeof why) != 0 ||
-        (sg->your_seat < TAK_NET_SEATS &&
-         TAK_Rules_RoomRefusal(sg->options, why, sizeof why) != 0)) {
-        fprintf(stderr, "Match: %s\n", why);
-        return -1;
-    }
+    if (mp_rules_refused(sg)) return -1;
     /* A snapshot left over belongs to no world built from the start. */
     TAK_SaveGame *stale = NetSession_TakeSnapshot(NULL);
     if (stale) Save_ReadClose(stale);
@@ -1165,6 +1188,7 @@ static int mp_take_events(TAK_Platform *platform) {
                 fprintf(stderr,
                         "Multiplayer: no world could be built for %s\n",
                         c->start.map_name);
+                if (mp_refusal[0]) SelectGame_SetStatus(mp_refusal);
                 WebStats_Error("a multiplayer battle could not be built here");
                 (void)TAK_NetClient_LeaveRoom(c);
                 next = GAMESTATE_SELECT_GAME;

@@ -2815,9 +2815,9 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     /* The Enhancements row under it names the preset and opens the
      * dialog, whose Enhanced and Ok the skirmish keeps. */
     int ebox = widget_index_named(rt, "Enhancements");
+    const GUIWidget *ecw = GUIRuntime_WidgetByName(rt, "EnhancementsText");
     char ecap[64] = "";
-    if (ebox >= 0) snprintf(ecap, sizeof ecap, "%s",
-                            GUIRuntime_WidgetByName(rt, "EnhancementsText")->display_text);
+    if (ecw) snprintf(ecap, sizeof ecap, "%s", ecw->display_text);
     uint32_t enh_before = BattleSetup_Config()->enhancements;
     BattleSetup_Press("Enhancements");
     int rules_opened = BattleSetup_RulesOpen();
@@ -2840,6 +2840,7 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     /* The hosted set is its own: the skirmish's choices are not in it. */
     go_put(TAK_GAMEOPTS_NETGAME, "MappingOn", 0);
     go_put(TAK_GAMEOPTS_NETGAME, "FavoriteUnitsPerPlayer", 900);
+    Settings_SetStr(TAK_GAMEOPTS_NETGAME ".Enhancements", "Enhanced");
     ASSERT_EQ_INT(0, SelectGame_Init(&platform));
     NetSession_BeginWithoutLink("Player");
     TAK_NetClient *c = NetSession_Client();
@@ -2882,8 +2883,9 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
             break;
         }
     }
-    /* The server takes both and says so. */
-    n = mp_encode_room_hosted(msg, sizeof msg, 2, 707, TAK_ROOMOPT_LINE_OF_SIGHT,
+    /* The server takes both and says so, the room on Enhanced. */
+    uint32_t enh_room = TAK_Rules_ToRoomOptions(TAK_Rules_KnownMask());
+    n = mp_encode_room_hosted(msg, sizeof msg, 2, 707, TAK_ROOMOPT_LINE_OF_SIGHT | enh_room,
                               500 + TAK_UNITS_PER_SIDE_STEP, 0);
     (void)TAK_NetClient_OnMessage(c, msg, n, 1200);
     (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
@@ -2898,8 +2900,8 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
         (void)Multiplayer_HandleClick("Remastered", mbox);
         took_remastered = mp_take_edit(c, &re);
     }
-    /* The host's Enhancements dialog sends the room's word with the
-     * enhancement in its high half and the original's bits as they were. */
+    /* The host's Enhancements dialog sends the room's word with its high
+     * half changed and the original's bits as they were. */
     TAK_MsgRoomEdit ee;
     memset(&ee, 0, sizeof ee);
     int ehost = widget_index_named(mrt, "Enhancements"), took_enh = -1, room_rules = 0;
@@ -2918,6 +2920,9 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     int kept_crusades = go_get(TAK_GAMEOPTS_NETGAME, "CrusadesBalance");
     int kept_units = go_get(TAK_GAMEOPTS_NETGAME, "FavoriteUnitsPerPlayer");
     int kept_skirmish = go_get(TAK_GAMEOPTS_SKIRMISH, "CrusadesBalance");
+    char kept_enh[32];
+    snprintf(kept_enh, sizeof kept_enh, "%s",
+             Settings_GetStr(TAK_GAMEOPTS_NETGAME ".Enhancements", ""));
 
     BattleSetup_SaveGameOptions(&defaults, TAK_GAMEOPTS_SKIRMISH, 1);
     BattleSetup_SaveGameOptions(&defaults, TAK_GAMEOPTS_NETGAME, 0);
@@ -2955,7 +2960,8 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     ASSERT_EQ_INT(!next.monarch_expendable, saved_death);
     ASSERT_EQ_INT(1, hosted);
     ASSERT_EQ_INT((int)(defaults.line_of_sight ? TAK_ROOMOPT_LINE_OF_SIGHT : 0u) |
-                  (int)TAK_ROOMOPT_MAP_REVEALED | (int)TAK_ROOMOPT_MAP_SCRIPT,
+                  (int)TAK_ROOMOPT_MAP_REVEALED | (int)TAK_ROOMOPT_MAP_SCRIPT |
+                  (int)TAK_Rules_ToRoomOptions(TAK_Rules_KnownMask()),
                   (int)cr.options);
     ASSERT_EQ_INT(900, (int)cr.unit_cap);
     ASSERT_EQ_INT(0, took);
@@ -2996,7 +3002,8 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     ASSERT(mbox >= 0);
     ASSERT_EQ_INT(0, took_remastered);
     ASSERT_EQ_INT(TAK_EDIT_OPTIONS, (int)re.field);
-    ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_REMASTERED), (int)re.value);
+    ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_REMASTERED | enh_room),
+                  (int)re.value);
     /* Enhancements: Classic by default, Enhanced kept as its name. */
     ASSERT(ebox >= 0);
     ASSERT_EQ_STR("Enhancements: Classic", ecap);
@@ -3010,8 +3017,9 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     ASSERT_EQ_INT(1, room_rules);
     ASSERT_EQ_INT(0, took_enh);
     ASSERT_EQ_INT(TAK_EDIT_OPTIONS, (int)ee.field);
-    ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT |
-                        TAK_Rules_ToRoomOptions(1u << TAK_ENH_TRUE_3D_SIGHT)), (int)ee.value);
+    /* The room was on it, so the box takes it off and leaves the rest. */
+    ASSERT_EQ_INT((int)TAK_ROOMOPT_LINE_OF_SIGHT, (int)ee.value);
+    ASSERT_EQ_STR("Enhanced", kept_enh);
 }
 
 /* The host's room: the boxes draw the room's rules and send edits, the
@@ -14725,7 +14733,14 @@ TEST(a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot) {
     n = TAK_Msg_StartGameEncode(&sg, msg, sizeof msg);
     ASSERT(n > 0);
     ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1100));
+    /* A seat builds no world for an enhancement this build lacks. */
+    TAK_MsgStartGame odd = c->start;
+    odd.options |= 1u << (TAK_ROOMOPT_ENH_SHIFT + TAK_ENH_ID_LIMIT - 1);
+    ASSERT_EQ_INT(-1, MP_BeginMatchWorld(&platform, &odd));
+    ASSERT_EQ_STR("That game plays an enhancement this build does not have.",
+                  MP_BuildRefusal());
     ASSERT_EQ_INT(0, MP_BeginMatchWorld(&platform, &c->start));
+    ASSERT_EQ_STR("", MP_BuildRefusal());
     ASSERT_EQ_INT(0, Loading_Init(&platform));
     ASSERT_EQ_INT(GAMESTATE_GAME_LOADING, pl_run_loading(&platform, 900));
     TAK_MsgGo go;

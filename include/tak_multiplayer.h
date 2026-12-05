@@ -102,6 +102,8 @@ int MP_BeginMatchWorld(TAK_Platform *platform, const struct TAK_MsgStartGame *sg
  * holds when the GO names its turn, else from the START_GAME and the
  * whole log. The battle and its world must already be ended. */
 int MP_RebuildMatchWorld(TAK_Platform *platform);
+/* Why the last of those two refused for the rules, or "" when it did not. */
+const char *MP_BuildRefusal(void);
 /* After a world rebuilt from a snapshot is loaded: checks it hashes as
  * the one sent, and asks the relay for the whole log when it does not. */
 void MP_SnapshotApplied(void);

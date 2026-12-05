@@ -103,11 +103,9 @@ int TAK_Rules_Check(uint32_t mask, char *why, size_t cap);
 uint32_t TAK_Rules_ToRoomOptions(uint32_t mask);
 uint32_t TAK_Rules_FromRoomOptions(uint32_t options);
 
-/* The host game's choice. A desktop Kingdoms never calls it, so it plays
- * Classic with the lobby open. With lock 0 the spec is only what a fresh
- * lobby starts on. With lock 1 every battle and hosted room plays it, the
- * lobby shows it read only and rooms on other rules are refused. 0, or -1
- * with the reason, leaving the last choice in place. */
+/* The host game's rules, docs/ENHANCEMENTS.md. Lock 0 is where a lobby
+ * starts, lock 1 is every battle with the lobby read only and other rooms
+ * refused. 0, or -1 with the reason. TA: Kingdoms never calls it. */
 int      TAK_Rules_SetHost(const char *spec, int lock, char *why, size_t cap);
 uint32_t TAK_Rules_HostMask(void);
 int      TAK_Rules_HostLocked(void);

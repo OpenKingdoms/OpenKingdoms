@@ -1081,7 +1081,16 @@ TEST(a_save_keeps_its_enhancements_and_an_older_one_plays_classic) {
     Save_ReadClose(sg);
     ASSERT_EQ_INT(1, TAK_Rules_On(&g_world->cfg, TAK_ENH_TRUE_3D_SIGHT));
 
+    /* One this build does not have is refused, saying so. */
+    g_world->cfg.enhancements = 1u << (TAK_ENH_ID_LIMIT - 1);
+    ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
     g_world->cfg.enhancements = 0;
+    err[0] = 0;
+    sg = Save_Read(SCRATCH, err, sizeof(err));
+    if (sg) Save_ReadClose(sg);
+    ASSERT_NULL(sg);
+    ASSERT_EQ_STR("This save plays an enhancement this build does not have.", err);
+
     ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
     r = Save_OpenFile(SCRATCH, err, sizeof(err));
     ASSERT_NOT_NULL(r);
