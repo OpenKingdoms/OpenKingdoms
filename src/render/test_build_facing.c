@@ -367,10 +367,9 @@ TEST(a_mark_under_an_open_yard_cell_does_not_refuse) {
     }
 }
 
-/* A building keeps off the map's edge row on the west, and wholly out
- * of the border the original closes east, north and south
- * (legacy:224660-224714). Ground 64 high draws 32 px up, so the top two
- * rows draw above the map and the south border runs 96 px in. */
+/* A building keeps off the west edge row and wholly out of the border
+ * (legacy:224660-224714). Ground 64 high draws 32 px up, so the top two rows
+ * draw above the map and the south border runs 96 px in. */
 TEST(a_building_keeps_off_the_edge_row) {
     /* A hall is three cells wide and one deep. */
     static const struct { int32_t x, y; int ok; } sites[] = {

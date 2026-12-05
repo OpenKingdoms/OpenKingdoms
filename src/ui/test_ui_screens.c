@@ -13486,11 +13486,9 @@ TEST(los_off_minimap_blacks_only_unexplored_ground) {
     SDL_FreeSurface(shot);
     SDL_FreeSurface(base);
 
-    /* Everything in sight and the view as far south-east as it scrolls:
-     * the fog, drawn 64 px up, leaves the view's last rows clear. The
-     * original stops the camera 128 px short of the map's south edge and
-     * 32 px short of its east one, so no black band shows past the
-     * picture (legacy:224660-224661, legacy:120388-120399). */
+    /* All in sight at full south-east scroll, the fog drawn 64 px up leaves
+     * the view's last rows clear: the camera stops 32 px short of the east
+     * edge and 128 px of the south one (legacy:224660-224661). */
     {
         memset(layer, TAK_FOG_VISIBLE, cells);
         const int32_t cam_x0 = world->cam_x, cam_y0 = world->cam_y;
@@ -17984,8 +17982,9 @@ TEST(loading_a_save_reaches_a_running_battle) {
     GameWorld *world = World_Get();
     ASSERT_NOT_NULL(world);
     InGame_DebugRunSimTicks(120);
+    /* A camera the play area holds, which a load keeps to. */
     world->cam_x += 64;
-    world->cam_y += 32;
+    world->cam_y -= 32;
     int want_ticks = world->skirmish_elapsed_ticks;
     int want_cam_x = world->cam_x;
     int want_cam_y = world->cam_y;

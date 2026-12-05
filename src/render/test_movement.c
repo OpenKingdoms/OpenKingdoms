@@ -1298,10 +1298,9 @@ TEST(ground_the_map_marks_impassable_is_walked_round) {
     ASSERT(arrived);
     mv_end();
 
-    /* The original also closes the last two columns and the rows past the
-     * camera's south stop after loading (legacy:224660-224714). A walker
-     * sent into that border stops short of it, and one a mission sets down
-     * in it walks out into the map. Ground 64 high closes rows 186 to 190. */
+    /* The border the original closes (legacy:224660-224714) stops a walker
+     * short, and one a mission sets down in it walks out. Ground 64 high
+     * closes columns 190 and 191 and rows 186 to 190. */
     w = mv_world();
     ASSERT_NOT_NULL(w);
     ASSERT_EQ_INT(0, Terrain_IsBorderCell(w, 100, 185));

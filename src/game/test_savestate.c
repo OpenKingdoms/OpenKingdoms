@@ -1080,6 +1080,17 @@ static int is_on_its_way(const Unit *u) {
            u->build_held && u->build_target < 0;
 }
 
+/* Units still on their way to a build at (x, y), the computer's later
+ * orders aside. */
+static int units_on_their_way_to(int32_t x, int32_t y) {
+    int n = 0, hits = 0;
+    const Unit *u = Units_GetActive(&n);
+    for (int i = 0; i < n && u; i++)
+        if (is_on_its_way(&u[i]) && abs(u[i].cmd_x - x) <= 16 && abs(u[i].cmd_y - y) <= 16)
+            hits++;
+    return hits;
+}
+
 static int units_of_def(int def) {
     int n = 0, hits = 0;
     const Unit *u = Units_GetActive(&n);
@@ -1119,6 +1130,7 @@ TEST(a_save_with_a_builder_on_its_way_still_raises_its_frame) {
     }
     ASSERT(def >= 0);
     int before = units_of_def(def);
+    int32_t site_x = 0, site_y = 0;
     for (int a = 0; a < 16 && !ordered; a++) {
         static const int dir[8][2] = { {1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1} };
         int r = a < 8 ? 240 : 180;
@@ -1126,6 +1138,7 @@ TEST(a_save_with_a_builder_on_its_way_still_raises_its_frame) {
         int32_t y = units[h].world_y + dir[a % 8][1] * r;
         if (Units_IsBuildSiteFree(def, x, y))
             ordered = Units_OrderBuild(h, def, x, y, 1, 0);
+        if (ordered) { site_x = x; site_y = y; }
     }
     ASSERT_EQ_INT(1, ordered);
     ASSERT_EQ_INT(1, units_with(is_on_its_way));
@@ -1136,7 +1149,7 @@ TEST(a_save_with_a_builder_on_its_way_still_raises_its_frame) {
     ASSERT_EQ_INT(0, rc);
     /* It got there on the loaded side, inside the window the hashes cover,
      * and put the frame up rather than dropping the order. */
-    ASSERT_EQ_INT(0, units_with(is_on_its_way));
+    ASSERT_EQ_INT(0, units_on_their_way_to(site_x, site_y));
     ASSERT_EQ_INT(before + 1, units_of_def(def));
 
     end_battle(&plat);

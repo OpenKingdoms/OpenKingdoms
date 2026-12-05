@@ -315,14 +315,16 @@ static inline int World_PlayH(const GameWorld *w) {
          ? w->map_pixels_h - TAK_MAP_BORDER_SOUTH_PX : w->map_pixels_h;
 }
 
-/* The furthest east and south the camera's corner goes (legacy:120388-120389).
- * Below 0 when the view is wider than the play area. */
+/* The furthest east and south the camera's corner goes (legacy:120388-120389),
+ * 0 when the view is wider than the play area. */
 static inline int32_t World_CamMaxX(const GameWorld *w) {
-    return (int32_t)World_PlayW(w) - w->viewport_w;
+    int32_t m = (int32_t)World_PlayW(w) - w->viewport_w;
+    return m > 0 ? m : 0;
 }
 
 static inline int32_t World_CamMaxY(const GameWorld *w) {
-    return (int32_t)World_PlayH(w) - w->viewport_h;
+    int32_t m = (int32_t)World_PlayH(w) - w->viewport_h;
+    return m > 0 ? m : 0;
 }
 
 /* Create a fresh world with the given Battle Setup handoff. Copies cfg

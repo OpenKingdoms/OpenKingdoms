@@ -1080,7 +1080,7 @@ static int loading_apply_pending_save(TAK_Platform *platform) {
     if (rc == 0) {
         /* A save made before the border could hold the camera past it. */
         GameWorld *w = World_Get();
-        if (w && World_CamMaxX(w) >= 0 && World_CamMaxY(w) >= 0) {
+        if (w) {
             w->cam_x = clamp_i32(w->cam_x, 0, World_CamMaxX(w));
             w->cam_y = clamp_i32(w->cam_y, 0, World_CamMaxY(w));
         }
