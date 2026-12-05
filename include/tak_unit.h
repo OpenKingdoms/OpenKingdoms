@@ -1638,10 +1638,11 @@ int               Units_NanoframeBodyShown(const Unit *u);
  * when the side names none. */
 const uint32_t   *Units_BuildPaletteRGBA(const char *side_prefix);
 
-/* A map feature's sprite, decoded once and cached: frame `frame` of
- * the def's sequence in RGBA, its size, and the hotspot the classic
- * view anchors on the feature's footprint centre. Returns the frame
- * count, 0 when the def has no sprite or it failed to load. */
+/* A map feature's sprite, decoded once a battle and cached: frame
+ * `frame` of the def's sequence in RGBA, its size, and the hotspot the
+ * classic view anchors on the feature's footprint centre. The pixels
+ * last until Units_FreeDefs. Returns the frame count, 0 when the def
+ * has no sprite or it failed to load. */
 struct FeatureDef;
 int               Units_FeatureSpriteFrame(const struct FeatureDef *fd,
                                            const uint32_t *palette, int frame,
