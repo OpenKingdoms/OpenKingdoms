@@ -592,7 +592,7 @@ pull request, not here.
   `TAK_AI_TACTIC_MIX`: a fighter the profile names no weight for weighs
   the mean of the named fighters in its build list. With or without the
   bits, a pad another idle builder of the seat stands nearer to and
-  walks to is left to that builder.
+  walks to goes to that builder, when its pad building costs no more.
 - Why: The original sends a spare builder with every spare ground and
   air unit of the pass as escort to the nearest safe sacred site, up to
   the profile's limit (legacy:16503, legacy:16320-16328), but from roles
@@ -607,8 +607,8 @@ pull request, not here.
   test, the hold, the regroup, the turn back, the answer to a threat,
   the halls at home and the peer weight are ours. Each of the original's
   builders looks for the pad nearest itself (legacy:21427), where ours
-  hands the plan's step to the first idle builder, so the pad left to the
-  nearer one is ours too.
+  hands the plan's step to the first idle builder, so the pad going to
+  the nearer one is ours too.
 - Citation: The manual describes no AI rule at this level. Behaviour
   note `docs/notes/2026-09-04-legacy-ai.md`, "Roles" and "Attack waves".
   The code is `ai_group_next`, `ai_escort` and `ai_profile_peers` in
