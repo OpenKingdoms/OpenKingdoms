@@ -933,11 +933,14 @@ pull request, not here.
   this order, and the way left may not fall faster than the unit walked.
   Ground closed starts the ladder over. A unit whose body comes within
   32 px of a stopped friend, or a ship within its arrival reach of one,
-  still ends its order, so a crowd sent to one point packs. A unit
-  blocked by another in a corridor too narrow to pass keeps its order on
-  a kept rung, and nothing moves the blocker. The original scales every
-  retry delay by a per def speed byte derived from maxvelocity
-  (legacy:162838-162851, legacy:184656-184658).
+  still ends its order, so a crowd sent to one point packs. A walker
+  closing on an enemy to strike it with a blade is no such crowd and
+  goes round what blocks it, as the original's attack closes until it
+  reaches (legacy:11464-11496). A unit blocked by another in a corridor
+  too narrow to pass keeps its order on a kept rung, and nothing moves
+  the blocker. The original scales every retry delay by a per def speed
+  byte derived from maxvelocity (legacy:162838-162851,
+  legacy:184656-184658).
 - Why: The constant in the original's formula cannot be read at
   legacy:162841-162842, so flat tick counts stand in, deterministic in
   the simulation hash. A unit that paces covers ground and gets nowhere,
@@ -1053,6 +1056,9 @@ pull request, not here.
     the pad to its cell test (legacy:9363-9382).
   - An aura between two ships reaches from hull line to hull line, not
     centre to centre (legacy:237131-237139).
+  - A blade between two ships reaches once their hulls come within half
+    a cell, where the original's blade reaches once the cells touch
+    (legacy:246390-246403).
 - Why: the original keeps units apart by their move class's cells alone
   (legacy:163193-163195, legacy:219329-219340), and a ship's class is a
   square one and a half to three times shorter than its hull, so fleets
