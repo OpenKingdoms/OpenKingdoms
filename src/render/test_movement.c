@@ -1530,7 +1530,8 @@ TEST(a_ship_mending_another_does_not_swing_round) {
 }
 
 /* A Repair Skiff against a Man of War's bow mends it, though their
- * hulls hold their centres further apart than its reach. */
+ * hulls hold their centres further apart than its reach. With a blade
+ * it bites an enemy there, as touching cells do (legacy:246390-246403). */
 TEST(a_skiff_bow_to_bow_with_a_ship_mends_it) {
     ASSERT_NOT_NULL(mv_sea());
     int m = Units_Spawn(MV_DEF_MANOWAR, 1, 0, 1500, 1500);
@@ -1550,6 +1551,20 @@ TEST(a_skiff_bow_to_bow_with_a_ship_mends_it) {
            (double)Units_DebugHullOverlap(k, m));
     ASSERT(mv_unit(k)->world_y - mv_unit(m)->world_y > 150);
     ASSERT(mv_unit(m)->health > hp0);
+    /* test-only: a Barracuda's teeth on the skiff and the ship an enemy */
+    UnitDef *kd = (UnitDef *)Units_GetDef(mv_unit(k)->def_idx);
+    kd->num_weapons = 1;
+    strncpy(kd->weapons[0].type, "Melee", sizeof(kd->weapons[0].type) - 1);
+    kd->weapons[0].range = 985;
+    kd->weapons[0].damage = 50;
+    kd->weapons[0].reload_ticks = 60;
+    Units_SetOwner(m, 2, 1);
+    int hp1 = mv_unit(m)->health;
+    ASSERT(Units_OrderAttack(k, m));
+    mv_run(240);
+    printf("(bit %d hp from %d px) ", hp1 - mv_unit(m)->health,
+           mv_unit(k)->world_y - mv_unit(m)->world_y);
+    ASSERT(mv_unit(m)->health < hp1);
     mv_end();
 }
 

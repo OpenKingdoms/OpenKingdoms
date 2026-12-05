@@ -2529,8 +2529,9 @@ static void lf_fog(GameWorld *w) {
  * reach the same answer. Retaken when the heading each aim was asked
  * for joined the hash; the volley itself did not change. Retaken again
  * when height began to buy sight, since the ridge changes what each
- * side sees, and when sight came to run in the original's picture rows. */
-#define LF_FOG_VOLLEY_HASH 0x53545f5au
+ * side sees, when the lodestone upgrade joined the AI's hash, and when
+ * sight came to run in the original's picture rows. */
+#define LF_FOG_VOLLEY_HASH 0x8ea9526au
 
 static uint32_t lf_fog_volley_hash(int *out_hurt) {
     GameWorld *w = lf_world(1, 1);
@@ -5709,7 +5710,8 @@ TEST(a_wall_is_never_picked_but_falls_when_ordered) {
 
 /* A blade reaches a walker it touches however far apart the centres
  * sit (M-005): two and three cells square, straight, diagonal, and one
- * the swordsman walks up to and finds on its own. */
+ * the swordsman walks up to and finds on its own. One with a friend
+ * standing between it and the foe walks round the friend to strike. */
 TEST(swordsman_strikes_an_enemy_standing_beside_it) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
@@ -5743,7 +5745,25 @@ TEST(swordsman_strikes_an_enemy_standing_beside_it) {
         Units_DebugRemove(s);
         Units_DebugRemove(foe);
     }
+    /* A friend stands against the foe's west side, the blade behind it. */
+    int round_t = -1;
+    {
+        int32_t sy = 300 + 5 * 500;
+        int foe = lf_spawn(LF_TARGET, 2, LF_SX + 64, sy);
+        int friend_h = lf_spawn(LF_TARGET, 1, LF_SX + 32, sy);
+        int s = Units_Spawn(LF_SWORD, 1, 0, LF_SX, sy);
+        if (foe >= 0 && friend_h >= 0 && s >= 0) {
+            int hp0 = lf_unit(foe)->health;
+            Units_OrderAttack(s, foe);
+            int t = 0;
+            for (; t < 900 && lf_unit(foe)->health >= hp0; t++) Units_TickEngines();
+            if (lf_unit(foe)->health < hp0) round_t = t;
+        }
+    }
     lf_end();
+    printf("[round a friend: %d ticks] ", round_t);
+    /* It walks round at once, not after the stall ladder's 240 ticks. */
+    ASSERT(round_t >= 0 && round_t < 200);
     for (int f = 0; f < 5; f++) {
         printf("[%s%s: %d ticks, %d px apart] ", foes[f] == LF_BROAD ? "3x3" : "2x2",
                f < 4 ? "" : " unordered", ticks[f], apart[f]);

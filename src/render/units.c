@@ -749,6 +749,7 @@ static void lowercase_into(char *dst, size_t cap, const char *src);
 static void proj_model_drop_meshes(void);
 static void corpse_art_drop_meshes(void);
 static void corpse_art_reset(void);
+static void feature_sprites_free(void);
 static void proj_art_release_textures(void);
 static void shadow_mask_release(void);
 static void mass_release(void);
@@ -7762,6 +7763,7 @@ static int ugrid_slack(void) {
 }
 
 static int g_site_near[TAK_MAX_UNITS];
+static int g_site_without = -1;   /* a unit the placement test passes over */
 static int  unit_def_is_structure(const UnitDef *d);
 static void unit_occ_fp(const Unit *u, int *fx, int *fz);
 static int  unit_is_mobile_occupant(const Unit *u, const UnitDef *d);
@@ -7825,7 +7827,7 @@ static int build_site_test(int def_idx, int32_t wx, int32_t wy, int facing,
                        : 0;
     for (int k = 0; k < (nn < 0 ? g_unit_count : nn); k++) {
         const Unit *u = &g_units[nn < 0 ? k : g_site_near[k]];
-        if (u->alive != 1) continue;
+        if (u->alive != 1 || (nn < 0 ? k : g_site_near[k]) == g_site_without) continue;
         const UnitDef *ud = Units_GetDef(u->def_idx);
         /* A flyer stamps the ground cells only once landed, and both
          * tests read those stamps (legacy:218217-218250, 218800, 219134). */
@@ -7863,6 +7865,13 @@ int Units_IsBuildSiteClear(int def_idx, int32_t wx, int32_t wy) {
 int Units_IsBuildSiteClearFacing(int def_idx, int32_t wx, int32_t wy, int facing) {
     return build_site_test(def_idx, wx, wy, facing,
                            !build_def_walks(Units_GetDef(def_idx)), 0);
+}
+
+int Units_IsBuildSiteClearWithout(int def_idx, int32_t wx, int32_t wy, int without) {
+    g_site_without = without;
+    int clear = Units_IsBuildSiteClearFacing(def_idx, wx, wy, 0);
+    g_site_without = -1;
+    return clear;
 }
 
 int Units_IsBuildSiteClearSeen(int def_idx, int32_t wx, int32_t wy, int facing,
@@ -11111,6 +11120,7 @@ void Units_FreeDefs(void) {
     /* So do corpse meshes. The next world rebuilds them against its
      * own atlases and palette. */
     corpse_art_reset();
+    feature_sprites_free();
     scratch_free();
 }
 
@@ -14041,6 +14051,17 @@ static int ship_hulls_apart(const UnitDef *d, int32_t x, int32_t y,
     return ship_hull_d2(&a, &b) >= need * need;
 }
 
+/* Two ships touch once their hulls come within half a cell. The hulls
+ * hold them further apart than the original's cells would (M-012). */
+#define UNIT_HULL_CONTACT_PX 8.0f
+static int ships_touch(const Unit *u, const Unit *t) {
+    const UnitDef *ud = def_hull(u->def_idx);
+    const UnitDef *td = ud ? def_hull(t->def_idx) : NULL;
+    return td && !ship_hulls_apart(ud, u->world_x, u->world_y, u->heading, td,
+                                   t->world_x, t->world_y, t->heading,
+                                   UNIT_HULL_CONTACT_PX);
+}
+
 /* Whether ship d sails from (x0, y0) straight to (x1, y1) without coming
  * closer to another hull than margin, past any it starts against. */
 static int ship_lane_clear(const UnitDef *d, int self, int32_t x0, int32_t y0,
@@ -15598,10 +15619,11 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             u->route_flags |= UNIT_ROUTE_BLOCKED;
         if (u->blocked_ticks < 255) u->blocked_ticks++;
         if (refused == 2) {
-            /* Another unit is in the way. A squad converging on one
-             * point settles where it stands and packs. */
-            int settle = gd2 <= arrive * arrive;
+            /* Another unit is in the way. A squad sent to one point packs
+             * where it stands, and a blade on foot closes on its target as
+             * the original's attack does (legacy:11464-11496). */
             const UnitDef *hd = def_hull(u->def_idx);
+            int settle = gd2 <= arrive * arrive && (hd || !closing);
             if (hd) {
                 /* A fleet packs behind its own ships that ended a move to
                  * this point. One still on its yard or on a hull goes on. */
@@ -15811,10 +15833,11 @@ static int64_t unit_reach_d2(const Unit *u, const Unit *t) {
 /* Squared gap between the tiles two walkers hold, zero when they touch.
  * Walkers hold their cells here, so two bodies in contact can stand
  * up to 47 px apart centre to centre (M-005). A structure keeps
- * unit_reach_d2's footprint measure. */
+ * unit_reach_d2's footprint measure. Two ships touch by their hulls. */
 static int64_t unit_body_gap_d2(const Unit *u, const Unit *t) {
     const UnitDef *td = Units_GetDef(t->def_idx);
     if (!td || td->max_velocity <= 0.0f) return unit_reach_d2(u, t);
+    if (ships_touch(u, t)) return 0;
     int ufx, ufz, tfx, tfz;
     unit_occ_fp(u, &ufx, &ufz);
     unit_occ_fp(t, &tfx, &tfz);
@@ -24606,9 +24629,8 @@ static void render_projectile_effects(const struct GameWorld *world,
     }
 }
 
-/* Draw the projectiles that have no art of their own: beams, and the
- * fallback bright disc for weapons with neither `model` nor
- * `weaponart` (melee-adjacent and Remote Effect entries). */
+/* Draw the beams, and the bright disc that stands in for a shot whose
+ * weapon names a model or a picture that would not load. */
 
 /* A bolt's inner colour laid over, a 1 px core at 0.88 and a soft band to
  * 16 px either side, as captures of the original measure it. */
@@ -24678,6 +24700,18 @@ static void draw_bolt(const struct GameWorld *world, TAK_Platform *plat,
     GPU_SetDrawBlend(plat, was);
 }
 
+/* A weapon that names no art flies unseen, as in the original, which
+ * draws a shot's shadow, model and picture and nothing else
+ * (legacy:246697-246791, legacy:247017-247093). The disc is ours, kept
+ * for art that is named but missing, a mod's lost file say. */
+static int proj_art_missing(TAK_Platform *plat, const Projectile *p) {
+    if (p->art_kind == UNIT_WEAPON_ART_MODEL)
+        return p->art_idx < 0 || !proj_model_mesh(p->art_idx, p->color_idx);
+    if (p->art_kind == UNIT_WEAPON_ART_SPRITE)
+        return p->art_idx < 0 || proj_sprite_ensure(plat, p->art_idx) != 0;
+    return 0;
+}
+
 static void render_projectiles(const struct GameWorld *world,
                                 TAK_Platform *plat) {
     if (!plat || !plat->renderer) return;
@@ -24690,9 +24724,8 @@ static void render_projectiles(const struct GameWorld *world,
         if (!p->alive || p->hidden) continue;
         if (p->is_beam && p->visual_kind == UNIT_PROJECTILE_VIS_FLAME) continue;
         if (!p->is_beam && p->visual_kind == UNIT_PROJECTILE_VIS_REMOTE) continue;
-        /* Model and sprite projectiles are drawn by their own passes. */
-        if (!p->is_beam && (p->art_kind == UNIT_WEAPON_ART_MODEL ||
-                            p->art_kind == UNIT_WEAPON_ART_SPRITE)) continue;
+        /* Art that loads is drawn by its own pass. */
+        if (!p->is_beam && !proj_art_missing(plat, p)) continue;
         if (!projectile_visible_to_local_player(world, p)) continue;
         /* A beam ends where its ray stopped, a shot is where it flies. */
         int sx = p->world_x - world->cam_x;
@@ -24862,13 +24895,13 @@ static void render_construction_effects(const struct GameWorld *world,
  * clock (feature_frame_now).
  *
  * Cache key is (filename, seqname). Same filename, different seqname is
- * a separate entry — we open the GAF once but each sequence is its own
- * frame array. Capacity 256 handles all veruna / aramon / taros / zhon
- * sprites a single map could plausibly hit. */
+ * a separate entry, each sequence its own frame array, and the file is
+ * closed once its frames are decoded. The table grows as it needs and
+ * goes with the battle, so the next map decodes its art against its own
+ * palette. */
 typedef struct FeatureSprite {
     char       filename[40];
     char       seqname[40];
-    GAFFile   *gaf;
     int        num_frames;
     uint32_t **frame_pixels;
     int       *frame_w;
@@ -24878,8 +24911,48 @@ typedef struct FeatureSprite {
     uint16_t  *hold;               /* original frames each picture shows */
     int        loaded_ok;          /* 1 if frames[*] valid; 0 = load failed, don't retry */
 } FeatureSprite;
-static FeatureSprite g_feat_sprites[256];
-static int           g_feat_sprite_count = 0;
+/* Each entry is its own allocation, so a pointer to one holds while the
+ * table grows. */
+static FeatureSprite **g_feat_sprites;
+static int             g_feat_sprite_count, g_feat_sprite_cap;
+
+static FeatureSprite *feature_sprite_new(const char *filename, const char *seqname) {
+    if (g_feat_sprite_count >= g_feat_sprite_cap) {
+        int cap = g_feat_sprite_cap ? g_feat_sprite_cap * 2 : 256;
+        FeatureSprite **grown = (FeatureSprite **)tak_realloc(g_feat_sprites,
+                                                              sizeof(*grown) * (size_t)cap);
+        if (!grown) return NULL;
+        g_feat_sprites = grown;
+        g_feat_sprite_cap = cap;
+    }
+    FeatureSprite *fs = (FeatureSprite *)tak_calloc(1, sizeof(*fs));
+    if (!fs) return NULL;
+    snprintf(fs->filename, sizeof(fs->filename), "%s", filename);
+    snprintf(fs->seqname,  sizeof(fs->seqname),  "%s", seqname);
+    g_feat_sprites[g_feat_sprite_count++] = fs;
+    return fs;
+}
+
+static void tall_tex_forget_sprites(void);
+
+static void feature_sprites_free(void) {
+    tall_tex_forget_sprites();
+    for (int i = 0; i < g_feat_sprite_count; i++) {
+        FeatureSprite *fs = g_feat_sprites[i];
+        if (fs->frame_pixels)
+            for (int f = 0; f < fs->num_frames; f++) tak_free(fs->frame_pixels[f]);
+        tak_free(fs->frame_pixels);
+        tak_free(fs->frame_w);
+        tak_free(fs->frame_h);
+        tak_free(fs->frame_off_x);
+        tak_free(fs->frame_off_y);
+        tak_free(fs->hold);
+        tak_free(fs);
+    }
+    tak_free(g_feat_sprites);
+    g_feat_sprites = NULL;
+    g_feat_sprite_count = g_feat_sprite_cap = 0;
+}
 
 static FeatureSprite *load_feature_sprite(const char *filename,
                                            const char *seqname,
@@ -24887,18 +24960,14 @@ static FeatureSprite *load_feature_sprite(const char *filename,
     if (!filename || !*filename || !seqname || !*seqname) return NULL;
     /* Cache. */
     for (int i = 0; i < g_feat_sprite_count; i++) {
-        if (tak_stricmp(g_feat_sprites[i].filename, filename) == 0 &&
-            tak_stricmp(g_feat_sprites[i].seqname, seqname) == 0) {
-            return g_feat_sprites[i].loaded_ok ? &g_feat_sprites[i] : NULL;
+        FeatureSprite *c = g_feat_sprites[i];
+        if (tak_stricmp(c->filename, filename) == 0 &&
+            tak_stricmp(c->seqname, seqname) == 0) {
+            return c->loaded_ok ? c : NULL;
         }
     }
-    if (g_feat_sprite_count >= (int)(sizeof(g_feat_sprites)/sizeof(g_feat_sprites[0]))) {
-        return NULL;
-    }
-    FeatureSprite *fs = &g_feat_sprites[g_feat_sprite_count++];
-    memset(fs, 0, sizeof(*fs));
-    snprintf(fs->filename, sizeof(fs->filename), "%s", filename);
-    snprintf(fs->seqname,  sizeof(fs->seqname),  "%s", seqname);
+    FeatureSprite *fs = feature_sprite_new(filename, seqname);
+    if (!fs) return NULL;
 
     char gaf_path[128];
     snprintf(gaf_path, sizeof(gaf_path), "data/anims/%s.gaf", filename);
@@ -24917,7 +24986,6 @@ static FeatureSprite *load_feature_sprite(const char *filename,
     uint16_t num_frames = *(const uint16_t *)(gaf->data + seq_off);
     if (num_frames == 0) { GAF_Close(gaf); return NULL; }
 
-    fs->gaf          = gaf;
     fs->num_frames   = num_frames;
     fs->frame_pixels = (uint32_t **)tak_malloc(sizeof(uint32_t *) * num_frames);
     fs->frame_w      = (int *)tak_malloc(sizeof(int) * num_frames);
@@ -24927,6 +24995,7 @@ static FeatureSprite *load_feature_sprite(const char *filename,
     fs->hold         = (uint16_t *)tak_malloc(sizeof(uint16_t) * num_frames);
     if (!fs->frame_pixels || !fs->frame_w || !fs->frame_h ||
         !fs->frame_off_x || !fs->frame_off_y || !fs->hold) {
+        fs->num_frames = 0;
         GAF_Close(gaf);
         return NULL;
     }
@@ -24943,6 +25012,7 @@ static FeatureSprite *load_feature_sprite(const char *filename,
         fs->frame_off_x[f]  = fh->offset_x;
         fs->frame_off_y[f]  = fh->offset_y;
     }
+    GAF_Close(gaf);
     fs->loaded_ok = 1;
     fprintf(stderr, "FeatureSprite: %s/%s loaded (%d frames, frame0 %dx%d off=%d,%d)\n",
             filename, seqname, num_frames,
@@ -24957,15 +25027,11 @@ static FeatureSprite *load_flame_sprite(const char *name) {
     char key[40];
     snprintf(key, sizeof(key), "*%s", name);
     for (int i = 0; i < g_feat_sprite_count; i++) {
-        if (tak_stricmp(g_feat_sprites[i].filename, key) == 0)
-            return g_feat_sprites[i].loaded_ok ? &g_feat_sprites[i] : NULL;
+        FeatureSprite *c = g_feat_sprites[i];
+        if (tak_stricmp(c->filename, key) == 0) return c->loaded_ok ? c : NULL;
     }
-    if (g_feat_sprite_count >= (int)(sizeof(g_feat_sprites)/sizeof(g_feat_sprites[0])))
-        return NULL;
-    FeatureSprite *fs = &g_feat_sprites[g_feat_sprite_count++];
-    memset(fs, 0, sizeof(*fs));
-    snprintf(fs->filename, sizeof(fs->filename), "%s", key);
-    snprintf(fs->seqname, sizeof(fs->seqname), "%s", name);
+    FeatureSprite *fs = feature_sprite_new(key, name);
+    if (!fs) return NULL;
     ProjSpriteArt art;
     memset(&art, 0, sizeof(art));
     snprintf(art.file, sizeof(art.file), "%s", name);
@@ -24976,7 +25042,6 @@ static FeatureSprite *load_flame_sprite(const char *name) {
     if (seq_off < 0) return NULL;
     int n = *(const uint16_t *)(gaf->data + seq_off);
     if (n <= 0) { GAF_Close(gaf); return NULL; }
-    fs->gaf = gaf;
     fs->num_frames = n;
     fs->frame_pixels = (uint32_t **)tak_calloc((size_t)n, sizeof(uint32_t *));
     fs->frame_w = (int *)tak_calloc((size_t)n, sizeof(int));
@@ -24984,7 +25049,10 @@ static FeatureSprite *load_flame_sprite(const char *name) {
     fs->frame_off_x = (int *)tak_calloc((size_t)n, sizeof(int));
     fs->frame_off_y = (int *)tak_calloc((size_t)n, sizeof(int));
     if (!fs->frame_pixels || !fs->frame_w || !fs->frame_h ||
-        !fs->frame_off_x || !fs->frame_off_y) return NULL;
+        !fs->frame_off_x || !fs->frame_off_y) {
+        GAF_Close(gaf);
+        return NULL;
+    }
     const GameWorld *w = World_Get();
     for (int f = 0; f < n; f++) {
         FrameHeader *fh = NULL;
@@ -24996,6 +25064,7 @@ static FeatureSprite *load_flame_sprite(const char *name) {
         fs->frame_off_x[f] = fh->offset_x;
         fs->frame_off_y[f] = fh->offset_y;
     }
+    GAF_Close(gaf);
     fs->loaded_ok = 1;
     return fs;
 }
@@ -25352,6 +25421,11 @@ static SDL_Texture *tall_tex_for(SDL_Renderer *r, const FeatureSprite *fs, int f
     pick->epoch = g_proj_art_epoch;
     pick->used = ++g_tall_tex_clock;
     return tex;
+}
+
+/* The feature art goes: no slot may match a sprite by its old address. */
+static void tall_tex_forget_sprites(void) {
+    for (int i = 0; i < TALL_TEX_SLOTS; i++) g_tall_tex[i].fs = NULL;
 }
 
 /* Runs at world teardown with the renderer still up, just before the

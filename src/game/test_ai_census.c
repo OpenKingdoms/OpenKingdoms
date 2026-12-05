@@ -372,6 +372,18 @@ int Units_CanStandAt(int handle, int32_t world_x, int32_t world_y) {
     return 1;
 }
 
+int Units_ToggleSelfDestruct(const int *handles, int n) { (void)handles; return n; }
+int Units_SelfDestructing(int handle) { (void)handle; return 0; }
+int Units_OrderRepair(int handle, int target_handle) {
+    (void)handle; (void)target_handle;
+    return 1;
+}
+int Units_IsBuildSiteClearWithout(int def_idx, int32_t world_x, int32_t world_y,
+                                  int without) {
+    (void)without;
+    return Units_IsBuildSiteClear(def_idx, world_x, world_y);
+}
+
 /* As units.c: the lowest dead slot, else a new one, under construction
  * and owned by the builder's seat. */
 int Units_BeginBuildingForUnit(int builder_handle, int building_def_idx,
