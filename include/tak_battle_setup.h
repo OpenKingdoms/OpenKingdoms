@@ -124,6 +124,8 @@ void BattleSetup_Press(const char *name);
 int  BattleSetup_BrowserOpen(void);
 /* 1 while the options dialog is up over the lobby. */
 int  BattleSetup_OptionsOpen(void);
+/* 1 while the Enhancements dialog is up over the lobby. */
+int  BattleSetup_RulesOpen(void);
 /* One frame of the lobby's keys with only this one down, for tests.
  * The state the frame asks for. */
 int  BattleSetup_DebugKeyFrame(int scancode);

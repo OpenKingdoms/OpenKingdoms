@@ -463,6 +463,11 @@ typedef enum TAK_NetPaceReason {
 /* Use Map Script: a scripted map plays its .crt (legacy:139234). On
  * when a room opens, as the original sets it for such a map. */
 #define TAK_ROOMOPT_MAP_SCRIPT        0x0100u
+/* The enhancements a room plays, its sim scope bits by id (tak_rules.h),
+ * in the high half. The relay passes them on like any other bit, and the
+ * engine build a room needs keeps a build that reads them otherwise out. */
+#define TAK_ROOMOPT_ENH_SHIFT         16
+#define TAK_ROOMOPT_ENH_MASK          0xffff0000u
 
 /* HELLO flag bits. */
 #define TAK_HELLOF_IRON_PLAGUE    0x01u

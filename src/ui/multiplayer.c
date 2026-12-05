@@ -49,6 +49,8 @@
 #include "tak_sim_hash.h"
 #include "tak_obj3d.h"
 #include "tak_map_scenario.h"
+#include "tak_rules.h"
+#include "tak_rules_dialog.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <string.h>
@@ -71,6 +73,7 @@ static int            mp_host_side = 0;
 static int            mp_allow_creon = 0;
 /* Options is up over the room, which keeps talking to the server. */
 static int            mp_options_open;
+static int            mp_rules_open;     /* the Enhancements dialog */
 /* An Escape that closed a dialog over the room, still down. */
 static int            mp_esc_held;
 /* Enter and Backspace as the chat line last saw them. */
@@ -525,6 +528,17 @@ static int mp_on_click(SimpleScreen *s, const char *name, int widget_index) {
             (void)TAK_NetClient_LeaveRoom(c);
             return 1;
         }
+        /* Anyone may look at the enhancements, the host alone changes
+         * them, and a host game that fixed its rules shows them only. */
+        if (tak_stricmp(name, "Enhancements") == 0 ||
+            tak_stricmp(name, "EnhancementsText") == 0) {
+            int may = mp_is_host() && !TAK_Rules_HostLocked();
+            if (RulesDialog_Open(TAK_Rules_FromRoomOptions(c->room.options), may,
+                                 TAK_Rules_HostLocked() ? "This game sets its own rules."
+                                                        : "Only the host changes the rules.") == 0)
+                mp_rules_open = 1;
+            return 1;
+        }
         /* The room's own fields. The host changes them and everyone
          * else sees the result arrive in the next snapshot. */
         for (int i = 0; i < MP_RULES; i++) {
@@ -630,6 +644,12 @@ static int mp_on_click(SimpleScreen *s, const char *name, int widget_index) {
         if (tak_stricmp(name, "PlayerReady") == 0) {
             /* Go toggles and does not latch, so the value is ignored
              * and the press is the whole message. */
+            char why[128];
+            if (!c->room.slot[row].ready &&
+                TAK_Rules_RoomRefusal(c->room.options, why, sizeof why) != 0) {
+                mp_say(why);
+                return 1;
+            }
             mp_edit_own_row(TAK_EDIT_READY, 1);
             return 1;
         }
@@ -721,6 +741,22 @@ static void mp_fill_room_fields(void) {
         if (mp_rules[i].bit == TAK_ROOMOPT_MAP_SCRIPT) on = on && mp_map_has_script(rs->map_name);
         GUIRuntime_SetFrameOverride(mp.rt, mp_rules[i].widget, on ? 4 : 3);
     }
+    uint32_t enh = TAK_Rules_FromRoomOptions(rs->options);
+    char caption[64];
+    RulesDialog_RowCaption(enh, caption, (int)sizeof caption);
+    GUIRuntime_SetWidgetText(mp.rt, "EnhancementsText", caption);
+    GUIRuntime_SetFrameOverride(mp.rt, "Enhancements", enh ? 4 : 3);
+    /* A host game that fixed its rules puts them on a room it comes to
+     * host, once a snapshot. Rules this machine may not play say so. */
+    static uint32_t pushed_rev;
+    uint32_t own = TAK_Rules_ToRoomOptions(TAK_Rules_HostMask());
+    if (mp_is_host() && TAK_Rules_HostLocked() &&
+        (rs->options & TAK_ROOMOPT_ENH_MASK) != own && pushed_rev != rs->revision) {
+        pushed_rev = rs->revision;
+        mp_edit_room(TAK_EDIT_OPTIONS, (rs->options & ~TAK_ROOMOPT_ENH_MASK) | own);
+    }
+    char why[128];
+    if (TAK_Rules_RoomRefusal(rs->options, why, sizeof why) != 0) mp_say(why);
     char units[16];
     snprintf(units, sizeof units, "%u", (unsigned)rs->unit_cap);
     GUIRuntime_SetWidgetText(mp.rt, "NumberOfUnits", units);
@@ -818,6 +854,11 @@ static void mp_add_rows(SimpleScreen *s) {
     rows[n++] = "CrusadesBalance";
     GUIDialog_AddOptionRow(&s->dialog, rows, n, "Remastered",
                            TAK_REMASTERED_CAPTION, TAK_REMASTERED_TOOLTIP);
+    /* Ours, under it: the room's enhancements, which open their dialog. */
+    char caption[64];
+    RulesDialog_RowCaption(0, caption, (int)sizeof caption);
+    GUIDialog_AddOptionRow(&s->dialog, rows, n, "Enhancements", caption,
+                           TAK_RULES_ROW_TOOLTIP);
 }
 
 int Multiplayer_Init(TAK_Platform *platform) {
@@ -904,6 +945,7 @@ static void mp_rules_to_config(uint32_t options, BattleConfig *cfg) {
     cfg->crusades_balance       = (options & TAK_ROOMOPT_CRUSADES_BALANCE) != 0;
     cfg->remastered             = (options & TAK_ROOMOPT_REMASTERED) != 0;
     cfg->map_script             = (options & TAK_ROOMOPT_MAP_SCRIPT) != 0;
+    cfg->enhancements           = TAK_Rules_FromRoomOptions(options);
 }
 
 /* The battle the server just described, in the terms a world is built
@@ -954,9 +996,32 @@ static void mp_local_seat(const TAK_MsgStartGame *sg) {
     Fog_SetSeeAll(1);
 }
 
+/* Why the last match world was not built, for the status line. */
+static char mp_refusal[128];
+
+const char *MP_BuildRefusal(void) { return mp_refusal; }
+
+/* Rules this build lacks, or a seat a host game may not play. Watching
+ * needs only the rules known. */
+static int mp_rules_refused(const TAK_MsgStartGame *sg) {
+    mp_refusal[0] = '\0';
+    if (TAK_Rules_Check(TAK_Rules_FromRoomOptions(sg->options), NULL, 0) == 0 &&
+        (sg->your_seat >= TAK_NET_SEATS ||
+         TAK_Rules_RoomRefusal(sg->options, mp_refusal, sizeof mp_refusal) == 0)) {
+        mp_refusal[0] = '\0';
+        return 0;
+    }
+    if (!mp_refusal[0])
+        snprintf(mp_refusal, sizeof mp_refusal, "%s",
+                 "That game plays an enhancement this build does not have.");
+    fprintf(stderr, "Match: %s\n", mp_refusal);
+    return 1;
+}
+
 int MP_RebuildMatchWorld(TAK_Platform *platform) {
     TAK_NetClient *c = NetSession_Client();
     if (!c) return -1;
+    if (mp_rules_refused(&c->start)) return -1;
     c->resync = 0;
     TAK_Match_End();
     mp_snap_armed = 0;
@@ -1037,6 +1102,7 @@ int MP_RebuiltFromSnapshot(void) { return mp_snap_used; }
  * a message and a way back rather than a screen that never finishes. */
 int MP_BeginMatchWorld(TAK_Platform *platform, const TAK_MsgStartGame *sg) {
     if (!sg->map_name[0]) return -1;
+    if (mp_rules_refused(sg)) return -1;
     /* A snapshot left over belongs to no world built from the start. */
     TAK_SaveGame *stale = NetSession_TakeSnapshot(NULL);
     if (stale) Save_ReadClose(stale);
@@ -1122,6 +1188,7 @@ static int mp_take_events(TAK_Platform *platform) {
                 fprintf(stderr,
                         "Multiplayer: no world could be built for %s\n",
                         c->start.map_name);
+                if (mp_refusal[0]) SelectGame_SetStatus(mp_refusal);
                 WebStats_Error("a multiplayer battle could not be built here");
                 (void)TAK_NetClient_LeaveRoom(c);
                 next = GAMESTATE_SELECT_GAME;
@@ -1238,6 +1305,27 @@ static int mp_options_tick(TAK_Platform *platform) {
     return GAMESTATE_MULTIPLAYER;
 }
 
+/* The Enhancements dialog over the room. The host's Ok sends the room's
+ * options with the new enhancements, and the room's word comes back in
+ * the next snapshot like any other edit. */
+static int mp_rules_tick(TAK_Platform *platform) {
+    GUIRuntime_Render(mp.rt);
+    mp_draw_button_text(&mp);
+    int up = RulesDialog_Tick(platform);
+    UI_Present(platform);
+    if (up) return GAMESTATE_MULTIPLAYER;
+    mp_rules_open = 0;
+    mp_dialog_closed();
+    uint32_t mask = 0;
+    TAK_NetClient *c = NetSession_Client();
+    if (RulesDialog_Kept(&mask) && c && mp_is_host() && !TAK_Rules_HostLocked()) {
+        uint32_t options = (c->room.options & ~TAK_ROOMOPT_ENH_MASK) |
+                           TAK_Rules_ToRoomOptions(mask);
+        if (options != c->room.options) mp_edit_room(TAK_EDIT_OPTIONS, options);
+    }
+    return GAMESTATE_MULTIPLAYER;
+}
+
 int Multiplayer_Tick(TAK_Platform *platform, float frame_dt) {
     mp_platform = platform;
     NetSession_Tick(SDL_GetTicks64());
@@ -1245,6 +1333,7 @@ int Multiplayer_Tick(TAK_Platform *platform, float frame_dt) {
     if (next != GAMESTATE_MULTIPLAYER) return next;
     if (!SDL_GetKeyboardState(NULL)[SDL_SCANCODE_ESCAPE]) mp_esc_held = 0;
     if (mp_options_open) return mp_options_tick(platform);
+    if (mp_rules_open) return mp_rules_tick(platform);
     if (Multiplayer_MapChooserOpen()) {
         next = Multiplayer_MapChooserTick(platform, frame_dt);
         if (!Multiplayer_MapChooserOpen()) mp_dialog_closed();
@@ -1258,6 +1347,7 @@ int Multiplayer_Tick(TAK_Platform *platform, float frame_dt) {
 }
 
 int Multiplayer_OptionsOpen(void) { return mp_options_open; }
+int Multiplayer_RulesOpen(void) { return mp_rules_open; }
 
 void Multiplayer_Shutdown(void) {
     /* A launch or a lost room takes the player on from under Options,
@@ -1267,6 +1357,8 @@ void Multiplayer_Shutdown(void) {
         Options_Shutdown();
     }
     mp_options_open = 0;
+    if (mp_rules_open) RulesDialog_Close();
+    mp_rules_open = 0;
     SDL_StopTextInput();
     Multiplayer_CloseMapChooser();
     mp_free_logos();

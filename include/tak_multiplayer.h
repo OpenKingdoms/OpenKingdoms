@@ -39,6 +39,8 @@ int  Multiplayer_HandleClick(const char *name, int widget_index);
 
 /* The Options dialog is up over the room. */
 int  Multiplayer_OptionsOpen(void);
+/* 1 while the Enhancements dialog is up over the room. */
+int  Multiplayer_RulesOpen(void);
 
 /* The map chooser, choosemap.gui for the host and viewmap.gui for
  * everyone else (legacy:136832-136851). It sits over the room, takes
@@ -100,6 +102,8 @@ int MP_BeginMatchWorld(TAK_Platform *platform, const struct TAK_MsgStartGame *sg
  * holds when the GO names its turn, else from the START_GAME and the
  * whole log. The battle and its world must already be ended. */
 int MP_RebuildMatchWorld(TAK_Platform *platform);
+/* Why the last of those two refused for the rules, or "" when it did not. */
+const char *MP_BuildRefusal(void);
 /* After a world rebuilt from a snapshot is loaded: checks it hashes as
  * the one sent, and asks the relay for the whole log when it does not. */
 void MP_SnapshotApplied(void);

@@ -64,6 +64,8 @@ const char *SelectGame_Address(void);
 /* The line the screen is showing a player, empty when there is none.
  * A connection that failed says so here rather than in a log. */
 const char *SelectGame_Status(void);
+/* A line to show, now or when the screen next opens. */
+void        SelectGame_SetStatus(const char *text);
 /* What the status line draws: the status, or with none, our own ping
  * to the server once it is measured. */
 const char *SelectGame_StatusLine(void);

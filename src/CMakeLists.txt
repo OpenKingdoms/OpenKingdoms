@@ -37,6 +37,7 @@ set(TAK_CORE_SOURCES
     core/util.c
     core/game_loop.c
     core/battle_config.c
+    core/rules.c
     core/dataset.c
     core/parser/tdf_parser.c
     sound/sound.c
@@ -136,6 +137,7 @@ set(TAK_UI_SOURCES
     ui/map_browser.c
     ui/options.c
     ui/keybinds_screen.c
+    ui/rules_dialog.c
     ui/keybinds_view.c
     ui/loading.c
     ui/credits.c
@@ -461,6 +463,7 @@ set(TAK_SCREEN_TEST_SOURCES
     ui/translate.c
     ui/options.c
     ui/keybinds_screen.c
+    ui/rules_dialog.c
     ui/keybinds_view.c
     ui/loading.c
     ui/credits.c
@@ -509,6 +512,7 @@ set(TAK_SCREEN_TEST_SOURCES
     core/io.c
     core/game_loop.c
     core/battle_config.c
+    core/rules.c
     sound/sound.c
     sound/music.c
     sound/soundclass.c
@@ -762,6 +766,7 @@ add_executable(test_unit_stall
     ui/translate.c
     ui/options.c
     ui/keybinds_screen.c
+    ui/rules_dialog.c
     ui/keybinds_view.c
     ui/loading.c
     ui/credits.c
@@ -811,6 +816,7 @@ add_executable(test_unit_stall
     core/io.c
     core/game_loop.c
     core/battle_config.c
+    core/rules.c
     core/dataset.c
     sound/sound.c
     sound/music.c
@@ -1326,6 +1332,7 @@ add_executable(test_maps
     ui/map_browser.c
     ui/translate.c
     core/battle_config.c
+    core/rules.c
     core/parser/tdf_parser.c
     core/sha256.c
     core/hpi/hpi.c
@@ -2101,6 +2108,7 @@ add_executable(test_savegame
     core/savefile.c
     core/sha256.c
     core/battle_config.c
+    core/rules.c
     core/hpi/hpi.c
     core/hpi/hpi_vfs.c
     core/hpi/hpi_decompress.c
@@ -2139,6 +2147,7 @@ add_executable(test_sim_hash
     game/test_sim_hash.c
     game/sim_hash.c
     game/sim_rand.c
+    core/rules.c
 )
 target_include_directories(test_sim_hash PRIVATE
     ${CMAKE_SOURCE_DIR}/include
@@ -2253,6 +2262,7 @@ add_executable(test_game_speed
     game/game_speed.c
     game/sim_hash.c
     game/sim_rand.c
+    core/rules.c
     core/game_loop.c
     ui/ingame_keys.c
     ui/keybinds.c
@@ -2337,6 +2347,7 @@ add_executable(test_replay
     net/replay.c
     net/commands.c
     core/battle_config.c
+    core/rules.c
     game/data_fingerprint.c
     core/hpi/hpi_vfs.c
     core/modset.c
@@ -2359,6 +2370,7 @@ target_include_directories(test_replay PRIVATE
 add_executable(test_protocol
     net/test_protocol.c
     net/protocol.c
+    core/rules.c
 )
 target_include_directories(test_protocol PRIVATE
     ${CMAKE_SOURCE_DIR}/include
@@ -2414,6 +2426,7 @@ add_executable(okrelay
     core/mod_registry.c
     ${CMAKE_BINARY_DIR}/generated/mod_registry_builtin.c
     core/battle_config.c
+    core/rules.c
     core/memory.c
     core/util.c
 )
@@ -2472,6 +2485,7 @@ add_executable(relay_link
     net/ws.c
     net/protocol.c
     core/memory.c
+    core/rules.c
 )
 target_include_directories(relay_link PRIVATE
     ${CMAKE_SOURCE_DIR}/include
@@ -2499,6 +2513,7 @@ add_executable(test_client
     net/player_id.c
     core/sha256.c
     core/battle_config.c
+    core/rules.c
     core/memory.c
     core/util.c
 )
@@ -2538,6 +2553,7 @@ add_executable(test_web_stats
     ui/test_web_stats.c
     ui/web_stats.c
     core/battle_config.c
+    core/rules.c
 )
 target_include_directories(test_web_stats PRIVATE
     ${CMAKE_SOURCE_DIR}/include
@@ -2606,6 +2622,7 @@ add_executable(test_room
     net/room.c
     net/protocol.c
     core/battle_config.c
+    core/rules.c
     game/map_fingerprint.c
     game/maps.c
     core/sha256.c
@@ -2648,6 +2665,7 @@ add_executable(test_relay_loopback
     core/sha256.c
     net/transport_fake.c
     core/battle_config.c
+    core/rules.c
 )
 target_include_directories(test_relay_loopback PRIVATE
     ${CMAKE_SOURCE_DIR}/include

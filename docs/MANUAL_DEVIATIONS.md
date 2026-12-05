@@ -4,6 +4,11 @@ Running log of intentional departures from the gameplay rules in
 `Total_Annihilation_Kingdoms_Manual.pdf`. The default is faithful. A
 deviation needs a recorded reason.
 
+Some deviations are enhancements: off by default, so the original's rule
+plays, and on when a player or a game built on the engine chooses them.
+[ENHANCEMENTS.md](ENHANCEMENTS.md) lists them with their keys and says how
+to add one. Today that is D-061, true 3D sight.
+
 Format per entry, in a few lines. Measurements and history go in the
 pull request, not here.
 - Change: what departs from the original, and the switch that turns it

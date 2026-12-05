@@ -28,6 +28,7 @@
 #include "tak_map_scenario.h"
 #include "tak_memory.h"
 #include "tak_occupancy.h"
+#include "tak_rules.h"
 #include "tak_savefile.h"
 #include "tak_sim_hash.h"
 #include "tak_sim_rand.h"
@@ -53,10 +54,12 @@
 #define CFGB_END           (CFGB_OPTIONS + CFGB_OPTION_COUNT * 4u)
 _Static_assert(CFGB_END == TAK_CFGB_BYTES, "CFGB layout and width disagree");
 /* Written after the record: each seat's claimed start, one byte a seat,
- * then flags, which a reader that stops at TAK_CFGB_BYTES never sees. */
+ * then flags, then the sim enhancements, which a reader that stops at
+ * TAK_CFGB_BYTES never sees. */
 #define CFGB_STARTS         CFGB_END
 #define CFGB_FLAGS          (CFGB_STARTS + TAK_MAX_PLAYERS)
-#define CFGB_WRITE_BYTES    (CFGB_FLAGS + 1u)
+#define CFGB_ENH            (CFGB_FLAGS + 1u)
+#define CFGB_WRITE_BYTES    (CFGB_ENH + 4u)
 #define CFGB_F_NUMBERED     0x01u
 #define CFGB_F_REMASTERED   0x02u
 #define CFGB_F_MAP_SCRIPT   0x04u
@@ -654,7 +657,10 @@ _Static_assert(CT_END == TAK_COB_THREAD_BYTES,
 
 /* The reader understands each section up to this version. */
 #define VER_DEFS 1
-#define VER_CFGB 1
+/* CFGB 2 carries enhancements. A save on the original's rules is still
+ * written as 1, so an older build reads it, and one with any is refused
+ * there rather than played on the wrong rules. */
+#define VER_CFGB 2
 #define VER_WRLD 1
 #define VER_CAMR 1
 #define VER_THMB 1
@@ -2727,6 +2733,7 @@ static void encode_cfgb(uint8_t *p, const BattleConfig *cfg) {
     p[CFGB_FLAGS] = (uint8_t)((cfg->numbered_starts ? CFGB_F_NUMBERED : 0) |
                               (cfg->remastered ? CFGB_F_REMASTERED : 0) |
                               (cfg->map_script ? CFGB_F_MAP_SCRIPT : 0));
+    tak_put_u32(p + CFGB_ENH, cfg->enhancements);
 }
 
 static void decode_cfgb(const uint8_t *p, size_t len, BattleConfig *cfg) {
@@ -2753,12 +2760,14 @@ static void decode_cfgb(const uint8_t *p, size_t len, BattleConfig *cfg) {
     cfg->slow_game              = tak_get_i32(o + 24);
     cfg->crusades_balance       = tak_get_i32(o + 28);
     cfg->seed                   = tak_get_u32(o + 32);
-    if (len >= CFGB_WRITE_BYTES) {
+    if (len >= CFGB_FLAGS + 1u) {
         for (int i = 0; i < TAK_MAX_PLAYERS; i++)
             cfg->players[i].start_pos = p[CFGB_STARTS + i];
         cfg->numbered_starts = (p[CFGB_FLAGS] & CFGB_F_NUMBERED) ? 1 : 0;
         cfg->remastered = (p[CFGB_FLAGS] & CFGB_F_REMASTERED) ? 1 : 0;
         cfg->map_script = (p[CFGB_FLAGS] & CFGB_F_MAP_SCRIPT) ? 1 : 0;
+        /* Saved before enhancements: the original's rules. */
+        if (len >= CFGB_WRITE_BYTES) cfg->enhancements = tak_get_u32(p + CFGB_ENH);
     } else {
         /* Saved before claims: the seats stand where they were dealt then. */
         cfg->numbered_starts = 1;
@@ -3156,7 +3165,8 @@ static TAK_SaveWriter *save_compose(int keep, char *err, size_t err_cap) {
     if (rc == 0) rc = Save_AddRecords(writer, TAK_SECT_DEFS, VER_DEFS,
                                       TAK_SECT_F_REQUIRED, (uint32_t)written,
                                       TAK_DEFS_RECORD_BYTES, defs);
-    if (rc == 0) rc = Save_AddSection(writer, TAK_SECT_CFGB, VER_CFGB,
+    if (rc == 0) rc = Save_AddSection(writer, TAK_SECT_CFGB,
+                                      w->cfg.enhancements ? VER_CFGB : 1,
                                       TAK_SECT_F_REQUIRED, cfgb, sizeof(cfgb));
     if (rc == 0) rc = Save_AddSection(writer, TAK_SECT_WRLD, VER_WRLD,
                                       TAK_SECT_F_REQUIRED, wrld, sizeof(wrld));
@@ -3373,6 +3383,13 @@ static TAK_SaveGame *save_open(TAK_SaveReader *r, char *err, size_t err_cap) {
     const uint8_t *wrld = (const uint8_t *)Save_Section(r, TAK_SECT_WRLD, NULL, &len);
     if (!wrld || len < TAK_WRLD_BYTES) {
         set_err(err, err_cap, "This save is missing the state of its world.");
+        Save_Close(r);
+        return NULL;
+    }
+    BattleConfig rules;
+    decode_cfgb(cfgb, cfgb_len, &rules);
+    if (TAK_Rules_Check(rules.enhancements, NULL, 0) != 0) {
+        set_err(err, err_cap, "This save plays an enhancement this build does not have.");
         Save_Close(r);
         return NULL;
     }
