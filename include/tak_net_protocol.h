@@ -224,9 +224,13 @@
  * its target at its weapon's turnrate. 94: every shot with a flight leads
  * a moving target, unless its weapon sets dontleadtargets. 95: the
  * +UNITNAME and +AI power codes. 96: a computer cut off by water raises
- * its first transport and saves for it, and builds where it can. 100:
- * every self destruct whites out and runs neither Killed nor Dying, and a
- * mission's d order is a self destruct. */
+ * its first transport and saves for it, and builds where it can. 97: a
+ * Guided shot turns its whole line at its weapon's turnrate and keeps its
+ * speed along it. 98: a veteran pays its weapon's manapershot over its
+ * veteran multiplier. 99: a sweep takes a frame for each energy the
+ * feature holds, and the feature whites out on its cells before it goes.
+ * 100: every self destruct whites out and runs neither Killed nor Dying,
+ * and a mission's d order is a self destruct. */
 #define TAK_ENGINE_BUILD_ID           100
 
 #define TAK_NET_FRAME_HEADER          3u
