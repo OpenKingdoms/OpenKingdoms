@@ -228,8 +228,10 @@
  * Guided shot turns its whole line at its weapon's turnrate and keeps its
  * speed along it. 98: a veteran pays its weapon's manapershot over its
  * veteran multiplier. 99: a sweep takes a frame for each energy the
- * feature holds, and the feature whites out on its cells before it goes. */
-#define TAK_ENGINE_BUILD_ID           99
+ * feature holds, and the feature whites out on its cells before it goes.
+ * 100: every self destruct whites out and runs neither Killed nor Dying,
+ * and a mission's d order is a self destruct. */
+#define TAK_ENGINE_BUILD_ID           100
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u

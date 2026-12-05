@@ -1252,13 +1252,29 @@ TEST(a_guard_keeps_its_distance_from_a_building) {
 
 static void oq_chord(int mods, int key);
 
+/* A Killed, and a Dying that holds for a moment. */
+static const uint32_t OQ_KILLED_DYING[] = {
+    0x10022000u, 0x10022000u, 0x10022000u,         /* Killed's arguments */
+    0x10021001u, 0u, 0x10065000u,                  /* return 0 */
+    /* Dying at 6 */
+    0x10022000u, 0x10021001u, 100u, 0x10013000u,   /* sleep 100 */
+    0x10021001u, 0u, 0x10065000u
+};
+
 /* Ctrl+D ends any unit of yours, a building too, two seconds and up to
  * fourteen frames on, counted as your loss, and Ctrl+D again before
- * then calls it off (legacy:122248-122294, legacy:9056-9088). A start
+ * then calls it off (legacy:122248-122294, legacy:9056-9088). It whites
+ * out and runs neither Killed nor Dying (legacy:233787-233792). A start
  * asks first, Escape says no and Enter yes, which is our own addition. */
 TEST(ctrl_d_self_destructs_a_building_and_again_calls_it_off) {
     GameWorld *w = oq_world();
     ASSERT_NOT_NULL(w);
+    static const char *const names[] = { "Killed", "Dying" };
+    static const uint32_t offsets[] = { 0, 6 };
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(OQ_HALL, OQ_KILLED_DYING,
+                                             (int)(sizeof OQ_KILLED_DYING / 4),
+                                             names, offsets, 2));
+    int features = w->feature_count;
     int hall = Units_Spawn(OQ_HALL, 1, 0, OQ_CX, OQ_CY);
     int kept = Units_Spawn(OQ_HALL, 1, 0, OQ_CX + 200, OQ_CY);
     ASSERT(hall >= 0 && kept >= 0);
@@ -1273,9 +1289,18 @@ TEST(ctrl_d_self_destructs_a_building_and_again_calls_it_off) {
     oq_chord(0, SDL_SCANCODE_RETURN);
     oq_ticks(119);
     ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)oq_unit(hall)->alive);
-    oq_ticks(30);
-    ASSERT(oq_unit(hall)->alive != UNIT_ALIVE_ACTIVE);
+    int t = 0;
+    while (t < 30 && oq_unit(hall)->alive == UNIT_ALIVE_ACTIVE) { oq_ticks(1); t++; }
+    ASSERT_EQ_INT(UNIT_ALIVE_DYING, (int)oq_unit(hall)->alive);
+    ASSERT_EQ_INT(1, (int)oq_unit(hall)->magic_death);
+    ASSERT_EQ_INT(0, Cob_AliveThreadCount(oq_unit(hall)->cob));
     ASSERT_EQ_INT(1, (int)w->stats[1].losses);
+    /* The fade took its first step on the tick the unit went. */
+    oq_ticks(UNIT_MAGIC_DEATH_TICKS - 2);
+    ASSERT_EQ_INT(UNIT_ALIVE_DYING, (int)oq_unit(hall)->alive);
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_ALIVE_DEAD, (int)oq_unit(hall)->alive);
+    ASSERT_EQ_INT(features, w->feature_count);
     Units_SelectSingle(kept);
     oq_chord(IG_CLICK_CTRL | IG_CLICK_SHIFT, SDL_SCANCODE_D);
     oq_chord(0, SDL_SCANCODE_RETURN);
