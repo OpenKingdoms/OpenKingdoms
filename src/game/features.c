@@ -397,14 +397,22 @@ int Features_InstanceCentre(const struct GameWorld *world, int idx,
 }
 
 int Features_InstanceShown(const struct GameWorld *world, int idx) {
+    if (!Features_InstanceInSight(world, idx)) return 0;
+    return !world->features[idx].swept;   /* drawn as its whiteout */
+}
+
+int Features_InstanceInSight(const struct GameWorld *world, int idx) {
     if (!world || !world->features) return 0;
     if (idx < 0 || idx >= world->feature_count) return 0;
     const struct MapFeature *mf = &world->features[idx];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-    if (mf->swept) return 0;   /* drawn as its whiteout */
-    int32_t x = mf->world_x, y = mf->world_y;
-    if (!fd || !fd->object[0]) Features_InstanceCentre(world, idx, &x, &y);
-    return Fog_ShowsFeatureAt(world, fd ? fd->no_draw_under_gray : 0, x, y);
+    int fp_x, fp_z;
+    Features_InstanceFootprint(world, idx, &fp_x, &fp_z);
+    int32_t x0 = (int32_t)mf->tile_x * 16, z0 = (int32_t)mf->tile_z * 16;
+    /* On the height of its first cell, as the original reads it
+     * (legacy:210620-210622). */
+    return Fog_ShowsFeatureAt(world, fd ? fd->no_draw_under_gray : 0, x0, z0,
+                              fp_x, fp_z, Terrain_SampleHeight(world, x0, z0));
 }
 
 /* decompose_time holds the original's 30 Hz frames, counted down once

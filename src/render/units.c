@@ -714,7 +714,8 @@ int Units_EffectShows(const GameWorld *world, const ProjectileEffect *e) {
         g_units[e->owner].stable_id == e->ring_owner_id)
         return unit_visible_to_local_player(world, &g_units[e->owner]);
     /* A wake point has no sight test of its own (legacy:215190-215228). */
-    if (!e->wake_owner_id && !Fog_ShowsAt(world, e->world_x, e->world_y)) return 0;
+    if (!e->wake_owner_id && !Fog_ShowsPoint(world, e->world_x, e->world_y, e->height))
+        return 0;
     uint32_t id = e->damage_owner_id ? e->damage_owner_id :
                   e->puff_owner_id ? e->puff_owner_id : e->wake_owner_id;
     if (!id || e->owner < 0 || e->owner >= g_unit_count) return 1;
@@ -736,9 +737,9 @@ static int projectile_visible_to_local_player(const GameWorld *world,
             if (s->alive == UNIT_ALIVE_ACTIVE && s->player_id == p->player_id &&
                 unit_visible_to_local_player(world, s)) return 1;
         }
-        if (Fog_ShowsAt(world, p->src_x, p->src_y)) return 1;
+        if (Fog_ShowsPoint(world, p->src_x, p->src_y, p->src_height)) return 1;
     }
-    return Fog_ShowsAt(world, p->world_x, p->world_y);
+    return Fog_ShowsPoint(world, p->world_x, p->world_y, (int32_t)floorf(p->height));
 }
 
 static uint8_t weapon_visual_kind(const UnitWeapon *wp);
@@ -851,7 +852,7 @@ int Units_CanCarry(int carrier, int rider) {
 static void play_transport_sound(const char *wav, int32_t x, int32_t y) {
     const GameWorld *world = World_Get();
     if (!world) return;
-    if (world->cfg.line_of_sight && !Fog_IsVisible(world, x, y)) return;
+    if (world->cfg.line_of_sight && !Fog_ShowsGround(world, x, y)) return;
     GameSound_PlayWorldWav(wav, 4, x, y, world->cam_x, world->cam_y,
                            world->viewport_w, world->viewport_h);
 }
@@ -974,22 +975,49 @@ static int unit_can_see_target(const Unit *viewer, const Unit *target) {
     return 1;
 }
 
-/* The original's one visibility test (legacy:206797): a seat sees a
- * unit when any corner of its box stands on ground the seat sees, by
- * Fog_SeatSeesAt. The footprint stands in for the model's box. */
+static void unit_occ_fp(const Unit *u, int *fx, int *fz);
+
+/* The unit's height and its type's model top, for sight. */
+static void unit_fog_body(const Unit *u, int32_t *y16, int32_t *top16) {
+    int lo, hi;
+    def_body_span(u->def_idx, &lo, &hi);
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    /* Its height as drawn: a floater at its waterline (legacy:234290-234308). */
+    const GameWorld *w = World_Get();
+    float y = w ? (float)Terrain_SampleHeight(w, u->world_x, u->world_y) + Units_DrawnAlt(w, u)
+                : 0.0f;
+    if (y16) *y16 = (int32_t)floorf(y * 65536.0f);
+    if (top16) *top16 = d ? d->model_top16 : 32 * 65536;
+}
+
+/* The box sight reads of a unit (legacy:163494-163507): its footprint,
+ * the movement class's or else its own (legacy:163181-163195), from its
+ * base to its model's top. A building turned on its side (D-022) turns
+ * it, which the original never needs. */
+static void unit_fog_box(const Unit *t, FogBox *b) {
+    const UnitDef *d = Units_GetDef(t->def_idx);
+    int fx = 0, fz = 0;
+    if (d && d->movement_class[0]) {
+        unit_occ_fp(t, &fx, &fz);
+    } else if (d) {
+        fx = d->footprint_x > 0 ? d->footprint_x : 0;
+        fz = d->footprint_z > 0 ? d->footprint_z : 0;
+    }
+    if (t->facing & 1) { int k = fx; fx = fz; fz = k; }
+    b->x = t->world_x;
+    b->z = t->world_y;
+    b->hx = fx * 8;
+    b->hz = fz * 8;
+    unit_fog_body(t, &b->y16, &b->top16);
+}
+
+/* The original's one visibility test (legacy:206797), which the
+ * battle's sight rule answers in src/game/fog.c. */
 static int unit_seat_sees(const GameWorld *w, int seat, const Unit *t) {
     if (!w) return 1;
-    const UnitDef *td = Units_GetDef(t->def_idx);
-    int hx = 0, hz = 0;
-    unit_half_extent(t, td, 0, &hx, &hz);
-    static const int8_t k[5][2] = {{0,0},{-1,-1},{1,-1},{-1,1},{1,1}};
-    int points = (hx || hz) ? 5 : 1;
-    for (int i = 0; i < points; i++) {
-        if (Fog_SeatSeesAt(w, seat, t->world_x + k[i][0] * hx,
-                           t->world_y + k[i][1] * hz))
-            return 1;
-    }
-    return 0;
+    FogBox b;
+    unit_fog_box(t, &b);
+    return Fog_SeatSeesBox(w, seat, &b);
 }
 
 /* The idle search takes only enemies the shooter's side sees: the
@@ -2619,11 +2647,12 @@ static void unit_on_damaged(Unit *victim, int shooter_handle) {
 }
 
 /* A positional sound plays only where the local player can see: with
- * line of sight on, the cell must be lit (legacy:221160-221176). */
-static int sound_pos_audible(const GameWorld *world, int32_t x, int32_t y) {
+ * line of sight on, the cell its point projects to must be lit
+ * (legacy:221160-221176). */
+static int sound_pos_audible(const GameWorld *world, int32_t x, int32_t y, int32_t h) {
     if (!world) return 1;
     if (!world->cfg.line_of_sight) return 1;
-    return Fog_IsVisible(world, x, y);
+    return Fog_SeatSeesPoint(world, Fog_Viewer(), x, y, h);
 }
 
 /* Shots that come down on water without striking a unit take the
@@ -2642,7 +2671,8 @@ static int impact_in_water(const GameWorld *world, int32_t x, int32_t y) {
 static void play_projectile_hit_sound(const Projectile *p, const Unit *victim) {
     const GameWorld *world = World_Get();
     if (!world || !p) return;
-    if (!sound_pos_audible(world, p->world_x, p->world_y)) return;
+    if (!sound_pos_audible(world, p->world_x, p->world_y, (int32_t)floorf(p->height)))
+        return;
     if (!victim && impact_in_water(world, p->world_x, p->world_y)) {
         if (p->water_sound[0]) {
             GameSound_PlayWorldWav(p->water_sound, 4, p->world_x, p->world_y,
@@ -3232,6 +3262,25 @@ static void obj_span_node(const Obj3DNode *n, float ax, float ay, float az,
         obj_span_node(c, o[0], o[1], o[2], mn, mx);
 }
 
+/* The original's type height: over a piece and its siblings, the highest
+ * vertex at the piece's offset, every vertex counted, and each list of
+ * children from that offset, never under 0 (legacy:270822-270856). */
+static int32_t obj_top16(const Obj3DNode *n) {
+    int64_t top = 0;
+    for (; n; n = n->next_sibling) {
+        for (int v = 0; v < n->num_vertices; v++) {
+            int64_t y = (int64_t)n->vertices[v].y + n->offset_y;
+            if (y > top) top = y;
+        }
+        if (n->first_child) {
+            int64_t c = (int64_t)obj_top16(n->first_child) + n->offset_y;
+            if (c > top) top = c;
+        }
+    }
+    /* No model is near 4096 px, and the cap keeps a base plus it in range. */
+    return top > 4096 * 65536 ? 4096 * 65536 : (int32_t)top;
+}
+
 /* No model: the footprint, wound the way shipped quads are. */
 static void def_footprint_quad(UnitDef *d) {
     int32_t hx = (d->footprint_x > 0 ? d->footprint_x : 1) * 8 * 65536;
@@ -3271,6 +3320,8 @@ static void def_body_span(int def_idx, int *lo, int *hi) {
         d->body_top_px = 32;
         d->body_min_x_px = d->body_max_x_px = 0;
         d->body_min_z_px = d->body_max_z_px = 0;
+        /* No model: ours, the default span's top. */
+        d->model_top16 = 32 * 65536;
         d->body_span_set = 1;
         def_footprint_quad(d);
         char obj_lc[TAK_UNITDEF_OBJ_MAX];
@@ -3280,6 +3331,7 @@ static void def_body_span(int def_idx, int *lo, int *hi) {
         snprintf(path, sizeof(path), "objects3d/%s.3do", obj_lc);
         if (d->objectname[0] && Obj3D_Load(&obj, path) == 0 && obj && obj->root) {
             def_selection_quad(d, obj->root);
+            d->model_top16 = obj_top16(obj->root);
             float mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
             obj_span_node(obj->root, 0.0f, 0.0f, 0.0f, mn, mx);
             /* Whole model units, so the division is exact. */
@@ -5459,7 +5511,7 @@ static int sweep_area_take(int h, const UnitMoveLeg *leg) {
             continue;
         int32_t cx = x0 + fpx * 8, cy = y0 + fpz * 8;
         if (w->cfg.line_of_sight &&
-            Fog_StateAtForPlayer(w, u->player_id, cx, cy) == TAK_FOG_UNEXPLORED)
+            Fog_GroundStateAt(w, u->player_id, cx, cy) == TAK_FOG_UNEXPLORED)
             continue;
         int64_t dx = (int64_t)cx - u->world_x, dy = (int64_t)cy - u->world_y;
         if (best < 0 || dx * dx + dy * dy < best_d2) {
@@ -6583,7 +6635,7 @@ int Units_CanSweep(int handle) {
 
 int Units_SelectionCanReclaimAt(int32_t world_x, int32_t world_y) {
     const GameWorld *w = World_Get();
-    if (!w || Fog_StateAtForPlayer(w, g_local_player, world_x, world_y) ==
+    if (!w || Fog_GroundStateAt(w, g_local_player, world_x, world_y) ==
                   TAK_FOG_UNEXPLORED) return 0;
     for (int s = 0; s < g_selection_count; s++) {
         int h = g_selection[s];
@@ -6749,7 +6801,7 @@ int Units_CommandReclaimFeatureFor(int player_id, const int *handles, int n,
 int Units_SelectionRaiseModeAt(int32_t world_x, int32_t world_y) {
     GameWorld *w = World_Get();
     if (!w) return -1;
-    if (Fog_StateAtForPlayer(w, g_local_player, world_x, world_y) == TAK_FOG_UNEXPLORED)
+    if (Fog_GroundStateAt(w, g_local_player, world_x, world_y) == TAK_FOG_UNEXPLORED)
         return -1;
     for (int s = 0; s < g_selection_count; s++) {
         int h = g_selection[s];
@@ -7714,15 +7766,19 @@ static int  unit_def_is_structure(const UnitDef *d);
 static void unit_occ_fp(const Unit *u, int *fx, int *fz);
 static int  unit_is_mobile_occupant(const Unit *u, const UnitDef *d);
 
+/* The height a site is read on: its first cell's, once snapped the way
+ * the build takes it (legacy:218730-218734). */
+static int32_t site_ground_h(int def_idx, int32_t wx, int32_t wy, int facing);
+
 /* What a seat knows of a site, read at its centre: ground it never saw
  * refuses it (0), and units are looked for only where it sees now (1),
  * not under its fog (2). A viewer below 1 knows everything
  * (legacy:218741-218768, 218797-218806). */
-static int site_seen(int viewer, int32_t wx, int32_t wy) {
+static int site_seen(int viewer, int32_t wx, int32_t wy, int32_t h) {
     const GameWorld *w = World_Get();
     if (viewer < 1 || !w) return 1;
-    if (Fog_StateAtForPlayer(w, viewer, wx, wy) == TAK_FOG_UNEXPLORED) return 0;
-    return Fog_SeatSeesAt(w, viewer, wx, wy) ? 1 : 2;
+    if (Fog_StatePoint(w, viewer, wx, wy, h) == TAK_FOG_UNEXPLORED) return 0;
+    return Fog_SeatSeesPoint(w, viewer, wx, wy, h) ? 1 : 2;
 }
 
 /* The placement test at the cell the build would take. With walkers 0
@@ -7754,7 +7810,8 @@ static int build_site_test(int def_idx, int32_t wx, int32_t wy, int facing,
     if (!site_ground_clear(world, d, yard, ycells, fx, fz, d->max_slope,
                            x0, y0))
         return 0;
-    int seen = site_seen(viewer, wx, wy);
+    /* The centre, on the height of the site's first cell (legacy:218730-218734). */
+    int seen = site_seen(viewer, wx, wy, Terrain_SampleHeight(world, x0, y0));
     if (!seen) return 0;
     /* A unit holds the cells nearest its centre, its footprint snapped
      * the way a building's is (legacy:184167), and the site is refused
@@ -8261,11 +8318,24 @@ static void builder_hold_site(Unit *u, int def_idx, int32_t x, int32_t y,
  * saw is judged on arrival, as all of it is (legacy:12063-12124). */
 static int builder_takes_site(const Unit *u, const UnitDef *d, int def_idx,
                               int32_t x, int32_t y, int facing) {
-    if (!site_seen(u->player_id, x, y)) return 1;
+    const GameWorld *w = World_Get();
+    const int32_t h = site_ground_h(def_idx, x, y, facing);
+    if (!site_seen(u->player_id, x, y, h)) return 1;
     if (!build_site_test(def_idx, x, y, facing, 0, u->player_id)) return 0;
     if (!build_def_walks(d) || Units_IsBuildSiteFree(def_idx, x, y)) return 1;
-    return !Fog_IsVisibleForPlayer(World_Get(), u->player_id, x, y) ||
-           unit_spot_clear(d, x, y, 1);
+    int in_sight = !w || !w->cfg.line_of_sight ||
+                   Fog_StatePoint(w, u->player_id, x, y, h) == TAK_FOG_VISIBLE;
+    return !in_sight || unit_spot_clear(d, x, y, 1);
+}
+
+static int32_t site_ground_h(int def_idx, int32_t wx, int32_t wy, int facing) {
+    const UnitDef *d = Units_GetDef(def_idx);
+    if (!d) return Terrain_SampleHeight(World_Get(), wx, wy);
+    facing = Units_DefFacing(def_idx, facing);
+    Units_SnapBuildSiteFacing(def_idx, facing, &wx, &wy);
+    int fx, fz;
+    build_site_cells(d, facing, &fx, &fz);
+    return Terrain_SampleHeight(World_Get(), wx - fx * 8, wy - fz * 8);
 }
 
 static int unit_def_on_build_list(int builder_def, int def);
@@ -11563,20 +11633,9 @@ void Units_FogAnchor(int handle, int sight, int32_t *out_x, int32_t *out_y) {
     if (out_y) *out_y = u->fog_y;
 }
 
-/* Eye = base + the model's whole span, as measured against the original
- * (docs/notes/fog.md). */
-void Units_FogEye(int handle, int32_t *out_eye, int32_t *out_tall) {
+void Units_FogBody(int handle, int32_t *out_y16, int32_t *out_top16) {
     if (handle < 0 || handle >= g_unit_count) return;
-    int base, bottom, top;
-    unit_body_span(&g_units[handle], &base, &bottom, &top);
-    int tall = top - bottom;
-    if (tall < 1) tall = 1;
-    /* Under water the eye counts from the surface, as the ground does, so a
-     * wader keeps its plain sight as in the original. */
-    const GameWorld *w = World_Get();
-    if (w && base < w->water_height) base = w->water_height;
-    if (out_eye) *out_eye = base + tall;
-    if (out_tall) *out_tall = tall;
+    unit_fog_body(&g_units[handle], out_y16, out_top16);
 }
 
 int Units_LoadBegin(int slot_count, uint32_t next_stable_id) {
@@ -15830,7 +15889,8 @@ static int resolve_weapon_script_name(const Unit *u, const char *base,
 static void play_weapon_start_sound(const Unit *u, const UnitWeapon *wp) {
     if (!u || !wp || !wp->sound_trigger || !wp->start_sound[0]) return;
     const GameWorld *sw = World_Get();
-    if (!sound_pos_audible(sw, u->world_x, u->world_y)) return;
+    if (!sound_pos_audible(sw, u->world_x, u->world_y,
+                           (int32_t)floorf(unit_base_height(sw, u)))) return;
     GameSound_PlayWorldWav(wp->start_sound, 4, u->world_x, u->world_y,
                            sw ? sw->cam_x : 0, sw ? sw->cam_y : 0,
                            sw ? sw->viewport_w : 0,
@@ -24975,12 +25035,7 @@ static int swept_alpha(const struct MapFeature *mf) {
 /* 1 when feature `i` draws: shown, or swept and where the fog would
  * show it standing, as its whiteout. */
 static int feature_drawn(const struct GameWorld *world, int i) {
-    const struct MapFeature *mf = &world->features[i];
-    if (!mf->swept) return Features_InstanceShown(world, i);
-    const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-    int32_t x = mf->world_x, y = mf->world_y;
-    if (!fd || !fd->object[0]) Features_InstanceCentre(world, i, &x, &y);
-    return Fog_ShowsFeatureAt(world, fd ? fd->no_draw_under_gray : 0, x, y);
+    return Features_InstanceInSight(world, i);
 }
 
 /* A copy of the frame in white with its own coverage kept, to free. */

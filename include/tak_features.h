@@ -138,9 +138,11 @@ int  Features_InstanceHealth(const struct GameWorld *world, int idx,
 int  Features_InstanceCentre(const struct GameWorld *world, int idx,
                              int32_t *out_x, int32_t *out_y);
 
-/* Whether the fog lets instance `idx` be drawn, tested where it is
- * drawn: a model at its own place, a sprite on its footprint's centre. */
+/* Whether instance `idx` draws whole: in sight and not swept. */
 int  Features_InstanceShown(const struct GameWorld *world, int idx);
+/* Whether the fog lets instance `idx` be drawn, by its footprint on the
+ * height of its first cell, swept or not. */
+int  Features_InstanceInSight(const struct GameWorld *world, int idx);
 
 /* Index into world->features of the resurrectable (or animatable)
  * instance whose footprint covers (world_x, world_y), or -1. The

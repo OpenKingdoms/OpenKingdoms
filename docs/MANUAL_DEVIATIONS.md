@@ -1266,16 +1266,21 @@ pull request, not here.
   string, not a rule.
 - Citation: Manual §II, the main menu, names the door Exit to Windows.
 
-## D-014: Sight reads the eye fresh at every stamp
+## D-014: Sight is worked out five times a second from a fresh eye
 
-- Change: a unit's sight grows and shrinks with the ground it falls on,
-  as the original's does, but the engine reads the eye at every stamp
-  and stamps again when it has moved at all. The original stamps again
-  once the eye has moved by more than 5 (legacy:167455-167456).
-- Why: a stale eye would have to be kept on the unit and in a save, for
-  a few px of height between two stamps.
-- Citation: the stamp's height term (legacy:167413-167423) and the
-  ground record (legacy:224395-224470). docs/notes/fog.md.
+- Change: each seat's sight is stamped again every 12 ticks from its
+  units as they stand, each eye read at that moment and the reach
+  compared exactly in integers. The original moves a unit's stamp only
+  once it changes cell or its eye moves by more than 5
+  (legacy:167454-167456), compares the reach in floats
+  (legacy:167421-167423), which differs only for a cell exactly on the
+  reach, and keeps a dead unit's sight for 60 frames, for its own
+  player's units only (legacy:227270-227286, legacy:167277-167305). The
+  engine keeps no dead unit's sight.
+- Why: a stale eye and a lingering stamp would both be state on the unit
+  and in a save, for a few px of height and two seconds of sight, and a
+  float compare would make the simulation's answer depend on the FPU.
+- Citation: the stamp (legacy:167323-167436), docs/notes/fog.md.
 
 ## D-015: The sweep clears a building you own
 
@@ -2055,6 +2060,22 @@ pull request, not here.
   `src/render/test_movement.c`. The manual is silent on a flyer's
   height.
 
+## D-061: True 3D sight, an enhancement
+
+- Change: with `sight.true_3d` on, sight reaches the same way in every
+  direction. The grid runs in map rows, the stamp keeps the original's
+  reach from the eye with the ground under each cell read as its lowest
+  point, and a unit shows when any map cell under its footprint is in
+  sight. Off in Classic, on in the Enhanced preset.
+- Why: the original's grid runs in picture rows and shows a unit by four
+  corners of its box, which in a view the camera can turn reads as sight
+  pushed south and units hidden too near. A game built on the engine
+  with a 3D view gets one rule for every direction.
+- Citation: the original's rule in docs/notes/fog.md, "The grid runs in
+  picture rows" and "A side takes on only what it sees". `fog_rule` in
+  `src/game/fog.c`, the only reader of the flag, and the sim probe's
+  pinned pass with it on. The manual is silent.
+
 ## D-062: The whole map is playable, an enhancement
 
 - Change: the Whole map enhancement (`map.whole_area`, docs/ENHANCEMENTS.md)
@@ -2064,13 +2085,16 @@ pull request, not here.
 - Why: the border exists because the original's fixed camera cannot show
   the last 32 px east or the last rows south. A game with a free 3D camera
   has no such limit. In the classic view the south rows come back with
-  their black band, and the radar's picture, made for the play area, is
-  stretched over the whole map, both as they were before the border.
+  their black band, as before the border. The radar's picture, made for
+  the play area, lies over that part of the radar at the same scale as
+  blips and clicks, and the strip past it is dark.
 - Citation: the original's border and camera stop (legacy:224660-224714,
   legacy:120388-120389). `World_BorderClosed` in `include/tak_world.h` is
   the one place that asks, read by `World_PlayW`, `World_PlayH`,
-  `Terrain_IsBorderCell` and `Terrain_BorderRows`. The enhanced case of
+  `Terrain_IsBorderCell` and `Terrain_BorderRows`. The enhanced cases of
   ground_the_map_marks_impassable_is_walked_round in
-  `src/render/test_movement.c`.
+  `src/render/test_movement.c` and
+  a_minimap_look_with_a_selection_moves_the_3d_view in
+  `src/render/test_view3d.c`.
 
 *(More entries added as deviations land.)*

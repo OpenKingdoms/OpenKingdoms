@@ -51,17 +51,17 @@ void Units_FogAnchor(int handle, int sight, int32_t *out_x, int32_t *out_y) {
 
 int Terrain_SampleHeight(const GameWorld *world, int32_t world_x, int32_t world_y);
 
-void Units_FogEye(int handle, int32_t *out_eye, int32_t *out_tall) {
+void Units_FogBody(int handle, int32_t *out_y16, int32_t *out_top16) {
     if (handle < 0 || handle >= g_test_unit_count) return;
     const Unit *u = &g_test_units[handle];
-    *out_eye = Terrain_SampleHeight(NULL, u->world_x, u->world_y) +
-               (int32_t)u->flight_alt + TEST_TALL;
-    *out_tall = TEST_TALL;
+    *out_y16 = (Terrain_SampleHeight(NULL, u->world_x, u->world_y) +
+                (int32_t)u->flight_alt) * 65536;
+    *out_top16 = TEST_TALL * 65536;
 }
 
-/* The terrain: level but for a ridge, a band of high ground between
- * two x values. Set before the first Fog_Update. */
-static int g_ridge_x0, g_ridge_x1, g_ridge_h;
+/* The terrain: level at g_flat_h but for a ridge, a band of high ground
+ * between two x values. Set before the first Fog_Update. */
+static int g_ridge_x0, g_ridge_x1, g_ridge_h, g_flat_h;
 
 int Terrain_SampleHeight(const GameWorld *world,
                          int32_t world_x, int32_t world_y) {
@@ -70,7 +70,7 @@ int Terrain_SampleHeight(const GameWorld *world,
     if (g_ridge_x1 > g_ridge_x0 &&
         world_x >= g_ridge_x0 && world_x < g_ridge_x1)
         return g_ridge_h;
-    return 0;
+    return g_flat_h;
 }
 
 #define ASSERT_EQ_INT(exp, got) do { \
@@ -441,6 +441,34 @@ static int cells_lit_to_the_left(int sight, int h, int alt) {
     return own ? lit : -1;
 }
 
+/* Cells lit east of a unit of sight 128 at (464, z) on level ground 128,
+ * along its own row. */
+static int cells_lit_east_on_level_128(int32_t z) {
+    GameWorld w;
+    memset(&w, 0, sizeof(w));
+    memset(g_test_units, 0, sizeof(g_test_units));
+    memset(g_test_defs, 0, sizeof(g_test_defs));
+    w.map_pixels_w = 1024;
+    w.map_pixels_h = 1024;
+    w.cfg.line_of_sight = 1;
+    g_flat_h = 128;
+    if (Fog_Init(&w) != 0) return -1;
+    g_test_unit_count = 1;
+    g_test_defs[0].sight_distance = 128;
+    g_test_units[0].alive = UNIT_ALIVE_ACTIVE;
+    g_test_units[0].player_id = 1;
+    g_test_units[0].world_x = 464;
+    g_test_units[0].world_y = z;
+    Fog_Update(&w, 1);
+    int lit = 0;
+    for (int32_t x = 496; x < 1024; x += 32)
+        if (Fog_StateAtForPlayer(&w, 1, x, z) == TAK_FOG_VISIBLE) lit++;
+    g_flat_h = 0;
+    Fog_Free(&w);
+    g_test_unit_count = 0;
+    return lit;
+}
+
 /* Sight grows with the eye's drop to the ground it falls on, counted
  * against the model's span, up to twice sightdistance in whole cells
  * (legacy:167413-167423). The unit's model is 32 high. */
@@ -454,6 +482,13 @@ static int test_high_ground_and_a_flyer_see_twice_as_far(void) {
     ASSERT_EQ_INT(8, cells_lit_to_the_left(128, 200, 0));
     /* A flyer over level ground sees as a unit on a height does. */
     ASSERT_EQ_INT(8, cells_lit_to_the_left(128, 0, 200));
+    /* The ground is the original's record in picture rows: a vertex's
+     * height scaled toward its row's foot goes to the cell above, and a
+     * cell reads a third of the way up from its lowest to its highest
+     * (legacy:224395-224543). The scaling is strong near the top, so level
+     * ground 128 reads 110 in row 1 and 126 in row 22. */
+    ASSERT_EQ_INT(6, cells_lit_east_on_level_128(48));
+    ASSERT_EQ_INT(4, cells_lit_east_on_level_128(720));
     return 0;
 }
 
@@ -563,15 +598,20 @@ static int test_a_wall_hides_under_the_grey(void) {
     layer[0] = TAK_FOG_UNEXPLORED;
     layer[1] = TAK_FOG_EXPLORED;
     layer[2] = TAK_FOG_VISIBLE;
-    ASSERT_EQ_INT(0, Fog_ShowsFeatureAt(&w, 0, 16, 16));
-    ASSERT_EQ_INT(0, Fog_ShowsFeatureAt(&w, 1, 16, 16));
-    ASSERT_EQ_INT(1, Fog_ShowsFeatureAt(&w, 0, 48, 16));
-    ASSERT_EQ_INT(0, Fog_ShowsFeatureAt(&w, 1, 48, 16));
-    ASSERT_EQ_INT(1, Fog_ShowsFeatureAt(&w, 0, 80, 16));
-    ASSERT_EQ_INT(1, Fog_ShowsFeatureAt(&w, 1, 80, 16));
+    ASSERT_EQ_INT(0, Fog_ShowsFeatureAt(&w, 0, 0, 0, 1, 1, 0));
+    ASSERT_EQ_INT(0, Fog_ShowsFeatureAt(&w, 1, 0, 0, 1, 1, 0));
+    ASSERT_EQ_INT(1, Fog_ShowsFeatureAt(&w, 0, 32, 0, 1, 1, 0));
+    ASSERT_EQ_INT(0, Fog_ShowsFeatureAt(&w, 1, 32, 0, 1, 1, 0));
+    ASSERT_EQ_INT(1, Fog_ShowsFeatureAt(&w, 0, 64, 0, 1, 1, 0));
+    ASSERT_EQ_INT(1, Fog_ShowsFeatureAt(&w, 1, 64, 0, 1, 1, 0));
+    /* On ground 64 a wall two cells wide from row 1 falls on picture row
+     * 0, and its south east corner alone stands in sight
+     * (legacy:206744-206790). */
+    ASSERT_EQ_INT(1, Fog_ShowsFeatureAt(&w, 1, 32, 32, 2, 1, 64));
+    ASSERT_EQ_INT(0, Fog_ShowsFeatureAt(&w, 1, 32, 32, 1, 1, 64));
     /* With Line of Sight off explored ground is in sight. */
     w.cfg.line_of_sight = 0;
-    ASSERT_EQ_INT(1, Fog_ShowsFeatureAt(&w, 1, 48, 16));
+    ASSERT_EQ_INT(1, Fog_ShowsFeatureAt(&w, 1, 32, 0, 1, 1, 0));
     Fog_Free(&w);
     return 0;
 }

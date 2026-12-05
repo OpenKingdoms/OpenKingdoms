@@ -438,10 +438,10 @@ int Units_OrderBuild(int builder_handle, int def_idx, int32_t world_x,
                                       world_y) >= 0;
 }
 
-int Fog_IsVisibleForPlayer(const struct GameWorld *world, int player_id,
-                           int32_t world_x, int32_t world_y) {
-    (void)world;
-    return ((world_x >> 9) + (world_y >> 9) + player_id) % 4 != 0;
+int Units_SideSees(int player_id, int handle) {
+    if (handle < 0 || handle >= g_unit_count) return 0;
+    const Unit *u = &g_units[handle];
+    return ((u->world_x >> 9) + (u->world_y >> 9) + player_id) % 4 != 0;
 }
 
 /* ── The populations ──────────────────────────────────────────────── */

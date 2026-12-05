@@ -3,6 +3,7 @@
 #include "tak_terrain.h"
 #include "tak_unit.h"
 #include "tak_memory.h"
+#include "tak_rules.h"
 #include <SDL.h>
 #include "tak_trig.h"
 #include <stdlib.h>
@@ -28,6 +29,28 @@
 
 static int fog_idx(const GameWorld *w, int x, int y) {
     return y * w->fog_w + x;
+}
+
+/* The battle's sight rule, asked here and nowhere else. Classic is the
+ * original's: the grid runs in picture rows and the ground under a cell
+ * is the projected record. True 3D sight (D-061) runs in map rows. */
+typedef enum FogRule { FOG_CLASSIC = 0, FOG_TRUE_3D = 1 } FogRule;
+
+static FogRule fog_rule(const GameWorld *w) {
+    return (w && TAK_Rules_On(&w->cfg, TAK_ENH_TRUE_3D_SIGHT)) ? FOG_TRUE_3D
+                                                               : FOG_CLASSIC;
+}
+
+/* Floor division, as the original's arithmetic shifts are. */
+static int32_t fog_floor_div(int32_t v, int32_t d) {
+    int32_t q = v / d;
+    return (v % d != 0 && v < 0) ? q - 1 : q;
+}
+
+/* The grid row coordinate of a point of the map at height h: the picture
+ * row z - h/2 (legacy:206797-206895, legacy:208685), or the map row. */
+static int32_t fog_plane_y(FogRule rule, int32_t z, int32_t h) {
+    return rule == FOG_CLASSIC ? z - fog_floor_div(h, 2) : z;
 }
 
 /* Per-unit reveal cache (see Fog_Update). Keyed by unit handle; a
@@ -91,18 +114,65 @@ uint8_t Fog_OverlayAlphaAt(const GameWorld *world, int32_t world_x, int32_t worl
     if (g_fog_see_all) return 0x00;
     const uint8_t *layer = world->fog_layers[Fog_Viewer()];
     if (!layer) return 0xFF;
-    int cx = world_x / world->fog_cell_px;
-    int cy = (world_y + TAK_FOG_LIFT_PX) / world->fog_cell_px;
+    int cx = fog_floor_div(world_x, world->fog_cell_px);
+    int cy = fog_floor_div(world_y + TAK_FOG_LIFT_PX, world->fog_cell_px);
     return fog_corner_alpha(world, layer, cx, cy, 0x78);
 }
 
-/* The lowest ground in each flat map cell (legacy:224395-224470), read
- * flat as seen in the original, with open water at its surface. */
-static void fog_build_ground(GameWorld *world) {
-    size_t n = (size_t)world->fog_w * (size_t)world->fog_h;
-    world->fog_ground = (int16_t *)tak_malloc(n * sizeof(int16_t));
-    if (!world->fog_ground) return;
-    int16_t *g = world->fog_ground;
+/* The original's ground record (legacy:224395-224543). Each map vertex
+ * goes to the cell its picture row falls in, and its height scaled down
+ * toward the row's foot to the cell before it in the column (rv, an
+ * idiv). A cell's ground is a third of the way up from the lowest to the
+ * highest it was given, never under the sea, and 85 where nothing fell. */
+static void fog_fold(uint8_t *c, int v) {
+    if (!c) return;
+    if (v > c[0]) c[0] = (uint8_t)v;
+    if (v < c[1]) c[1] = (uint8_t)v;
+}
+
+static void fog_ground_classic(GameWorld *world, int16_t *g, size_t n) {
+    uint8_t *rec = (uint8_t *)tak_malloc(n * 2);
+    if (!rec) { for (size_t i = 0; i < n; i++) g[i] = 0; return; }
+    for (size_t i = 0; i < n; i++) { rec[2 * i] = 0; rec[2 * i + 1] = 0xff; }
+    const int fw = world->fog_w, fh = world->fog_h;
+    const int mw = world->map_pixels_w / 16, mh = world->map_pixels_h / 16;
+    for (int c = 0; c < mw; c++) {
+        const int fa = c > 0 ? (c - 1) >> 1 : -1, fb = c >> 1;
+        uint8_t *a = NULL, *b = NULL;
+        for (int j = 0; j < mh; j++) {
+            int h = Terrain_SampleHeight(world, c * 16, j * 16);
+            if (h < 0) h = 0;
+            if (h > 255) h = 255;
+            const int32_t sy = j * 16 - (h >> 1);
+            const int32_t r = fog_floor_div(sy, 32);
+            if (r >= 0) {
+                const int rv = ((r * 32 + 31) * h) / (sy + 31);
+                fog_fold(a, rv);
+                fog_fold(b, rv);
+                a = (fa >= 0 && fa < fw && r < fh) ? &rec[2 * fog_idx(world, fa, r)] : NULL;
+                fog_fold(a, rv);
+                b = (fa == fb || fb >= fw || r >= fh) ? NULL : &rec[2 * fog_idx(world, fb, r)];
+                fog_fold(b, rv);
+            }
+            fog_fold(a, h);
+            fog_fold(b, h);
+        }
+    }
+    int sea = world->water_height < 0 ? 0 : world->water_height > 255 ? 255
+            : world->water_height;
+    for (size_t i = 0; i < n; i++) {
+        int hi = rec[2 * i], lo = rec[2 * i + 1];
+        int b0 = (lo + 2 * hi) / 3, b1 = (hi + 2 * lo) / 3;
+        if (b0 < sea) b0 = sea;
+        if (b1 < sea) b1 = sea;
+        g[i] = (int16_t)(b0 < b1 ? b0 : b1);
+    }
+    tak_free(rec);
+}
+
+/* True 3D sight's ground: the lowest inside each map cell, read every
+ * 8 px, with open water at its surface. Ours (D-061). */
+static void fog_ground_flat(GameWorld *world, int16_t *g, size_t n) {
     for (size_t i = 0; i < n; i++) g[i] = 0x7fff;
     for (int32_t y = 4; y < world->map_pixels_h; y += 8) {
         for (int32_t x = 4; x < world->map_pixels_w; x += 8) {
@@ -114,6 +184,14 @@ static void fog_build_ground(GameWorld *world) {
     }
     for (size_t i = 0; i < n; i++)
         if (g[i] == 0x7fff) g[i] = 0;   /* a sliver of a cell with no sample */
+}
+
+static void fog_build_ground(GameWorld *world) {
+    size_t n = (size_t)world->fog_w * (size_t)world->fog_h;
+    world->fog_ground = (int16_t *)tak_malloc(n * sizeof(int16_t));
+    if (!world->fog_ground) return;
+    if (fog_rule(world) == FOG_CLASSIC) fog_ground_classic(world, world->fog_ground, n);
+    else fog_ground_flat(world, world->fog_ground, n);
 }
 
 int Fog_Init(GameWorld *world) {
@@ -155,7 +233,8 @@ void Fog_Free(GameWorld *world) {
 }
 
 /* LOS_UpdateArea's cell test (legacy:167323, legacy:167401-167423): the nine
- * always, else reach = sight * up / tall, and no further than `most` whole cells. */
+ * always, else reach = sight * up / tall, and no further than `most` whole cells.
+ * The original compares in floats, which differs from this only on an exact tie. */
 static int fog_cell_lit(int dx, int dy, int sight, int32_t up, int32_t tall, int most) {
     int d2 = dx * dx + dy * dy;
     if (d2 < 3) return 1;
@@ -219,11 +298,15 @@ static void fog_jam(GameWorld *world, uint8_t *layer, int player_id,
     if (!jammed) return;
     for (int i = 0; i < unit_count; i++) {
         const Unit *u = &units[i];
-        if (u->alive != 1 || u->under_construction || !u->fog_lit ||
+        if ((u->alive != UNIT_ALIVE_ACTIVE && u->alive != UNIT_ALIVE_TRANSPORTED) ||
+            u->under_construction || !u->fog_lit ||
             !Fog_SharesSight(world, player_id, (int)u->player_id)) continue;
         int cx0 = u->fog_x / FOG_CELL_PX, cy0 = u->fog_y / FOG_CELL_PX;
-        for (int fy = cy0 - 1; fy <= cy0 + 1; fy++)
-            for (int fx = cx0 - 1; fx <= cx0 + 1; fx++)
+        /* What the stamp lit of the nine: the own cell alone for a sight
+         * under 16 by the original's rule (legacy:167375-167376). */
+        int r = (fog_rule(world) == FOG_CLASSIC && 2 * u->fog_sight / FOG_CELL_PX == 0) ? 0 : 1;
+        for (int fy = cy0 - r; fy <= cy0 + r; fy++)
+            for (int fx = cx0 - r; fx <= cx0 + r; fx++)
                 if (fx >= 0 && fy >= 0 && fx < world->fog_w && fy < world->fog_h)
                     layer[fog_idx(world, fx, fy)] = TAK_FOG_VISIBLE;
     }
@@ -234,7 +317,9 @@ void Fog_Update(GameWorld *world, int player_id) {
     if (!world || !layer || world->fog_w <= 0 || world->fog_h <= 0)
         return;
     size_t n = (size_t)world->fog_w * (size_t)world->fog_h;
-    /* Built at the first stamp, once the map stands as it will. */
+    const FogRule rule = fog_rule(world);
+    /* Built at the first stamp, once the map stands as it will and a
+     * save has brought its rule. */
     if (!world->fog_ground) {
         fog_build_ground(world);
         /* Cells cached over the flat fallback no longer hold. */
@@ -264,7 +349,9 @@ void Fog_Update(GameWorld *world, int player_id) {
          * finished building, not the moment construction starts. */
         if (u->under_construction) continue;
         const UnitDef *def = Units_GetDef((int)u->def_idx);
-        int sight = (def && def->sight_distance > 0) ? def->sight_distance : 256;
+        /* Read raw, 0 when the FBI has none (legacy:162920-162921). */
+        int sight = (def && def->sight_distance > 0) ? def->sight_distance : 0;
+        if (sight > 0x7fff) sight = 0x7fff;
 
         /* The anchor moves only when the unit enters a new fog cell, as
          * the original's does (legacy:167450-167454). It decides which
@@ -274,11 +361,28 @@ void Fog_Update(GameWorld *world, int player_id) {
          * thrown away and built again at any time. */
         int32_t ax = u->world_x, ay = u->world_y;
         Units_FogAnchor(i, sight, &ax, &ay);
-        /* Read fresh, where the original waits for a move past 5 (legacy:167455-167456). */
-        int32_t eye = 0, tall = 0;
-        Units_FogEye(i, &eye, &tall);
-        if (tall < 1) tall = 1;
-        if (tall > 0x7fff) tall = 0x7fff;
+        /* Read fresh, where the original waits for a move past 5
+         * (legacy:167455-167456, D-014). */
+        int32_t y16 = 0, top16 = 0;
+        Units_FogBody(i, &y16, &top16);
+        int32_t eye, tall;
+        if (rule == FOG_CLASSIC) {
+            /* The base no lower than the sea plus one, and the type's
+             * height as a byte (legacy:167547-167550, legacy:167259,
+             * legacy:167449). */
+            int32_t floor16 = (int32_t)(world->water_height + 1) * 65536;
+            if (y16 < floor16) y16 = floor16;
+            tall = (top16 >> 16) & 0xff;
+            eye = fog_floor_div(y16, 65536) + tall;
+        } else {
+            int32_t base = fog_floor_div(y16, 65536);
+            if (base < world->water_height) base = world->water_height;
+            tall = fog_floor_div(top16, 65536);
+            if (tall < 1) tall = 1;
+            if (tall > 0x7fff) tall = 0x7fff;
+            eye = base + tall;
+        }
+        /* Twice sightdistance in whole cells (legacy:167375-167376). */
         int most = 2 * sight / FOG_CELL_PX;
 
         FogUnitCache *c = (i < FOG_CACHE_MAX) ? &g_fog_cache[i] : NULL;
@@ -288,12 +392,17 @@ void Fog_Update(GameWorld *world, int player_id) {
             continue;
         }
 
-        /* The unit's own fog cell is where the original measures
-         * from (legacy:167450-167453). One cell of slack on the box
-         * covers the nine always-lit cells of a short-sighted unit. */
+        /* The unit's own map cell is where the original measures from,
+         * unprojected whatever the grid's rows (legacy:167450-167453), and
+         * a unit off the grid stamps nothing (legacy:167464). Its box is
+         * exactly the cap. True 3D sight keeps the nine for any sight. */
         int cx0 = ax / FOG_CELL_PX;
         int cy0 = ay / FOG_CELL_PX;
-        int reach = most + 1;
+        if (rule == FOG_CLASSIC &&
+            (cx0 < 0 || cy0 < 0 || cx0 >= world->map_pixels_w / 32 ||
+             cy0 >= world->map_pixels_h / 32))
+            continue;
+        int reach = (rule == FOG_CLASSIC || most > 0) ? most : 1;
         int min_x = cx0 - reach;
         int max_x = cx0 + reach;
         int min_y = cy0 - reach;
@@ -302,6 +411,7 @@ void Fog_Update(GameWorld *world, int player_id) {
         if (min_y < 0) min_y = 0;
         if (max_x >= world->fog_w) max_x = world->fog_w - 1;
         if (max_y >= world->fog_h) max_y = world->fog_h - 1;
+        if (min_x > max_x || min_y > max_y) continue;
         int cn = 0;
         if (c) {
             int span_x = max_x - min_x + 1;
@@ -340,8 +450,8 @@ int Fog_StateAtForPlayer(const GameWorld *world, int player_id,
     const uint8_t *layer = fog_layer_const(world, player_id);
     if (!world || !layer)
         return TAK_FOG_VISIBLE;
-    int fx = world_x / FOG_CELL_PX;
-    int fy = world_y / FOG_CELL_PX;
+    int fx = fog_floor_div(world_x, FOG_CELL_PX);
+    int fy = fog_floor_div(world_y, FOG_CELL_PX);
     if (fx < 0 || fy < 0 || fx >= world->fog_w || fy >= world->fog_h)
         return TAK_FOG_UNEXPLORED;
     return layer[fog_idx(world, fx, fy)];
@@ -421,9 +531,66 @@ int Fog_ShowsAt(const GameWorld *world, int32_t world_x, int32_t world_y) {
  * yet explored, and not under the FoW when its def says nodrawundergray
  * (legacy:127367, legacy:210620-210624). */
 int Fog_ShowsFeatureAt(const GameWorld *world, int no_draw_under_gray,
-                       int32_t x, int32_t y) {
-    if (Fog_StateAt(world, x, y) == TAK_FOG_UNEXPLORED) return 0;
-    return !no_draw_under_gray || Fog_ShowsAt(world, x, y);
+                       int32_t x0, int32_t z0, int fw, int fd, int32_t h) {
+    const FogRule rule = fog_rule(world);
+    if (Fog_StateAt(world, x0 + fw * 8, fog_plane_y(rule, z0 + fd * 8, h)) ==
+        TAK_FOG_UNEXPLORED) return 0;
+    if (!no_draw_under_gray) return 1;
+    /* Its north west and south east corners (legacy:206744-206790). */
+    return Fog_ShowsAt(world, x0, fog_plane_y(rule, z0, h)) ||
+           Fog_ShowsAt(world, x0 + fw * 16, fog_plane_y(rule, z0 + fd * 16, h));
+}
+
+int Fog_StatePoint(const GameWorld *world, int player_id,
+                   int32_t x, int32_t z, int32_t h) {
+    return Fog_StateAtForPlayer(world, player_id, x, fog_plane_y(fog_rule(world), z, h));
+}
+
+int Fog_SeatSeesPoint(const GameWorld *world, int player_id,
+                      int32_t x, int32_t z, int32_t h) {
+    return Fog_SeatSeesAt(world, player_id, x, fog_plane_y(fog_rule(world), z, h));
+}
+
+int Fog_ShowsPoint(const GameWorld *world, int32_t x, int32_t z, int32_t h) {
+    return Fog_SeatSeesPoint(world, Fog_Viewer(), x, z, h);
+}
+
+int Fog_ShowsGround(const GameWorld *world, int32_t x, int32_t z) {
+    return Fog_ShowsPoint(world, x, z, Terrain_SampleHeight(world, x, z));
+}
+
+int Fog_GroundStateAt(const GameWorld *world, int player_id, int32_t x, int32_t z) {
+    return Fog_StatePoint(world, player_id, x, z, Terrain_SampleHeight(world, x, z));
+}
+
+/* The original's reveal of a unit (legacy:206797-206895): the box's two
+ * north corners at the model's top, then its two south corners at its
+ * base, each on its picture row. True 3D sight (D-061) asks every map
+ * cell under the box instead, so any part of it in sight shows it. */
+int Fog_SeatSeesBox(const GameWorld *world, int player_id, const FogBox *b) {
+    if (!b) return 0;
+    if (fog_rule(world) == FOG_CLASSIC) {
+        const int32_t top = fog_floor_div(b->y16 + b->top16, 65536);
+        const int32_t base = fog_floor_div(b->y16, 65536);
+        const int32_t pt[4][2] = {
+            { b->x - b->hx, b->z - b->hz - fog_floor_div(top, 2) },
+            { b->x + b->hx, b->z - b->hz - fog_floor_div(top, 2) },
+            { b->x + b->hx, b->z + b->hz - fog_floor_div(base, 2) },
+            { b->x - b->hx, b->z + b->hz - fog_floor_div(base, 2) },
+        };
+        for (int k = 0; k < 4; k++)
+            if (Fog_SeatSeesAt(world, player_id, pt[k][0], pt[k][1])) return 1;
+        return 0;
+    }
+    const int32_t x0 = fog_floor_div(b->x - b->hx, FOG_CELL_PX);
+    const int32_t x1 = fog_floor_div(b->x + b->hx - (b->hx > 0), FOG_CELL_PX);
+    const int32_t z0 = fog_floor_div(b->z - b->hz, FOG_CELL_PX);
+    const int32_t z1 = fog_floor_div(b->z + b->hz - (b->hz > 0), FOG_CELL_PX);
+    for (int32_t cz = z0; cz <= z1; cz++)
+        for (int32_t cx = x0; cx <= x1; cx++)
+            if (Fog_SeatSeesAt(world, player_id, cx * FOG_CELL_PX, cz * FOG_CELL_PX))
+                return 1;
+    return 0;
 }
 
 /* Legacy-exact fog overlay (legacy:130167-130436):

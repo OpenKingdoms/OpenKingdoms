@@ -13159,6 +13159,8 @@ static int tr_castles(TAK_Platform *platform, GameWorld **world,
         riders[i] = Units_Spawn(rdef, 1, 0, *cx + off[i][0], *cy + off[i][1]);
         if (riders[i] < 0) return 1;
     }
+    /* The original stamps a unit's sight the frame it appears. */
+    Fog_Update(*world, 1);
     tr_passive_all();
     if (InGame_Init(platform) != 0) return -1;
     Timer_Init(timer);
@@ -13640,11 +13642,16 @@ TEST(los_off_minimap_blacks_only_unexplored_ground) {
     ASSERT_EQ_INT(1, minimap_dot_unchanged(shot, base, dot[2]));
     SDL_FreeSurface(shot);
 
-    /* Reveal the ground under the first enemy and nothing else. */
-    world->fog_layers[1][(sy[1] / world->fog_cell_px) * world->fog_w +
-                         (sx[1] / world->fog_cell_px)] = TAK_FOG_VISIBLE;
-    ASSERT_EQ_INT(1, Fog_IsVisible(world, sx[1], sy[1]));
-    ASSERT_EQ_INT(0, Fog_IsVisible(world, sx[2], sy[2]));
+    /* Reveal the ground under the first enemy and nothing else: the
+     * cells round its picture row, where its box's corners fall. */
+    int h1 = Terrain_SampleHeight(world, sx[1], sy[1]);
+    int fc = sx[1] / world->fog_cell_px, fr = (sy[1] - h1 / 2) / world->fog_cell_px;
+    for (int r = fr - 1; r <= fr + 1; r++)
+        for (int c = fc - 1; c <= fc + 1; c++)
+            if (r >= 0 && c >= 0 && r < world->fog_h && c < world->fog_w)
+                world->fog_layers[1][r * world->fog_w + c] = TAK_FOG_VISIBLE;
+    ASSERT_EQ_INT(1, Units_IsVisibleToLocalPlayer(&Units_GetActive(NULL)[spawned[1]]));
+    ASSERT_EQ_INT(0, Units_IsVisibleToLocalPlayer(&Units_GetActive(NULL)[spawned[2]]));
 
     /* The seen enemy draws in its own owner's colour, not the
      * viewer's, and the one still in the dark is untouched. */

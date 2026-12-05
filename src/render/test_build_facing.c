@@ -646,8 +646,11 @@ static int bf_ghost_at(GameWorld *w, int def, int32_t x, int32_t y) {
     return g_bf_ghost;
 }
 
+/* The fog cell a point of the ground falls in, on its picture row. */
 static void bf_fog_at(GameWorld *w, int player, int32_t x, int32_t y, int state) {
-    w->fog_layers[player][(y / TAK_FOG_CELL_PX) * w->fog_w + x / TAK_FOG_CELL_PX] =
+    int32_t row = y - Terrain_SampleHeight(w, x, y) / 2;
+    if (row < 0) return;
+    w->fog_layers[player][(row / TAK_FOG_CELL_PX) * w->fog_w + x / TAK_FOG_CELL_PX] =
         (uint8_t)state;
 }
 
