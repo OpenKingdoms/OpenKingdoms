@@ -78,10 +78,17 @@ scales sit at +0xe0 and +0xe4 in the unit record. How they enter a
 hit is under Damage and splash, and the auras that scale them again
 are under Healing and auras.
 
-A weapon's `ManaPerShot` is discounted by the veteran multiplier
-(legacy:250539). A shot takes the weapon's `veteranmodel` in place of
-its `model` when the weapon's `veteranlevel` is at or below the unit's
-level (legacy:246620, legacy:246834, legacy:246902).
+A weapon's `ManaPerShot` is divided by the veteran multiplier
+(legacy:250539-250547), so a level 5 caster pays two thirds and a level
+10 one half. The original reads that cost for the test whether a shot
+may fire (legacy:249341), the charge (legacy:249460) and the computer's
+weapon checks (legacy:19036-19037). The engine also takes it for the
+slot a short caster falls back to and the magic buttons. From a
+player's pool the engine charges it in whole mana, at least one, which
+is ours. A shot takes the weapon's
+`veteranmodel` in place of its `model` when the weapon's `veteranlevel`
+is at or below the unit's level (legacy:246620, legacy:246834,
+legacy:246902).
 [2026-09-04-rendering-visuals.md](2026-09-04-rendering-visuals.md)
 has the shipped weapons that carry the pair.
 
@@ -917,10 +924,11 @@ passes over a unit its damage table zeroes (legacy:15160). So a Harpy
 never spends a shot on a dragon, a god, a monarch, a ship or a
 building.
 
-The cost is the weapon's `manapershot` and nothing else. Each shot
-takes 300 from the Harpy's own pool whether or not the roll succeeds.
-A full pool is three shots, and after that the refill allows one shot
-every thirty seconds.
+The cost is the weapon's `manapershot`, less a veteran's discount, and
+nothing else. Each shot takes 300 from a recruit Harpy's own pool
+whether or not the roll succeeds. For a recruit a full pool is three
+shots, and after that the refill allows one shot every thirty seconds.
+A veteran pays less, so it gets more shots.
 
 The original has a CAPTURE button and a hotkey for units with
 `cancapture` (legacy:150652, legacy:151122, legacy:151767). None of
@@ -1094,11 +1102,18 @@ Only Ctrl+D again, or the unit's death, ends the count.
 
 The end is a hit of 30000 the unit deals itself with death type 5
 (legacy:9086). That type runs no Killed script, so the unit leaves no
-body and throws no pieces, and its Dying script runs with 5
-(legacy:227124-227127, legacy:227250-227256). A lodestone's Dying
-fades it out white. Its player counts the loss and nobody the kill
-(legacy:227331-227338). A unit file can name a `[SELFDESTRUCTAS]`
-weapon to burst then, and none in the shipped data does.
+body and throws no pieces (legacy:227124-227127). The hit also sets the
+unit's whiteout as port 31 does (legacy:233787-233792), and Dying runs
+only for a unit not whiting out (legacy:227247-227256), so it does not
+run either. Every unit whites out, a swordsman and a knight with no fall
+and TARKAM with no sound, and its `[EXPLODEAS]` never bursts. The engine
+starts that fade itself and runs neither script, and a unit with no
+script goes at once, where every shipped unit has one. The unit's player
+counts the loss and nobody the kill (legacy:227331-227338). A unit file
+can name a `[SELFDESTRUCTAS]` weapon to burst as the fade ends, and none
+in the shipped data does. A mission's `d` order gives the unit the
+SELFDESTRUCTFG order (legacy:228524-228534), and the engine takes the
+same death at once.
 
 The line the message list gives a fallen player is in
 [gameflow.md](gameflow.md).

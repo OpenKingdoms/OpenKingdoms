@@ -2108,6 +2108,10 @@ int               Units_DebugHealthBarRect(int handle, SDL_Rect *out);
 int               Units_GetHealthBarsOn(void);
 /* The unit's own mana reserve. Returns 0 for a unit without one. */
 int               Units_GetMana(int handle, float *out_cur, float *out_max);
+/* What one shot of weapon `slot` costs this unit in mana, a veteran's
+ * discount taken off, in whole mana and at least 1 from a player's pool.
+ * 0 for a weapon that costs none. */
+float             Units_ShotManaCost(int handle, int slot);
 /* The scales a mission's script sets with SetAttribute, in percent.
  * A set clamps to 1..10000. 100 is the unit as authored. */
 int               Units_SetAttackPercent(int handle, int pct);
@@ -2249,6 +2253,9 @@ int               Units_CanHelpBuild(int helper, int frame);
 int               Units_ToggleSelfDestruct(const int *handles, int n);
 /* 1 while the unit counts down to its self destruct. */
 int               Units_SelfDestructing(int handle);
+/* The self destruct goes off now, as a mission's `d` order has it.
+ * Returns the handle, or -1 when there is no live finished unit there. */
+int               Units_SelfDestructNow(int handle);
 /* The cloak order, on or off, for a unit that can cloak. Returns 1 when
  * it was taken. */
 int               Units_OrderCloak(int handle, int on);

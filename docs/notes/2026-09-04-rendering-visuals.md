@@ -802,8 +802,11 @@ The magic death (legacy:211228-211323), driven by a field on the corpse
 record, renders the frame to a temporary surface named `magic_death`,
 forces every pixel that is not the key to 0xFF, and draws the result as
 a quad coloured white with the fade as its alpha, in blend mode 6 and
-then 8. It shows as a white silhouette added over the scene, fading
-out.
+then 8. Seen in grabs of the original it shows as a plain alpha blend of
+white over the ground, nothing added, its alpha falling in a straight
+line from 1 to 0 over 33 to 34 frames, with no shadow under the
+silhouette. The engine draws the same, and a unit casts no shadow while
+it whites out.
 
 A static feature (legacy:211147-211188) has a term of minus the sum of
 its 4 corner heights over 8 in its screen Y. Its shadow art draws only

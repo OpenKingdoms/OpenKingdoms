@@ -437,6 +437,13 @@ int Units_OrderUnload(int handle, int32_t world_x, int32_t world_y) {
 
 static int g_melee_def = -1;
 int Units_WeaponIsMelee(int def_idx, int slot) { (void)slot; return def_idx == g_melee_def; }
+/* A recruit's cost: the mock units have no veteran level. */
+float Units_ShotManaCost(int handle, int slot) {
+    if (handle < 0 || handle >= g_unit_count) return 0.0f;
+    const UnitDef *d = Units_GetDef(g_units[handle].def_idx);
+    if (!d || slot < 0 || slot >= d->num_weapons) return 0.0f;
+    return (float)d->weapons[slot].mana_per_shot;
+}
 static int g_stand_nowhere;
 int Units_CanStandAt(int handle, int32_t world_x, int32_t world_y) {
     (void)handle; (void)world_x; (void)world_y;
