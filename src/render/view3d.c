@@ -1398,18 +1398,31 @@ static void draw_map_edge(const GameWorld *world) {
         ni += 6;
     }
     GL3D_DrawSprites(v.stream_v, nv, v.stream_i, ni, NULL, 0, 0);
-    /* The floor runs on under the border, which is left undrawn. */
+    /* The border is drawn black on its own ground, so the map ends at the
+     * play area's edge with nothing showing under the ground there. */
+    enum { STRIP_V = 16384 };
+    if (!v.col_top || ensure_stream(STRIP_V, 3 * STRIP_V) != 0) return;
     nv = ni = 0;
-    if (ensure_stream(8 * v.cols, 12 * v.cols) != 0) return;
-    for (int c0 = 0, c1; c0 < v.cols; c0 = c1) {
-        for (c1 = c0 + 1; c1 < v.cols && v.col_top[c1] == v.col_top[c0] &&
-                          v.col_end[c1] == v.col_end[c0]; c1++) {}
-        const float z[2][2] = { { 0.0f, (float)(v.col_top[c0] * V3_TILE_PX) },
-                                { (float)(v.col_end[c0] * V3_TILE_PX), v.map_h } };
+    for (int cx = 0; cx < v.cols; cx++) {
+        if (nv + 2 * (v.rows + 2) > STRIP_V) {
+            GL3D_DrawSprites(v.stream_v, nv, v.stream_i, ni, NULL, 0, 0);
+            nv = ni = 0;
+        }
+        const int span[2][2] = { { 0, v.col_top[cx] }, { v.col_end[cx], v.rows } };
         for (int k = 0; k < 2; k++) {
-            if (z[k][1] <= z[k][0]) continue;
-            put_quad_xz(&nv, &ni, (float)(c0 * V3_TILE_PX), (float)(c1 * V3_TILE_PX),
-                        z[k][0], z[k][1], floor_y, 0, 0, 0, 1);
+            if (span[k][1] <= span[k][0]) continue;
+            for (int tz = span[k][0]; tz <= span[k][1]; tz++) {
+                for (int e = 0; e < 2; e++)
+                    put_vert(v.stream_v + (size_t)(nv++) * 9, (float)((cx + e) * V3_TILE_PX),
+                             height_at_tile(t, cx + e, tz), (float)(tz * V3_TILE_PX),
+                             0, 0, 0, 0, 0, 1);
+                if (tz == span[k][0]) continue;
+                uint16_t *q = v.stream_i + ni;
+                const uint16_t a = (uint16_t)(nv - 4);
+                q[0] = a; q[1] = (uint16_t)(a + 2); q[2] = (uint16_t)(a + 1);
+                q[3] = (uint16_t)(a + 1); q[4] = (uint16_t)(a + 2); q[5] = (uint16_t)(a + 3);
+                ni += 6;
+            }
         }
     }
     if (ni > 0) GL3D_DrawSprites(v.stream_v, nv, v.stream_i, ni, NULL, 0, 0);
