@@ -31,9 +31,9 @@
 #include <string.h>
 
 /* The pinned answer. Every platform in CI has to reach this. Retaken
- * when every shot came to lead a moving target, which moves where the
- * probe's arced shots land. */
-#define SIM_PROBE_HASH 0x7b53f361u
+ * when the computer's lodestone upgrade joined the AI's share of the
+ * hash (A-020). */
+#define SIM_PROBE_HASH 0x90d110d7u
 
 #define PB_TILES   192      /* 16 px tiles per side, so a 3072 px map */
 #define PB_GROUND  64       /* flat height, clear of the water line */
