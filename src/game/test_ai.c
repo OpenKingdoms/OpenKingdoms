@@ -1067,6 +1067,50 @@ static int test_ai_builds_lodestone_on_sacred_pad(void) {
 
     TAK_AI_TickSkirmish(&w);
     ASSERT_EQ_INT(0, g_begin_calls);
+
+    /* A captured builder beside a free pad takes it while the monarch
+     * far off leaves it, and a caster the monarch can raise is no
+     * lodestone (legacy:163237). */
+    setup_ai_progression_fixture(&w);
+    w.cfg.monarch_expendable = 1;
+    g_defs[1].yardmap_sacred = 1;
+    g_defs[1].footprint_x = 2;
+    g_defs[1].footprint_z = 2;
+    g_buildables[0][1] = 5;
+    strcpy(g_defs[4].unitname, "TARTB");
+    strcpy(g_defs[4].category, "TAR BUILDER");
+    g_defs[4].cap_flags = UNIT_CAP_BUILDER;
+    g_defs[4].max_velocity = 1.4f;
+    g_defs[4].worker_time = 10.0f;
+    g_buildable_counts[4] = 1;
+    g_buildables[4][0] = 1;
+    strcpy(g_defs[5].unitname, "ZONHARP");
+    strcpy(g_defs[5].category, "ZON ATTACK");
+    g_defs[5].max_velocity = 3.5f;
+    g_defs[5].num_weapons = 1;
+    g_defs[5].max_mana = 1000;
+    g_sacred_registered = 1;
+    g_sacred_def.sacred_site = 2.0f;
+    g_sacred_def.footprint_x = 2;
+    g_sacred_def.footprint_z = 2;
+    w.features = &pad;
+    w.feature_count = 1;
+    g_unit_count = 3;
+    g_units[0].world_x = 4000;
+    g_units[0].world_y = 4000;
+    g_units[1] = g_units[0];
+    g_units[1].def_idx = 4;
+    g_units[1].world_x = 40 * 16 + 16;
+    g_units[1].world_y = 24 * 16 + 64;
+    g_units[2] = g_units[0];
+    g_units[2].def_idx = 5;
+    g_units[2].world_x = 3000;
+    g_units[2].world_y = 3000;
+
+    TAK_AI_TickSkirmish(&w);
+    ASSERT_EQ_INT(1, g_begin_calls);
+    ASSERT_EQ_INT(1, g_last_builder);
+    ASSERT_EQ_INT(1, g_last_build_def);
     return 0;
 }
 

@@ -516,6 +516,9 @@ static int ai_def_is_mana_economy(const UnitDef *def) {
      * building. A builder-capable structure's primary function is
      * production — treat only non-builders as economy buildings. */
     if (def->cap_flags & UNIT_CAP_BUILDER) return 0;
+    /* A caster's mana pool is no lodestone: the original's mana building
+     * is a structure on a sacred site (legacy:163237). */
+    if (def->max_velocity > 0.0f) return 0;
     if (def->max_mana > 0 || def->mogrium_storage > 0 ||
         def->mana_recharge_per_sec > 0.0f ||
         def->mogrium_income_per_sec > 0.0f) {
@@ -1419,6 +1422,47 @@ static int ai_pad_site(const GameWorld *world, const Unit *units,
 static int ai_ride_start(const GameWorld *world, const Unit *units, int unit_count,
                          int builder, int32_t pad_x, int32_t pad_y, int walks, int now);
 
+/* The first pad building in a builder's list, the one its sacred search
+ * places, or -1. The yardmap picks the search, exactly as legacy
+ * dispatches on the first yardmap code (legacy:21427). */
+static int ai_pad_def_of(int builder_def) {
+    int buildables[32];
+    int n = Units_GetBuildables(builder_def, buildables, 32);
+    for (int i = 0; i < n; i++) {
+        const UnitDef *bd = Units_GetDef(buildables[i]);
+        if (bd && bd->yardmap_sacred) return buildables[i];
+    }
+    return -1;
+}
+
+/* The seat's other idle walking builders that could put a pad building
+ * up now, monarchs aside. A pad one of them stands nearer to and walks
+ * to is left to it, as each of the original's builders looks for the pad
+ * nearest itself (legacy:21427). Ours, since the plan's step goes to the
+ * first idle builder. */
+#define AI_PAD_KEEPERS 16
+static int ai_builder_free(const Unit *u, const UnitDef *def);
+static int ai_in_ferry(int p, int i);
+static int ai_riding(int p, int i);
+static int ai_walks_to(const GameWorld *world, const MoveClassDef *mc, int slope,
+                       int h, int32_t ax, int32_t ay, int32_t x, int32_t y);
+static int ai_pad_keepers(const Unit *units, int unit_count, int actor_idx,
+                          int *out) {
+    int p = units[actor_idx].player_id, n = 0;
+    for (int i = 0; i < unit_count && n < AI_PAD_KEEPERS; i++) {
+        const Unit *u = &units[i];
+        if (i == actor_idx || u->alive != UNIT_ALIVE_ACTIVE || u->player_id != p) continue;
+        const UnitDef *d = Units_GetDef(u->def_idx);
+        if (!d || !(d->cap_flags & UNIT_CAP_BUILDER) || d->max_velocity <= 0.0f ||
+            d->commander || ai_unit_is_monarch(d) || !ai_builder_free(u, d)) continue;
+        if (ai_in_ferry(p, i) || ai_riding(p, i)) continue;
+        int lode = ai_pad_def_of((int)u->def_idx);
+        if (lode < 0 || !ai_limit_allows(units, unit_count, p, lode)) continue;
+        out[n++] = i;
+    }
+    return n;
+}
+
 static int ai_try_expand_to_sacred_site(const GameWorld *world,
                                         const Unit *units, int unit_count,
                                         int actor_idx,
@@ -1430,19 +1474,13 @@ static int ai_try_expand_to_sacred_site(const GameWorld *world,
     if (actor->cmd_kind == UNIT_CMD_BUILD || actor->build_target >= 0)
         return 0;
 
-    int buildables[32];
-    int n = Units_GetBuildables((int)actor->def_idx, buildables, 32);
-    int lode = -1;
-    for (int i = 0; i < n; i++) {
-        const UnitDef *bd = Units_GetDef(buildables[i]);
-        /* The yardmap picks the sacred search, exactly as legacy
-         * dispatches on the first yardmap code (legacy:21427). */
-        if (bd && bd->yardmap_sacred) { lode = buildables[i]; break; }
-    }
+    int lode = ai_pad_def_of((int)actor->def_idx);
     if (lode < 0) return 0;
     if (!ai_limit_allows(units, unit_count, actor->player_id, lode)) return 0;
     AiOnWay on_way;
     ai_on_way_read(units, unit_count, actor->player_id, &on_way);
+    int keepers[AI_PAD_KEEPERS];
+    int kept = ai_pad_keepers(units, unit_count, actor_idx, keepers);
 
     /* The nearest pad the builder can walk to (legacy:17327). One it
      * cannot is remembered as failed, which takes it off the plan's
@@ -1457,7 +1495,19 @@ static int ai_try_expand_to_sacred_site(const GameWorld *world,
             int64_t dx = (int64_t)actor->world_x - wx;
             int64_t dy = (int64_t)actor->world_y - wy;
             int64_t d2 = dx * dx + dy * dy;
-            if (d2 < best_d2) { best_d2 = d2; best_x = wx; best_y = wy; }
+            if (d2 >= best_d2) continue;
+            int nearer = 0;
+            for (int k = 0; k < kept && !nearer; k++) {
+                const Unit *ku = &units[keepers[k]];
+                int64_t kx = (int64_t)ku->world_x - wx, ky = (int64_t)ku->world_y - wy;
+                if (kx * kx + ky * ky >= d2) continue;
+                const UnitDef *kd = Units_GetDef(ku->def_idx);
+                const MoveClassDef *kmc = kd->movement_class[0]
+                    ? TAK_MoveInfo_Find(&world->moveinfo, kd->movement_class) : NULL;
+                nearer = kd->can_fly || ai_walks_to(world, kmc, kd->max_slope, keepers[k],
+                                                    ku->world_x, ku->world_y, wx, wy);
+            }
+            if (!nearer) { best_d2 = d2; best_x = wx; best_y = wy; }
         }
         if (best_d2 == INT64_MAX) return 0;
         int walks = ai_site_reachable(units, actor_idx, lode, best_x, best_y);
