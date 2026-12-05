@@ -7182,7 +7182,7 @@ static void ai_upg_start(const GameWorld *world, const Unit *units, int unit_cou
 }
 
 static void ai_upgrade_step(const GameWorld *world, const Unit *units, int unit_count,
-                            int p, int now) {
+                            int p, int now, int free_pads) {
     /* Without the tactic the seat keeps no readings, so its state is the
      * same as a build's without it. */
     int on = !(g_ai_tactics_off[p] & TAK_AI_TACTIC_UPGRADE) && !ai_on_mission(world);
@@ -7191,7 +7191,9 @@ static void ai_upgrade_step(const GameWorld *world, const Unit *units, int unit_
         ai_upg_advance(units, unit_count, p, now);
         return;
     }
-    if (!on || !g_ai_players[p].base_known || !ai_upg_calm(world, units, unit_count, p, now))
+    /* A pad it can take is more mana for less than an upgrade. */
+    if (!on || free_pads > 0 || !g_ai_players[p].base_known ||
+        !ai_upg_calm(world, units, unit_count, p, now))
         return;
     ai_upg_start(world, units, unit_count, p, now);
 }
@@ -7218,7 +7220,6 @@ static void ai_tick_player(const GameWorld *world, const Unit *units,
     }
     ai_update_wave_target(world, units, unit_count, p);
     ai_find_fires(world, p);
-    ai_upgrade_step(world, units, unit_count, p, now);
     int allied = 0;
     const AiPlayer *threat = ai_effective_threat(world, p, &allied);
 
@@ -7226,6 +7227,7 @@ static void ai_tick_player(const GameWorld *world, const Unit *units,
     AiPlanState ps;
     AiPlanCosts pc;
     ai_plan_read(world, units, unit_count, p, now, &ps, &pc);
+    ai_upgrade_step(world, units, unit_count, p, now, ps.free_sites);
     AI_MARK(2);
     AiGoal army_goal = AI_GOAL_NONE;
     AiAction army_action = AI_Plan_NextAction(&ps, &pc, AI_ACTOR_ARMY, &army_goal);

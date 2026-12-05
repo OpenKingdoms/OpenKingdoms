@@ -2839,13 +2839,14 @@ static int test_ai_failed_sites_are_hashed_and_saved(void) {
     return 0;
 }
 
-/* A-020. A seat at peace and growing takes down its basic lodestone
- * nearest home, and only that, and its tier II builder raises the better
- * one on the same pad. What is under way is in the hash and the save. */
-static int test_ai_upgrades_a_home_lodestone(int on) {
+/* A-020. A seat at peace and growing with no free pad takes down its
+ * basic lodestone nearest home, and only that, and its tier II builder
+ * raises the better one on the same pad. What is under way is in the
+ * hash and the save. Mode 0 is without the tactic, 2 with a free pad. */
+static int test_ai_upgrades_a_home_lodestone(int mode) {
     GameWorld w;
     setup_ai_progression_fixture(&w);
-    if (!on) TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_UPGRADE);
+    if (mode == 0) TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_UPGRADE);
     w.num_start_positions = 1;
     w.start_positions[0].player = 2;
     w.start_positions[0].x = 64;
@@ -2872,12 +2873,14 @@ static int test_ai_upgrades_a_home_lodestone(int on) {
     g_sacred_def.sacred_site = 1.0f;
     g_sacred_def.footprint_x = 2;
     g_sacred_def.footprint_z = 2;
-    static struct MapFeature pads[2];
+    static struct MapFeature pads[3];
     memset(pads, 0, sizeof(pads));
     pads[0].tile_x = 100;   /* the far one */
     pads[0].tile_z = 64;
     pads[1].tile_x = 70;    /* the one nearest home */
     pads[1].tile_z = 64;
+    pads[2].tile_x = 40;    /* free */
+    pads[2].tile_z = 120;
     w.features = pads;
     w.feature_count = 2;
     g_unit_count = 5;
@@ -2903,8 +2906,9 @@ static int test_ai_upgrades_a_home_lodestone(int on) {
     g_units[5] = g_units[0];
     g_units[5].def_idx = 3;
     g_unit_count = 6;
+    if (mode == 2) w.feature_count = 3;
     t = hf_run_ticks(&w, t + 60, 4);
-    if (!on) {
+    if (mode != 1) {
         ASSERT_EQ_INT(0, TAK_AI_DebugUpgradeStage(2));
         ASSERT_EQ_INT(0, g_selfd_calls);
         return 0;
@@ -6306,8 +6310,8 @@ int main(void) {
     if (test_ai_a_starved_castle_passes_over_a_dear_troop() != 0) return 1;
     if (test_ai_a_walking_producer_is_paced_as_a_castle() != 0) return 1;
     if (test_ai_failed_sites_are_hashed_and_saved() != 0) return 1;
-    if (test_ai_upgrades_a_home_lodestone(1) != 0) return 1;
-    if (test_ai_upgrades_a_home_lodestone(0) != 0) return 1;
+    for (int mode = 0; mode < 3; mode++)
+        if (test_ai_upgrades_a_home_lodestone(mode) != 0) return 1;
     if (test_ai_expands_to_a_pad_it_can_walk_to() != 0) return 1;
     if (test_ai_factory_trains_a_builder_by_the_originals_weight() != 0) return 1;
     if (test_htn_decomposes_the_attack() != 0) return 1;
