@@ -16765,26 +16765,28 @@ static void flyers_keep_height(void) {
 }
 
 static void hover_point(const Unit *u, int32_t *x, int32_t *y);
+static void run_point(const Unit *u, const UnitDef *def, int32_t *x, int32_t *y);
 
-/* The point a flyer comes down toward: where it lands, its hover point,
- * or its order's point. */
-static void flyer_goal_point(const Unit *u, int32_t *x, int32_t *y) {
+/* The point a flyer comes down toward: where it lands, its hover or attack
+ * run point, or its order's point. */
+static void flyer_goal_point(const Unit *u, const UnitDef *def, int32_t *x, int32_t *y) {
     *x = u->world_x;
     *y = u->world_y;
     if (!u->flying) return;
     if (u->hover_state >= UNIT_HOVER_PICK && u->hover_state < UNIT_RUN_IN) hover_point(u, x, y);
+    else if (u->hover_state >= UNIT_RUN_IN) run_point(u, def, x, y);
     else if (u->cmd_kind != UNIT_CMD_NONE) { *x = u->cmd_x; *y = u->cmd_y; }
 }
 
 /* How fast a flyer climbs and comes down, px of height a tick: a quarter of
  * its speed and 1 px a frame at the least, twice that coming down onto a
  * point less than a quarter of its height off each way (legacy:184013-184036). */
-static float flyer_climb_ppt(const Unit *u, float above) {
+static float flyer_climb_ppt(const Unit *u, const UnitDef *def, float above) {
     float rate = u->cur_speed_ppt * 0.25f;
     if (rate < 0.5f) rate = 0.5f;
     if (above > 0.0f) {
         int32_t px, py;
-        flyer_goal_point(u, &px, &py);
+        flyer_goal_point(u, def, &px, &py);
         float near = above * 0.25f;
         if (fabsf((float)(u->world_x - px)) < near && fabsf((float)(u->world_y - py)) < near)
             rate *= 2.0f;
@@ -16816,10 +16818,10 @@ static void flight_tick(Unit *u, const UnitDef *def, const GameWorld *w) {
         u->sfx_occupy = (uint8_t)occ;
     }
     if (u->flight_alt < target) {
-        u->flight_alt += flyer_climb_ppt(u, 0.0f);
+        u->flight_alt += flyer_climb_ppt(u, def, 0.0f);
         if (u->flight_alt > target) u->flight_alt = target;
     } else if (u->flight_alt > target) {
-        u->flight_alt -= flyer_climb_ppt(u, u->flight_alt - target);
+        u->flight_alt -= flyer_climb_ppt(u, def, u->flight_alt - target);
         if (u->flight_alt < target) u->flight_alt = target;
     }
 }
