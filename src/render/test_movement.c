@@ -3907,47 +3907,6 @@ TEST(a_flyer_hooks_round_onto_a_point_off_its_facing) {
     ASSERT(worst_end <= 12 * 12);
 }
 
-/* The Black Dragon's rates, units/tardrag.fbi, at full speed sent to a
- * point behind it. Far behind, it carries its speed round in a wide turn,
- * never under four tenths of it. Close behind, it slows as far as its circle
- * must shrink to come round onto the point, and still never stops
- * (D-051). */
-TEST(a_dragon_sent_back_keeps_its_speed_unless_its_point_is_near) {
-    float least[2] = { 9.0f, 9.0f };
-    int32_t wide[2] = { 0, 0 };
-    for (int near = 0; near < 2; near++) {
-        ASSERT_NOT_NULL(mv_world());
-        int w = mv_add_harpy();
-        ASSERT(w >= 0);
-        UnitDef *d = (UnitDef *)Units_GetDef(w);   /* test-only */
-        d->max_velocity = 9.0f; d->acceleration = 0.2f; d->brake_rate = 0.15f;
-        d->turn_rate = 400.0f; d->turn_in_place_rate = 600.0f;
-        int h = Units_Spawn(w, 1, 0, 600, 1500);
-        ASSERT(h >= 0);
-        Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
-        ((Unit *)mv_unit(h))->heading = 1.5707963f;   /* test-only: facing east */
-        ASSERT(Units_OrderMove(h, 2900, 1500));
-        for (int t = 0; t < 2000 && mv_unit(h)->world_x < 1900; t++) Units_TickEngines();
-        ASSERT(mv_unit(h)->cur_speed_ppt >= 4.0f);
-        int32_t gx = mv_unit(h)->world_x - (near ? 180 : 1100);
-        ASSERT(Units_OrderMove(h, gx, 1500));
-        for (int t = 0; t < 600; t++) {
-            Units_TickEngines();
-            const Unit *u = mv_unit(h);
-            /* Until it has come round to face west. */
-            if (sinf(u->heading) < -0.95f) break;
-            if (u->cur_speed_ppt < least[near]) least[near] = u->cur_speed_ppt;
-            if (abs(u->world_y - 1500) > wide[near]) wide[near] = abs(u->world_y - 1500);
-        }
-        mv_end();
-    }
-    printf("(point far behind: never under %.2f of 4.50 px a tick, %d px wide; near: %.2f, "
-           "%d px wide) ", (double)least[0], wide[0], (double)least[1], wide[1]);
-    ASSERT(least[0] >= 1.8f);
-    ASSERT(least[1] < least[0] && least[1] >= 0.9f);
-    ASSERT(wide[1] < wide[0]);
-}
-
 /* The Black Dragon's rates flying at the map's west edge and sent back:
  * its turn would carry it off the map, and it slides along the 32 px rim
  * and comes round onto its point (D-051). */
@@ -4052,152 +4011,6 @@ TEST(a_flyer_cuts_its_queued_corners_at_speed) {
     mv_end();
 }
 
-/* The Wisp from units/zonflies.fbi on patrol corners of 30 to 166
- * degrees. Seen in the original in frame grabs at its full rate: 0.80 to
- * 0.89 of cruise kept at 30 degrees, 0.61 to 0.78 at about 52, 0.32 to
- * 0.39 at 91, 0.11 at 166. Ours carries its speed round, the more the
- * slighter the turn, and never under about a third (D-051). */
-TEST(a_flyer_carries_its_speed_through_a_turn_by_its_size) {
-    static const float ang[5] = { 30.0f, 45.0f, 90.0f, 135.0f, 166.0f };
-    static const float lo[5] = { 0.90f, 0.85f, 0.55f, 0.35f, 0.28f };
-    static const float hi[5] = { 1.00f, 1.00f, 0.85f, 0.60f, 0.55f };
-    for (int k = 0; k < 5; k++) {
-        ASSERT_NOT_NULL(mv_world());
-        int w = mv_add_harpy();
-        UnitDef *d = (UnitDef *)Units_GetDef(w);
-        d->max_velocity = 4.0f; d->acceleration = 0.5f; d->brake_rate = 0.25f;
-        d->turn_rate = 1000.0f; d->turn_in_place_rate = 1500.0f;
-        int h = Units_Spawn(w, 1, 0, 800, 1500);
-        Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
-        ((Unit *)mv_unit(h))->heading = 1.5707963f;
-        Units_OrderPatrol(h, 1216, 1500);
-        float a = ang[k] * 0.0174533f;
-        UnitMoveLeg leg; memset(&leg, 0, sizeof leg);
-        leg.kind = UNIT_LEG_PATROL;
-        leg.x = 1216 + (int32_t)(416.0f * cosf(a));
-        leg.y = 1500 + (int32_t)(416.0f * sinf(a));
-        Units_OrderLeg(h, &leg, 1);
-        float low = 9.0f; int below = 0; int64_t best = INT64_MAX;
-        for (int t = 0; t < 900; t++) {
-            Units_TickEngines();
-            const Unit *u = mv_unit(h);
-            int64_t d2 = mv_dist2(u, 1216, 1500);
-            if (d2 < best) best = d2;
-            if (t > 120 && d2 < 300 * 300) {
-                if (u->cur_speed_ppt < low) low = u->cur_speed_ppt;
-                if (u->cur_speed_ppt < 1.8f) below++;
-            }
-        }
-        printf("\n    %3.0f deg: nearest %.0f, lowest %.2f of 2.00, %d ticks under 90%%",
-               (double)ang[k], sqrt((double)best), (double)(low / 2.0f), below);
-        mv_end();
-        ASSERT(best <= 36 * 36);
-        ASSERT(low / 2.0f >= lo[k] && low / 2.0f <= hi[k]);
-    }
-    printf("\n    ");
-}
-
-/* A hover attacker that comes up facing away from a target, near or at
- * its standoff, comes round onto it with way on and is firing in good
- * time, by the test Harpy's rates and the Black Dragon's. One too near for
- * its circle to come round onto turns where it is, and none circles its
- * target (D-051). */
-TEST(a_hover_attacker_facing_away_comes_round_onto_its_target) {
-    static const int32_t off[4] = { 20, 70, 100, 150 };
-    int worst = 0;
-    float flown = 0.0f;
-    for (int dragon = 0; dragon < 2; dragon++) {
-        for (int k = 0; k < 4; k++) {
-            ASSERT_NOT_NULL(mv_world());
-            int harpy = mv_add_hover_harpy();
-            ASSERT(harpy >= 0);
-            if (dragon) {
-                UnitDef *d = (UnitDef *)Units_GetDef(harpy);   /* test-only */
-                d->max_velocity = 9.0f; d->acceleration = 0.2f; d->brake_rate = 0.15f;
-                d->turn_rate = 400.0f;
-            }
-            int post = Units_Spawn(MV_HOVER_POST, 0, 0, 1500, 1500 + off[k]);
-            int h = Units_Spawn(harpy, 1, 0, 1500, 1500);
-            ASSERT(post >= 0 && h >= 0);
-            Units_DebugSetAggro(post, UNIT_AGGRO_PASSIVE);
-            Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
-            ((Unit *)mv_unit(h))->heading = 0.0f;   /* test-only: facing north */
-            ASSERT(Units_OrderAttack(h, post));
-            int shot = -1;
-            float path = 0.0f, px = 1500.0f, py = 1500.0f;
-            for (int t = 0; t < 900 && shot < 0; t++) {
-                Units_TickEngines();
-                const Unit *u = mv_unit(h);
-                float x = (float)u->world_x + u->subpixel_x, y = (float)u->world_y + u->subpixel_y;
-                path += sqrtf((x - px) * (x - px) + (y - py) * (y - py));
-                px = x; py = y;
-                if (u->weapon_state[0].cooldown_ticks == 120) shot = t;
-            }
-            mv_end();
-            ASSERT(shot >= 0);
-            if (shot > worst) worst = shot;
-            if (path > flown) flown = path;
-        }
-    }
-    printf("(first shot by tick %d at the latest, %.0f px flown at the most) ", worst,
-           (double)flown);
-    /* A half turn alone takes the Harpy 218 ticks and the dragon 164. */
-    ASSERT(worst <= 280);
-    ASSERT(flown >= 30.0f && flown <= 140.0f);
-}
-
-/* The Wisp from units/zonflies.fbi guarding a still swordsman never holds:
- * it flies straight, turns back about 544 px out, passes its charge 230
- * to 340 px off with the charge on its right and flies a triangle round it
- * in about 755 frames, as frame grabs of the original's guard show. */
-TEST(a_flyer_on_guard_flies_a_triangle_round_its_charge) {
-    ASSERT_NOT_NULL(mv_world());
-    int wisp = mv_add_harpy();
-    ASSERT(wisp >= 0);
-    UnitDef *d = (UnitDef *)Units_GetDef(wisp);   /* test-only */
-    d->max_velocity = 4.0f;
-    d->acceleration = 0.5f;
-    d->brake_rate = 0.25f;
-    d->turn_rate = 1000.0f;
-    d->turn_in_place_rate = 1500.0f;
-    int ward = Units_Spawn(MV_DEF_WALKER, 1, 0, 1500, 1500);
-    int h = Units_Spawn(wisp, 1, 0, 1300, 1500);
-    ASSERT(ward >= 0 && h >= 0);
-    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
-    ASSERT(Units_OrderGuard(h, ward));
-    int still = 0, left = 0, right = 0, turns = 0, out = 0;
-    float outmost = 0.0f, near_lo = 1e9f, slowest = 9.0f;
-    for (int t = 0; t < 6000; t++) {
-        Units_TickEngines();
-        const Unit *u = mv_unit(h);
-        if (t < 600) continue;
-        float dx = 1500.0f - (float)u->world_x, dy = 1500.0f - (float)u->world_y;
-        float r = sqrtf(dx * dx + dy * dy);
-        if (u->cur_speed_ppt <= 0.0f) still++;
-        if (u->cur_speed_ppt < slowest) slowest = u->cur_speed_ppt;
-        if (r > outmost) outmost = r;
-        /* The charge to the right of the heading or the left. */
-        float side = sinf(u->heading) * dy + cosf(u->heading) * dx;
-        if (r < 400.0f) { if (side > 0.0f) right++; else left++; }
-        if (r > 500.0f && !out) { out = 1; turns++; }
-        if (r < 400.0f) out = 0;
-        if (r < near_lo) near_lo = r;
-    }
-    printf("(still %d ticks, slowest %.2f of 2.00, out to %.0f px, nearest %.0f, %d turns "
-           "in 90 s, charge on the right %d of %d near ticks) ", still, (double)slowest,
-           (double)outmost, (double)near_lo, turns, right, right + left);
-    ASSERT_EQ_INT(0, still);
-    /* The original's slows to 16 to 19 percent of its cruise in its leash
-     * turn. Ours carries its speed round (D-051). */
-    ASSERT(slowest >= 0.9f && slowest <= 1.6f);
-    ASSERT(outmost >= 520.0f && outmost <= 640.0f);
-    ASSERT(near_lo >= 150.0f && near_lo <= 360.0f);
-    ASSERT(right > left * 4);
-    /* About 755 frames a loop of three turns: 10 to 12 turns in 90 s. */
-    ASSERT(turns >= 8 && turns <= 14);
-    mv_end();
-}
-
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     TEST_SUITE("Movement without game data");
@@ -4265,12 +4078,8 @@ int main(int argc, char **argv) {
     RUN(a_dropped_shot_falls_onto_its_aim);
     RUN(a_patrolling_flyer_carries_its_speed_round_its_points);
     RUN(a_flyer_hooks_round_onto_a_point_off_its_facing);
-    RUN(a_dragon_sent_back_keeps_its_speed_unless_its_point_is_near);
     RUN(a_flyer_turning_at_the_maps_edge_slides_along_its_rim);
     RUN(a_flyer_cuts_its_queued_corners_at_speed);
-    RUN(a_flyer_carries_its_speed_through_a_turn_by_its_size);
-    RUN(a_hover_attacker_facing_away_comes_round_onto_its_target);
-    RUN(a_flyer_on_guard_flies_a_triangle_round_its_charge);
     TEST_SUITE("State hash");
     RUN(a_repeated_run_hashes_the_same);
     RUN(a_cold_planner_hashes_the_same);

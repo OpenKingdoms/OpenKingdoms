@@ -1941,7 +1941,7 @@ pull request, not here.
   is one constant in `src/render/units.c`.
 - Citation: the mover (legacy:183869-184070), the ring
   (legacy:25066-25110).
-  `a_flyer_carries_its_speed_through_a_turn_by_its_size` and
+  `a_patrolling_flyer_carries_its_speed_round_its_points` and
   `a_flyer_cuts_its_queued_corners_at_speed` in
   `src/render/test_movement.c`. The manual is silent.
 
