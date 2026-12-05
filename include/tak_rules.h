@@ -22,9 +22,10 @@
 typedef enum TAK_EnhId {
     TAK_ENH_TRUE_3D_SIGHT = 0,
     TAK_ENH_REMASTERED = 1,
+    TAK_ENH_WHOLE_MAP = 2,
     /* One past the last id ever given. A new enhancement takes this and
      * moves it on. */
-    TAK_ENH_ID_END = 2
+    TAK_ENH_ID_END = 3
 } TAK_EnhId;
 
 /* A room carries an enhancement in the high half of its options word, at

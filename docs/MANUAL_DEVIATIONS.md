@@ -7,8 +7,8 @@ deviation needs a recorded reason.
 Some deviations are enhancements: off by default, so the original's rule
 plays, and on when a player or a game built on the engine chooses them.
 [ENHANCEMENTS.md](ENHANCEMENTS.md) lists them with their keys and says how
-to add one. Today that is D-036, the remastered battlefield, and D-061,
-true 3D sight.
+to add one. Today they are D-036 for the remastered battlefield, D-061 for
+true 3D sight and D-062 for the whole map.
 
 Format per entry, in a few lines. Measurements and history go in the
 pull request, not here.
@@ -2054,5 +2054,23 @@ pull request, not here.
 - Citation: `a_flyer_keeps_its_height_over_a_step_in_the_ground` in
   `src/render/test_movement.c`. The manual is silent on a flyer's
   height.
+
+## D-062: The whole map is playable, an enhancement
+
+- Change: the Whole map enhancement (`map.whole_area`, docs/ENHANCEMENTS.md)
+  opens the border the original closes round every map. No cell is closed,
+  and the camera, the radar and the 3D view use the whole map. It is off in
+  Classic and on in Enhanced.
+- Why: the border exists because the original's fixed camera cannot show
+  the last 32 px east or the last rows south. A game with a free 3D camera
+  has no such limit. In the classic view the south rows come back with
+  their black band, and the radar's picture, made for the play area, is
+  stretched over the whole map, both as they were before the border.
+- Citation: the original's border and camera stop (legacy:224660-224714,
+  legacy:120388-120389). `World_BorderClosed` in `include/tak_world.h` is
+  the one place that asks, read by `World_PlayW`, `World_PlayH`,
+  `Terrain_IsBorderCell` and `Terrain_BorderRows`. The enhanced case of
+  ground_the_map_marks_impassable_is_walked_round in
+  `src/render/test_movement.c`.
 
 *(More entries added as deviations land.)*

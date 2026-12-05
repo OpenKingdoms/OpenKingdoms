@@ -47,6 +47,7 @@ row is sim scope, and the protocol test fails on a local row.
 | Key | Name | What a player reads | Scope | Deviation |
 | --- | --- | --- | --- | --- |
 | `battlefield.remastered` | Remastered Battlefield | More scenery breaks, sweeping spells reach it, fire hurts and rubble blocks until swept | sim | D-036 |
+| `map.whole_area` | Whole map | The whole map is playable: units, the camera and the radar reach every edge, where the original closes a border | sim | D-062 |
 | `sight.true_3d` | True 3D sight | Sight reaches the same way in every direction, and a unit shows when any part of it is in sight | sim | D-061 |
 
 Remastered Battlefield was a room option of its own before the registry. A

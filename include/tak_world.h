@@ -2,6 +2,7 @@
 #define TAK_WORLD_H
 
 #include "tak_battle_config.h"
+#include "tak_rules.h"
 #include "tak_battle_record.h"
 #include "tak_economy.h"
 #include "tak_tnt.h"
@@ -308,13 +309,19 @@ typedef struct GameWorld {
 #define TAK_MAP_BORDER_EAST_PX  32
 #define TAK_MAP_BORDER_SOUTH_PX 128
 
+/* Whether the battle closes that border. The whole map enhancement opens
+ * it (D-062), and this is the one place that asks. */
+static inline int World_BorderClosed(const GameWorld *w) {
+    return !TAK_Rules_On(&w->cfg, TAK_ENH_WHOLE_MAP);
+}
+
 static inline int World_PlayW(const GameWorld *w) {
-    return w->map_pixels_w > TAK_MAP_BORDER_EAST_PX
+    return World_BorderClosed(w) && w->map_pixels_w > TAK_MAP_BORDER_EAST_PX
          ? w->map_pixels_w - TAK_MAP_BORDER_EAST_PX : w->map_pixels_w;
 }
 
 static inline int World_PlayH(const GameWorld *w) {
-    return w->map_pixels_h > TAK_MAP_BORDER_SOUTH_PX
+    return World_BorderClosed(w) && w->map_pixels_h > TAK_MAP_BORDER_SOUTH_PX
          ? w->map_pixels_h - TAK_MAP_BORDER_SOUTH_PX : w->map_pixels_h;
 }
 

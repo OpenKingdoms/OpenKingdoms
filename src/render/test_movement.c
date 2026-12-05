@@ -27,6 +27,7 @@
 #include "tak_sim_hash.h"
 #include "tak_savegame.h"
 #include "tak_features.h"
+#include "tak_rules.h"
 
 #include <SDL.h>
 #include <stdio.h>
@@ -1350,6 +1351,37 @@ TEST(ground_the_map_marks_impassable_is_walked_round) {
     }
     ASSERT(arrived);
     mv_end();
+
+    /* With the whole map enhancement (D-062) nothing is closed: the same
+     * cells are open, the play area is the map, and a walker reaches the
+     * rows the original closes. */
+    w = mv_world();
+    ASSERT_NOT_NULL(w);
+    TAK_Rules_Set(&w->cfg, TAK_ENH_WHOLE_MAP, 1);
+    TAK_PathCacheReset();
+    int south = Terrain_IsBorderCell(w, 100, 186), east = Terrain_IsBorderCell(w, 190, 100);
+    int top = -1, end = -1;
+    Terrain_BorderRows(w, 190, &top, &end);
+    h = Units_Spawn(MV_DEF_WALKER, 1, 0, 1500, 2700);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    Units_CommandMoveUnit(h, 1500, 3040);
+    arrived = 0;
+    for (int i = 0; i < 1200 && !arrived; i++) {
+        Units_TickEngines();
+        if (mv_dist2(mv_unit(h), 1500, 3040) <= 16 * 16) arrived = 1;
+    }
+    printf("(whole map: walker at %d,%d) ", (int)mv_unit(h)->world_x,
+           (int)mv_unit(h)->world_y);
+    int play_w = World_PlayW(w), play_h = World_PlayH(w);
+    mv_end();
+    ASSERT_EQ_INT(0, south);
+    ASSERT_EQ_INT(0, east);
+    ASSERT_EQ_INT(0, top);
+    ASSERT_EQ_INT(MV_TILES, end);
+    ASSERT_EQ_INT(MV_TILES * 16, play_w);
+    ASSERT_EQ_INT(MV_TILES * 16, play_h);
+    ASSERT(arrived);
 }
 
 /* ── Ships keep apart by their hulls (M-012) ───────────────────────── */

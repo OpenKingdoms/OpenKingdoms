@@ -24,6 +24,11 @@ static const TAK_EnhInfo k_rows[] = {
       "blocks until swept",
       "Battlefield", TAK_ENH_SIM, "D-036", "src/game/features.c",
       TAK_IN_PRESET(TAK_PRESET_ENHANCED), TAK_ROOMOPT_REMASTERED },
+    { TAK_ENH_WHOLE_MAP, "map.whole_area", "Whole map",
+      "The whole map is playable: units, the camera and the radar reach every "
+      "edge, where the original closes a border",
+      "Map", TAK_ENH_SIM, "D-062", "include/tak_world.h",
+      TAK_IN_PRESET(TAK_PRESET_ENHANCED), ROOM_BIT(TAK_ENH_WHOLE_MAP) },
     { TAK_ENH_TRUE_3D_SIGHT, "sight.true_3d", "True 3D sight",
       "Sight reaches the same way in every direction, and a unit shows when "
       "any part of it is in sight",
