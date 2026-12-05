@@ -100,6 +100,35 @@ there walks off it. The base game's skirmish maps with such cells:
 | Ulin's Folly | 215 | 37 |
 | Varro Passage | 117 | 15 |
 
+### The map's border
+
+The original plays every map on all but its last 32 px east and 128 px
+south (legacy:224660-224661). The camera stops there
+(legacy:120388-120399) and the radar pictures that area, its view frame,
+blips and clicks scaled to it (legacy:207415-207423, legacy:208475-208479,
+legacy:208734-208740). A blip sits where the unit draws, half its height
+up the picture, and a radar click is a point on the picture that goes to
+the ground drawn there as a click in the view does (legacy:243952-243979).
+The radar's fog is the one exception: it is laid over the picture at the
+whole map's size (legacy:208391-208403).
+
+After loading, the original closes a border by rule, not from the map's
+data (legacy:224660-224714). It marks closed the last two columns, the
+cells at the top whose ground draws above the map's top edge, and the
+cells at the bottom whose lower edge draws past the camera's south stop.
+The last row is never marked, but the rows marked above it cut it off. A
+cell draws half its height up the picture, so the south border is wider
+on low ground and narrower on high ground. Ground 64 high loses its top
+two rows and its last 96 px. Walkers, landings and build sites refuse the
+mark as they refuse `0xFFFC`. Flyers are bounded by the map's own edges
+alone (legacy:226359-226375), so they can carry past the border and come
+back.
+
+The mark goes only on a cell that is empty or under a feature's
+footprint. The cell a feature stands on keeps the feature, and when the
+feature goes the cell is left empty and open (legacy:128874). The engine
+keeps every border cell closed whatever stands on it.
+
 ## Move classes
 
 A unit takes its movement keys from the movement class it names, and

@@ -385,6 +385,33 @@ TEST(a_scroll_in_3d_moves_the_classic_camera_with_it) {
     ASSERT(frame(&platform, &timer));
     ASSERT_EQ_INT(900 + world->viewport_w / 2, (int)cam->target_x);
     ASSERT_EQ_INT(700 + world->viewport_h / 2, (int)cam->target_z);
+
+    /* As far south-east as it scrolls, the view stays over the play area,
+     * the map less its last 32 px east and 128 px south, the classic
+     * camera at its stop (legacy:224660-224661, legacy:120388-120399). */
+    for (int i = 0; i < 100; i++) View_3D()->scroll(world, 400, 400);
+    ASSERT(frame(&platform, &timer));
+    printf("(full scroll: 3D over %.0f,%.0f, classic %d,%d, map %d,%d) ", cam->target_x,
+           cam->target_z, (int)world->cam_x, (int)world->cam_y, world->map_pixels_w,
+           world->map_pixels_h);
+    ASSERT_EQ_INT(world->map_pixels_w - 32, (int)cam->target_x);
+    ASSERT_EQ_INT(world->map_pixels_h - 128, (int)cam->target_z);
+    ASSERT_EQ_INT(world->map_pixels_w - 32 - world->viewport_w, (int)world->cam_x);
+    ASSERT_EQ_INT(world->map_pixels_h - 128 - world->viewport_h, (int)world->cam_y);
+    /* The border east of the play area takes no order. */
+    SDL_Rect play = { 0, 0, WIN_W, WIN_H };
+    (void)HUD_GetViewportRect(&platform, &play);
+    int hits = 0, in_border = 0;
+    for (int py = play.y + 8; py < play.y + play.h; py += 16)
+        for (int px = play.x + play.w / 4; px < play.x + play.w; px += 8) {
+            int32_t fx = 0, fy = 0;
+            if (!View_3D()->pointer_to_world(world, &platform, px, py, &fx, &fy)) continue;
+            hits++;
+            if (fx >= world->map_pixels_w - 32) in_border++;
+        }
+    printf("(%d pointer hits, %d in the east border) ", hits, in_border);
+    ASSERT(hits > 0);
+    ASSERT_EQ_INT(0, in_border);
     shutdown_all(&platform);
 }
 
@@ -414,14 +441,14 @@ TEST(a_minimap_look_with_a_selection_moves_the_3d_view) {
     const int px[2] = { r.x + r.w / 4, r.x + 3 * r.w / 4 };
     const int py[2] = { r.y + r.h / 4, r.y + 3 * r.h / 4 };
     for (int step = 0; step < 2; step++) {
-        int32_t x = (int32_t)((int64_t)(px[step] - r.x) * world->map_pixels_w / r.w)
-                    - world->viewport_w / 2;
-        int32_t y = (int32_t)((int64_t)(py[step] - r.y) * world->map_pixels_h / r.h)
-                    - world->viewport_h / 2;
+        /* The radar pictures the play area (legacy:208734-208740). */
+        const int32_t pw = world->map_pixels_w - 32, ph = world->map_pixels_h - 128;
+        int32_t x = (int32_t)((int64_t)(px[step] - r.x) * pw / r.w) - world->viewport_w / 2;
+        int32_t y = (int32_t)((int64_t)(py[step] - r.y) * ph / r.h) - world->viewport_h / 2;
         if (x < 0) x = 0;
         if (y < 0) y = 0;
-        if (x > world->map_pixels_w - world->viewport_w) x = world->map_pixels_w - world->viewport_w;
-        if (y > world->map_pixels_h - world->viewport_h) y = world->map_pixels_h - world->viewport_h;
+        if (x > pw - world->viewport_w) x = pw - world->viewport_w;
+        if (y > ph - world->viewport_h) y = ph - world->viewport_h;
         InGame_DebugMouse(1, px[step], py[step], SDL_BUTTON(SDL_BUTTON_RIGHT));
         ASSERT(frame(&platform, &timer));
         /* The view draws before the input, so it follows on the next frame. */

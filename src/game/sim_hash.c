@@ -207,6 +207,13 @@ static uint32_t hash_unit(uint32_t h, const Unit *u) {
         h = TAK_HashI32(h, u->hover_x);
         h = TAK_HashI32(h, u->hover_y);
     }
+    /* Only a flyer in the air adds its course, and the floor it flew
+     * over. */
+    if (u->flying) {
+        h = TAK_HashI32(h, 0xd00);
+        h = TAK_HashU32(h, u->course);
+    }
+    if (u->air_floor) h = TAK_HashI32(h, 0xe00 | u->air_floor);
     /* Only a unit counting down to its self destruct adds to the hash. */
     if (u->selfd_ticks) h = TAK_HashI32(h, 0x1000 | u->selfd_ticks);
     if (u->cloak_want || u->cloaked || u->cloak_wait)
@@ -527,6 +534,7 @@ static uint32_t hash_features(uint32_t h, const GameWorld *w) {
         }
         if (f->rubble) h = TAK_HashI32(h, 0x400);
         if (f->sparks) h = TAK_HashI32(h, 0x800 | f->sparks);
+        if (f->swept) h = TAK_HashI32(h, 0x1000 | f->swept);
     }
     /* The wind and the frames the scenery keeps, where a map blows or
      * a feature has been set to work. */

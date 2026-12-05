@@ -811,8 +811,8 @@ static void loading_advance_step(TAK_Platform *platform) {
             }
         }
 
-        world->cam_x = clamp_i32(cam_x, 0, world->map_pixels_w - world->viewport_w);
-        world->cam_y = clamp_i32(cam_y, 0, world->map_pixels_h - world->viewport_h);
+        world->cam_x = clamp_i32(cam_x, 0, World_CamMaxX(world));
+        world->cam_y = clamp_i32(cam_y, 0, World_CamMaxY(world));
         fprintf(stderr, "LS_POSITION_CAMERA: cam=(%d, %d)\n", cam_x, cam_y);
 
         ld.step = LS_FINALIZE;
@@ -1078,6 +1078,12 @@ static int loading_apply_pending_save(TAK_Platform *platform) {
     Save_ReadClose(s_pending_save);
     s_pending_save = NULL;
     if (rc == 0) {
+        /* A save made before the border could hold the camera past it. */
+        GameWorld *w = World_Get();
+        if (w) {
+            w->cam_x = clamp_i32(w->cam_x, 0, World_CamMaxX(w));
+            w->cam_y = clamp_i32(w->cam_y, 0, World_CamMaxY(w));
+        }
         MP_SnapshotApplied();
         return 0;
     }

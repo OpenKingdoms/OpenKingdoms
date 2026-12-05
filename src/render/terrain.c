@@ -248,14 +248,65 @@ int Terrain_SampleHeight(const struct GameWorld *world,
 }
 
 
+/* A cell's height byte, the one its top edge draws lifted by. */
+static int border_cell_height(const TNTFile *t, int cx, int cz) {
+    if (!t->heightmap || cx >= t->height_w || cz >= t->height_h) return 0;
+    return t->heightmap[(size_t)cz * (size_t)t->height_w + (size_t)cx];
+}
+
+/* Where a row's top edge draws down the screen, the cell's height lifting
+ * it by half (legacy:224680, legacy:224700). */
+static int border_row_top(const TNTFile *t, int cx, int cz) {
+    return cz * 16 - (border_cell_height(t, cx, cz) >> 1);
+}
+
+void Terrain_BorderRows(const struct GameWorld *world, int cx, int *top, int *end) {
+    *top = *end = 0;
+    if (!world) return;
+    const TNTFile *t = &world->tnt;
+    const int wc = t->width_tiles, hc = t->height_tiles;
+    if (wc <= 0 || hc <= 0 || cx < 0 || cx >= wc) return;
+    /* The last two columns are closed whole (legacy:224662-224673). */
+    if (cx >= wc - 2) return;
+    /* From the top, each row that draws above the map (legacy:224675-224692). */
+    int r = 0;
+    while (r < hc && border_row_top(t, cx, r) < 0) r++;
+    *top = r;
+    /* From the bottom, the row above each one whose top edge draws past the
+     * camera's south stop (legacy:224694-224714). */
+    const int play_h = hc * 16 - TAK_MAP_BORDER_SOUTH_PX;
+    r = hc - 1;
+    while (r > 0 && border_row_top(t, cx, r) > play_h) r--;
+    *end = r < hc - 1 ? r : hc;
+    if (*end < *top) *end = *top;
+}
+
+int Terrain_IsBorderCell(const struct GameWorld *world, int cx, int cz) {
+    if (!world) return 0;
+    const TNTFile *t = &world->tnt;
+    if (t->width_tiles <= 0 || cx < 0 || cz < 0 || cx >= t->width_tiles ||
+        cz >= t->height_tiles) return 0;
+    int top, end;
+    Terrain_BorderRows(world, cx, &top, &end);
+    /* The south run never marks the last row itself. */
+    return cz < top || (cz >= end && cz < t->height_tiles - 1) ||
+           cx >= t->width_tiles - 2;
+}
+
 /* A cell the map itself marks impassable (0xFFFC in the feature layer)
- * blocks every mover like a blocking feature (legacy:225023, :219659). */
+ * blocks every mover like a blocking feature (legacy:225023, :219659), and
+ * so does the border the original closes after loading (legacy:224660-224714). */
 static int map_marks_impassable(const struct GameWorld *world,
                                 int32_t world_x, int32_t world_y) {
     const TNTFile *t = &world->tnt;
-    if (!t->feature_layer || world_x < 0 || world_y < 0) return 0;
+    if (world_x < 0 || world_y < 0) return 0;
     int cx = (int)(world_x / 16), cz = (int)(world_y / 16);
     if (cx >= t->width_tiles || cz >= t->height_tiles) return 0;
+    /* Only the edge cells can be border, the rest skip the walk. */
+    if (cx >= t->width_tiles - 2 || cz < 8 || cz >= t->height_tiles - 10) {
+        if (Terrain_IsBorderCell(world, cx, cz)) return 1;
+    }
+    if (!t->feature_layer) return 0;
     return t->feature_layer[cz * t->width_tiles + cx] == TNT_CELL_IMPASSABLE;
 }
 

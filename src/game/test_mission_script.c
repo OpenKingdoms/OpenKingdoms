@@ -37,7 +37,7 @@ static int g_def_count;
 static Unit g_units[MOCK_UNITS];
 static int g_unit_count;
 static uint32_t g_next_id;
-static int g_move_calls, g_attack_calls, g_patrol_calls, g_kill_calls;
+static int g_move_calls, g_attack_calls, g_patrol_calls, g_kill_calls, g_selfd_calls;
 static int g_leg_calls, g_last_leg_kind, g_ground_calls;
 static int32_t g_last_leg_x, g_last_leg_y;
 static int g_last_move_handle, g_last_attack_handle, g_last_attack_target;
@@ -49,7 +49,7 @@ static void mock_reset(void) {
     memset(g_units, 0, sizeof(g_units));
     g_def_count = g_unit_count = 0;
     g_next_id = 1;
-    g_move_calls = g_attack_calls = g_patrol_calls = g_kill_calls = 0;
+    g_move_calls = g_attack_calls = g_patrol_calls = g_kill_calls = g_selfd_calls = 0;
     g_leg_calls = g_last_leg_kind = g_ground_calls = 0;
     g_last_leg_x = g_last_leg_y = 0;
     g_last_move_handle = g_last_attack_handle = g_last_attack_target = -1;
@@ -116,6 +116,7 @@ int Units_OrderMove(int handle, int32_t x, int32_t y) {
 
 int Units_OrderPatrol(int handle, int32_t x, int32_t y) {
     g_patrol_calls++;
+    if (g_units[handle].under_construction) return 0;
     g_units[handle].cmd_kind = UNIT_CMD_PATROL;
     g_units[handle].cmd_x = x;
     g_units[handle].cmd_y = y;
@@ -123,9 +124,9 @@ int Units_OrderPatrol(int handle, int32_t x, int32_t y) {
 }
 
 int Units_OrderLeg(int handle, const UnitMoveLeg *leg, int queued) {
-    (void)handle;
     (void)queued;
     g_leg_calls++;
+    if (g_units[handle].under_construction) return 0;
     g_last_leg_kind = leg->kind;
     g_last_leg_x = leg->x;
     g_last_leg_y = leg->y;
@@ -212,6 +213,13 @@ int Units_DebugKillHandle(int handle) {
     g_kill_calls++;
     g_units[handle].alive = UNIT_ALIVE_DEAD;
     return 0;
+}
+
+int Units_SelfDestructNow(int handle) {
+    g_selfd_calls++;
+    if (g_units[handle].under_construction) return -1;
+    g_units[handle].alive = UNIT_ALIVE_DEAD;
+    return handle;
 }
 
 void Units_SetHealthPercent(int handle, int pct) {
@@ -326,6 +334,30 @@ TEST(a_list_is_worked_through_one_order_at_a_time) {
     ticks(3);
     ASSERT_EQ_INT(3, g_factory_orders);
     ASSERT_EQ_INT(0, MissionOrders_Holds(keep));
+
+    /* A `d` is the self destruct's death, not a blow's (legacy:228524).
+     * A frame refuses it, or a patrol of one point or more, and the list
+     * lets the frame go. */
+    int sd = Units_Spawn(sword, 2, 1, 400, 100);
+    int fr[3];
+    for (int k = 0; k < 3; k++) {
+        fr[k] = Units_Spawn(sword, 2, 1, 400, 300 + 200 * k);
+        g_units[fr[k]].under_construction = 1;
+    }
+    int kills = g_kill_calls;
+    ASSERT_EQ_INT(2, MissionOrders_Give(sd, "w 1, d"));
+    ASSERT_EQ_INT(2, MissionOrders_Give(fr[0], "w 1, d"));
+    ASSERT_EQ_INT(1, MissionOrders_Give(fr[1], "p 20 20"));
+    ASSERT_EQ_INT(2, MissionOrders_Give(fr[2], "p 20 20, p 30 30"));
+    ticks(80);
+    ASSERT_EQ_INT(2, g_selfd_calls);
+    ASSERT_EQ_INT(kills, g_kill_calls);
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)g_units[fr[0]].alive);
+    for (int k = 0; k < 3; k++) {
+        ASSERT_EQ_INT(UNIT_CMD_NONE, (int)g_units[fr[k]].cmd_kind);
+        ASSERT_EQ_INT(0, MissionOrders_Running(fr[k]));
+        ASSERT_EQ_INT(0, MissionOrders_Holds(fr[k]));
+    }
     MissionScript_End();
 }
 
@@ -440,7 +472,7 @@ TEST(a_patrol_of_several_points_goes_round_them) {
     ASSERT_EQ_INT(1, g_leg_calls);
     ASSERT_EQ_INT(UNIT_LEG_PATROL, g_last_leg_kind);
     ASSERT_EQ_INT(160, g_last_leg_y);
-    /* 128 px short, as a flyer is (D-049), its patrol turns for the next. */
+    /* Short of its point, as a flyer is (D-051), its patrol turns for the next. */
     g_units[u].world_x = 32;
     g_units[u].cmd_x = 160; g_units[u].cmd_y = 160;
     ticks(2);
