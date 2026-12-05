@@ -5032,7 +5032,7 @@ static void duel_sample(DuelTally *t, int second) {
         }
     }
     for (int p = 1; p <= 2; p++) {
-        if (world) t->regen_s[p] += Economy_GetRegenRate(&world->economy, p);
+        if (world) t->regen_s[p] += (int64_t)(world->economy.players[p - 1].regen_per_sec + 0.5f);
         int st = TAK_AI_DebugUpgradeStage(p), done = TAK_AI_DebugCount(p, TAK_AI_COUNT_UPGRADES);
         int k = t->upg_n[p] - 1;
         if (k >= 0 && t->upg_to[p][k] < 0 && (st == 0 || done > t->upg_done[p][k])) {
