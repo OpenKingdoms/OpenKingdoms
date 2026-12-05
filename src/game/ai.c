@@ -6668,12 +6668,12 @@ static void ai_pick_arms(const GameWorld *world, const Unit *units, int unit_cou
         ws.special_spared = spare && def->num_weapons > 2 && !def->weapons[2].mind_control &&
                             def->weapons[2].area_of_effect < AI_ARMS_WIDE_AOE;
     } else {
-        /* A plain short attack at a tenth of the reserve or less stays in
-         * hand (legacy:19029-19040). */
+        /* A plain short attack at a tenth of the reserve or less, a
+         * veteran's discount taken, stays in hand (legacy:19029-19040). */
         const UnitWeapon *wp = &def->weapons[held];
         ws.held_kept = !wp->mind_control && !wp->paralyzer &&
                        wp->area_of_effect < AI_ARMS_WIDE_AOE &&
-                       (float)wp->mana_per_shot <= u->mana_max * 0.1f;
+                       Units_ShotManaCost(i, held) <= u->mana_max * 0.1f;
     }
     const char *why = NULL;
     AiTask task = AI_Htn_WeaponTask(&ws, &why);
