@@ -14,7 +14,9 @@ typedef struct MissionPlacement {
     int  angle;
     int  health_percent;
     int  mana_percent;
-    char initial_mission[256];
+    /* The order list as the file gives it, up to the 8191 characters the
+     * original reads (legacy:169502-169506). Owned, never NULL once loaded. */
+    char *initial_mission;
     struct MissionCommand *commands;
     int command_count;
 } MissionPlacement;

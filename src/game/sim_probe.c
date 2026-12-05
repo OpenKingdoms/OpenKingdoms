@@ -33,14 +33,15 @@
 #include <string.h>
 
 /* The pinned answer. Every platform in CI has to reach this. Retaken
- * when every shot came to lead a moving target, which moves where the
- * probe's arced shots land. */
-#define SIM_PROBE_HASH 0x7b53f361u
+ * when the computer's lodestone upgrade (A-020) grew the AI's share of
+ * the hash. */
+#define SIM_PROBE_HASH 0x90d110d7u
 /* The same battle on a hill with Line of Sight on, so what each side sees
  * decides what it shoots: once by the original's sight and once by true
- * 3D sight (D-061). Taken when sight began to follow the original. */
-#define SIM_PROBE_SIGHT_HASH 0x5e4bed3du
-#define SIM_PROBE_SIGHT_3D_HASH 0x161eafd7u
+ * 3D sight (D-061). Taken when sight began to follow the original, with
+ * the lodestone upgrade in the AI's hash. */
+#define SIM_PROBE_SIGHT_HASH 0x4f17b8a0u
+#define SIM_PROBE_SIGHT_3D_HASH 0xff2c4121u
 
 #define PB_TILES   192      /* 16 px tiles per side, so a 3072 px map */
 #define PB_GROUND  64       /* flat height, clear of the water line */
