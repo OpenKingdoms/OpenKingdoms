@@ -239,8 +239,10 @@
  * profile weight multiplies the 100 a type starts at, an order list runs
  * to 8191 characters, and a wall hits no map script trigger. 104: every
  * computer weighs by that rule, builds with a builder it captures, and
- * may upgrade a home lodestone. */
-#define TAK_ENGINE_BUILD_ID           104
+ * may upgrade a home lodestone. 105: walkers and build sites keep out of
+ * the map's border, flyers are held only by the map's edge, and a flyer
+ * climbs at a quarter of its speed. */
+#define TAK_ENGINE_BUILD_ID           105
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
