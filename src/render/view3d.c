@@ -656,7 +656,7 @@ static float memo_ground_lift(GroundLiftMemo *memo, const GameWorld *world,
 static float unit_ground_lift(const GameWorld *world, int handle, const Unit *u,
                               const GpuModel *m, float h) {
     return memo_ground_lift(&s_lifts[handle % V3_LIFT_SLOTS], world, m, u->def_idx, u->facing,
-                            u->world_x, u->world_y, h, u->heading, u->pitch, u->roll);
+                            u->world_x, u->world_y, h, u->heading, u->pitch, Units_DrawRoll(u));
 }
 
 static struct {
@@ -757,7 +757,7 @@ static void draw_mass(const GpuModel *m, const Unit *u, const UnitDef *def, floa
     for (int k = 0; k < 3; k++) rgb[k] /= 128.0f * 255.0f;
     GL3D_SetTint(rgb, 1.0f);
     draw_model_part(m, u->cob ? u->cob->pieces : NULL, u->cob ? u->cob->piece_count : 0, 0,
-                    (float)u->world_x, h, (float)u->world_y, u->heading, u->pitch, u->roll,
+                    (float)u->world_x, h, (float)u->world_y, u->heading, u->pitch, Units_DrawRoll(u),
                     (float)mass / 255.0f, part, lift);
     GL3D_SetTint(NULL, 0.0f);
 }
@@ -789,7 +789,7 @@ static void draw_ground_pieces(const GameWorld *world, const float planes[6][4])
         alpha *= (float)Units_DrawnAlpha(u) / 255.0f;
         if (body)
             draw_model_part(m, u->cob ? u->cob->pieces : NULL, u->cob ? u->cob->piece_count : 0, 0,
-                            (float)u->world_x, h, (float)u->world_y, u->heading, u->pitch, u->roll,
+                            (float)u->world_x, h, (float)u->world_y, u->heading, u->pitch, Units_DrawRoll(u),
                             alpha, V3_PART_GROUND, lift);
         if (mass > 0)
             draw_mass(m, u, def, h, mass, V3_PART_GROUND, lift);
@@ -829,7 +829,7 @@ static void draw_units(const GameWorld *world, const float planes[6][4], int see
         if (!body) GL3D_SetColorWrite(0);
         draw_model_part(m, u->cob ? u->cob->pieces : NULL, u->cob ? u->cob->piece_count : 0, 0,
                         (float)u->world_x, h, (float)u->world_y,
-                        u->heading, u->pitch, u->roll, body ? alpha : 1.0f, part, 0.0f);
+                        u->heading, u->pitch, Units_DrawRoll(u), body ? alpha : 1.0f, part, 0.0f);
         GL3D_SetColorWrite(1);
         if (mass > 0) draw_mass(m, u, def, h, mass, part, 0.0f);
         s_counts.units++;
@@ -1437,28 +1437,32 @@ static void draw_effects(const GameWorld *world, const float planes[6][4]) {
         if (!p->alive || p->is_beam || p->hidden) continue;
         if (!Units_ProjectileVisible(world, p)) continue;
         float c[3] = { (float)p->world_x, p->height, (float)p->world_y };
-        if (p->art_kind == UNIT_WEAPON_ART_MODEL && p->art_idx >= 0) {
-            const char *name = Units_ProjectileModelName(p->art_idx);
+        if (p->art_kind == UNIT_WEAPON_ART_MODEL) {
+            const char *name = p->art_idx >= 0 ? Units_ProjectileModelName(p->art_idx) : NULL;
             int colour = p->color_idx > 11 ? 0 : p->color_idx;
             const GpuModel *m = name ? ModelStore_Get(name, colour) : NULL;
-            if (!m) continue;
-            if (!Camera3D_SphereInFrustum(planes, c, m->radius_px)) continue;
-            draw_model_at(m, NULL, 0, 1, c[0], c[1], c[2], p->heading, p->pitch, p->roll, 1.0f);
-            s_counts.projectiles++;
+            if (m) {
+                if (!Camera3D_SphereInFrustum(planes, c, m->radius_px)) continue;
+                draw_model_at(m, NULL, 0, 1, c[0], c[1], c[2], p->heading, p->pitch, p->roll, 1.0f);
+                s_counts.projectiles++;
+                continue;
+            }
+        } else if (p->art_kind == UNIT_WEAPON_ART_SPRITE) {
+            EffectTex *e = p->art_idx >= 0 ? effect_tex_for(p->art_idx) : NULL;
+            if (e) {
+                int nf = e->strip.num_frames;
+                int frame = nf > 1 ? (int)((p->age_ticks / 2) % (uint16_t)nf) : 0;
+                if (e->strip.fw[frame] <= 0 || e->strip.fh[frame] <= 0) continue;
+                if (!Camera3D_SphereInFrustum(planes, c, (float)(e->strip.cell_w + e->strip.cell_h))) continue;
+                put_billboard(&bb[nb++], e, frame, c[0], c[1], c[2]);
+                s_counts.projectiles++;
+                continue;
+            }
+        } else {
+            /* A weapon that names no art flies unseen, as in the classic view. */
             continue;
         }
-        if (p->art_kind == UNIT_WEAPON_ART_SPRITE && p->art_idx >= 0) {
-            EffectTex *e = effect_tex_for(p->art_idx);
-            if (!e) continue;
-            int nf = e->strip.num_frames;
-            int frame = nf > 1 ? (int)((p->age_ticks / 2) % (uint16_t)nf) : 0;
-            if (e->strip.fw[frame] <= 0 || e->strip.fh[frame] <= 0) continue;
-            if (!Camera3D_SphereInFrustum(planes, c, (float)(e->strip.cell_w + e->strip.cell_h))) continue;
-            put_billboard(&bb[nb++], e, frame, c[0], c[1], c[2]);
-            s_counts.projectiles++;
-            continue;
-        }
-        /* No art of its own: the bright dot the classic view draws. */
+        /* Art named but missing: the bright dot the classic view draws. */
         if (p->visual_kind == UNIT_PROJECTILE_VIS_REMOTE) continue;
         if (!Camera3D_SphereInFrustum(planes, c, 8.0f)) continue;
         Billboard *b = &bb[nb++];

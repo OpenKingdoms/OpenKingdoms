@@ -8942,8 +8942,10 @@ TEST(the_classic_view_draws_a_burning_tree) {
 }
 
 /* Every feature a map's name table lists resolves to a definition, on
- * the skirmish maps and the campaign's alike. The Temple of Blood map
- * pack names a zonhand_dead that no shipped file defines. */
+ * the skirmish maps and the campaign's alike, and every one placed has
+ * its picture, map after map as one long session reads them. The
+ * Temple of Blood map pack names a zonhand_dead that no shipped file
+ * defines. */
 TEST(every_feature_a_map_names_resolves) {
     if (setup_vfs() != 0) SKIP("no data dir");
     Features_LoadAll();
@@ -8952,37 +8954,52 @@ TEST(every_feature_a_map_names_resolves) {
     int skirmish = 0;
     int npaths = all_map_tnts(&paths, &skirmish);
 
-    int loaded = 0, names = 0, unresolved = 0, lost = 0;
+    int loaded = 0, names = 0, unresolved = 0, lost = 0, drawn = 0, undrawn = 0;
     for (int m = 0; m < npaths; m++) {
         TNTFile tnt;
         if (TNT_Load(&tnt, paths[m], rgba) != 0) continue;
         loaded++;
         for (int q = 0; q < tnt.num_feature_names; q++) {
             names++;
-            if (Features_FindByName(tnt.feature_names[q]) >= 0) continue;
-            if (tak_stricmp(tnt.feature_names[q], "zonhand_dead") == 0) continue;
             int placed = 0;
             for (int c = 0; tnt.feature_layer &&
                             c < tnt.width_tiles * tnt.height_tiles; c++) {
                 if (tnt.feature_layer[c] == q) placed++;
             }
+            const FeatureDef *fd = Features_GetByIndex(Features_FindByName(tnt.feature_names[q]));
+            if (fd) {
+                if (!placed || fd->object[0]) continue;
+                const uint32_t *px = NULL;
+                if (Units_FeatureSpriteFrame(fd, rgba, 0, &px, NULL, NULL, NULL, NULL) > 0 && px) {
+                    drawn++;
+                } else if (undrawn++ < 20) {
+                    printf("\n    %s: '%s' x%d has no picture", paths[m], fd->name, placed);
+                }
+                continue;
+            }
+            if (tak_stricmp(tnt.feature_names[q], "zonhand_dead") == 0) continue;
             if (unresolved++ < 20)
                 printf("\n    %s: '%s' x%d", paths[m], tnt.feature_names[q], placed);
             lost += placed;
         }
         TNT_Close(&tnt);
+        /* The pictures go with the battle's defs. */
+        Units_FreeDefs();
     }
     tak_free(paths);
     Features_FreeAll();
     VFS_Shutdown();
 
-    printf("\n    %d skirmish and %d campaign maps, %d names, %d unresolved, %d placements lost ",
-           skirmish, npaths - skirmish, names, unresolved, lost);
+    printf("\n    %d skirmish and %d campaign maps, %d names, %d unresolved, %d placements lost, "
+           "%d pictures, %d missing ",
+           skirmish, npaths - skirmish, names, unresolved, lost, drawn, undrawn);
     ASSERT(skirmish > 0);
     ASSERT(npaths > skirmish);
     ASSERT_EQ_INT(npaths, loaded);
     ASSERT_EQ_INT(0, unresolved);
     ASSERT_EQ_INT(0, lost);
+    ASSERT(drawn > 0);
+    ASSERT_EQ_INT(0, undrawn);
 }
 
 TEST(tech_tree_all_builder_menus_resolve) {
@@ -10829,9 +10846,9 @@ static int mass_close(const double est[3], const double want[3], double tol) {
 /* -- Build sparkles ---------------------------------------------------
  *
  * The original hangs an effect on every building being built: a ring
- * of the model's half diagonal, with room for as many sparkles as the
- * ring is wide in pixels, standing on the ground (legacy:198540-198576,
- * legacy:201441-201455), and the ground draws lifted by half its
+ * with room for as many sparkles as its radius in pixels, standing on the
+ * ground (legacy:198540-198576, legacy:201441-201455), its radius fitted
+ * to the model's root piece, and the ground draws lifted by half its
  * height (legacy:197689). Ours blitted one frame at the unit origin
  * with no lift, so on high ground the sparkles sat well below the
  * body, and their number was one whatever the building. */
@@ -11068,8 +11085,37 @@ TEST(a_unit_under_half_built_is_an_intangible_mass) {
     int lo_site = sparkle_site(world, build_def, tower_def, lo_x, lo_y, &lo_builder);
     int hi_site = sparkle_site(world, build_def, tower_def, hi_x, hi_y, &hi_builder);
     ASSERT(lo_site >= 0 && hi_site >= 0);
-    ASSERT(Units_DebugBuildSparkles(lo_site) > 0);
-    ASSERT(Units_DebugBuildSparkles(hi_site) > 0);
+    /* The first work fills the site's ring at once (24 on ARAAT), and the
+     * builder's fallers sit on the builder's own ring. */
+    ASSERT_EQ_INT(24, Units_DebugBuildSparkles(lo_site));
+    ASSERT_EQ_INT(24, Units_DebugBuildSparkles(hi_site));
+
+    /* Every sparkle starts on its ring's edge. */
+    for (int t = 0; t < 30; t++) Units_TickEngines();
+    {
+        int en = 0, un = 0, on_site = 0;
+        int64_t lo_d2 = INT64_MAX, hi_d2 = 0;
+        const int radius = Units_DebugBuildSparkleRadius(lo_site);
+        const Unit *us = Units_GetActive(&un);
+        const int32_t sx = us[lo_site].world_x, sy = us[lo_site].world_y;
+        const ProjectileEffect *fx = Units_GetProjectileEffects(&en);
+        for (int i = 0; i < en; i++) {
+            if (!fx[i].alive || fx[i].owner != lo_site || !fx[i].loops) continue;
+            const int64_t dx = fx[i].world_x - sx, dy = fx[i].world_y - sy;
+            const int64_t d2 = dx * dx + dy * dy;
+            if (d2 < lo_d2) lo_d2 = d2;
+            if (d2 > hi_d2) hi_d2 = d2;
+            on_site++;
+        }
+        printf("[%d site sparkles, radius %d, distance^2 %lld..%lld] ", on_site,
+               radius, (long long)lo_d2, (long long)hi_d2);
+        ASSERT(on_site >= 8);
+        /* ARAAT's root piece is 48 px square, so its ring is 24 px. */
+        ASSERT_EQ_INT(24, radius);
+        /* Within the 1.4 px the sine and cosine truncate to. */
+        ASSERT(sqrt((double)lo_d2) >= radius - 2.0);
+        ASSERT(sqrt((double)hi_d2) <= radius + 2.0);
+    }
 
     Units_SetHealthBarsOn(0);
     Units_SetShadowsOn(0);
@@ -11551,11 +11597,55 @@ TEST(a_dragons_breath_starts_at_its_firing_piece) {
     corpse_shutdown(&platform);
 }
 
+/* The classic view's placeholder disc pixels around a shot of the
+ * caster's first weapon, fired from (x, y) at a foe 300 px east. */
+static int shot_disc_pixels(TAK_Platform *platform, GameWorld *world,
+                            int caster_def, int foe_def, int32_t x, int32_t y) {
+    int caster = Units_Spawn(caster_def, 1, 0, x, y);
+    int foe = Units_Spawn(foe_def, 2, 1, x + 300, y);
+    if (caster < 0 || foe < 0) return -1;
+    Units_DebugSetAggro(caster, UNIT_AGGRO_PASSIVE);
+    Units_DebugSetAggro(foe, UNIT_AGGRO_PASSIVE);
+    for (int t = 0; t < 4; t++) Units_TickEngines();
+    const Projectile *shot = NULL;
+    int fired = Units_DebugFireAt(caster, 0, foe);
+    for (int t = 0; fired && t < 30 && !shot; t++) {
+        Units_TickEngines();
+        int n = 0;
+        const Projectile *ps = Units_GetProjectiles(&n);
+        for (int i = 0; i < n && !shot; i++)
+            if (ps[i].alive && !ps[i].is_beam && ps[i].age_ticks >= 4) shot = &ps[i];
+    }
+    int disc = -1;
+    uint32_t *px = (uint32_t *)malloc((size_t)platform->window_w * platform->window_h * 4);
+    if (shot && px) {
+        world->cam_x = shot->world_x - 320;
+        world->cam_y = shot->world_y - (int)(shot->height * Units_GetTanTilt()) - 240;
+        SDL_SetRenderDrawColor(platform->renderer, 0, 0, 0, 255);
+        SDL_RenderClear(platform->renderer);
+        Units_Render(world, platform);
+        if (SDL_RenderReadPixels(platform->renderer, NULL, SDL_PIXELFORMAT_RGBA32,
+                                 px, platform->window_w * 4) == 0) {
+            disc = 0;
+            for (int yy = 220; yy < 260; yy++)
+                for (int xx = 300; xx < 340; xx++) {
+                    const uint8_t *c = (const uint8_t *)&px[yy * platform->window_w + xx];
+                    disc += c[0] == 80 && c[1] == 235 && c[2] == 255;
+                }
+        }
+    }
+    free(px);
+    Units_DebugRemove(caster);
+    Units_DebugRemove(foe);
+    for (int t = 0; t < 120; t++) Units_TickEngines();
+    return disc;
+}
+
 /* Every weapon must resolve to the art the original fires: its own 3DO
  * `model`, its `weaponart` GAF sequence, or a held beam for the
  * lightning/flame Line-of-Sight subtypes. Guards the bug where every
- * projectile drew as the same generic orb. Then the builders' lists and
- * every wandering weapon's run in a battle. */
+ * projectile drew as the same generic orb. Then the builders' lists,
+ * every wandering weapon's run and the Water Ball's flight in a battle. */
 TEST(weapon_art_resolves_per_weapon) {
     if (setup_vfs() != 0) SKIP("no data dir");
     ASSERT(Units_LoadDefs() > 0);
@@ -11579,8 +11669,9 @@ TEST(weapon_art_resolves_per_weapon) {
         { "ARAKING",  1, UNIT_WEAPON_ART_MODEL,  "zonrock"   },
         /* Elsin's lightning holds a beam instead of flying. */
         { "ARAKING",  0, UNIT_WEAPON_ART_BEAM,   ""          },
-        /* Melee carries no projectile art at all. */
+        /* Melee carries no projectile art at all, nor Kirenna's Water Ball. */
         { "ARASWORD", 0, UNIT_WEAPON_ART_NONE,   ""          },
+        { "VERMAGE",  0, UNIT_WEAPON_ART_NONE,   ""          },
     };
     for (size_t i = 0; i < sizeof(expect) / sizeof(expect[0]); i++) {
         int def = Units_FindDefByName(expect[i].unit);
@@ -11800,11 +11891,28 @@ TEST(weapon_art_resolves_per_weapon) {
             for (int t = 0; t < 4; t++) Units_TickEngines();
         }
     }
+    /* Kirenna's Water Ball names no art and flies unseen, as in the
+     * original (legacy:247017-247093). Art that is named but missing
+     * keeps the placeholder disc. */
+    int kir_def = Units_FindDefByName("VERMAGE");
+    int ball_disc = -1, lost_disc = -1;
+    if (ground && kir_def >= 0) {
+        UnitWeapon *ball = (UnitWeapon *)&Units_GetDef(kir_def)->weapons[0];
+        ball_disc = shot_disc_pixels(&platform, world, kir_def, warch_def, cx, cy);
+        UnitWeapon kept = *ball;
+        ball->art_kind = UNIT_WEAPON_ART_SPRITE;
+        snprintf(ball->art_name, sizeof ball->art_name, "nosuchart");
+        lost_disc = shot_disc_pixels(&platform, world, kir_def, warch_def, cx, cy);
+        *ball = kept;
+    }
+    printf("[water ball disc %d, missing art disc %d] ", ball_disc, lost_disc);
     corpse_shutdown(&platform);
     ASSERT(ground);
     ASSERT(found >= 4);
     ASSERT(witch);
     ASSERT_EQ_INT(0, bad);
+    ASSERT_EQ_INT(0, ball_disc);
+    ASSERT(lost_disc > 0);
 }
 
 /* Visual probe: an Aramon rolling siege tower (ARATRE, weaponart
@@ -12808,44 +12916,32 @@ TEST(the_sweep_button_sends_a_builder_to_clear_a_map_feature) {
     printf("(%s cmd=%d) ", fd->name, (int)units[bh].cmd_kind);
     ASSERT_EQ_INT(UNIT_CMD_RECLAIM, (int)units[bh].cmd_kind);
 
-    /* And it goes and clears it, and the mana comes back. The shipped
-     * Death01 flashes once from the tick it is gone (D-044). */
-    int gone = 0;
-    ASSERT_EQ_INT(0, count_effects("Death01"));
-    for (int tk = 0; tk < 20000 && !gone; tk++) {
+    /* And it goes and clears it, and the mana comes back. The feature
+     * then whites out where it stood, keeping its cells and taking no
+     * orders, and goes when the fade ends. */
+    const int blocks = Features_InstanceBlocks(w, feat);
+    int swept = 0;
+    for (int tk = 0; tk < 20000 && !swept; tk++) {
         Units_TickEngines();
-        int32_t nx, ny;
-        gone = (feat >= w->feature_count) ||
-               Features_InstanceCentre(w, feat, &nx, &ny) != 0 ||
-               nx != fx || ny != fy;
-        ASSERT_EQ_INT(gone ? 1 : 0, count_effects("Death01"));
+        ASSERT(feat < w->feature_count);
+        swept = Features_InstanceSwept(w, feat);
     }
     int32_t back = Economy_GetMana(&w->economy, 1);
-    printf("(cleared=%d mana=%d of %d) ", gone, back, (int)fd->energy);
-    ASSERT(gone);
+    printf("(swept=%d mana=%d of %d) ", swept, back, (int)fd->energy);
+    /* The first step of the fade is the sweep's own tick. */
+    ASSERT_EQ_INT(FEATURE_SWEPT_TICKS - 1, swept);
     ASSERT(back > 0);
-
-    /* On the feature's spot and ground, played once through. */
-    int effect = -1, first_frame = -1, effect_count = 0;
-    const ProjectileEffect *effects = Units_GetProjectileEffects(&effect_count);
-    for (int i = 0; i < effect_count; i++) {
-        const char *seq = NULL;
-        int frame = -1;
-        if (!Units_GetEffectInfo(i, NULL, &seq, &frame) ||
-            strcmp(seq, "Death01") != 0) continue;
-        effect = i;
-        first_frame = frame;
-        ASSERT_EQ_INT(fx, effects[i].world_x);
-        ASSERT_EQ_INT(fy, effects[i].world_y);
-        ASSERT_EQ_INT(Terrain_SampleHeight(w, fx, fy), effects[i].height);
-        ASSERT_EQ_INT(0, effects[i].loops);
+    ASSERT_EQ_INT(-1, Features_FindReclaimableAt(w, fx, fy));
+    ASSERT_EQ_INT(0, Features_InstanceShown(w, feat));
+    ASSERT_EQ_INT(blocks, Features_InstanceBlocks(w, feat));
+    int left = 0;
+    for (; left < 4 * FEATURE_SWEPT_TICKS; left++) {
+        int32_t nx, ny;
+        if (feat >= w->feature_count || Features_InstanceCentre(w, feat, &nx, &ny) != 0 ||
+            nx != fx || ny != fy) break;
+        Units_TickEngines();
     }
-    ASSERT(effect >= 0);
-    for (int t = 0; t < 8; t++) Units_TickEngines();
-    int next_frame = -1;
-    ASSERT(Units_GetEffectInfo(effect, NULL, NULL, &next_frame));
-    ASSERT(next_frame > first_frame);
-    for (int t = 0; t < 120; t++) Units_TickEngines();
+    ASSERT_EQ_INT(FEATURE_SWEPT_TICKS - 1, left);
     ASSERT_EQ_INT(0, count_effects("Death01"));
 
     /* The same sweep, on a building. The original resolves a sweep on
@@ -12934,7 +13030,7 @@ TEST(the_sweep_button_sends_a_builder_to_clear_a_map_feature) {
     ASSERT_EQ_INT(th, (int)units[bh].target);
 
     /* And it goes and clears it, and the mana comes back. */
-    gone = 0;
+    int gone = 0;
     for (int tk = 0; tk < 40000 && !gone; tk++) {
         Units_TickEngines();
         w->economy.players[0].regen_per_sec = 0.0f;
