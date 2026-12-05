@@ -1437,28 +1437,32 @@ static void draw_effects(const GameWorld *world, const float planes[6][4]) {
         if (!p->alive || p->is_beam || p->hidden) continue;
         if (!Units_ProjectileVisible(world, p)) continue;
         float c[3] = { (float)p->world_x, p->height, (float)p->world_y };
-        if (p->art_kind == UNIT_WEAPON_ART_MODEL && p->art_idx >= 0) {
-            const char *name = Units_ProjectileModelName(p->art_idx);
+        if (p->art_kind == UNIT_WEAPON_ART_MODEL) {
+            const char *name = p->art_idx >= 0 ? Units_ProjectileModelName(p->art_idx) : NULL;
             int colour = p->color_idx > 11 ? 0 : p->color_idx;
             const GpuModel *m = name ? ModelStore_Get(name, colour) : NULL;
-            if (!m) continue;
-            if (!Camera3D_SphereInFrustum(planes, c, m->radius_px)) continue;
-            draw_model_at(m, NULL, 0, 1, c[0], c[1], c[2], p->heading, p->pitch, p->roll, 1.0f);
-            s_counts.projectiles++;
+            if (m) {
+                if (!Camera3D_SphereInFrustum(planes, c, m->radius_px)) continue;
+                draw_model_at(m, NULL, 0, 1, c[0], c[1], c[2], p->heading, p->pitch, p->roll, 1.0f);
+                s_counts.projectiles++;
+                continue;
+            }
+        } else if (p->art_kind == UNIT_WEAPON_ART_SPRITE) {
+            EffectTex *e = p->art_idx >= 0 ? effect_tex_for(p->art_idx) : NULL;
+            if (e) {
+                int nf = e->strip.num_frames;
+                int frame = nf > 1 ? (int)((p->age_ticks / 2) % (uint16_t)nf) : 0;
+                if (e->strip.fw[frame] <= 0 || e->strip.fh[frame] <= 0) continue;
+                if (!Camera3D_SphereInFrustum(planes, c, (float)(e->strip.cell_w + e->strip.cell_h))) continue;
+                put_billboard(&bb[nb++], e, frame, c[0], c[1], c[2]);
+                s_counts.projectiles++;
+                continue;
+            }
+        } else {
+            /* A weapon that names no art flies unseen, as in the classic view. */
             continue;
         }
-        if (p->art_kind == UNIT_WEAPON_ART_SPRITE && p->art_idx >= 0) {
-            EffectTex *e = effect_tex_for(p->art_idx);
-            if (!e) continue;
-            int nf = e->strip.num_frames;
-            int frame = nf > 1 ? (int)((p->age_ticks / 2) % (uint16_t)nf) : 0;
-            if (e->strip.fw[frame] <= 0 || e->strip.fh[frame] <= 0) continue;
-            if (!Camera3D_SphereInFrustum(planes, c, (float)(e->strip.cell_w + e->strip.cell_h))) continue;
-            put_billboard(&bb[nb++], e, frame, c[0], c[1], c[2]);
-            s_counts.projectiles++;
-            continue;
-        }
-        /* No art of its own: the bright dot the classic view draws. */
+        /* Art named but missing: the bright dot the classic view draws. */
         if (p->visual_kind == UNIT_PROJECTILE_VIS_REMOTE) continue;
         if (!Camera3D_SphereInFrustum(planes, c, 8.0f)) continue;
         Billboard *b = &bb[nb++];
