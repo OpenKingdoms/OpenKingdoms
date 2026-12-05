@@ -86,13 +86,13 @@ static int classic_pointer_to_unit(const GameWorld *world,
     return Units_PickAt(world->cam_x + wx, world->cam_y + wy, 0);
 }
 
-/* Move the camera and keep it on the map. */
+/* Move the camera and keep it on the play area (legacy:120388-120399). */
 static void classic_scroll(GameWorld *world, int32_t dx, int32_t dy) {
     if (!world || (!dx && !dy)) return;
     int32_t new_x = world->cam_x + dx;
     int32_t new_y = world->cam_y + dy;
-    int32_t max_x = world->map_pixels_w - world->viewport_w;
-    int32_t max_y = world->map_pixels_h - world->viewport_h;
+    int32_t max_x = World_CamMaxX(world);
+    int32_t max_y = World_CamMaxY(world);
     if (new_x < 0) new_x = 0; else if (new_x > max_x) new_x = max_x;
     if (new_y < 0) new_y = 0; else if (new_y > max_y) new_y = max_y;
     world->cam_x = new_x;
