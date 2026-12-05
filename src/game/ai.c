@@ -18,8 +18,10 @@
 #include "tak_pathing.h"
 #include "tak_sim_hash.h"
 #include "tak_trig.h"
+#include "tak_occupancy.h"
 #include <SDL.h>
 
+#include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -662,12 +664,24 @@ static void ai_remember_failed_site(int player_id, int32_t x, int32_t y,
  * the site it chose before ordering the build (legacy:17327). The
  * route has to end inside the builder's working distance, because a
  * search that ran out of nodes hands back the way to its best cell. */
+static int ai_site_route_end(const Unit *units, int actor_idx, int build_def,
+                             int32_t x, int32_t y, int32_t *ex, int32_t *ey);
+
 static int ai_site_reachable(const Unit *units, int actor_idx,
                              int build_def, int32_t x, int32_t y) {
+    int32_t ex, ey;
+    return ai_site_route_end(units, actor_idx, build_def, x, y, &ex, &ey);
+}
+
+/* And where its route ends, the builder's own spot when it needs none. */
+static int ai_site_route_end(const Unit *units, int actor_idx, int build_def,
+                             int32_t x, int32_t y, int32_t *ex, int32_t *ey) {
     const GameWorld *world = World_Get();
     const Unit *actor = &units[actor_idx];
     const UnitDef *ad = Units_GetDef((int)actor->def_idx);
     const UnitDef *bd = Units_GetDef(build_def);
+    *ex = actor->world_x;
+    *ey = actor->world_y;
     if (!world || !ad) return 1;
     /* A structure builds where it stands and a flyer goes straight. */
     if (ad->max_velocity <= 0.0f || ad->can_fly) return 1;
@@ -688,6 +702,8 @@ static int ai_site_reachable(const Unit *units, int actor_idx,
     int fx = (bd && bd->footprint_x > 0) ? bd->footprint_x : 2;
     int fz = (bd && bd->footprint_z > 0) ? bd->footprint_z : 2;
     int32_t reach = ad->build_distance > 0 ? ad->build_distance : 32;
+    *ex = path.x[n - 1];
+    *ey = path.y[n - 1];
     return ai_within(path.x[n - 1], path.y[n - 1], x, y,
                      (fx + fz) * 8 + 12 + reach);
 }
@@ -1359,6 +1375,8 @@ static int ai_try_start_combat_production(const Unit *units,
 }
 
 static int ai_ride_bound_for(int p, int32_t x, int32_t y);
+static int ai_upgrading(int p, int i);
+static int ai_upg_claims(int p, int32_t x, int32_t y);
 
 /* A sacred pad this lodestone can take now, placed as the expansion
  * places it (legacy:21442): no mana building within 128 px, site clear,
@@ -1393,7 +1411,7 @@ static int ai_pad_site(const GameWorld *world, const Unit *units,
             return 0;
     }
     if (ai_site_failed(p, wx, wy, ai_clock(world))) return 0;
-    if (ai_ride_bound_for(p, wx, wy)) return 0;
+    if (ai_ride_bound_for(p, wx, wy) || ai_upg_claims(p, wx, wy)) return 0;
     /* A site the enemy is standing on in more strength than we are is
      * not one to send a builder to, and not a free one to plan on. The
      * original counts the enemies near a site against what it allows
@@ -1455,7 +1473,7 @@ static int ai_pad_keepers(const Unit *units, int unit_count, int actor_idx,
         const UnitDef *d = Units_GetDef(u->def_idx);
         if (!d || !(d->cap_flags & UNIT_CAP_BUILDER) || d->max_velocity <= 0.0f ||
             d->commander || ai_unit_is_monarch(d) || !ai_builder_free(u, d)) continue;
-        if (ai_in_ferry(p, i) || ai_riding(p, i)) continue;
+        if (ai_in_ferry(p, i) || ai_riding(p, i) || ai_upgrading(p, i)) continue;
         int lode = ai_pad_def_of((int)u->def_idx);
         if (lode < 0 || !ai_limit_allows(units, unit_count, p, lode)) continue;
         out[n++] = i;
@@ -1786,6 +1804,52 @@ typedef struct AiSeaCache { int def; int32_t tx, ty, x, y; int ok; } AiSeaCache;
 static AiSeaCache g_ai_sea[TAK_MAX_PLAYERS + 1][AI_SEA_CACHE];
 static int g_ai_sea_next[TAK_MAX_PLAYERS + 1];
 
+/* A seat's lodestone upgrade under way (A-020), what a pad it could not
+ * raise the new one on, and readings of its unit count and losses every
+ * 15 s that its calm is judged by. */
+#define AI_UPG_SAMPLES 10
+typedef struct AiUpgrade {
+    int32_t stage, tick;
+    int32_t lode, lode_id, builder, builder_id;
+    int32_t def, x, y, walk_x, walk_y;
+    int32_t bad_x, bad_y;
+    int32_t next;
+    int32_t at[AI_UPG_SAMPLES], units[AI_UPG_SAMPLES], losses[AI_UPG_SAMPLES];
+} AiUpgrade;
+#define AI_UPG_WORDS (14 + 3 * AI_UPG_SAMPLES)
+static AiUpgrade g_ai_upg[TAK_MAX_PLAYERS + 1];
+
+static void ai_upg_clear(AiUpgrade *g) {
+    memset(g, 0, sizeof(*g));
+    g->lode = g->builder = -1;
+    g->bad_x = g->bad_y = -1;
+    for (int k = 0; k < AI_UPG_SAMPLES; k++) g->at[k] = -1;
+}
+
+static void ai_upg_words(const AiUpgrade *g, int32_t *w) {
+    w[0] = g->stage;  w[1] = g->tick;   w[2] = g->lode;  w[3] = g->lode_id;
+    w[4] = g->builder; w[5] = g->builder_id; w[6] = g->def; w[7] = g->x;
+    w[8] = g->y;      w[9] = g->bad_x;  w[10] = g->bad_y; w[11] = g->next;
+    w[12] = g->walk_x; w[13] = g->walk_y;
+    for (int k = 0; k < AI_UPG_SAMPLES; k++) {
+        w[14 + 3 * k] = g->at[k];
+        w[15 + 3 * k] = g->units[k];
+        w[16 + 3 * k] = g->losses[k];
+    }
+}
+
+static void ai_upg_from_words(AiUpgrade *g, const int32_t *w) {
+    g->stage = w[0];  g->tick = w[1];   g->lode = w[2];  g->lode_id = w[3];
+    g->builder = w[4]; g->builder_id = w[5]; g->def = w[6]; g->x = w[7];
+    g->y = w[8];      g->bad_x = w[9];  g->bad_y = w[10]; g->next = w[11];
+    g->walk_x = w[12]; g->walk_y = w[13];
+    for (int k = 0; k < AI_UPG_SAMPLES; k++) {
+        g->at[k]     = w[14 + 3 * k];
+        g->units[k]  = w[15 + 3 * k];
+        g->losses[k] = w[16 + 3 * k];
+    }
+}
+
 static void ai_reset_state(void) {
     memset(g_ai_players, 0, sizeof(g_ai_players));
     for (int p = 0; p <= TAK_MAX_PLAYERS; p++) {
@@ -1813,6 +1877,7 @@ static void ai_reset_state(void) {
         }
         g_ai_ferry_aim[p].handle = -1;
     }
+    for (int p = 0; p <= TAK_MAX_PLAYERS; p++) ai_upg_clear(&g_ai_upg[p]);
     g_ai_naval_ready = 0;
     g_ai_rng = g_ai_seed;     /* derived from the session seed */
     AI_Influence_Reset();
@@ -1913,6 +1978,9 @@ uint32_t TAK_SimHash_AI(uint32_t h) {
             h = TAK_HashI32(h, f->ride_x);
             h = TAK_HashI32(h, f->ride_y);
         }
+        int32_t uw[AI_UPG_WORDS];
+        ai_upg_words(&g_ai_upg[p], uw);
+        for (int k = 0; k < AI_UPG_WORDS; k++) h = TAK_HashI32(h, uw[k]);
     }
     /* Membership, four handles to a word, over the slots in use: the
      * rest of the table is empty and the pool is large. */
@@ -1967,7 +2035,12 @@ uint32_t TAK_SimHash_AI(uint32_t h) {
 #define AI_SAVE_FULL_BYTES    (AI_SAVE_FERRY_BYTES + \
                                (uint32_t)AI_SAVE_PLAYERS * AI_SAVE_SEA_PER_SEAT)
 
-unsigned int TAK_AI_StateBytes(void) { return (unsigned int)AI_SAVE_FULL_BYTES; }
+/* And each seat's lodestone upgrade (A-020). */
+#define AI_SAVE_UPGRADE_BYTES (AI_SAVE_FULL_BYTES + \
+                               (uint32_t)AI_SAVE_PLAYERS * AI_UPG_WORDS * 4u)
+
+unsigned int TAK_AI_StateBytes(void) { return (unsigned int)AI_SAVE_UPGRADE_BYTES; }
+unsigned int TAK_AI_DebugStateBytesBeforeUpgrade(void) { return (unsigned int)AI_SAVE_FULL_BYTES; }
 unsigned int TAK_AI_DebugStateBytesBeforeSea(void) { return (unsigned int)AI_SAVE_FERRY_BYTES; }
 
 static void ai_save_group(uint8_t *p, const AiGroup *g) {
@@ -2111,6 +2184,12 @@ void TAK_AI_SaveState(unsigned char *out) {
             p += 16;
         }
     }
+    for (int q = 0; q < AI_SAVE_PLAYERS; q++) {
+        int32_t uw[AI_UPG_WORDS];
+        ai_upg_words(&g_ai_upg[q], uw);
+        for (int k = 0; k < AI_UPG_WORDS; k++) tak_put_i32(p + 4 * k, uw[k]);
+        p += AI_UPG_WORDS * 4;
+    }
 }
 
 int TAK_AI_LoadState(const unsigned char *in, unsigned int len) {
@@ -2241,6 +2320,17 @@ int TAK_AI_LoadState(const unsigned char *in, unsigned int len) {
                 g_ai_ferry[q][k].ride_y = tak_get_i32(f8 + 12);
                 f8 += 16;
             }
+        }
+    }
+    /* A save from before the upgrades has none under way and no readings. */
+    for (int q = 0; q < AI_SAVE_PLAYERS; q++) ai_upg_clear(&g_ai_upg[q]);
+    if (len >= AI_SAVE_UPGRADE_BYTES) {
+        const uint8_t *u8 = (const uint8_t *)in + AI_SAVE_FULL_BYTES;
+        for (int q = 0; q < AI_SAVE_PLAYERS; q++) {
+            int32_t uw[AI_UPG_WORDS];
+            for (int k = 0; k < AI_UPG_WORDS; k++) uw[k] = tak_get_i32(u8 + 4 * k);
+            ai_upg_from_words(&g_ai_upg[q], uw);
+            u8 += AI_UPG_WORDS * 4;
         }
     }
     /* The influence maps are rebuilt on the next think and are not in
@@ -6753,6 +6843,344 @@ void TAK_AI_DebugPickArms(int handle) {
     ai_pick_arms(world, units, unit_count, handle, u->player_id, d);
 }
 
+/* ── Lodestone upgrades (A-020) ───────────────────────────────────
+ *
+ * Ours: the original's computer never does it. A seat at peace and
+ * growing takes down its basic lodestone nearest home with the self
+ * destruct a player has (legacy:122248-122294) and raises the better
+ * pad building its tier II builder makes on the same pad, one at a time. */
+#define AI_UPG_SAMPLE_TICKS 900     /* a reading every 15 s */
+#define AI_UPG_GROWTH_TICKS 7200    /* the unit count grew over 2 minutes */
+#define AI_UPG_LOSS_TICKS   1800    /* losses read over 30 s */
+#define AI_UPG_WALK_TICKS   3600    /* the builder gets to the pad in a minute */
+#define AI_UPG_REMOVE_TICKS 900
+#define AI_UPG_SITE_TICKS   1200    /* the new frame goes up in 20 s */
+enum { AI_UPG_NONE = 0, AI_UPG_WALK, AI_UPG_REMOVE, AI_UPG_BUILD };
+
+int TAK_AI_DebugUpgradeStage(int player_id) {
+    return player_id >= 1 && player_id <= TAK_MAX_PLAYERS ? g_ai_upg[player_id].stage : 0;
+}
+
+static int ai_upgrading(int p, int i) {
+    return g_ai_upg[p].stage != AI_UPG_NONE && g_ai_upg[p].builder == i;
+}
+
+/* The pad an upgrade under way holds, never free for another build. */
+static int ai_upg_claims(int p, int32_t x, int32_t y) {
+    const AiUpgrade *g = &g_ai_upg[p];
+    return g->stage != AI_UPG_NONE && ai_within(x, y, g->x, g->y, 128);
+}
+
+static void ai_upg_sample(const GameWorld *world, int p, int now) {
+    AiUpgrade *g = &g_ai_upg[p];
+    int last = (g->next + AI_UPG_SAMPLES - 1) % AI_UPG_SAMPLES;
+    if (g->at[last] >= 0 && now >= g->at[last] &&
+        now - g->at[last] < AI_UPG_SAMPLE_TICKS) return;
+    g->at[g->next] = now;
+    g->units[g->next] = ai_units_of(p);
+    g->losses[g->next] = world->stats[p].losses;
+    g->next = (g->next + 1) % AI_UPG_SAMPLES;
+}
+
+/* The newest reading at least `ago` ticks old, -1 for none. */
+static int ai_upg_reading(const AiUpgrade *g, int now, int ago) {
+    int best = -1;
+    for (int k = 0; k < AI_UPG_SAMPLES; k++)
+        if (g->at[k] >= 0 && now - g->at[k] >= ago && (best < 0 || g->at[k] > g->at[best]))
+            best = k;
+    return best;
+}
+
+/* More units than 2 minutes ago, and under one loss a second of late. */
+static int ai_upg_calm(const GameWorld *world, int p, int now) {
+    const AiUpgrade *g = &g_ai_upg[p];
+    int grown = ai_upg_reading(g, now, AI_UPG_GROWTH_TICKS);
+    int lost = ai_upg_reading(g, now, AI_UPG_LOSS_TICKS);
+    if (grown < 0 || lost < 0 || ai_units_of(p) <= g->units[grown]) return 0;
+    int64_t n = (int64_t)world->stats[p].losses - g->losses[lost];
+    return n * 60 < (int64_t)(now - g->at[lost]);
+}
+
+/* A finished mana building of the seat's on a sacred pad that earns less
+ * than `better`: the only kind it may take down. */
+static int ai_upg_basic(const Unit *u, int p, const UnitDef *better) {
+    const UnitDef *d = u ? Units_GetDef(u->def_idx) : NULL;
+    return d && better && u->alive == UNIT_ALIVE_ACTIVE && u->player_id == p &&
+           !u->under_construction && d->yardmap_sacred && d->max_velocity <= 0.0f &&
+           !(d->cap_flags & UNIT_CAP_BUILDER) && !d->commander &&
+           d->mogrium_income_per_sec > 0.0f &&
+           d->mogrium_income_per_sec < better->mogrium_income_per_sec;
+}
+
+/* The one place the computer takes down a unit it owns. */
+static int ai_upg_remove(const Unit *units, int unit_count, int p, int h, int better) {
+    int ok = h >= 0 && h < unit_count && ai_upg_basic(&units[h], p, Units_GetDef(better));
+    assert(ok);
+    if (!ok) return 0;
+    if (Units_SelfDestructing(h)) return 1;
+    return Units_ToggleSelfDestruct(&h, 1) == 1;
+}
+
+/* The pad building a builder makes that earns most, the limit allowing. */
+static int ai_upg_def_of(const Unit *units, int unit_count, int p, int builder_def) {
+    int kids[32], best = -1;
+    int n = Units_GetBuildables(builder_def, kids, 32);
+    for (int k = 0; k < n; k++) {
+        const UnitDef *d = Units_GetDef(kids[k]);
+        if (!d || !d->yardmap_sacred || !(d->mogrium_income_per_sec > 0.0f)) continue;
+        if (!ai_limit_allows(units, unit_count, p, kids[k])) continue;
+        if (best < 0 || d->mogrium_income_per_sec > Units_GetDef(best)->mogrium_income_per_sec)
+            best = kids[k];
+    }
+    return best;
+}
+
+/* The pad a lodestone stands on, and where `def` goes on it: the pad's
+ * top left cell first, as the expansion places (legacy:21442), then the
+ * other corners a larger footprint can cover the pad from. The cells past
+ * the old footprint must hold no building and no blocking ground. */
+static int ai_upg_site(const GameWorld *world, const Unit *l, int def,
+                       int32_t *x, int32_t *y) {
+    const UnitDef *ld = Units_GetDef(l->def_idx), *nd = Units_GetDef(def);
+    if (!ld || !nd) return 0;
+    int lfx = ld->footprint_x > 0 ? ld->footprint_x : 2, lfz = ld->footprint_z > 0 ? ld->footprint_z : 2;
+    int nfx = nd->footprint_x > 0 ? nd->footprint_x : 2, nfz = nd->footprint_z > 0 ? nd->footprint_z : 2;
+    for (int i = 0; i < world->feature_count; i++) {
+        const FeatureDef *fd = Features_GetByIndex(world->features[i].global_idx);
+        if (!fd || fd->sacred_site <= 0.0f) continue;
+        int32_t tx = world->features[i].tile_x, tz = world->features[i].tile_z;
+        if (!ai_within(l->world_x, l->world_y, tx * 16 + lfx * 8, tz * 16 + lfz * 8, 8)) continue;
+        for (int corner = 0; corner < 4; corner++) {
+            int32_t ox = tx - ((corner & 1) ? nfx - lfx : 0);
+            int32_t oz = tz - ((corner & 2) ? nfz - lfz : 0);
+            if (((corner & 1) && nfx <= lfx) || ((corner & 2) && nfz <= lfz)) continue;
+            int clear = 1;
+            for (int cz = 0; cz < nfz && clear; cz++)
+                for (int cx = 0; cx < nfx && clear; cx++) {
+                    int32_t cx_t = ox + cx, cz_t = oz + cz;
+                    if (cx_t >= tx && cx_t < tx + lfx && cz_t >= tz && cz_t < tz + lfz) continue;
+                    if (Occ_QueryTileStatic(world, cx_t, cz_t, l->player_id) == 1 ||
+                        !Terrain_IsWalkable(world, cx_t * 16 + 8, cz_t * 16 + 8, 255)) clear = 0;
+                }
+            if (!clear) continue;
+            *x = ox * 16 + nfx * 8;
+            *y = oz * 16 + nfz * 8;
+            return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+/* To where the builder's route to the new site ends. */
+static void ai_upg_walk(int b, const AiUpgrade *g) {
+    Units_CommandMoveUnit(b, g->walk_x, g->walk_y);
+}
+
+/* At the end of its route, or within its working distance of the site. */
+static int ai_upg_there(const Unit *b, const AiUpgrade *g) {
+    const UnitDef *bd = Units_GetDef(b->def_idx), *nd = Units_GetDef(g->def);
+    int32_t reach = bd && bd->build_distance > 0 ? bd->build_distance : 32;
+    int fp = nd ? (nd->footprint_x > nd->footprint_z ? nd->footprint_x : nd->footprint_z) : 2;
+    return ai_within(b->world_x, b->world_y, g->walk_x, g->walk_y, 48) ||
+           ai_within(b->world_x, b->world_y, g->x, g->y, fp * 8 + reach + 24);
+}
+
+static void ai_upg_end(int p, int kind) {
+    if (kind >= 0) g_ai_counts[p][kind]++;
+    AiUpgrade *g = &g_ai_upg[p];
+    g->stage = AI_UPG_NONE;
+    g->lode = g->builder = -1;
+    g->lode_id = g->builder_id = 0;
+}
+
+/* The seat's unit still in the slot it was recorded at, or NULL. */
+static const Unit *ai_upg_unit(const Unit *units, int unit_count, int p, int h, int32_t id) {
+    if (h < 0 || h >= unit_count) return NULL;
+    const Unit *u = &units[h];
+    return u->alive == UNIT_ALIVE_ACTIVE && u->player_id == p &&
+           (int32_t)u->stable_id == id ? u : NULL;
+}
+
+/* The new building on the pad, standing or going up, or -1. */
+static int ai_upg_frame(const Unit *units, int unit_count, int p, const AiUpgrade *g) {
+    for (int i = 0; i < unit_count; i++)
+        if (units[i].alive == UNIT_ALIVE_ACTIVE && units[i].player_id == p &&
+            (int)units[i].def_idx == g->def &&
+            ai_within(units[i].world_x, units[i].world_y, g->x, g->y, 16)) return i;
+    return -1;
+}
+
+static void ai_upg_advance(const Unit *units, int unit_count, int p, int now) {
+    AiUpgrade *g = &g_ai_upg[p];
+    const Unit *b = ai_upg_unit(units, unit_count, p, g->builder, g->builder_id);
+    const Unit *l = ai_upg_unit(units, unit_count, p, g->lode, g->lode_id);
+    if (!b) {
+        if (l && Units_SelfDestructing(g->lode)) {
+            int h = g->lode;
+            Units_ToggleSelfDestruct(&h, 1);
+        }
+        ai_upg_end(p, TAK_AI_COUNT_UPGRADERS_LOST);
+        return;
+    }
+    if (g->stage == AI_UPG_WALK) {
+        /* Nothing is lost yet: a pad gone or under threat is left, and one
+         * the builder does not get to is not tried again. */
+        if (!l || AI_Influence_At(p, AI_INF_THREAT, g->x, g->y) > 0 ||
+            now - g->tick > AI_UPG_WALK_TICKS) {
+            if (l && now - g->tick > AI_UPG_WALK_TICKS) {
+                g->bad_x = g->x;
+                g->bad_y = g->y;
+            }
+            ai_upg_end(p, TAK_AI_COUNT_UPGRADES_DROPPED);
+            return;
+        }
+        if (!ai_upg_there(b, g)) {
+            if (b->cmd_kind == UNIT_CMD_NONE) ai_upg_walk(g->builder, g);
+            return;
+        }
+        if (!ai_upg_remove(units, unit_count, p, g->lode, g->def)) {
+            ai_upg_end(p, TAK_AI_COUNT_UPGRADES_DROPPED);
+            return;
+        }
+        g->stage = AI_UPG_REMOVE;
+        g->tick = now;
+        return;
+    }
+    if (g->stage == AI_UPG_REMOVE) {
+        if (l) {
+            if (now - g->tick <= AI_UPG_REMOVE_TICKS) return;
+            if (Units_SelfDestructing(g->lode)) {
+                int h = g->lode;
+                Units_ToggleSelfDestruct(&h, 1);
+            }
+            ai_upg_end(p, TAK_AI_COUNT_UPGRADES_DROPPED);
+            return;
+        }
+        g->stage = AI_UPG_BUILD;
+        g->tick = now;
+    }
+    int frame = ai_upg_frame(units, unit_count, p, g);
+    if (frame >= 0 && !units[frame].under_construction) {
+        ai_upg_end(p, TAK_AI_COUNT_UPGRADES);
+        return;
+    }
+    if (b->cmd_kind == UNIT_CMD_BUILD || frame >= 0) g->tick = now;
+    if (b->cmd_kind == UNIT_CMD_BUILD) return;
+    if (frame >= 0) {
+        Units_OrderRepair(g->builder, frame);
+        return;
+    }
+    /* A pad the new building will not go on is not tried again. */
+    if (now - g->tick > AI_UPG_SITE_TICKS) {
+        g->bad_x = g->x;
+        g->bad_y = g->y;
+        ai_upg_end(p, TAK_AI_COUNT_UPGRADES_DROPPED);
+        return;
+    }
+    ai_begin_building(g->builder, g->def, g->x, g->y);
+}
+
+/* The basic lodestone nearest home that a free tier II builder of the
+ * seat could raise better on, under no threat, and the builder nearest it. */
+static void ai_upg_start(const GameWorld *world, const Unit *units, int unit_count,
+                         int p, int now) {
+    const AiPlayer *ap = &g_ai_players[p];
+    AiUpgrade *g = &g_ai_upg[p];
+    int builders[AI_PAD_KEEPERS], makes[AI_PAD_KEEPERS], nb = 0;
+    for (int i = 0; i < unit_count && nb < AI_PAD_KEEPERS; i++) {
+        const Unit *u = &units[i];
+        if (u->alive != UNIT_ALIVE_ACTIVE || u->player_id != p || ai_held(world, i)) continue;
+        const UnitDef *d = Units_GetDef(u->def_idx);
+        if (!d || !(d->cap_flags & UNIT_CAP_BUILDER) || d->max_velocity <= 0.0f ||
+            d->commander || ai_unit_is_monarch(d) || !ai_builder_free(u, d)) continue;
+        if (ai_in_ferry(p, i) || ai_riding(p, i)) continue;
+        int def = ai_upg_def_of(units, unit_count, p, (int)u->def_idx);
+        if (def < 0) continue;
+        builders[nb] = i;
+        makes[nb++] = def;
+    }
+    if (nb == 0) return;
+    int best_l = -1, best_b = -1;
+    int64_t best_home = INT64_MAX;
+    int32_t best_x = 0, best_y = 0;
+    for (int i = 0; i < unit_count; i++) {
+        const Unit *l = &units[i];
+        if (l->alive != UNIT_ALIVE_ACTIVE || l->player_id != p || Units_SelfDestructing(i)) continue;
+        const UnitDef *ld = Units_GetDef(l->def_idx);
+        if (!ld || !ld->yardmap_sacred) continue;
+        if (!ai_within(l->world_x, l->world_y, ap->base_x, ap->base_y, AI_BASE_RADIUS)) continue;
+        int64_t hx = (int64_t)l->world_x - ap->base_x, hy = (int64_t)l->world_y - ap->base_y;
+        if (hx * hx + hy * hy >= best_home) continue;
+        if (AI_Influence_At(p, AI_INF_THREAT, l->world_x, l->world_y) > 0) continue;
+        int pick = -1;
+        int64_t pick_d2 = INT64_MAX;
+        int32_t sx = 0, sy = 0;
+        for (int k = 0; k < nb; k++) {
+            if (!ai_upg_basic(l, p, Units_GetDef(makes[k]))) continue;
+            int32_t kx, ky;
+            if (!ai_upg_site(world, l, makes[k], &kx, &ky)) continue;
+            if (kx == g->bad_x && ky == g->bad_y) continue;
+            const Unit *b = &units[builders[k]];
+            int64_t dx = (int64_t)b->world_x - kx, dy = (int64_t)b->world_y - ky;
+            if (dx * dx + dy * dy >= pick_d2) continue;
+            const UnitDef *bd = Units_GetDef(b->def_idx);
+            const MoveClassDef *mc = bd->movement_class[0]
+                ? TAK_MoveInfo_Find(&world->moveinfo, bd->movement_class) : NULL;
+            if (!bd->can_fly && !ai_walks_to(world, mc, bd->max_slope, builders[k],
+                                             b->world_x, b->world_y, kx, ky)) continue;
+            pick = k;
+            pick_d2 = dx * dx + dy * dy;
+            sx = kx;
+            sy = ky;
+        }
+        if (pick < 0) continue;
+        best_home = hx * hx + hy * hy;
+        best_l = i;
+        best_b = pick;
+        best_x = sx;
+        best_y = sy;
+    }
+    if (best_l < 0) return;
+    /* A route to the site, or the pad is passed over from now on. */
+    int32_t ex, ey;
+    if (!ai_site_route_end(units, builders[best_b], makes[best_b], best_x, best_y, &ex, &ey)) {
+        g->bad_x = best_x;
+        g->bad_y = best_y;
+        return;
+    }
+    g->walk_x = ex;
+    g->walk_y = ey;
+    g->stage = AI_UPG_WALK;
+    g->tick = now;
+    g->lode = best_l;
+    g->lode_id = (int32_t)units[best_l].stable_id;
+    g->builder = builders[best_b];
+    g->builder_id = (int32_t)units[builders[best_b]].stable_id;
+    g->def = makes[best_b];
+    g->x = best_x;
+    g->y = best_y;
+    if (ai_trace())
+        fprintf(stderr, "AI %d: %s takes lodestone %d at (%d,%d) up to %s\n", p,
+                Units_GetDef(units[g->builder].def_idx)->unitname, g->lode, g->x, g->y,
+                Units_GetDef(g->def)->unitname);
+    ai_upg_walk(g->builder, g);
+}
+
+static void ai_upgrade_step(const GameWorld *world, const Unit *units, int unit_count,
+                            int p, int now) {
+    /* Without the tactic the seat keeps no readings, so its state is the
+     * same as a build's without it. */
+    int on = !(g_ai_tactics_off[p] & TAK_AI_TACTIC_UPGRADE) && !ai_on_mission(world);
+    if (on) ai_upg_sample(world, p, now);
+    if (g_ai_upg[p].stage != AI_UPG_NONE) {
+        ai_upg_advance(units, unit_count, p, now);
+        return;
+    }
+    if (!on || !g_ai_players[p].base_known || !ai_upg_calm(world, p, now)) return;
+    ai_upg_start(world, units, unit_count, p, now);
+}
+
 static void ai_tick_player(const GameWorld *world, const Unit *units,
                            int unit_count, int p, int now) {
     double ai_t = g_ai_prof_on ? ai_now_ms() : 0.0;
@@ -6775,6 +7203,7 @@ static void ai_tick_player(const GameWorld *world, const Unit *units,
     }
     ai_update_wave_target(world, units, unit_count, p);
     ai_find_fires(world, p);
+    ai_upgrade_step(world, units, unit_count, p, now);
     int allied = 0;
     const AiPlayer *threat = ai_effective_threat(world, p, &allied);
 
@@ -7022,7 +7451,7 @@ static void ai_tick_player(const GameWorld *world, const Unit *units,
         ai_pick_arms(world, units, unit_count, i, p, def);
         /* A transport carrying a wave is its ferry's (A-013), and a builder
          * riding is its ride's (A-016). */
-        if (ai_in_ferry(p, i) || ai_riding(p, i)) continue;
+        if (ai_in_ferry(p, i) || ai_riding(p, i) || ai_upgrading(p, i)) continue;
         AI_MARK(ai_cat);
         ai_cat = (def->cap_flags & UNIT_CAP_BUILDER) ? 5 : 6;
         if (ai_step_out_of_fire(world, units, unit_count, i, def, p)) continue;

@@ -47,7 +47,8 @@ enum {
     TAK_AI_COUNT_REGROUPED, TAK_AI_COUNT_FERRIES, TAK_AI_COUNT_LANDINGS,
     TAK_AI_COUNT_RIDES, TAK_AI_COUNT_ASHORE, TAK_AI_COUNT_MONARCH_HOME,
     TAK_AI_COUNT_ARMED_SECONDARY, TAK_AI_COUNT_ARMED_SPECIAL,
-    TAK_AI_COUNT_FERRIES_SUNK, TAK_AI_COUNT_KINDS
+    TAK_AI_COUNT_FERRIES_SUNK, TAK_AI_COUNT_UPGRADES, TAK_AI_COUNT_UPGRADES_DROPPED,
+    TAK_AI_COUNT_UPGRADERS_LOST, TAK_AI_COUNT_KINDS
 };
 int  TAK_AI_DebugCount(int player_id, int kind);
 /* Where a seat's ferry stands: 0 none, 1 gathering at the shore, 2
@@ -84,11 +85,18 @@ const char *TAK_AI_DebugWaveReason(int player_id);
 #define TAK_AI_TACTIC_MONARCH   16384 /* a monarch the game rides on keeps home (A-017) */
 #define TAK_AI_TACTIC_WEAPONS   32768 /* the original's choice of attack (legacy:19008) */
 #define TAK_AI_TACTIC_LANDING   65536 /* a crossing that lands in force (A-019) */
-#define TAK_AI_TACTIC_ALL       131071
+#define TAK_AI_TACTIC_UPGRADE   131072 /* a better lodestone on a home pad (A-020) */
+#define TAK_AI_TACTIC_ALL       262143
 void TAK_AI_DebugSetTactics(int player_id, int mask);
 /* The attack choice a computer's unit makes, run for one unit whatever
  * seat owns it, for a measuring run. */
 void TAK_AI_DebugPickArms(int handle);
+/* Where a seat's lodestone upgrade stands (A-020): 0 none, 1 its builder
+ * walking to the pad, 2 the old lodestone going, 3 the new one going up. */
+int  TAK_AI_DebugUpgradeStage(int player_id);
+/* The bytes of the state before the upgrade's part, which an older
+ * build never wrote. */
+unsigned int TAK_AI_DebugStateBytesBeforeUpgrade(void);
 /* Ferries under way for a seat, and the bytes of the state before the
  * part a build with one ferry a seat never wrote. */
 int  TAK_AI_DebugFerries(int player_id);

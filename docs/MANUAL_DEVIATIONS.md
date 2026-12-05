@@ -787,6 +787,23 @@ pull request, not here.
   skirmish AI never loads a transport (A-013).
 - Citation: The manual describes no AI rule at this level.
 
+## A-020: A computer at peace upgrades a home lodestone
+
+- Change: Under `TAK_AI_TACTIC_UPGRADE`, in a skirmish, a seat with a
+  free builder that makes a pad building earning more than one of its
+  lodestones, a tier II builder such as the Acolyte or the Shaman with
+  its Divine Lodestone, takes down that lodestone with the self destruct
+  and raises the better one on the same pad. One at a time, the lodestone
+  nearest home first, only inside the home radius with no enemy seen
+  there, and only while the seat lost under one unit a second over the
+  last 30 s and has more units than 2 minutes before. It takes down
+  nothing else it owns.
+- Why: A playtest on Ghost Shipping asked for it. On a map with few pads
+  a Divine Lodestone at home is the only way to more mana. The original's
+  computer never does it. A player's only way to take down a unit of
+  their own in the original is the self destruct (legacy:122248-122294).
+- Citation: The manual describes no AI rule at this level.
+
 ## T-001: Flying transports load and unload by the ground rules
 
 - Change: The Roc and the Ghost Ship pick up and set down units the way

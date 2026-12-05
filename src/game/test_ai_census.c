@@ -365,6 +365,29 @@ int Units_CanStandAt(int handle, int32_t world_x, int32_t world_y) {
     return 1;
 }
 
+int Units_ToggleSelfDestruct(const int *handles, int n) { (void)handles; return n; }
+int Units_SelfDestructing(int handle) { (void)handle; return 0; }
+int Units_OrderRepair(int handle, int target_handle) {
+    (void)handle; (void)target_handle;
+    return 1;
+}
+int Units_NearestFreeSpot(int def_idx, int32_t x, int32_t y, int max_r,
+                          int32_t *out_x, int32_t *out_y) {
+    (void)def_idx; (void)max_r;
+    *out_x = x;
+    *out_y = y;
+    return 1;
+}
+int Occ_QueryTileStatic(const struct GameWorld *w, int tx, int ty, int player_id) {
+    (void)w; (void)tx; (void)ty; (void)player_id;
+    return 0;
+}
+int Terrain_IsWalkable(const struct GameWorld *world, int32_t world_x, int32_t world_y,
+                       int max_slope) {
+    (void)world; (void)world_x; (void)world_y; (void)max_slope;
+    return 1;
+}
+
 /* As units.c: the lowest dead slot, else a new one, under construction
  * and owned by the builder's seat. */
 int Units_BeginBuildingForUnit(int builder_handle, int building_def_idx,
