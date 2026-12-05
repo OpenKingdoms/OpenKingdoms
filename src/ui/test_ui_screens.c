@@ -10825,9 +10825,9 @@ static int mass_close(const double est[3], const double want[3], double tol) {
 /* -- Build sparkles ---------------------------------------------------
  *
  * The original hangs an effect on every building being built: a ring
- * of the model's half diagonal, with room for as many sparkles as the
- * ring is wide in pixels, standing on the ground (legacy:198540-198576,
- * legacy:201441-201455), and the ground draws lifted by half its
+ * with room for as many sparkles as its radius in pixels, standing on the
+ * ground (legacy:198540-198576, legacy:201441-201455), its radius fitted
+ * to the model's root piece, and the ground draws lifted by half its
  * height (legacy:197689). Ours blitted one frame at the unit origin
  * with no lift, so on high ground the sparkles sat well below the
  * body, and their number was one whatever the building. */
@@ -11064,8 +11064,37 @@ TEST(a_unit_under_half_built_is_an_intangible_mass) {
     int lo_site = sparkle_site(world, build_def, tower_def, lo_x, lo_y, &lo_builder);
     int hi_site = sparkle_site(world, build_def, tower_def, hi_x, hi_y, &hi_builder);
     ASSERT(lo_site >= 0 && hi_site >= 0);
-    ASSERT(Units_DebugBuildSparkles(lo_site) > 0);
-    ASSERT(Units_DebugBuildSparkles(hi_site) > 0);
+    /* The first work fills the site's ring at once (24 on ARAAT), and the
+     * builder's fallers sit on the builder's own ring. */
+    ASSERT_EQ_INT(24, Units_DebugBuildSparkles(lo_site));
+    ASSERT_EQ_INT(24, Units_DebugBuildSparkles(hi_site));
+
+    /* Every sparkle starts on its ring's edge. */
+    for (int t = 0; t < 30; t++) Units_TickEngines();
+    {
+        int en = 0, un = 0, on_site = 0;
+        int64_t lo_d2 = INT64_MAX, hi_d2 = 0;
+        const int radius = Units_DebugBuildSparkleRadius(lo_site);
+        const Unit *us = Units_GetActive(&un);
+        const int32_t sx = us[lo_site].world_x, sy = us[lo_site].world_y;
+        const ProjectileEffect *fx = Units_GetProjectileEffects(&en);
+        for (int i = 0; i < en; i++) {
+            if (!fx[i].alive || fx[i].owner != lo_site || !fx[i].loops) continue;
+            const int64_t dx = fx[i].world_x - sx, dy = fx[i].world_y - sy;
+            const int64_t d2 = dx * dx + dy * dy;
+            if (d2 < lo_d2) lo_d2 = d2;
+            if (d2 > hi_d2) hi_d2 = d2;
+            on_site++;
+        }
+        printf("[%d site sparkles, radius %d, distance^2 %lld..%lld] ", on_site,
+               radius, (long long)lo_d2, (long long)hi_d2);
+        ASSERT(on_site >= 8);
+        /* ARAAT's root piece is 48 px square, so its ring is 24 px. */
+        ASSERT_EQ_INT(24, radius);
+        /* Within the 1.4 px the sine and cosine truncate to. */
+        ASSERT(sqrt((double)lo_d2) >= radius - 2.0);
+        ASSERT(sqrt((double)hi_d2) <= radius + 2.0);
+    }
 
     Units_SetHealthBarsOn(0);
     Units_SetShadowsOn(0);

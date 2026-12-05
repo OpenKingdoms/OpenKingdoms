@@ -524,11 +524,50 @@ round and round until its height ends it. There is no fade and no
 lifetime in frames. Every shipped sparkle sheet shows each picture for
 two frames.
 
+Seen in the original, the sparkles start on the ring's edge, not inside
+it, and each blinks out at the end of its run, as the loop reading has
+it.
+
+Seen in the original, the rings of ARAKEEP, VERKEEP, TARDUNG, ZONFIRE
+and ARANGATE are smaller than the half diagonal of the model's box, and
+the smaller half extent of the model's root piece fits all five. In the
+data that root is the selection primitive, a rectangle on the ground
+under the model that is not drawn. The engine takes that radius round
+the unit's origin, and the ring's height from the model box less its
+flat pad as before. That the original reads the root is inferred from
+the five, and the rule for every other unit is extended from them. When
+the root has no extent the engine takes the model box, and with no
+model the footprint.
+
+Seen in the original, a building that makes a unit over itself sends no
+sparkles down its own ring, and a mobile unit being made holds about
+half its radius in sparkles, not the quarter the reading gives. The
+engine does the same. A mobile unit being mended keeps the quarter, and
+so does a builder's own ring, whose fallers fill half of that.
+
+Seen in the original, a site's ring bursts all at once, evenly round it,
+when the work starts, then settles to the steady flow. The engine fills
+the site's ring to its count on the first work frame, each sparkle at a
+speed and a picture of its own, the picture inferred. Effects are not
+saved, so a loaded site bursts its empty ring once more. The burst
+leaves the share of the effect pool kept for impacts.
+
+Seen in the original, fewer new sparkles start on a site as it nears
+done. The engine's site ring holds fewer from seven eighths built,
+falling in a line to none at the finish, a point set by eye.
+
+Seen in the original, a sparkle shows exactly when the unit it plays
+for does, a site's while the site is seen and a builder's while the
+builder is, under the fog too. The engine takes the same rule. A
+raise's riser on the body plays for no unit and keeps the sight test at
+its place.
+
 Particles with a negative z draw before the unit's model and the rest
 after it, each at the unit's position plus its own, projected with the
 usual half height (legacy:201487-201543).
 
-The engine draws fewer sparkles, added and with a halo, see R-009.
+The engine draws every sparkle, added at the art's size, and fades each
+one out over its last 16 ticks instead of the blink, see R-009.
 
 ## Script effects
 
