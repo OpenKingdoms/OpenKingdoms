@@ -243,8 +243,9 @@
  * the map's border, flyers are held only by the map's edge, and a flyer
  * climbs at a quarter of its speed. 106: a room's enhancements ride in
  * the high half of its options word, so a build that would ignore them is
- * kept out. */
-#define TAK_ENGINE_BUILD_ID           106
+ * kept out. 107: sight runs in the original's picture rows and shows a
+ * unit by the corners of its box, and true 3D sight can be turned on. */
+#define TAK_ENGINE_BUILD_ID           107
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u

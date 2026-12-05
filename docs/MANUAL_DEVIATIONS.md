@@ -1291,16 +1291,21 @@ pull request, not here.
   string, not a rule.
 - Citation: Manual §II, the main menu, names the door Exit to Windows.
 
-## D-014: Sight reads the eye fresh at every stamp
+## D-014: Sight is worked out five times a second from a fresh eye
 
-- Change: a unit's sight grows and shrinks with the ground it falls on,
-  as the original's does, but the engine reads the eye at every stamp
-  and stamps again when it has moved at all. The original stamps again
-  once the eye has moved by more than 5 (legacy:167455-167456).
-- Why: a stale eye would have to be kept on the unit and in a save, for
-  a few px of height between two stamps.
-- Citation: the stamp's height term (legacy:167413-167423) and the
-  ground record (legacy:224395-224470). docs/notes/fog.md.
+- Change: each seat's sight is stamped again every 12 ticks from its
+  units as they stand, each eye read at that moment and the reach
+  compared exactly in integers. The original moves a unit's stamp only
+  once it changes cell or its eye moves by more than 5
+  (legacy:167454-167456), compares the reach in floats
+  (legacy:167421-167423), which differs only for a cell exactly on the
+  reach, and keeps a dead unit's sight for 60 frames, for its own
+  player's units only (legacy:227270-227286, legacy:167277-167305). The
+  engine keeps no dead unit's sight.
+- Why: a stale eye and a lingering stamp would both be state on the unit
+  and in a save, for a few px of height and two seconds of sight, and a
+  float compare would make the simulation's answer depend on the FPU.
+- Citation: the stamp (legacy:167323-167436), docs/notes/fog.md.
 
 ## D-015: The sweep clears a building you own
 
@@ -2079,5 +2084,21 @@ pull request, not here.
 - Citation: `a_flyer_keeps_its_height_over_a_step_in_the_ground` in
   `src/render/test_movement.c`. The manual is silent on a flyer's
   height.
+
+## D-061: True 3D sight, an enhancement
+
+- Change: with `sight.true_3d` on, sight reaches the same way in every
+  direction. The grid runs in map rows, the stamp keeps the original's
+  reach from the eye with the ground under each cell read as its lowest
+  point, and a unit shows when any map cell under its footprint is in
+  sight. Off in Classic, on in the Enhanced preset.
+- Why: the original's grid runs in picture rows and shows a unit by four
+  corners of its box, which in a view the camera can turn reads as sight
+  pushed south and units hidden too near. A game built on the engine
+  with a 3D view gets one rule for every direction.
+- Citation: the original's rule in docs/notes/fog.md, "The grid runs in
+  picture rows" and "A side takes on only what it sees". `fog_rule` in
+  `src/game/fog.c`, the only reader of the flag, and the sim probe's
+  pinned pass with it on. The manual is silent.
 
 *(More entries added as deviations land.)*

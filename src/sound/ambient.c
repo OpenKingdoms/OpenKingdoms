@@ -103,7 +103,7 @@ void Ambient_Tick(const struct GameWorld *world) {
         int32_t wy = (int32_t)mf->tile_z * 16 + ffz * 8;
         if (wx < world->cam_x || wx > world->cam_x + world->viewport_w ||
             wy < world->cam_y || wy > world->cam_y + world->viewport_h) continue;
-        if (world->cfg.line_of_sight && !Fog_IsVisible(world, wx, wy)) continue;
+        if (world->cfg.line_of_sight && !Fog_ShowsGround(world, wx, wy)) continue;
 
         AmbientTimer *t = ambient_timer_for(mf);
         if (!t) continue;

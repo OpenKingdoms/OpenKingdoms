@@ -15,6 +15,7 @@
 #include "tak_cob_vm.h"
 #include "tak_features.h"
 #include "tak_fog.h"
+#include "tak_rules.h"
 #include "tak_hud.h"
 #include "tak_ingame.h"
 #include "tak_memory.h"
@@ -497,6 +498,8 @@ static GameWorld *lf_world(int line_of_sight, int fog) {
     Features_DebugSetSequence(FD_WALL, 0, 10, 2);
     Features_DebugSetSequence(FD_WALLA, 0, 10, 2);
     Features_DebugSetSequence(FD_LONGTREE, 1, 200, 2);
+    /* Sight reads the same model top the span gives. */
+    for (int i = 0; i < LF_DEF_COUNT; i++) defs[i].model_top16 = defs[i].body_top_px * 65536;
     if (Units_DebugSetDefs(defs, LF_DEF_COUNT) != LF_DEF_COUNT) return NULL;
     if (Units_DebugSetYardmap(LF_WALL, "oooo") != 0) return NULL;
     if (Units_DebugSetYardmap(LF_KEEP,
@@ -2526,8 +2529,9 @@ static void lf_fog(GameWorld *w) {
  * reach the same answer. Retaken when the heading each aim was asked
  * for joined the hash; the volley itself did not change. Retaken again
  * when height began to buy sight, since the ridge changes what each
- * side sees, and when the lodestone upgrade joined the AI's hash. */
-#define LF_FOG_VOLLEY_HASH 0x5b99cee9u
+ * side sees, when the lodestone upgrade joined the AI's hash, and when
+ * sight came to run in the original's picture rows. */
+#define LF_FOG_VOLLEY_HASH 0x8ea9526au
 
 static uint32_t lf_fog_volley_hash(int *out_hurt) {
     GameWorld *w = lf_world(1, 1);
@@ -2587,6 +2591,36 @@ TEST(a_ranged_unit_waits_to_see_before_it_acquires) {
     ASSERT_EQ_INT(1, Units_IsVisibleToLocalPlayer(lf_unit(e)));
     ASSERT_EQ_INT(e, lf_unit(a)->target);
     lf_end();
+}
+
+/* The original lights its sight round the viewer's map cell in picture
+ * rows (legacy:167450-167453), and shows a unit by its box's two north
+ * corners at the model's top and two south corners at its base, each on
+ * its picture row (legacy:206797-206895). On level ground 64 high a
+ * spotter's 250 shows a dummy 256 north, 334 south and 287 east, and
+ * true 3D sight (D-061) 255 each way. The distances come from the
+ * original's rule worked out apart from the engine. */
+TEST(the_original_sees_further_south_than_north) {
+    static const int32_t seen[2][3] = { { 256, 334, 287 }, { 255, 255, 255 } };
+    for (int k = 0; k < 2; k++) {
+        GameWorld *w = lf_world(1, 1);
+        ASSERT_NOT_NULL(w);
+        if (k) w->cfg.enhancements = 1u << TAK_ENH_TRUE_3D_SIGHT;
+        int sp = lf_spawn(LF_SPOTTER, 1, 1616, 1616);
+        int t = lf_spawn(LF_TARGET, 2, 2400, 2400);
+        ASSERT(sp >= 0 && t >= 0);
+        lf_fog(w);
+        static const int32_t dir[3][2] = { { 0, -1 }, { 0, 1 }, { 1, 0 } };
+        for (int d = 0; d < 3; d++) {
+            int32_t far = seen[k][d];
+            ASSERT_EQ_INT(0, Units_DebugPlace(t, 1616 + dir[d][0] * far, 1616 + dir[d][1] * far));
+            ASSERT_EQ_INT(1, Units_SideSees(1, t));
+            far++;
+            ASSERT_EQ_INT(0, Units_DebugPlace(t, 1616 + dir[d][0] * far, 1616 + dir[d][1] * far));
+            ASSERT_EQ_INT(0, Units_SideSees(1, t));
+        }
+        lf_end();
+    }
 }
 
 /* Radar shows a unit beyond sight as a blip on the minimap and nowhere
@@ -3293,17 +3327,17 @@ TEST(a_mission_scripts_attack_order_is_never_let_go) {
 TEST(a_building_is_drawn_when_its_side_can_take_it) {
     GameWorld *w = lf_world(1, 1);
     ASSERT_NOT_NULL(w);
-    /* The spotter lights the keep's west corners, 56 px from its
-     * centre, and not the centre itself. */
+    /* The spotter lights a west corner of the keep's box, 56 px from
+     * its centre, and not the centre itself (legacy:206797-206895). */
     int k = lf_spawn(LF_KEEP, 2, 1560, LF_ROW);
-    int sp = lf_spawn(LF_SPOTTER, 1, 1290, LF_ROW);
+    int sp = lf_spawn(LF_SPOTTER, 1, 1250, LF_ROW);
     ASSERT(k >= 0 && sp >= 0);
     lf_fog(w);
-    ASSERT_EQ_INT(0, Fog_ShowsAt(w, 1560, LF_ROW));
+    ASSERT_EQ_INT(0, Fog_ShowsPoint(w, 1560, LF_ROW, LF_GROUND));
     ASSERT_EQ_INT(1, Units_SideSees(1, k));
     ASSERT_EQ_INT(1, Units_IsVisibleToLocalPlayer(lf_unit(k)));
     Units_DebugRemove(sp);
-    sp = lf_spawn(LF_SPOTTER, 1, 1250, LF_ROW);
+    sp = lf_spawn(LF_SPOTTER, 1, 1210, LF_ROW);
     ASSERT(sp >= 0);
     lf_fog(w);
     ASSERT_EQ_INT(0, Units_SideSees(1, k));
@@ -6721,6 +6755,7 @@ int main(int argc, char **argv) {
     RUN(a_blocked_volley_hashes_the_same);
     TEST_SUITE("What a side sees");
     RUN(a_ranged_unit_waits_to_see_before_it_acquires);
+    RUN(the_original_sees_further_south_than_north);
     RUN(radar_shows_a_blip_beyond_sight_and_nothing_more);
     RUN(an_enemy_radar_jammer_hides_blips_and_an_allys_does_not);
     RUN(a_hit_is_answered_and_leaves_its_shooter_unseen);

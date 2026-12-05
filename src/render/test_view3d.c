@@ -771,7 +771,7 @@ TEST(an_impact_effect_is_drawn_in_the_3d_view) {
         int en = 0;
         const ProjectileEffect *es = Units_GetProjectileEffects(&en);
         for (int k = 0; k < en; k++) {
-            if (es[k].alive && Fog_ShowsAt(world, es[k].world_x, es[k].world_y)) { playing = 1; break; }
+            if (es[k].alive && Units_EffectShows(world, &es[k])) { playing = 1; break; }
         }
     }
     ASSERT(playing);
@@ -1831,7 +1831,7 @@ TEST(the_3d_view_draws_scenery_dying_and_burning) {
             int fp_x = 1, fp_z = 1;
             Features_InstanceFootprint(world, i, &fp_x, &fp_z);
             int32_t cx = mf->tile_x * 16 + fp_x * 8, cy = mf->tile_z * 16 + fp_z * 8;
-            if (Fog_StateAt(world, cx, cy) == TAK_FOG_UNEXPLORED) continue;
+            if (!Features_InstanceShown(world, i)) continue;
             long long dx = cx - ox, dy = cy - oy;
             long long d = dx * dx + dy * dy;
             if (best < 0 || d < best) { best = d; pick[k] = i; px[k] = cx; py[k] = cy; }
@@ -1910,7 +1910,7 @@ TEST(the_3d_view_stands_an_artists_model_where_a_sprite_feature_lies) {
         int fp_z = cand->footprint_z > 0 ? cand->footprint_z : 1;
         int32_t cx = mf->tile_x * 16 + fp_x * 8;
         int32_t cy = mf->tile_z * 16 + fp_z * 8;
-        if (Fog_StateAt(world, cx, cy) == TAK_FOG_UNEXPLORED) continue;
+        if (!Features_InstanceShown(world, i)) continue;
         long long dx = cx - units[0].world_x, dy = cy - units[0].world_y;
         long long d = dx * dx + dy * dy;
         if (best < 0 || d < best) { best = d; fd = cand; wx = cx; wy = cy; }

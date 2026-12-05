@@ -3061,6 +3061,7 @@ TEST(a_units_selection_quad_turns_with_it) {
     d->body_span_set = 1;
     d->body_bottom_px = 0;
     d->body_top_px = 32;
+    d->model_top16 = 32 * 65536;
     /* 8 px across and 40 along, the fourth corner first. */
     const int32_t q[4][2] = { { -4 * 65536, 20 * 65536 }, { 4 * 65536, 20 * 65536 },
                               { 4 * 65536, -20 * 65536 }, { -4 * 65536, -20 * 65536 } };

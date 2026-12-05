@@ -3898,9 +3898,11 @@ TEST(the_revive_cursor_shows_over_a_body_the_selection_can_raise) {
     Fog_Update(w, 1);
     ASSERT_NOT_NULL(w->fog_layers[1]);
     ASSERT(w->fog_cell_px > 0);
-    uint8_t *cell = &w->fog_layers[1][(fy / w->fog_cell_px) * w->fog_w + fx / w->fog_cell_px];
+    /* The body's ground falls on its picture row. */
+    int32_t row = fy - Terrain_SampleHeight(w, fx, fy) / 2;
+    uint8_t *cell = &w->fog_layers[1][(row / w->fog_cell_px) * w->fog_w + fx / w->fog_cell_px];
     *cell = TAK_FOG_UNEXPLORED;
-    ASSERT_EQ_INT(TAK_FOG_UNEXPLORED, Fog_StateAtForPlayer(w, 1, fx, fy));
+    ASSERT_EQ_INT(TAK_FOG_UNEXPLORED, Fog_GroundStateAt(w, 1, fx, fy));
     ASSERT(InGame_HoverCursorAt(fx, sy) != HUD_CUR_REVIVE);
     *cell = TAK_FOG_VISIBLE;
 

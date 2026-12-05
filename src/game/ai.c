@@ -2563,7 +2563,11 @@ static int ai_visible_to(const GameWorld *world, int p, const Unit *t) {
      * legacy:17732). */
     if (t->cloaked && (int)t->player_id != p) return 0;
     if (!world->cfg.line_of_sight) return 1;
-    return Fog_IsVisibleForPlayer(world, p, t->world_x, t->world_y);
+    /* The side's own test of a unit, as the original's map evaluation
+     * reads it (legacy:20532-20537). */
+    int n = 0;
+    const Unit *units = Units_GetActive(&n);
+    return Units_SideSees(p, (int)(t - units));
 }
 
 static int ai_def_is_mobile_combat(const UnitDef *def) {

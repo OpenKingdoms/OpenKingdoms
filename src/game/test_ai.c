@@ -503,12 +503,9 @@ int Units_OrderBuild(int builder_handle, int def_idx, int32_t world_x,
                                       world_y) >= 0;
 }
 
-int Fog_IsVisibleForPlayer(const struct GameWorld *world, int player_id,
-                           int32_t world_x, int32_t world_y) {
-    (void)world;
+int Units_SideSees(int player_id, int handle) {
     (void)player_id;
-    (void)world_x;
-    (void)world_y;
+    (void)handle;
     return g_visible;
 }
 

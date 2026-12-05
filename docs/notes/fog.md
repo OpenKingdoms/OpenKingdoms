@@ -24,44 +24,86 @@ recording ground that player has ever had in sight. Bits are only ever
 set, never cleared.
 
 Both are set up at load (legacy:167179). A unit's sight entry records
-its position, its type's eye height and its sight range
-(legacy:167249). The original scales a unit's sight radius by the
-height of the ground it lights, see Sight on high ground below.
+its position, its type's model height and its sight range
+(legacy:167249-167260).
 
-A unit's fog cell is height compensated. Its column is x over 32 and
-its row is z less half the unit's height, over 32, that is
-`(z - y/2) / 32` (legacy:208685, legacy:208695,
-legacy:250583-250596), and the minimap (legacy:208475) and the fire
-gates read it. For the reveal the screenshots in Sight on high ground
-fit the flat cell with the overlay drawn 64 px up instead, and the
-engine follows them.
+## The grid runs in picture rows
+
+The fog grid's column is x over 32, and its row is the row of the
+picture a point falls in, `(z - y/2) / 32` for a point at height y, the
+projection the map art is drawn in. Every query places its point that
+way: the reveal of a unit (legacy:206797-206895), the minimap's marks
+(legacy:208685-208695), a sound (legacy:221160-221176), a build site
+(legacy:218730-218734) and a wall under grey (legacy:206744-206790).
+
+The one thing that does not project is the centre of a unit's own
+stamp. Its row is z over 32 of the unit's map position
+(legacy:167450-167453), the picture row its feet would have at height
+0. On ground of height H the lit disc is therefore centred H/2 south of
+where the unit stands in the picture. A unit sees about H/2 less far to
+the north and H/2 further to the south, and east and west a little
+less, since the disc's middle row lies below it.
+
+The overlay starts its rows 64 px under the camera (legacy:130176), so
+each fog row is drawn 64 px north of the picture row it holds. On ground
+128 high the drawn disc sits on the unit, on lower ground above it, on
+higher ground below it. The minimap reads the grid flat, each pixel the
+cell at the same proportion of the map (legacy:208385-208418), and is
+not lifted.
 
 ## Sight on high ground
 
-The stamp scales sightdistance by the eye's drop to each cell's lowest
-ground over the model's height, so on level ground the reach is
-sightdistance. A cell above the eye stays dark, the nine cells round
-the unit are always lit, and the reach is capped at twice sightdistance
-in whole cells (legacy:167402, legacy:167413-167423). The manual
-agrees: a unit on a hill sees farther (p. 56), and a Dirigible's height
-gives it a long line of sight (p. 42).
+The stamp lights the nine cells round its centre whatever else holds,
+and otherwise a cell within twice sightdistance in whole cells
+(legacy:167375-167376, legacy:167402, legacy:167413) when the eye's drop
+to the cell's ground, over the model's height, times sightdistance
+reaches it (legacy:167414-167423). A cell above the eye stays dark. On
+level ground the reach is sightdistance. The manual agrees: a unit on a
+hill sees farther (p. 56), and a Dirigible's height gives it a long line
+of sight (p. 42).
 
-The ground under each cell is a record built from the heightmap
-(legacy:224395-224470). Screenshots of the original on Abnar's Terrace
-fit it read flat, the lowest ground inside each map cell with open
-water at its surface, and the overlay drawn 64 px up as if all ground
-stood 128 high. The original never shows the last two cells of a map.
-The drop counts against the model's whole span, and a unit's eye is its
-base (ground, sea surface or flight altitude) plus that span. A unit
-under the water's surface takes the surface as its base, so a ship or a
-wader on open water sees its plain sight.
+The eye is the unit's height, raised to one over the sea's surface,
+plus its type's model height as a byte (legacy:167547-167550,
+legacy:167259, legacy:167449). A flyer's height is its altitude, so once
+it climbs past its own model's height it sees twice as far. The model
+height is the highest vertex of the whole 3DO at rest, never under 0
+(legacy:163410, legacy:270822-270856).
 
-The engine keeps the fog cells, the reveal anchor and every query on
-the flat map cells, so a unit or feature shows or hides by its own map
-cell. The overlay, the mist, the jammer's haze and the capture fog dump
-are drawn `TAK_FOG_LIFT_PX` higher. The minimap is flat and not lifted,
-as in the original. The 3D view, which the original does not have,
-shades the ground by the map cell under it.
+The ground under each cell is a record built once from the heightmap
+in picture rows (legacy:224395-224543). Each map vertex goes to the
+cell its picture row falls in, and so does its height scaled toward the
+foot of that row, which also goes to the cell the vertex before it in
+the column went to. A cell's ground is a third of the way up from the
+lowest to the highest it was given, and never under the sea, so a ship
+or a wader on open water sees its plain sight and a hair more. A cell
+nothing reached, at the foot of the map, reads 85. The scaling is
+strong near the top of the map: level ground 128 reads 110 in the
+second row and 126 by the twenty third, so a unit near the north edge
+sees further.
+
+The original compares the reach in floating point, sightdistance over
+32 times the model height kept as a float. The engine compares the same
+quantities exactly in integers. The two differ only when a cell lies
+exactly on the reach, where the original's answer turns on the float's
+rounding and on the FPU precision its renderer leaves set.
+
+## True 3D sight
+
+An enhancement of our own (sight.true_3d, D-061), off in Classic and on
+in the Enhanced preset, for games built on the engine that show the
+field in 3D. src/game/fog.c is the one place that asks for it.
+
+- The grid runs in map rows, and every query reads the map cell under
+  its point.
+- The stamp is the original's reach from the eye, centred on the unit's
+  own map cell, so it reaches the same way in every direction.
+- The ground under a cell is its lowest, read every 8 px, with open
+  water at its surface. The eye is the unit's height, never under the
+  sea, plus its model height, at least 1.
+- A unit shows when any map cell under its footprint is in sight.
+
+The classic overlay draws the map cells 64 px up, and the 3D view
+shades the ground by the cell its point reads under either rule.
 
 ## Line of Sight off
 
@@ -100,9 +142,9 @@ therefore draws, and an enemy on ground the player has never been near
 does not. A feature draws on any explored ground, except one whose
 TDF sets `nodrawundergray`, the walls, which draws only in sight
 (legacy:127367, legacy:210620-210624). The original also draws a wall
-its viewer owns, and looks at two corners of the footprint
-(legacy:206744-206790). The engine's features have no owner, and it
-looks at the point a feature is drawn from.
+its viewer owns, and looks at the footprint's north west and south east
+corners on the height of its first cell (legacy:206744-206790). The
+engine's features have no owner, and it looks at the same two corners.
 
 The fog overlay sorts every cell into three levels
 (legacy:130295-130310). A clear explored bit gives opaque black in
@@ -236,13 +278,23 @@ frames, and an enemy goes into that list only when the side's
 visibility test passes (legacy:20536-20540). The same test gates what
 the player is shown, from drawing and picking to sound
 (legacy:206797, legacy:237320, legacy:223583, legacy:152048), and the
-minimap marks units by the same rule. It passes when any
-corner of the unit's box stands on a cell the side sees now, with Line
-of Sight on (legacy:206887-206892), or on a cell the side has
-explored, with it off (legacy:206877-206884). So what a player sees
-and what their units can take are one set. The corners matter for a
-building: a 7 by 7 keep's corners stand 56 pixels from its centre,
-nearly two fog cells.
+minimap marks units by the same rule. So what a player sees and what
+their units can take are one set.
+
+The test looks at four points of the unit's box, each on its picture
+row: the two north corners at the model's top, then the two south
+corners at the unit's base (legacy:206816-206895). It passes when one
+stands on a cell the side sees now, with Line of Sight on, or on a cell
+the side has explored, with it off (legacy:206877-206892). The box is
+the type's: half the movement class's footprint across and along, or
+the unit file's for a building, never turned, and from the base to the
+model height (legacy:163181-163195, legacy:163494-163507).
+
+Since the top corners project north by half the model's height, a unit
+is seen further to the south and less far to the north, more so for a
+tall one, a flyer most of all. A large building can stand inside a
+short sighted unit's disc with all four corners outside it, and then
+does not show.
 
 Ranged units routinely outreach their own sight. A Mage Archer sees
 250 and shoots 550 (`data/units/arabow.fbi`), and a trebuchet sees 200
