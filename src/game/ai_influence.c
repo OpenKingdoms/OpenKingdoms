@@ -189,10 +189,7 @@ void AI_Influence_Refresh(const GameWorld *world) {
             if (!Units_PlayersAreEnemies(p, q)) continue;
             /* A cloaked enemy is seen by nobody (legacy:206815). */
             if (u->cloaked) continue;
-            if (world->cfg.line_of_sight &&
-                !Fog_IsVisibleForPlayer(world, p, u->world_x, u->world_y)) {
-                continue;
-            }
+            if (world->cfg.line_of_sight && !Units_SideSees(p, i)) continue;
             inf_stamp(p, AI_INF_THREAT, cx, cy, combat);
             inf_stamp(p, AI_INF_ENEMY_VALUE, cx, cy, asset);
             if (lode) inf_stamp(p, AI_INF_WEALTH, cx, cy, asset);

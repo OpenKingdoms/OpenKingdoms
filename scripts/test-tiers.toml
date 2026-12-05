@@ -80,6 +80,7 @@ ui = [
   ["the_first_mission_runs_its_script_and_its_orders", 1],
   ["a_towers_crew_draws_the_same_beside_a_second_tower", 1],
   ["tech_tree_all_builder_menus_resolve", 1],
+  ["a_reel_plays_its_soundtrack", 1],
 ]
 
 [[tier1]]

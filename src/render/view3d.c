@@ -390,12 +390,14 @@ static void refresh_fog(const GameWorld *world) {
     if (++v.fog_age < V3_FOG_REFRESH_FRAMES) return;
     v.fog_age = 0;
     int cell = world->fog_cell_px > 0 ? world->fog_cell_px : 16;
+    /* Each texel is the ground under it, read as the simulation places a
+     * point on its height, so either sight rule shows as it is. */
     for (int fy = 0; fy < v.fog_h; fy++) {
         for (int fx = 0; fx < v.fog_w; fx++) {
             int32_t wx = fx * cell + cell / 2, wy = fy * cell + cell / 2;
-            int s = Fog_StateAt(world, wx, wy);
+            int s = Fog_GroundStateAt(world, Fog_Viewer(), wx, wy);
             uint8_t b = s == TAK_FOG_UNEXPLORED ? 0
-                      : (Fog_ShowsAt(world, wx, wy) ? 255 : 128);
+                      : (Fog_ShowsGround(world, wx, wy) ? 255 : 128);
             v.fog_bytes[fy * v.fog_w + fx] = b;
         }
     }
@@ -1026,7 +1028,7 @@ static int feature_at_work(const GameWorld *world, const FeatureDef *fd,
     float centre[3] = { (float)wx, h + (float)body->cell_h * 0.5f, (float)wy };
     if (!Camera3D_SphereInFrustum(planes, centre, (float)(body->cell_w + body->cell_h)))
         return 0;
-    float shade = Fog_ShowsAt(world, wx, wy) ? 1.0f : 0.5f;
+    float shade = Fog_ShowsGround(world, wx, wy) ? 1.0f : 0.5f;
     int n = 0;
     if (burning && mf->back_on) {
         const SeqTex *s = seq_tex_for(world, fd, UNITS_FEAT_SEQ_BACK_FLAME);
@@ -1126,7 +1128,7 @@ static void draw_features(const GameWorld *world, const float planes[6][4]) {
         b->off_x = (float)s->off_x;
         b->w = (float)s->w;
         b->u0 = 0.0f; b->u1 = 1.0f; b->v0 = 0.0f; b->v1 = 1.0f;
-        b->shade = Fog_ShowsAt(world, wx, wy) ? 1.0f : 0.5f;
+        b->shade = Fog_ShowsGround(world, wx, wy) ? 1.0f : 0.5f;
         float centre[3] = { b->x, (b->top + b->bottom) * 0.5f, b->z };
         if (!Camera3D_SphereInFrustum(planes, centre, (float)(s->w + s->h))) continue;
         nb++;

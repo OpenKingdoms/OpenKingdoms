@@ -18,10 +18,12 @@
  */
 
 #include "tak_battle_config.h"
+#include "tak_fog.h"
 #include "tak_memory.h"
 #include "tak_moveinfo.h"
 #include "tak_occupancy.h"
 #include "tak_pathing.h"
+#include "tak_rules.h"
 #include "tak_sim_hash.h"
 #include "tak_unit.h"
 #include "tak_world.h"
@@ -34,11 +36,19 @@
  * when every shot came to lead a moving target, which moves where the
  * probe's arced shots land. */
 #define SIM_PROBE_HASH 0x7b53f361u
+/* The same battle on a hill with Line of Sight on, so what each side sees
+ * decides what it shoots: once by the original's sight and once by true
+ * 3D sight (D-061). Taken when sight began to follow the original. */
+#define SIM_PROBE_SIGHT_HASH 0x5e4bed3du
+#define SIM_PROBE_SIGHT_3D_HASH 0x161eafd7u
 
 #define PB_TILES   192      /* 16 px tiles per side, so a 3072 px map */
 #define PB_GROUND  64       /* flat height, clear of the water line */
 #define PB_TICKS   1800
 #define PB_SAMPLE  60
+#define PB_HILL_X  1500
+#define PB_HILL_Z  1560
+#define PB_HILL_R  520
 
 enum { PB_DEF_WALKER = 0, PB_DEF_ARCHER, PB_DEF_COUNT };
 
@@ -84,10 +94,11 @@ static void pb_fill_weapon(UnitDef *d) {
 
 /* A flat world with an occupancy layer, two move classes and two
  * synthetic defs. Returns NULL if anything could not be built. */
-static GameWorld *pb_world(void) {
+static GameWorld *pb_world(int sight, uint32_t enhancements) {
     BattleConfig cfg;
     BattleConfig_SetDefaults(&cfg);
-    cfg.line_of_sight = 0;
+    cfg.line_of_sight = sight;
+    cfg.enhancements = enhancements;
     cfg.seed = 0x5eed1234u;
     cfg.players[0].kind = TAK_SLOT_HUMAN;
     cfg.players[1].kind = TAK_SLOT_HUMAN;
@@ -107,6 +118,19 @@ static GameWorld *pb_world(void) {
     w->tnt.heightmap = (uint8_t *)tak_malloc(hn);
     if (!w->tnt.heightmap) return NULL;
     memset(w->tnt.heightmap, PB_GROUND, hn);
+    if (sight) {
+        /* A low cone under the battle, 96 over the plain at its top, so
+         * height buys reach and the ground record has slopes to read. */
+        for (int z = 0; z < w->tnt.height_h; z++)
+            for (int x = 0; x < w->tnt.height_w; x++) {
+                int dx = x * 16 - PB_HILL_X, dz = z * 16 - PB_HILL_Z;
+                if (dx * dx + dz * dz >= PB_HILL_R * PB_HILL_R) continue;
+                int d = 0;
+                while ((d + 1) * (d + 1) <= dx * dx + dz * dz) d++;
+                w->tnt.heightmap[z * w->tnt.height_w + x] =
+                    (uint8_t)(PB_GROUND + 96 * (PB_HILL_R - d) / PB_HILL_R);
+            }
+    }
 
     /* Two footprints, as the shipped GROUND2 and GROUND3 have. A wall
      * of one tile units is thinner than a path cell. */
@@ -122,6 +146,7 @@ static GameWorld *pb_world(void) {
     w->moveinfo.classes[1].max_slope = 30;
 
     if (!Occ_Ensure(w)) return NULL;
+    if (sight && Fog_Init(w) != 0) return NULL;
     TAK_PathCacheReset();
     World_MarkLoaded();
 
@@ -156,8 +181,10 @@ static GameWorld *pb_world(void) {
  * every heading, direction vector and subpixel step through the
  * engine's own trigonometry, and the archers put the aim angle, the
  * spray and the arc through it. */
-static int pb_battle(uint32_t *out_hash, int *out_shots) {
-    if (!pb_world()) return 0;
+static int pb_battle(int sight, uint32_t enhancements, uint32_t *out_hash,
+                     int *out_shots) {
+    GameWorld *w = pb_world(sight, enhancements);
+    if (!w) return 0;
     const int32_t mid_x = 1600, mid_y = 1600;
     int line[8];
     for (int i = 0; i < 8; i++) {
@@ -181,7 +208,12 @@ static int pb_battle(uint32_t *out_hash, int *out_shots) {
 
     uint32_t h = TAK_SIM_HASH_SEED;
     int shots = 0;
+    if (sight) for (int p = 1; p <= 2; p++) Fog_Update(w, p);
     for (int t = 0; t < PB_TICKS; t++) {
+        /* Each side's sight five times a second, as a battle has it. */
+        if (sight)
+            for (int p = 1; p <= 2; p++)
+                if ((t + p) % 12 == 0) Fog_Update(w, p);
         Units_TickEngines();
         if ((t + 1) % PB_SAMPLE == 0) h = TAK_HashU32(h, TAK_SimHash());
         int live = 0;
@@ -197,33 +229,42 @@ static int pb_battle(uint32_t *out_hash, int *out_shots) {
     return 1;
 }
 
-int main(int argc, char **argv) {
-    /* --print takes the number without asserting it, which is how a
-     * deliberate change to the simulation gets its new pin. */
-    int print_only = (argc > 1 && strcmp(argv[1], "--print") == 0);
-
+static int pb_check(const char *what, int sight, uint32_t enhancements,
+                    uint32_t pin, int print_only) {
     uint32_t h = 0;
     int shots = 0;
-    if (!pb_battle(&h, &shots)) {
-        fprintf(stderr, "sim probe: the synthetic battle would not start\n");
+    if (!pb_battle(sight, enhancements, &h, &shots)) {
+        fprintf(stderr, "sim probe: the synthetic battle%s would not start\n", what);
         return 1;
     }
-    printf("sim probe: hash %08x, %d ticks with a shot in the air\n",
-           (unsigned)h, shots);
+    printf("sim probe%s: hash %08x, %d ticks with a shot in the air\n",
+           what, (unsigned)h, shots);
     if (print_only) return 0;
 
     /* A battle where nothing ever flew would pin a number that proves
      * nothing about the paths this gate exists for. */
     if (shots <= 0) {
-        fprintf(stderr, "sim probe: no shot ever flew, the gate is blind\n");
+        fprintf(stderr, "sim probe%s: no shot ever flew, the gate is blind\n", what);
         return 1;
     }
-    if (h != SIM_PROBE_HASH) {
-        fprintf(stderr, "sim probe: hash %08x, expected %08x. This platform "
+    if (h != pin) {
+        fprintf(stderr, "sim probe%s: hash %08x, expected %08x. This platform "
                         "does not agree with the others.\n",
-                (unsigned)h, (unsigned)SIM_PROBE_HASH);
+                what, (unsigned)h, (unsigned)pin);
         return 1;
     }
-    printf("sim probe: agrees with the pinned run\n");
+    printf("sim probe%s: agrees with the pinned run\n", what);
     return 0;
+}
+
+int main(int argc, char **argv) {
+    /* --print takes the numbers without asserting them, which is how a
+     * deliberate change to the simulation gets its new pins. */
+    int print_only = (argc > 1 && strcmp(argv[1], "--print") == 0);
+    int failed = 0;
+    failed |= pb_check("", 0, 0, SIM_PROBE_HASH, print_only);
+    failed |= pb_check(" (sight)", 1, 0, SIM_PROBE_SIGHT_HASH, print_only);
+    failed |= pb_check(" (true 3D sight)", 1, 1u << TAK_ENH_TRUE_3D_SIGHT,
+                       SIM_PROBE_SIGHT_3D_HASH, print_only);
+    return failed;
 }

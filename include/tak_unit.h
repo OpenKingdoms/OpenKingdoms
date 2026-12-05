@@ -756,6 +756,10 @@ typedef struct UnitDef {
     int16_t  body_bottom_px;
     int16_t  body_top_px;
     uint8_t  body_span_set;
+    /* The original's type height in 16.16, read with the span: the highest
+     * vertex of the whole model at rest, never under 0 (legacy:163410,
+     * legacy:270822-270856). Sight reads it. */
+    int32_t  model_top16;
     /* The same model's box across and along, def+0x13a to def+0x14e,
      * which a blast measures to unturned (legacy:245164-245209). */
     int16_t  body_min_x_px, body_max_x_px;
@@ -1455,9 +1459,11 @@ void              Units_ClearInstances(void);
  * it is state a save has to carry. */
 void              Units_FogAnchor(int handle, int sight,
                                   int32_t *out_x, int32_t *out_y);
-/* Where a unit's sight is measured from: its eye, the height of its
- * base plus its model's whole span, and that span (at least 1). */
-void              Units_FogEye(int handle, int32_t *out_eye, int32_t *out_tall);
+/* What sight reads of a unit, in 16.16: the height it stands at (the
+ * ground, the sea's surface for a floater, its altitude for a flyer) and
+ * its model's top over that, the original's type height
+ * (legacy:163410, legacy:270822-270856). src/game/fog.c makes the eye. */
+void              Units_FogBody(int handle, int32_t *out_y16, int32_t *out_top16);
 
 /* ── Restoring a battle from a save ──────────────────────────────
  *
