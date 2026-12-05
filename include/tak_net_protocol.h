@@ -224,8 +224,10 @@
  * its target at its weapon's turnrate. 94: every shot with a flight leads
  * a moving target, unless its weapon sets dontleadtargets. 95: the
  * +UNITNAME and +AI power codes. 96: a computer cut off by water raises
- * its first transport and saves for it, and builds where it can. 98: a
- * veteran pays its weapon's manapershot over its veteran multiplier. */
+ * its first transport and saves for it, and builds where it can. 97: a
+ * Guided shot turns its whole line at its weapon's turnrate and keeps its
+ * speed along it. 98: a veteran pays its weapon's manapershot over its
+ * veteran multiplier. */
 #define TAK_ENGINE_BUILD_ID           98
 
 #define TAK_NET_FRAME_HEADER          3u

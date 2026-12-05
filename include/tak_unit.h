@@ -74,6 +74,7 @@ typedef struct UnitMeshNode {
     uint8_t emit_count;         /* of the piece's first two vertices, below */
     uint8_t _pad;
     float   offset[3];          /* static offset from parent (TA units) */
+    float   half_xz[2];         /* the piece's own vertices' half extents, x and z */
     /* The piece's first two 3DO vertices, node-local: a wake or thrust
      * runs from one toward the other. */
     float   emit[2][3];
@@ -468,15 +469,17 @@ typedef struct ProjectileEffect {
     /* Drawn added to what is under it rather than blended over it. */
     uint8_t  add;
     /* A burst's fire, drawn before the other effects of its pass so the
-     * same burst's dust lies over it. */
+     * same burst's dust lies over it. On a lit weapon's flash: drawn under
+     * every picture of the pass. */
     uint8_t  under;
     /* A ring particle on the far side of its unit, drawn before the units. */
     uint8_t  behind;
+    /* A sparkle's unit's stable id, so a reused slot does not claim it. */
+    uint32_t ring_owner_id;
     /* Provisional: a soft oblong of light, no picture, its half width
      * and height in px. 0 for any other effect. */
     uint8_t  glow_w, glow_h;
-    /* Its brightness and core, 16 times the root of its size against the
-     * original Wisp's flash. */
+    /* Its brightness in 16ths of the original Wisp's flash. */
     uint8_t  glow_root16;
     /* A large body's bloom: flatter in the middle than a strike's flash. */
     uint8_t  glow_flat;
@@ -2232,9 +2235,8 @@ int               Units_IsUnderConstruction(int handle);
  * none has loaded. */
 int               Units_ConstructFxFrames(const char *side_prefix);
 /* The build sparkles a site carries: how many are playing on it now,
- * and how many its ring holds (legacy:198576). */
+ * and its ring's radius in px. */
 int               Units_DebugBuildSparkles(int handle);
-int               Units_DebugBuildSparkleCap(int handle);
 int               Units_DebugBuildSparkleRadius(int handle);
 int               Units_CanStandAt(int handle, int32_t x, int32_t y);
 /* Veteran rank 0..10 (0 = not a veteran). */

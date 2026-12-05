@@ -359,8 +359,12 @@ A Guided weapon may set its own `turnrate`, read in degrees a second
 Each frame its shot turns toward a live target by at most that much,
 and straight onto it when less is left, then moves as a straight shot
 does (legacy:248046-248093). Once its target is gone it flies straight
-on. The engine turns the heading at the rate and aims the climb at the
-target at once.
+on. The engine turns the shot's whole 3D line, climb included, toward the
+target at the rate, in one rotation. The shot leaves with its
+`weaponvelocity` along its line and keeps that speed along the line as
+it turns, as Total Annihilation's missiles do. A shot whose target
+passes over it loops up and over, and one whose target is inside its
+turning circle circles it until its life runs out.
 
 Remote Effect spells and Wandering shots run no test on the way
 (legacy:249842-249950, legacy:249099-249160). So the 17 Remote Effect
