@@ -12833,44 +12833,32 @@ TEST(the_sweep_button_sends_a_builder_to_clear_a_map_feature) {
     printf("(%s cmd=%d) ", fd->name, (int)units[bh].cmd_kind);
     ASSERT_EQ_INT(UNIT_CMD_RECLAIM, (int)units[bh].cmd_kind);
 
-    /* And it goes and clears it, and the mana comes back. The shipped
-     * Death01 flashes once from the tick it is gone (D-044). */
-    int gone = 0;
-    ASSERT_EQ_INT(0, count_effects("Death01"));
-    for (int tk = 0; tk < 20000 && !gone; tk++) {
+    /* And it goes and clears it, and the mana comes back. The feature
+     * then whites out where it stood, keeping its cells and taking no
+     * orders, and goes when the fade ends. */
+    const int blocks = Features_InstanceBlocks(w, feat);
+    int swept = 0;
+    for (int tk = 0; tk < 20000 && !swept; tk++) {
         Units_TickEngines();
-        int32_t nx, ny;
-        gone = (feat >= w->feature_count) ||
-               Features_InstanceCentre(w, feat, &nx, &ny) != 0 ||
-               nx != fx || ny != fy;
-        ASSERT_EQ_INT(gone ? 1 : 0, count_effects("Death01"));
+        ASSERT(feat < w->feature_count);
+        swept = Features_InstanceSwept(w, feat);
     }
     int32_t back = Economy_GetMana(&w->economy, 1);
-    printf("(cleared=%d mana=%d of %d) ", gone, back, (int)fd->energy);
-    ASSERT(gone);
+    printf("(swept=%d mana=%d of %d) ", swept, back, (int)fd->energy);
+    /* The first step of the fade is the sweep's own tick. */
+    ASSERT_EQ_INT(FEATURE_SWEPT_TICKS - 1, swept);
     ASSERT(back > 0);
-
-    /* On the feature's spot and ground, played once through. */
-    int effect = -1, first_frame = -1, effect_count = 0;
-    const ProjectileEffect *effects = Units_GetProjectileEffects(&effect_count);
-    for (int i = 0; i < effect_count; i++) {
-        const char *seq = NULL;
-        int frame = -1;
-        if (!Units_GetEffectInfo(i, NULL, &seq, &frame) ||
-            strcmp(seq, "Death01") != 0) continue;
-        effect = i;
-        first_frame = frame;
-        ASSERT_EQ_INT(fx, effects[i].world_x);
-        ASSERT_EQ_INT(fy, effects[i].world_y);
-        ASSERT_EQ_INT(Terrain_SampleHeight(w, fx, fy), effects[i].height);
-        ASSERT_EQ_INT(0, effects[i].loops);
+    ASSERT_EQ_INT(-1, Features_FindReclaimableAt(w, fx, fy));
+    ASSERT_EQ_INT(0, Features_InstanceShown(w, feat));
+    ASSERT_EQ_INT(blocks, Features_InstanceBlocks(w, feat));
+    int left = 0;
+    for (; left < 4 * FEATURE_SWEPT_TICKS; left++) {
+        int32_t nx, ny;
+        if (feat >= w->feature_count || Features_InstanceCentre(w, feat, &nx, &ny) != 0 ||
+            nx != fx || ny != fy) break;
+        Units_TickEngines();
     }
-    ASSERT(effect >= 0);
-    for (int t = 0; t < 8; t++) Units_TickEngines();
-    int next_frame = -1;
-    ASSERT(Units_GetEffectInfo(effect, NULL, NULL, &next_frame));
-    ASSERT(next_frame > first_frame);
-    for (int t = 0; t < 120; t++) Units_TickEngines();
+    ASSERT_EQ_INT(FEATURE_SWEPT_TICKS - 1, left);
     ASSERT_EQ_INT(0, count_effects("Death01"));
 
     /* The same sweep, on a building. The original resolves a sweep on
@@ -12959,7 +12947,7 @@ TEST(the_sweep_button_sends_a_builder_to_clear_a_map_feature) {
     ASSERT_EQ_INT(th, (int)units[bh].target);
 
     /* And it goes and clears it, and the mana comes back. */
-    gone = 0;
+    int gone = 0;
     for (int tk = 0; tk < 40000 && !gone; tk++) {
         Units_TickEngines();
         w->economy.players[0].regen_per_sec = 0.0f;

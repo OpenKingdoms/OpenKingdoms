@@ -1774,18 +1774,6 @@ pull request, not here.
   legacy:227378-227387), docs/notes/gameflow.md, "A fallen player". The
   manual is silent.
 
-## D-044: A finished sweep plays a flash
-
-- Change: when a sweep takes a feature off the map, the Death01 sequence
-  of the game's deathmagic sheet plays once where it stood. A cancelled
-  sweep, a feature that rots away or one removed any other way plays
-  nothing.
-- Why: ours removes the feature at once, where the original's lingers a
-  moment, so the flash shows the sweep is done.
-- Citation: the original lingers as an animating record and clears its
-  cell with no effect sprite (legacy:127856-127884, legacy:128007).
-  docs/notes/features.md.
-
 ## D-045: Radar and sight jamming, tags for mods
 
 - Change: two unit tags the original never reads, `radardistancejam` and

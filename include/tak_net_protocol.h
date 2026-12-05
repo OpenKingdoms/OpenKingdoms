@@ -227,8 +227,9 @@
  * its first transport and saves for it, and builds where it can. 97: a
  * Guided shot turns its whole line at its weapon's turnrate and keeps its
  * speed along it. 98: a veteran pays its weapon's manapershot over its
- * veteran multiplier. */
-#define TAK_ENGINE_BUILD_ID           98
+ * veteran multiplier. 99: a sweep takes a frame for each energy the
+ * feature holds, and the feature whites out on its cells before it goes. */
+#define TAK_ENGINE_BUILD_ID           99
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u

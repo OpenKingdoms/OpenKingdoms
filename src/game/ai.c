@@ -5286,7 +5286,7 @@ static void ai_find_rubble(const GameWorld *world, const Unit *units,
     for (int i = 0; world->features && i < world->feature_count &&
                     g_ai_rubble_n < AI_RUBBLE_MAX; i++) {
         const struct MapFeature *mf = &world->features[i];
-        if (!mf->rubble) continue;
+        if (!mf->rubble || mf->swept) continue;
         int32_t fx = 0, fy = 0;
         if (Features_InstanceCentre(world, i, &fx, &fy) != 0) continue;
         int near = 0, taken = 0;

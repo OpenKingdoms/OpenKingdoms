@@ -3653,9 +3653,10 @@ static int oq_body(int player, int32_t x, int32_t y) {
     return h >= 0 ? Units_DebugLeaveCorpse(h) : -1;
 }
 
-/* A sweep works off a feature's damage at workertime a tick, paying its
- * energy back, then drops it and opens the cell (legacy:32288-32320,
- * legacy:32366-32396, legacy:127332). Our own building pays its cost (D-015). */
+/* A sweep takes a frame for each energy the feature holds, paying it
+ * back as it goes, then whites it out and opens the cell when the fade ends
+ * (legacy:32288-32320, legacy:32366-32396, legacy:127332). Our own
+ * building pays its cost (D-015). */
 TEST(reclaim_clears_feature_and_pays_mana) {
     GameWorld *w = oq_world();
     ASSERT_NOT_NULL(w);
@@ -3674,9 +3675,10 @@ TEST(reclaim_clears_feature_and_pays_mana) {
     ASSERT_EQ_INT(UNIT_CMD_RECLAIM, oq_unit(b)->cmd_kind);
     ASSERT_EQ_INT(-1, oq_unit(b)->target);
     ASSERT_EQ_INT(tx, oq_unit(b)->reclaim_tile_x);
-    /* 6000 hit points at 60 a tick once it stands at the tree. */
+    /* A frame of the original's for each of its 250 energy, whatever the
+     * builder, once it stands at the tree. */
     const FeatureDef *fd = Features_GetByIndex(OQ_TREE);
-    const int work = (int)((float)fd->damage / Units_GetDef(OQ_BUILDER)->worker_time);
+    const int work = (int)(fd->energy * FEATURE_SWEEP_TICKS_PER_ENERGY);
     int before = w->feature_count, at = 0, gone = 0;
     for (int t = 1; t <= 3000 && !gone; t++) {
         oq_ticks(1);
@@ -3688,6 +3690,14 @@ TEST(reclaim_clears_feature_and_pays_mana) {
     ASSERT(at > 0);
     ASSERT(gone - at >= work - 1);
     ASSERT(gone - at <= work + 1);
+    /* Done, it whites out and keeps its cell through the fade, then goes
+     * and opens it. */
+    ASSERT_EQ_INT(before, w->feature_count);
+    ASSERT_EQ_INT(FEATURE_SWEPT_TICKS - 1, Features_InstanceSwept(w, oq_feature_on(w, tx, tz)));
+    ASSERT_EQ_INT(0, Terrain_IsWalkable(w, fx, fy, 255));
+    oq_ticks(FEATURE_SWEPT_TICKS - 2);
+    ASSERT_EQ_INT(before, w->feature_count);
+    oq_ticks(1);
     ASSERT_EQ_INT(before - 1, w->feature_count);
     ASSERT_EQ_INT(-1, oq_feature_on(w, tx, tz));
     ASSERT_EQ_INT(1, Terrain_IsWalkable(w, fx, fy, 255));
@@ -3725,13 +3735,16 @@ static int oq_other_unit(int a, int b, int c) {
 
 /* Each step a sweeper works on a body restarts its rot countdown
  * (legacy:32394), so a body that would rot before the work is done is
- * fresh when the sweep takes it. A body has no energy and pays nothing. */
+ * fresh when the sweep takes it. The shipped bodies hold no energy and
+ * go at once, so this one is given some to make the work last. */
 TEST(the_sweep_clears_a_corpse_and_keeps_it_from_rotting) {
     GameWorld *w = oq_world();
     ASSERT_NOT_NULL(w);
     /* 320 ticks to rot: longer than the walk, shorter than walk and work. */
     const int rot = 160;
     oq_sweep_defs(rot);
+    FeatureDef *bd = (FeatureDef *)Features_GetByIndex(OQ_BODY);
+    bd->energy = 200.0f;
     /* Room in the purse, so a payment would show. */
     Economy_SpendAvailable(&w->economy, 1, 500000.0f);
     const int tx = 60, tz = 60;
@@ -3751,31 +3764,53 @@ TEST(the_sweep_clears_a_corpse_and_keeps_it_from_rotting) {
     ASSERT_EQ_INT(1, Units_CommandReclaimFeatureSelected(fx, fy));
     ASSERT_EQ_INT(UNIT_CMD_RECLAIM, oq_unit(b)->cmd_kind);
     ASSERT_EQ_INT(tx, oq_unit(b)->reclaim_tile_x);
-    const int work = (int)((float)Features_GetByIndex(OQ_BODY)->damage /
-                           Units_GetDef(OQ_BUILDER)->worker_time);
+    const int work = (int)(bd->energy * FEATURE_SWEEP_TICKS_PER_ENERGY);
     int32_t mana0 = Economy_GetMana(&w->economy, 1);
-    int at = 0, gone = 0, left = -1, lone_rots = 0;
+    int at = 0, swept = 0, gone = 0, left = -1, lone_rots = 0;
     for (int t = 1; t <= 3000 && !gone; t++) {
         oq_ticks(1);
         if (!at && oq_unit(b)->anim_state == UNIT_ANIM_BUILDING) at = t;
         int now = oq_feature_on(w, tx, tz);
         if (now < 0) gone = t;
         else left = Features_InstanceDecomposeTicks(w, now);
+        /* The work ends where the fade starts, not where the body goes. */
+        if (!swept && now >= 0 && Features_InstanceSwept(w, now)) swept = t;
         int lone = oq_feature_on(w, tx, tz + 25);
         if (!lone_rots && (lone < 0 || Features_InstanceSinkTicks(w, lone) > 0))
             lone_rots = t;
     }
-    printf("(at work %d, swept %d, work %d, the other rots at %d, %d left) ",
-           at, gone, work, lone_rots, left);
+    printf("(at work %d, swept %d, gone %d, work %d, the other rots at %d, %d left) ",
+           at, swept, gone, work, lone_rots, left);
     /* Swept, not raised: nobody stands up from the body. */
     ASSERT_EQ_INT(-1, oq_other_unit(b, -1, -1));
     ASSERT(at > 0);
-    ASSERT(gone - at >= work - 1);
-    ASSERT(lone_rots > at && lone_rots < gone);
+    ASSERT(swept > 0 && gone > swept);
+    ASSERT(swept - at >= work - 1);
+    ASSERT(lone_rots > at && lone_rots < swept);
     ASSERT(left >= rot * 2 - 2);
     ASSERT_EQ_INT(1, Terrain_IsWalkable(w, cx, cy, 255));
     ASSERT_EQ_INT(UNIT_CMD_NONE, oq_unit(b)->cmd_kind);
     ASSERT_EQ_INT(-1, oq_unit(b)->reclaim_tile_x);
+    ASSERT(Economy_GetMana(&w->economy, 1) - mana0 >= 199);
+
+    /* A body with no energy, as every shipped one, is swept the tick the
+     * work starts and pays nothing. */
+    bd->energy = 0.0f;
+    ASSERT(oq_body(1, cx, cy) >= 0);
+    ASSERT_EQ_INT(1, Units_CommandReclaimFeatureSelected(fx, fy));
+    mana0 = Economy_GetMana(&w->economy, 1);
+    at = 0;
+    swept = 0;
+    for (int t = 1; t <= 600 && !swept; t++) {
+        oq_ticks(1);
+        if (!at && oq_unit(b)->anim_state == UNIT_ANIM_BUILDING) at = t;
+        int now = oq_feature_on(w, tx, tz);
+        if (now >= 0 && Features_InstanceSwept(w, now)) swept = t;
+    }
+    printf("(no energy: at work %d, swept %d) ", at, swept);
+    ASSERT(at > 0);
+    ASSERT(swept > 0);
+    ASSERT(swept - at <= 1);
     ASSERT_EQ_INT(mana0, Economy_GetMana(&w->economy, 1));
     oq_end();
 }

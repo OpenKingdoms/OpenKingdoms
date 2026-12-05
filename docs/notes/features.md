@@ -240,11 +240,28 @@ branch is gated on `canreclaim` (legacy:187127). The engine's sweep
 also takes down a building of your own, see D-015.
 
 The original keeps a swept feature a moment before it clears the cell,
-and plays no sprite. The engine plays `Death01` where a finished
-sweep's feature stood, see D-044. The archives' `anims/deathmagic.gaf`
-holds two sequences, `Death01` of 20 frames, a dark red dispersal, and
-`PurpleDeath` of 15 frames. Nothing in the game's data ties either to
-a sweep.
+and plays no sprite (legacy:127856-127884, legacy:128007). The record it
+keeps starts at full alpha, and seen in play that moment is a whiteout:
+the feature turns white where it stood and fades in a straight line over
+a unit whiteout's 34 frames, a tree and a sprite feature alike, and its
+cells stay blocked until the fade ends. A sweep shows nothing of its own
+while it works besides the builder's sparkles, so a cancelled one leaves
+no trace.
+
+The engine does the same. A finished sweep sets the instance's `swept`
+countdown, 68 ticks, which is in the hash and in a save. Through it the
+feature keeps its cells and is not drawn as itself, and its model or
+sprite is drawn in white, fading out. It takes no orders, a blast or a
+spark passes it by, and a death or a burn under way stops. When the
+countdown ends the feature goes and its cells open. The 3D view draws
+no fade.
+
+The work counts a stored frame count down two a step
+(legacy:32318-32320, legacy:32366-32371). Timed in the original, that
+count is the feature's `energy`, whatever the builder's `workertime`,
+and a body with none goes at once. The engine takes two of its ticks
+for each energy. While it works the builder shows its falling sparkles
+as when it builds, and the feature shows none.
 
 ## Raising the dead
 

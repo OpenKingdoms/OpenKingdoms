@@ -5426,7 +5426,7 @@ static int sweep_area_take(int h, const UnitMoveLeg *leg) {
     for (int i = 0; i < w->feature_count; i++) {
         const struct MapFeature *mf = &w->features[i];
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-        if (!fd || mf->sink_ticks > 0) continue;
+        if (!fd || mf->sink_ticks > 0 || mf->swept) continue;
         if (!fd->reclaimable && !(raise && fd->resurrectable) &&
             !(animate && fd->animatable))
             continue;
@@ -6730,8 +6730,9 @@ static int unit_reclaim_feature_idx(const Unit *u, const GameWorld *w) {
         if ((int)w->features[i].tile_x == (int)u->reclaim_tile_x &&
             (int)w->features[i].tile_z == (int)u->reclaim_tile_y) {
             /* A body that has started to rot takes no more orders
-             * (legacy:129476, 129501). */
-            return Features_InstanceSinkTicks(w, i) > 0 ? -1 : i;
+             * (legacy:129476, 129501), nor does a swept one fading. */
+            return Features_InstanceSinkTicks(w, i) > 0 ||
+                   Features_InstanceSwept(w, i) ? -1 : i;
         }
     }
     return -1;
@@ -7026,6 +7027,24 @@ static void build_sparkles(Unit *bt, int bt_idx, const UnitDef *btd,
                        radius, height, rising, n, on_idx);
 }
 
+/* A sweep's sparkles: the worker's fallers as it builds, every other
+ * work tick, and none over the feature. */
+static void sweep_sparkles(Unit *u, int u_idx, const UnitDef *def) {
+    if (!g_build_sparkles_on || !def) return;
+    if (u->build_fx_seq++ & 1u) return;
+    int sprite = build_sparkle_sprite(def);
+    if (sprite < 0) return;
+    int radius, count, height;
+    sparkle_ring(def, &radius, &count, &height);
+    count = count * BUILD_WORKER_SHARE16 / 16 > 0 ? count * BUILD_WORKER_SHARE16 / 16 : 1;
+    if (build_sparkles_live(u_idx) >= count) return;
+    const GameWorld *w = World_Get();
+    uint32_t n = unit_deterministic_noise(u->stable_id, u->build_fx_seq, 0x5e3bu);
+    spawn_ring_sparkle(sprite, u->world_x, u->world_y,
+                       unit_fx_height(w, u->world_x, u->world_y, u->flight_alt),
+                       radius, height, 0, n, u_idx);
+}
+
 /* The purple flash a raised unit appears in: PurpleDeath from
  * anims/deathmagic, started on the new unit and drawn over it
  * (legacy:13203, 161486-161493, 197504-197509). */
@@ -7033,17 +7052,6 @@ static void raise_flash(const GameWorld *w, int32_t x, int32_t y) {
     static int sprite = -2;
     if (sprite == -2) {
         sprite = proj_sprite_index("deathmagic", "PurpleDeath");
-        fx_sheet(sprite, 1);
-    }
-    if (sprite >= 0)
-        spawn_unit_fx(sprite, x, y, unit_fx_height(w, x, y, 0.0f));
-}
-
-/* A finished sweep flashes Death01 from the deathmagic sheet (D-044). */
-static void cleanup_flash(const GameWorld *w, int32_t x, int32_t y) {
-    static int sprite = -2;
-    if (sprite == -2) {
-        sprite = proj_sprite_index("deathmagic", "Death01");
         fx_sheet(sprite, 1);
     }
     if (sprite >= 0)
@@ -7063,6 +7071,7 @@ static int unit_tick_raise(Unit *u, const UnitDef *def) {
     const FeatureDef *ffd = (fi >= 0)
         ? Features_GetByIndex(rw->features[fi].global_idx) : NULL;
     int offers = ffd && Features_InstanceSinkTicks(rw, fi) == 0 &&
+                 !Features_InstanceSwept(rw, fi) &&
                  (u->raise_mode ? ffd->animatable : ffd->resurrectable);
     int tdef = offers ? raise_unit_def_for(u, def, ffd) : -1;
     if (tdef < 0) {
@@ -18955,11 +18964,10 @@ static void Units_TickCombat(void) {
                 if (u->cmd_kind == UNIT_CMD_RECLAIM && u->target < 0 &&
                     u->reclaim_tile_x >= 0) {
                     /* Feature sweep. Legacy counts a stored frame count
-                     * down and only then drops the feature record
-                     * (legacy:32318-32320, 32366-32371). We spend the
-                     * feature's hit points at the builder's workertime
-                     * per tick and pay its `energy` back as mana pro
-                     * rata (field parse legacy:127332). */
+                     * down two a step, then whites the feature out
+                     * (legacy:32318-32320, 32366-32371). Grabs give that
+                     * count as the feature's `energy`, whatever the
+                     * builder, paid back pro rata (legacy:127332). */
                     GameWorld *rw = World_Get();
                     int fi = unit_reclaim_feature_idx(u, rw);
                     const FeatureDef *ffd = (fi >= 0)
@@ -18976,12 +18984,11 @@ static void Units_TickCombat(void) {
                     /* Each step of work on a body restarts its rot
                      * countdown, as raising does (legacy:32394). */
                     Features_RefreshDecompose(rw, fi);
-                    float hp_max = (ffd->damage > 0)
-                                 ? (float)ffd->damage : 1.0f;
-                    float worker = (def && def->worker_time > 0.0f)
-                                 ? def->worker_time : 1.0f;
+                    float hp_max = ffd->energy > 0.0f
+                                 ? ffd->energy * FEATURE_SWEEP_TICKS_PER_ENERGY : 1.0f;
                     float prev = u->reclaim_accum;
-                    u->reclaim_accum += worker;
+                    u->reclaim_accum += 1.0f;
+                    sweep_sparkles(u, (int)(u - g_units), def);
                     cloak_hold(u, def, CLOAK_WORK_TICKS);
                     if (u->reclaim_accum > hp_max) u->reclaim_accum = hp_max;
                     if (ffd->energy > 0.0f) {
@@ -18991,10 +18998,7 @@ static void Units_TickCombat(void) {
                             Economy_EarnF(&rw->economy, u->player_id, paid);
                     }
                     if (u->reclaim_accum >= hp_max) {
-                        int32_t fx = 0, fy = 0;
-                        int at = Features_InstanceCentre(rw, fi, &fx, &fy) == 0;
-                        if (Features_SweepInstance(rw, fi) == 0 && at)
-                            cleanup_flash(rw, fx, fy);
+                        Features_BeginSweep(rw, fi);
                         u->cmd_kind = UNIT_CMD_NONE;
                         u->reclaim_tile_x = -1;
                         u->reclaim_tile_y = -1;
@@ -22788,10 +22792,14 @@ static void Units_Submit(TAK_Platform *plat, const struct GameWorld *world,
                          int n) {
     if (!plat || !plat->renderer || !world) return;
     memset(g_debug_run_size, 0, sizeof(g_debug_run_size));
-    if (n <= 0) return;
+    collect_tall_features(world);
+    if (n <= 0) {
+        /* A tall whiteout goes down with no walker on screen too. */
+        flush_tall_features(plat, INT_MAX);
+        return;
+    }
     g_ov_frame++;
 
-    collect_tall_features(world);
     int run_start = 0;
     while (run_start < n) {
         const Unit *u0 = &g_units[g_draw_order[run_start]];
@@ -23092,6 +23100,68 @@ typedef struct StaticMeshInstance {
     float heading, pitch, roll;
 } StaticMeshInstance;
 
+/* One instance's verts into the scratch buffers from `v_off`, through
+ * the node transforms in g_scratch_node_xform. */
+static void static_mesh_project(const struct GameWorld *world, const UnitMesh *m,
+                                const StaticMeshInstance *p, FaceLight fl, int v_off)
+{
+    const int V = m->vert_count;
+    const float cam_x = (float)world->cam_x;
+    const float cam_y = (float)world->cam_y;
+    const float ta    = g_ta_scale;
+    const float tilt  = g_tan_tilt;
+    const float ux = p->world_x;
+    const float uz = p->world_y;
+    const float uh = p->height;
+    const float ch = tak_cosf(p->heading), sh = tak_sinf(p->heading);
+    const float cp = tak_cosf(p->pitch),   sp = tak_sinf(p->pitch);
+    const float cr = tak_cosf(p->roll),    sr = tak_sinf(p->roll);
+    light_mesh_faces(m, g_scratch_node_xform, NULL, 0, p->heading, p->pitch, p->roll, fl);
+    for (int v = 0; v < V; v++) {
+        const uint16_t node = m->vert_node_idx[v];
+        const NodeXform *x  = &g_scratch_node_xform[node];
+        const int i = v_off + v;
+        if (x->hidden) {
+            g_scratch_xy[2*i+0] = 0.0f;
+            g_scratch_xy[2*i+1] = 0.0f;
+            g_scratch_wy[i]     = 0.0f;
+            g_scratch_wet[i]    = 0;
+            g_scratch_hkey[i]   = 0.0f;
+            g_scratch_color[i]  = 0;
+            g_scratch_uv[2*i+0] = 0.0f;
+            g_scratch_uv[2*i+1] = 0.0f;
+            continue;
+        }
+        const float lx = m->positions[3*v+0];
+        const float ly = m->positions[3*v+1];
+        const float lz = m->positions[3*v+2];
+        const float mx = x->rot[0]*lx + x->rot[1]*ly + x->rot[2]*lz + x->trans[0];
+        const float my = x->rot[3]*lx + x->rot[4]*ly + x->rot[5]*lz + x->trans[1];
+        const float mz = x->rot[6]*lx + x->rot[7]*ly + x->rot[8]*lz + x->trans[2];
+        /* Roll about the model's forward axis, then pitch the
+         * nose, then the same yaw + handedness mirror the unit
+         * path uses (see submit_run). */
+        const float ax = cr*mx - sr*my;
+        const float ay = sr*mx + cr*my;
+        const float by = cp*ay - sp*mz;
+        const float bz = sp*ay + cp*mz;
+        const float rx = -(ch * ax + sh * bz);
+        const float rz = -(sh * ax - ch * bz);
+        const float wx = ux + rx * ta;
+        const float wy =      by * ta + uh;
+        const float wz = uz + rz * ta;
+        g_scratch_xy[2*i+0] = wx - cam_x;
+        g_scratch_xy[2*i+1] = wz - cam_y - wy * tilt;
+        g_scratch_wy[i]     = wy;
+        g_scratch_wet[i]    = 0;
+        g_scratch_hkey[i]   = model_height_key(by);
+        g_scratch_color[i]  = g_lit_color[v];
+        g_scratch_uv[2*i+0] = m->uvs[2*v+0] + g_lit_du[v];
+        g_scratch_uv[2*i+1] = m->uvs[2*v+1] + g_lit_dv[v];
+        g_scratch_row[i]    = g_lit_row[v];
+    }
+}
+
 /* One merged run: every instance here shares a mesh, so the whole
  * group goes out in one height ordered pass, the same rule the
  * unit path draws by (emit_height_ordered). */
@@ -23116,71 +23186,14 @@ static void submit_static_mesh_run(TAK_Platform *plat,
     if (ensure_scratch(V, m->tri_count * 3) != 0) return;
     compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !all_pieces);
 
-    const float cam_x = (float)world->cam_x;
-    const float cam_y = (float)world->cam_y;
-    const float ta    = g_ta_scale;
-    const float tilt  = g_tan_tilt;
-
     for (int start = 0; start < n; start += per_chunk) {
         int cn = n - start;
         if (cn > per_chunk) cn = per_chunk;
         const int total_verts = cn * V;
         if (ensure_scratch(total_verts, cn * m->tri_count * 3) != 0) continue;
 
-        for (int ci = 0; ci < cn; ci++) {
-            const StaticMeshInstance *p = &inst[start + ci];
-            const float ux = p->world_x;
-            const float uz = p->world_y;
-            const float uh = p->height;
-            const float ch = tak_cosf(p->heading), sh = tak_sinf(p->heading);
-            const float cp = tak_cosf(p->pitch),   sp = tak_sinf(p->pitch);
-            const float cr = tak_cosf(p->roll),    sr = tak_sinf(p->roll);
-            const int v_off = ci * V;
-            light_mesh_faces(m, g_scratch_node_xform, NULL, 0, p->heading, p->pitch, p->roll, fl);
-            for (int v = 0; v < V; v++) {
-                const uint16_t node = m->vert_node_idx[v];
-                const NodeXform *x  = &g_scratch_node_xform[node];
-                const int i = v_off + v;
-                if (x->hidden) {
-                    g_scratch_xy[2*i+0] = 0.0f;
-                    g_scratch_xy[2*i+1] = 0.0f;
-                    g_scratch_wy[i]     = 0.0f;
-                    g_scratch_wet[i]    = 0;
-                    g_scratch_hkey[i]   = 0.0f;
-                    g_scratch_color[i]  = 0;
-                    g_scratch_uv[2*i+0] = 0.0f;
-                    g_scratch_uv[2*i+1] = 0.0f;
-                    continue;
-                }
-                const float lx = m->positions[3*v+0];
-                const float ly = m->positions[3*v+1];
-                const float lz = m->positions[3*v+2];
-                const float mx = x->rot[0]*lx + x->rot[1]*ly + x->rot[2]*lz + x->trans[0];
-                const float my = x->rot[3]*lx + x->rot[4]*ly + x->rot[5]*lz + x->trans[1];
-                const float mz = x->rot[6]*lx + x->rot[7]*ly + x->rot[8]*lz + x->trans[2];
-                /* Roll about the model's forward axis, then pitch the
-                 * nose, then the same yaw + handedness mirror the unit
-                 * path uses (see submit_run). */
-                const float ax = cr*mx - sr*my;
-                const float ay = sr*mx + cr*my;
-                const float by = cp*ay - sp*mz;
-                const float bz = sp*ay + cp*mz;
-                const float rx = -(ch * ax + sh * bz);
-                const float rz = -(sh * ax - ch * bz);
-                const float wx = ux + rx * ta;
-                const float wy =      by * ta + uh;
-                const float wz = uz + rz * ta;
-                g_scratch_xy[2*i+0] = wx - cam_x;
-                g_scratch_xy[2*i+1] = wz - cam_y - wy * tilt;
-                g_scratch_wy[i]     = wy;
-                g_scratch_wet[i]    = 0;
-                g_scratch_hkey[i]   = model_height_key(by);
-                g_scratch_color[i]  = g_lit_color[v];
-                g_scratch_uv[2*i+0] = m->uvs[2*v+0] + g_lit_du[v];
-                g_scratch_uv[2*i+1] = m->uvs[2*v+1] + g_lit_dv[v];
-                g_scratch_row[i]    = g_lit_row[v];
-            }
-        }
+        for (int ci = 0; ci < cn; ci++)
+            static_mesh_project(world, m, &inst[start + ci], fl, ci * V);
 
         if (emit_depth(plat, m, cn, total_verts, 0) != 0)
             emit_height_ordered(plat, m, cn, total_verts);
@@ -24354,6 +24367,57 @@ static void blit_feature_frame(SDL_Renderer *r,
     SDL_DestroyTexture(tex);
 }
 
+/* The whiteout's alpha of a swept feature, fading with its countdown. */
+static int swept_alpha(const struct MapFeature *mf) {
+    const int a = 255 * mf->swept / FEATURE_SWEPT_TICKS;
+    return a > 255 ? 255 : a;
+}
+
+/* 1 when feature `i` draws: shown, or swept and where the fog would
+ * show it standing, as its whiteout. */
+static int feature_drawn(const struct GameWorld *world, int i) {
+    const struct MapFeature *mf = &world->features[i];
+    if (!mf->swept) return Features_InstanceShown(world, i);
+    const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
+    int32_t x = mf->world_x, y = mf->world_y;
+    if (!fd || !fd->object[0]) Features_InstanceCentre(world, i, &x, &y);
+    return Fog_ShowsFeatureAt(world, fd ? fd->no_draw_under_gray : 0, x, y);
+}
+
+/* A copy of the frame in white with its own coverage kept, to free. */
+static uint8_t *feature_frame_white(const FeatureSprite *fs, int f) {
+    const uint32_t *pix = fs->frame_pixels[f];
+    const int w = fs->frame_w[f], h = fs->frame_h[f];
+    if (!pix || w <= 0 || h <= 0) return NULL;
+    const size_t bytes = (size_t)w * (size_t)h * 4u;
+    uint8_t *white = (uint8_t *)tak_malloc(bytes);
+    if (!white) return NULL;
+    memcpy(white, pix, bytes);
+    for (size_t p = 0; p < bytes; p += 4) white[p] = white[p + 1] = white[p + 2] = 255;
+    return white;
+}
+
+/* A swept feature's whiteout: the frame in white, faded by `alpha`. */
+static void blit_feature_frame_white(SDL_Renderer *r, const FeatureSprite *fs,
+                                     int frame_idx, int sx, int sy, int alpha) {
+    if (alpha <= 0) return;
+    uint8_t *white = feature_frame_white(fs, frame_idx);
+    if (!white) return;
+    const int w = fs->frame_w[frame_idx], h = fs->frame_h[frame_idx];
+    SDL_Texture *tex = SDL_CreateTexture(r,
+        SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (tex) {
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureAlphaMod(tex, (Uint8)alpha);
+        SDL_UpdateTexture(tex, NULL, white, w * 4);
+        const SDL_Rect dst = { sx - fs->frame_off_x[frame_idx],
+                               sy - fs->frame_off_y[frame_idx], w, h };
+        SDL_RenderCopy(r, tex, NULL, &dst);
+        SDL_DestroyTexture(tex);
+    }
+    tak_free(white);
+}
+
 /* A feature dying or burning shows the frame the simulation has reached
  * of its death or burn sequence, its shadow under it, and while it burns
  * the back flame behind and the front flame before it
@@ -24412,7 +24476,7 @@ static int feature_screen_anchor(const struct GameWorld *world, int i,
     if (sx < -128 || sy < -128 ||
         sx > world->viewport_w + 128 ||
         sy > world->viewport_h + 128) return 0;
-    if (!Features_InstanceShown(world, i)) return 0;
+    if (!feature_drawn(world, i)) return 0;
     *out_sx = sx;
     *out_sy = sy;
     return 1;
@@ -24422,6 +24486,11 @@ static int feature_screen_anchor(const struct GameWorld *world, int i,
  * frames, each picture for its own count (legacy:255756-255795). */
 static int feature_frame_now(const FeatureSprite *fs) {
     return GAF_LoopPicture(fs->hold, fs->num_frames, Units_ViewFrame());
+}
+
+/* Scenery 10 high or more, which the row pass draws among the units. */
+static int feature_tall(const FeatureDef *fd) {
+    return (fd->height & 0xff) >= 10;
 }
 
 static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
@@ -24460,6 +24529,13 @@ static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
             continue;
         }
         const struct MapFeature *mf = &world->features[i];
+        if (mf->swept) {
+            /* Its whiteout, where it stood, casting no shadow. A tall one
+             * fades once in its row instead. */
+            if (!feature_tall(fd))
+                blit_feature_frame_white(r, fs, feature_frame_now(fs), sx, sy, swept_alpha(mf));
+            continue;
+        }
         if (mf->fx == FEATURE_FX_DYING || mf->fx == FEATURE_FX_BURNING) {
             render_feature_at_work(world, r, fd, mf, sx, sy);
             continue;
@@ -24489,18 +24565,20 @@ static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
  * row (legacy:210713-210733). The height kept is the low byte of the
  * feature's `height` (legacy:127053-127054). The classic view lays all
  * scenery under the fog before any unit, so a tall feature goes down
- * again, body only, over each unit that stood behind it. */
+ * again, body only, over each unit that stood behind it. A swept one
+ * is not laid with the ground and goes down once, in its row. */
 typedef struct TallFeature {
     int            row;       /* map row of the anchor cell */
     int            idx;       /* world->features index, for ties */
     int            sx, sy;
     int            frame;
+    int            fade;      /* swept: its whiteout's alpha, else 0 */
     FeatureSprite *fs;
     SDL_Rect       rect;      /* where the sprite lands */
 } TallFeature;
 static TallFeature *g_tall;
 static int          g_tall_cap, g_tall_count, g_tall_next;
-/* Screen boxes of the walkers drawn so far this frame. */
+/* Screen boxes of the walkers and tall whiteouts drawn so far this frame. */
 static SDL_Rect     g_drawn_box[TAK_MAX_UNITS];
 static int          g_drawn_count;
 
@@ -24528,7 +24606,7 @@ static void collect_tall_features(const struct GameWorld *world) {
         if (mf->tile_x * 16 < x0 || mf->tile_x * 16 > x1 ||
             mf->tile_z * 16 < y0 || mf->tile_z * 16 > y1) continue;
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-        if (!fd || fd->object[0] || (fd->height & 0xff) < 10) continue;
+        if (!fd || fd->object[0] || !feature_tall(fd)) continue;
         if (mf->fx == FEATURE_FX_DYING || mf->fx == FEATURE_FX_BURNING) continue;
         int sx = 0, sy = 0;
         if (!feature_screen_anchor(world, i, &sx, &sy)) continue;
@@ -24554,6 +24632,7 @@ static void collect_tall_features(const struct GameWorld *world) {
         t->sx = sx;
         t->sy = sy;
         t->frame = f;
+        t->fade = mf->swept ? swept_alpha(mf) : 0;
         t->fs = fs;
         t->rect.x = sx - fs->frame_off_x[f];
         t->rect.y = sy - fs->frame_off_y[f];
@@ -24570,6 +24649,7 @@ static void collect_tall_features(const struct GameWorld *world) {
 typedef struct TallTex {
     const FeatureSprite *fs;
     int           frame;
+    int           white;      /* the frame in white, for a whiteout */
     SDL_Texture  *tex;
     SDL_Renderer *owner;
     uint32_t      owner_gen, epoch, used;
@@ -24577,14 +24657,18 @@ typedef struct TallTex {
 static TallTex  g_tall_tex[TALL_TEX_SLOTS];
 static uint32_t g_tall_tex_clock;
 
-static SDL_Texture *tall_tex_for(SDL_Renderer *r, const FeatureSprite *fs, int f) {
+static SDL_Texture *tall_tex_for(SDL_Renderer *r, const FeatureSprite *fs, int f,
+                                 int white) {
     if (g_live_renderer_gen == 0 || !fs->frame_pixels[f]) return NULL;
     TallTex *free_slot = NULL, *oldest = NULL;
     for (int i = 0; i < TALL_TEX_SLOTS; i++) {
         TallTex *t = &g_tall_tex[i];
         const int live = t->tex && t->owner == r && t->owner_gen == g_live_renderer_gen &&
                          t->epoch == g_proj_art_epoch;
-        if (live && t->fs == fs && t->frame == f) { t->used = ++g_tall_tex_clock; return t->tex; }
+        if (live && t->fs == fs && t->frame == f && t->white == white) {
+            t->used = ++g_tall_tex_clock;
+            return t->tex;
+        }
         if (!live) {
             t->tex = NULL;   /* another renderer's, never touched */
             if (!free_slot) free_slot = t;
@@ -24600,9 +24684,14 @@ static SDL_Texture *tall_tex_for(SDL_Renderer *r, const FeatureSprite *fs, int f
                                          fs->frame_w[f], fs->frame_h[f]);
     if (!tex) return NULL;
     SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-    SDL_UpdateTexture(tex, NULL, fs->frame_pixels[f], fs->frame_w[f] * 4);
+    uint8_t *pix = white ? feature_frame_white(fs, f) : NULL;
+    if (white && !pix) { SDL_DestroyTexture(tex); return NULL; }
+    SDL_UpdateTexture(tex, NULL, white ? (const void *)pix : fs->frame_pixels[f],
+                      fs->frame_w[f] * 4);
+    tak_free(pix);
     pick->fs = fs;
     pick->frame = f;
+    pick->white = white;
     pick->tex = tex;
     pick->owner = r;
     pick->owner_gen = g_live_renderer_gen;
@@ -24623,8 +24712,9 @@ static void tall_tex_release(void) {
     }
 }
 
-/* Lays the tall features of every row before `row` over the walkers
- * drawn so far, clipped to each walker's box so nothing else moves. */
+/* Lays the tall features of every row before `row` over the walkers and
+ * whiteouts drawn so far, clipped to each one's box so nothing else moves.
+ * A swept one's whiteout is not on the ground, so it goes down once, whole. */
 static void flush_tall_features(TAK_Platform *plat, int row) {
     if (!tall_feature_before(row)) return;
     depth_close();
@@ -24635,11 +24725,25 @@ static void flush_tall_features(TAK_Platform *plat, int row) {
     int changed = 0;
     for (; g_tall_next < g_tall_count && g_tall[g_tall_next].row < row; g_tall_next++) {
         const TallFeature *t = &g_tall[g_tall_next];
+        if (t->fade > 0) {
+            if (changed) SDL_RenderSetClipRect(r, clipped ? &prev : NULL);
+            changed = 0;
+            /* A tall feature of a later row goes down again over it. */
+            if (g_drawn_count < TAK_MAX_UNITS) g_drawn_box[g_drawn_count++] = t->rect;
+            SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame, 1);
+            if (!tex) {
+                blit_feature_frame_white(r, t->fs, t->frame, t->sx, t->sy, t->fade);
+                continue;
+            }
+            SDL_SetTextureAlphaMod(tex, (Uint8)t->fade);
+            SDL_RenderCopy(r, tex, NULL, &t->rect);
+            continue;
+        }
         for (int k = 0; k < g_drawn_count; k++) {
             SDL_Rect cut;
             if (!SDL_IntersectRect(&t->rect, &g_drawn_box[k], &cut)) continue;
             if (clipped && !SDL_IntersectRect(&cut, &prev, &cut)) continue;
-            SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame);
+            SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame, 0);
             if (!tex) continue;
             SDL_RenderSetClipRect(r, &cut);
             SDL_RenderCopy(r, tex, NULL, &t->rect);
@@ -24735,19 +24839,20 @@ enum { UNITS_SHADOW_NONE = 0, UNITS_SHADOW_GROUND = 1, UNITS_SHADOW_IN_ROW = 2 }
 
 /* A wall (isfeature) casts its shadow as the feature it becomes, whatever its
  * noshadow, just before its own body so it falls across the wall behind, as in
- * the original. Every other shadow goes down before any body. */
-static int Units_ShadowPass(const UnitDef *d, int under_construction) {
-    if (!d || d->floater || under_construction) return UNITS_SHADOW_NONE;
+ * the original. Every other shadow goes down before any body. A whiteout
+ * casts none: grabs of the original show bare ground through the fade. */
+static int Units_ShadowPass(const Unit *u, const UnitDef *d) {
+    if (!d || d->floater || u->under_construction || u->magic_death) return UNITS_SHADOW_NONE;
     if (d->no_shadow && !d->is_feature) return UNITS_SHADOW_NONE;
     return d->is_feature ? UNITS_SHADOW_IN_ROW : UNITS_SHADOW_GROUND;
 }
 
 static int unit_casts_shadow(const Unit *u, const UnitDef *d) {
-    return Units_ShadowPass(d, u->under_construction) != UNITS_SHADOW_NONE;
+    return Units_ShadowPass(u, d) != UNITS_SHADOW_NONE;
 }
 
 static int unit_shadow_in_row(const Unit *u, const UnitDef *d) {
-    return Units_ShadowPass(d, u->under_construction) == UNITS_SHADOW_IN_ROW;
+    return Units_ShadowPass(u, d) == UNITS_SHADOW_IN_ROW;
 }
 
 /* A model feature casts a silhouette unless its file says noshadow, as in
@@ -25536,6 +25641,53 @@ void Units_RenderFeatures(const struct GameWorld *world, TAK_Platform *plat) {
     render_features(world, plat);
 }
 
+/* A swept model feature's whiteout, in white and faded out through the
+ * silhouette group a unit's whiteout uses, in the pass that draws the
+ * standing ones. A swept sprite fades in the sprite and row passes. */
+static void submit_swept_models(TAK_Platform *plat, const struct GameWorld *world) {
+    if (!plat || !plat->renderer || !world->features) return;
+    for (int i = 0; i < world->feature_count; i++) {
+        const struct MapFeature *mf = &world->features[i];
+        if (!mf->swept) continue;
+        const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
+        if (!fd || !fd->object[0]) continue;
+        const int32_t x = mf->world_x, y = mf->world_y;
+        if (x < world->cam_x - 256 || x > world->cam_x + world->viewport_w + 256 ||
+            y < world->cam_y - 256 || y > world->cam_y + world->viewport_h + 256)
+            continue;
+        if (!feature_drawn(world, i)) continue;
+        const int alpha = swept_alpha(mf);
+        const int c = (mf->color_idx >= 0 && mf->color_idx <= 11) ? mf->color_idx : 0;
+        const UnitMesh *m = corpse_model_mesh(mf->global_idx, c);
+        if (!m || m->vert_count == 0 ||
+            ensure_scratch(m->vert_count, m->tri_count * 3) != 0) continue;
+        const StaticMeshInstance si = { (float)x, (float)y,
+            corpse_ground_height(world, mf), angle16_to_heading(mf->heading),
+            angle16_to_heading(mf->pitch), angle16_to_heading(mf->roll) };
+        compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !CORPSE_ALL_PIECES);
+        static_mesh_project(world, m, &si, feature_light(fd), 0);
+        SDL_Rect box;
+        if (silhouette_prepare(m, m->vert_count, &box) != 0) continue;
+        if (silhouette_open(plat) != 0) {
+            /* No offscreen target: white faces straight onto the scene. */
+            for (int v = 0; v < m->vert_count; v++) {
+                const uint32_t va = (g_scratch_color[v] >> 24) * (uint32_t)alpha / 255u;
+                g_scratch_color[v] = (va << 24) | 0x00FFFFFFu;
+            }
+            SDL_BlendMode was = SDL_BLENDMODE_BLEND;
+            SDL_GetRenderDrawBlendMode(plat->renderer, &was);
+            SDL_SetRenderDrawBlendMode(plat->renderer, SDL_BLENDMODE_BLEND);
+            silhouette_draw(plat, m, m->vert_count, 0);
+            SDL_SetRenderDrawBlendMode(plat->renderer, was);
+            continue;
+        }
+        g_sil.alpha = alpha;
+        g_sil.pal = NULL;
+        silhouette_add(plat, m, m->vert_count, box);
+        silhouette_close(plat);
+    }
+}
+
 void Units_Render(const struct GameWorld *world, TAK_Platform *plat) {
     if (!world || !plat) return;
     g_live_renderer_gen = plat->renderer_gen;
@@ -25549,6 +25701,7 @@ void Units_Render(const struct GameWorld *world, TAK_Platform *plat) {
      * so their models go out before the units, their shadows first. */
     render_feature_shadows(world, plat);
     submit_corpse_models(plat, world);
+    submit_swept_models(plat, world);
     /* Shadows go down before any unit body, the order the original
      * draws them in per unit (legacy:197243). */
     const int draw_n = build_draw_order(world);

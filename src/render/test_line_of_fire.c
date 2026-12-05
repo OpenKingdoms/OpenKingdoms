@@ -1473,7 +1473,39 @@ TEST(a_cannon_fells_a_tree_to_its_stump) {
     ASSERT_EQ_INT(FD_SMUDGE, w->features[t].global_idx);
     ASSERT_EQ_INT(1, Terrain_IsWalkable(w, x, y, 255));
     lf_end();
+
+    /* A swept tree only fades: a ball and a torch pass it by, a death
+     * under way stops, and it goes when its whiteout ends, leaving no stump. */
+    w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    int c = lf_spawn(LF_CANNON, 1, LF_SX, LF_ROW);
+    int f = lf_spawn(LF_TORCH, 1, LF_SX + 64, LF_ROW);
+    t = lf_place(w, FD_TREE, 90, 90);
+    int d = lf_place(w, FD_TREE, 96, 90);
+    ASSERT(c >= 0 && f >= 0 && t >= 0 && d >= 0);
+    const int count = w->feature_count;
+    int32_t dx = 96 * 16 + 8;
+    lf_ticks(4);
+    ASSERT(Units_DebugBlastAt(c, 0, dx, y));
+    ASSERT_EQ_INT(FEATURE_FX_DYING, w->features[d].fx);
+    ASSERT_EQ_INT(0, Features_BeginSweep(w, t));
+    ASSERT_EQ_INT(0, Features_BeginSweep(w, d));
+    ASSERT(Units_DebugBlastAt(c, 0, x, y));
+    ASSERT(Units_DebugBlastAt(f, 0, x, y));
+    for (int k = 0; k < FEATURE_SWEPT_TICKS - 1; k++) {
+        lf_ticks(1);
+        ASSERT_EQ_INT(count, w->feature_count);
+        ASSERT_EQ_INT(FEATURE_FX_NONE, w->features[t].fx);
+        ASSERT_EQ_INT(FD_TREE, w->features[d].global_idx);
+    }
+    ASSERT_EQ_INT(0, Terrain_IsWalkable(w, x, y, 255));
+    lf_ticks(1);
+    ASSERT_EQ_INT(count - 2, w->feature_count);
+    ASSERT_EQ_INT(1, Terrain_IsWalkable(w, x, y, 255));
+    ASSERT_EQ_INT(1, Terrain_IsWalkable(w, dx, y, 255));
+    lf_end();
 }
+
 
 /* A wall of 12000 takes six balls to drop to its lower stage, which
  * still blocks, and five more to fall to rubble that does not. The
