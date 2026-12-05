@@ -284,7 +284,7 @@ static float ai_weight_of(int player_id, int def_idx) {
     if (def_idx < 0 || def_idx >= AI_MAX_DEFS) return 50.0f;
     /* On a mission a profile line multiplies the 100 a type starts at and
      * clamps it, so any weight of 1 or more is 100 (legacy:19792,
-     * legacy:20087-20095, the product at 0x410ce3-0x410ce9). */
+     * legacy:20087-20095). */
     if (ai_on_mission(World_Get())) {
         if (!g_ai_listed[def_idx]) return 100.0f;
         int w = (int)(g_ai_weight[def_idx] * 100.0f);
