@@ -463,14 +463,10 @@ int Units_OrderRepair(int handle, int target_handle) {
     g_repair_calls++;
     return 1;
 }
-int Occ_QueryTileStatic(const struct GameWorld *w, int tx, int ty, int player_id) {
-    (void)w; (void)tx; (void)ty; (void)player_id;
-    return 0;
-}
-int Terrain_IsWalkable(const struct GameWorld *world, int32_t world_x, int32_t world_y,
-                       int max_slope) {
-    (void)world; (void)world_x; (void)world_y; (void)max_slope;
-    return 1;
+int Units_IsBuildSiteClearWithout(int def_idx, int32_t world_x, int32_t world_y,
+                                  int without) {
+    (void)without;
+    return Units_IsBuildSiteClear(def_idx, world_x, world_y);
 }
 
 int Units_BeginBuildingForUnit(int builder_handle,

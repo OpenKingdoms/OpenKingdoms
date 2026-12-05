@@ -2438,6 +2438,10 @@ int               Units_IsBuildSiteClear(int def_idx,
 int               Units_IsBuildSiteClearFacing(int def_idx,
                                                 int32_t world_x, int32_t world_y,
                                                 int facing);
+/* The same with one unit taken away, as a building about to go would be. */
+int               Units_IsBuildSiteClearWithout(int def_idx,
+                                                int32_t world_x, int32_t world_y,
+                                                int without);
 /* The cursor's test as a seat knows the site: ground it never saw is
  * refused, and units count only where it sees now (legacy:39263-39305,
  * 218741-218806). A viewer below 1 sees everything. */
