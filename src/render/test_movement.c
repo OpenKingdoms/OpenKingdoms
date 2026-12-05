@@ -1202,6 +1202,15 @@ TEST(a_wide_unit_walks_a_corridor_its_own_width) {
     }
 }
 
+/* Whether any tile of a walker's two tile body lies in the map's border. */
+static int mv_body_in_border(const GameWorld *w, const Unit *u) {
+    int tx = (int)((u->world_x - 8) / 16), ty = (int)((u->world_y - 8) / 16);
+    for (int z = ty; z < ty + 2; z++)
+        for (int x = tx; x < tx + 2; x++)
+            if (Terrain_IsBorderCell(w, x, z)) return 1;
+    return 0;
+}
+
 /* A map closes ground with its own mark, 0xFFFC in the feature layer,
  * whatever the slope says (legacy:225023, :219659). Here the ground is
  * flat and a marked wall with one gap lies across the walker's line. */
@@ -1286,6 +1295,60 @@ TEST(ground_the_map_marks_impassable_is_walked_round) {
     ASSERT(!wall_open);
     ASSERT(gap_open);
     ASSERT_EQ_INT(0, on_mark);
+    ASSERT(arrived);
+    mv_end();
+
+    /* The original also closes the last two columns and the rows past the
+     * camera's south stop after loading (legacy:224660-224714). A walker
+     * sent into that border stops short of it, and one a mission sets down
+     * in it walks out into the map. Ground 64 high closes rows 186 to 190. */
+    w = mv_world();
+    ASSERT_NOT_NULL(w);
+    ASSERT_EQ_INT(0, Terrain_IsBorderCell(w, 100, 185));
+    ASSERT_EQ_INT(1, Terrain_IsBorderCell(w, 100, 186));
+    ASSERT_EQ_INT(1, Terrain_IsBorderCell(w, 190, 100));
+    ASSERT_EQ_INT(0, Terrain_IsBorderCell(w, 189, 100));
+    ASSERT_EQ_INT(0, Terrain_IsWalkable(w, 100 * 16 + 8, 186 * 16 + 8, 30));
+
+    static const int32_t goal[2][2] = { { 1500, 3060 }, { 3060, 1500 } };
+    for (int k = 0; k < 2; k++) {
+        int hk = Units_Spawn(MV_DEF_WALKER, 1, 0, goal[k][0] - (k ? 400 : 0),
+                             goal[k][1] - (k ? 0 : 400));
+        ASSERT(hk >= 0);
+        Units_DebugSetAggro(hk, UNIT_AGGRO_PASSIVE);
+        Units_CommandMoveUnit(hk, goal[k][0], goal[k][1]);
+        int in_border = 0;
+        for (int i = 0; i < 1200; i++) {
+            Units_TickEngines();
+            in_border += mv_body_in_border(w, mv_unit(hk));
+        }
+        const Unit *u = mv_unit(hk);
+        printf("(sent to %d,%d, stopped at %d,%d) ", goal[k][0], goal[k][1],
+               (int)u->world_x, (int)u->world_y);
+        ASSERT_EQ_INT(0, in_border);
+        /* It gets within a few cells of the border. */
+        ASSERT(k ? u->world_x >= 3040 - 64 : u->world_y >= 2976 - 64);
+        Units_DebugRemove(hk);
+    }
+
+    /* Set down in the border, it walks in and not further out. */
+    h = Units_Spawn(MV_DEF_WALKER, 1, 0, 1500, 3020);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    Units_CommandMoveUnit(h, 1500, 3060);
+    int32_t far_y = 3020;
+    for (int i = 0; i < 300; i++) {
+        Units_TickEngines();
+        if (mv_unit(h)->world_y > far_y) far_y = mv_unit(h)->world_y;
+    }
+    printf("(set down at 1500,3020, sent out, got to y %d) ", (int)far_y);
+    ASSERT(far_y <= 3020 + 2);
+    Units_CommandMoveUnit(h, 1500, 2700);
+    arrived = 0;
+    for (int i = 0; i < 1200 && !arrived; i++) {
+        Units_TickEngines();
+        if (mv_dist2(mv_unit(h), 1500, 2700) <= 32 * 32) arrived = 1;
+    }
     ASSERT(arrived);
     mv_end();
 }
@@ -2173,9 +2236,10 @@ TEST(the_landing_test_is_the_originals) {
     ASSERT_EQ_INT(0, Units_DebugCanLandAt(drag, 800, 1504));
     ASSERT_EQ_INT(0, Units_DebugCanLandAt(drag, 125 * 16 + 32, 1504));
     ASSERT_EQ_INT(1, Units_DebugCanLandAt(drag, 128 * 16 + 32, 1504));
-    /* The footprint must stop short of the last column. */
-    ASSERT_EQ_INT(1, Units_DebugCanLandAt(drag, 187 * 16 + 32, 1504));
-    ASSERT_EQ_INT(0, Units_DebugCanLandAt(drag, 188 * 16 + 32, 1504));
+    /* The footprint must stop short of the border, the last two columns
+     * here (legacy:224662-224672). */
+    ASSERT_EQ_INT(1, Units_DebugCanLandAt(drag, 186 * 16 + 32, 1504));
+    ASSERT_EQ_INT(0, Units_DebugCanLandAt(drag, 187 * 16 + 32, 1504));
     /* One corner a step under the sea refuses its cells. */
     uint8_t *corner = &w->tnt.heightmap[100 * w->tnt.height_w + 170];
     *corner = (uint8_t)(MV_WATER - 1);

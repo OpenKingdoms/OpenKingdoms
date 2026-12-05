@@ -77,6 +77,12 @@ int Terrain_IsWalkable(const struct GameWorld *world,
                        int32_t world_x, int32_t world_y,
                        int max_slope);
 
+/* Whether a 16 px cell lies in the border the original closes after
+ * loading a map: the last two columns, the rows that draw above the top,
+ * and those that draw past the camera's south stop (legacy:224660-224714).
+ * Every mover and every build site keeps off it, flyers aside. */
+int Terrain_IsBorderCell(const struct GameWorld *world, int cx, int cz);
+
 /* Bounds + corner-delta slope alone, without the blocking-feature
  * half. Build placement runs the two separately because the yardmap
  * decides per cell whether features count (legacy:218831). */

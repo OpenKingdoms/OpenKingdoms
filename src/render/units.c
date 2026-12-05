@@ -4759,6 +4759,10 @@ static int32_t unit_drawn_y(const GameWorld *world, const Unit *u) {
                                + Units_DrawnAlt(world, u), g_tan_tilt);
 }
 
+int32_t Units_DrawnY(const GameWorld *world, const Unit *u) {
+    return world && u ? unit_drawn_y(world, u) : 0;
+}
+
 /* Off screen: the model's box, drawn where the unit stands, misses the
  * battle view, the test the original's on screen list is made by
  * (legacy:237270-237333, legacy:237338-237356). */

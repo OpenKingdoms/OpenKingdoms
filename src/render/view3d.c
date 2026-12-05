@@ -91,6 +91,8 @@ static struct {
     GL3D_Texture **chunk_tex;
     int chunk_count;
     float map_w, map_h;
+    /* The play area the camera keeps to, the map less its border. */
+    float play_w, play_h;
 
     /* Fog lookup. */
     GL3D_Texture *fog_tex;
@@ -163,8 +165,8 @@ static void write_classic_cam(GameWorld *world) {
     if (!world) return;
     int32_t cx = (int32_t)v.cam.target_x - world->viewport_w / 2;
     int32_t cy = (int32_t)v.cam.target_z - world->viewport_h / 2;
-    int32_t max_x = world->map_pixels_w - world->viewport_w;
-    int32_t max_y = world->map_pixels_h - world->viewport_h;
+    int32_t max_x = World_CamMaxX(world);
+    int32_t max_y = World_CamMaxY(world);
     if (cx < 0) cx = 0; else if (cx > max_x) cx = max_x;
     if (cy < 0) cy = 0; else if (cy > max_y) cy = max_y;
     world->cam_x = cx;
@@ -249,6 +251,8 @@ static int build_terrain(const GameWorld *world) {
     if (!g || !g->blocks || !g->chunks || !t->heightmap) return -1;
     v.map_w = (float)world->map_pixels_w;
     v.map_h = (float)world->map_pixels_h;
+    v.play_w = (float)World_PlayW(world);
+    v.play_h = (float)World_PlayH(world);
     load_chunk_textures(g);
 
     const int bw = g->blocks_w, bh = g->blocks_h;
@@ -344,6 +348,10 @@ static int build_terrain(const GameWorld *world) {
                         uint16_t bb = (uint16_t)(a + 1);
                         uint16_t c = (uint16_t)(a + 3);
                         uint16_t d = (uint16_t)(a + 4);
+                        /* The border is not drawn, the black under the map
+                         * shows there as past its edge. */
+                        if (Terrain_IsBorderCell(world, r->bx * 2 + gx, r->by * 2 + gz))
+                            bb = c = d = a;
                         o[w++] = a; o[w++] = c; o[w++] = bb;
                         o[w++] = bb; o[w++] = c; o[w++] = d;
                     }
@@ -1066,6 +1074,7 @@ static void draw_features(const GameWorld *world, const float planes[6][4]) {
         const struct MapFeature *mf = &world->features[i];
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
         if (!fd) continue;
+        if (Terrain_IsBorderCell(world, mf->tile_x, mf->tile_z)) continue;
         if (fd->object[0]) {
             if (!Features_InstanceShown(world, i)) continue;
             int c = (mf->color_idx >= 0 && mf->color_idx <= 11) ? mf->color_idx : 0;
@@ -1314,7 +1323,7 @@ static void draw_map_edge(const GameWorld *world) {
     const int cols = (int)(v.map_w / V3_TILE_PX), rows = (int)(v.map_h / V3_TILE_PX);
     if (!t->heightmap || cols < 1 || rows < 1) return;
     const int ring = 2 * (cols + rows);
-    if (2 * ring + 8 > 65535 || ensure_stream(2 * ring + 8, 6 * ring + 24) != 0) return;
+    if (2 * ring + 8 > 65535 || ensure_stream(2 * ring + 8, 6 * ring + 30) != 0) return;
     const float floor_y = -1.0f, out = v.cam.far_z;
     int nv = 0, ni = 0;
     for (int k = 0; k < ring; k++) {
@@ -1350,6 +1359,13 @@ static void draw_map_edge(const GameWorld *world) {
         q[3] = (uint16_t)i0; q[4] = (uint16_t)(i1 + 1); q[5] = (uint16_t)i1;
         ni += 6;
     }
+    /* The floor runs under the map too, where the border is left undrawn. */
+    {
+        uint16_t *q = v.stream_i + ni;
+        q[0] = (uint16_t)base; q[1] = (uint16_t)(base + 4); q[2] = (uint16_t)(base + 2);
+        q[3] = (uint16_t)base; q[4] = (uint16_t)(base + 6); q[5] = (uint16_t)(base + 4);
+        ni += 6;
+    }
     GL3D_DrawSprites(v.stream_v, nv, v.stream_i, ni, NULL, 0, 0);
 }
 
@@ -1358,10 +1374,14 @@ static void draw_water(const GameWorld *world) {
     if (ensure_stream(4, 6) != 0) return;
     float y = (float)world->water_height;
     float r = 0.16f, g = 0.36f, b = 0.62f, a = 0.55f;
-    put_vert(v.stream_v + 0,  0.0f,    y, 0.0f,    0, 0, r, g, b, a);
-    put_vert(v.stream_v + 9,  v.map_w, y, 0.0f,    0, 0, r, g, b, a);
-    put_vert(v.stream_v + 18, v.map_w, y, v.map_h, 0, 0, r, g, b, a);
-    put_vert(v.stream_v + 27, 0.0f,    y, v.map_h, 0, 0, r, g, b, a);
+    /* The sea covers the play area as the classic view draws it, lifted
+     * by half its height, and none of the border. */
+    float z0 = y * 0.5f, z1 = v.play_h + y * 0.5f;
+    if (z1 > v.map_h) z1 = v.map_h;
+    put_vert(v.stream_v + 0,  0.0f,     y, z0, 0, 0, r, g, b, a);
+    put_vert(v.stream_v + 9,  v.play_w, y, z0, 0, 0, r, g, b, a);
+    put_vert(v.stream_v + 18, v.play_w, y, z1, 0, 0, r, g, b, a);
+    put_vert(v.stream_v + 27, 0.0f,     y, z1, 0, 0, r, g, b, a);
     static const uint16_t q[6] = { 0, 1, 2, 0, 2, 3 };
     memcpy(v.stream_i, q, sizeof(q));
     GL3D_DrawSprites(v.stream_v, 4, v.stream_i, 6, NULL, 0, 1);
@@ -1652,7 +1672,7 @@ static void v3_render(const GameWorld *world, TAK_Platform *plat,
     if (v.viewport.w < 1) v.viewport.w = 1;
     if (v.viewport.h < 1) v.viewport.h = 1;
     v.cam.aspect = (float)v.viewport.w / (float)v.viewport.h;
-    Camera3D_Clamp(&v.cam, v.map_w, v.map_h, ground_height, (void *)world);
+    Camera3D_Clamp(&v.cam, v.play_w, v.play_h, ground_height, (void *)world);
 
     float vp[16], eye[3], planes[6][4];
     Camera3D_ViewProj(&v.cam, vp);
@@ -1717,6 +1737,8 @@ static int v3_pointer_to_world(const GameWorld *world, const TAK_Platform *plat,
     if (!Camera3D_RayHitGround(o, d, v.cam.far_z, ground_height, (void *)world, &gx, &gz))
         return 0;
     if (gx < 0.0f || gz < 0.0f || gx >= v.map_w || gz >= v.map_h) return 0;
+    /* The border takes no order, as the classic view never shows it. */
+    if (Terrain_IsBorderCell(world, (int)gx / V3_TILE_PX, (int)gz / V3_TILE_PX)) return 0;
     /* Hand back the flat reading the order path lifts onto the ground
      * itself, the inverse of the classic lift (legacy:197689). */
     float h = ground_height((void *)world, gx, gz);
@@ -1747,7 +1769,7 @@ static void v3_scroll(GameWorld *world, int32_t dx, int32_t dy) {
     float scale = v.cam.dist / 1000.0f;
     if (scale < 0.25f) scale = 0.25f;
     Camera3D_Pan(&v.cam, (float)dx * scale, -(float)dy * scale);
-    Camera3D_Clamp(&v.cam, v.map_w, v.map_h, ground_height, world);
+    Camera3D_Clamp(&v.cam, v.play_w, v.play_h, ground_height, world);
     write_classic_cam(world);
 }
 
@@ -1834,6 +1856,6 @@ void View3D_Input(GameWorld *world, const TAK_Platform *plat,
     }
     Camera3D_Orbit(&v.cam, dyaw, dpitch);
     Camera3D_Zoom(&v.cam, zoom);
-    Camera3D_Clamp(&v.cam, v.map_w, v.map_h, ground_height, world);
+    Camera3D_Clamp(&v.cam, v.play_w, v.play_h, ground_height, world);
     write_classic_cam(world);
 }

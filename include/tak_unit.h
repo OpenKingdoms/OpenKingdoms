@@ -1704,6 +1704,9 @@ void              Units_DebugSetAggro(int handle, int aggro_mode);
  * for a flyer (legacy:190499-190507), and a floater, wader or floating
  * building at its waterline (legacy:234287-234330, :218971-218975). */
 float             Units_DrawnAlt(const struct GameWorld *w, const Unit *u);
+/* The screen row a unit draws on over a flat map: its y lifted by half its
+ * ground and altitude (legacy:197689). The radar places its blip there. */
+int32_t           Units_DrawnY(const struct GameWorld *w, const Unit *u);
 /* The height a building of def_idx stands at on (x, y): the ground, or
  * its waterline under the sea for one whose yard floats. */
 float             Units_SiteHeight(const struct GameWorld *w, int def_idx,

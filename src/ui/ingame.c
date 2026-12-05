@@ -1522,8 +1522,8 @@ static void ig_keep_view_on_map(GameWorld *world) {
     ig.last_view_w = world->viewport_w;
     ig.last_view_h = world->viewport_h;
     if (!grew) return;
-    int32_t max_x = world->map_pixels_w - world->viewport_w;
-    int32_t max_y = world->map_pixels_h - world->viewport_h;
+    int32_t max_x = World_CamMaxX(world);
+    int32_t max_y = World_CamMaxY(world);
     if (max_x >= 0 && world->cam_x > max_x) world->cam_x = max_x;
     if (max_y >= 0 && world->cam_y > max_y) world->cam_y = max_y;
 }
@@ -1856,13 +1856,14 @@ void InGame_WorldClickOn(int32_t world_x, int32_t world_y, int hit, int mods) {
     }
 }
 
-/* Centre the view on a map point, kept on the map (legacy:120800-120815,
- * legacy:120384-120400). The 3D view follows the classic camera. */
+/* Centre the view on a map point, kept on the play area
+ * (legacy:120800-120815, legacy:120384-120400). The 3D view follows the
+ * classic camera. */
 static void ig_set_camera(GameWorld *world, int32_t cx, int32_t cy) {
     if (cx < 0) cx = 0;
     if (cy < 0) cy = 0;
-    if (cx > world->map_pixels_w - world->viewport_w) cx = world->map_pixels_w - world->viewport_w;
-    if (cy > world->map_pixels_h - world->viewport_h) cy = world->map_pixels_h - world->viewport_h;
+    if (cx > World_CamMaxX(world)) cx = World_CamMaxX(world);
+    if (cy > World_CamMaxY(world)) cy = World_CamMaxY(world);
     world->cam_x = cx;
     world->cam_y = cy;
 }
