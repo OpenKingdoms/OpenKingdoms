@@ -31,8 +31,8 @@
 #include <string.h>
 
 /* The pinned answer. Every platform in CI has to reach this. Retaken
- * when the computer's lodestone upgrade joined the AI's share of the
- * hash (A-020). */
+ * when the computer's lodestone upgrade (A-020) grew the AI's share of
+ * the hash. */
 #define SIM_PROBE_HASH 0x90d110d7u
 
 #define PB_TILES   192      /* 16 px tiles per side, so a 3072 px map */

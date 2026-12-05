@@ -792,7 +792,7 @@ pull request, not here.
   its Divine Lodestone, takes down that lodestone with the self destruct
   and raises the better one on the same pad. One at a time, the lodestone
   nearest home first, only inside the home radius with no enemy seen
-  there, only while no free pad is left that the seat could take, and
+  there, only while its plan wants no more of the free pads, and
   only while it lost under one unit a second over the last 30 s and has
   more units than 2 minutes before. It takes down nothing else it owns.
 - Why: A playtest on Ghost Shipping asked for it. On a map with few pads

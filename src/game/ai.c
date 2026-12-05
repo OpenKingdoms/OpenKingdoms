@@ -243,8 +243,7 @@ static int ai_naval_is(int def_idx, int flag) {
  * 100 (legacy:19792, legacy:20087-20095, the product at 0x410ce3-0x410ce9). */
 static float ai_weight_of(int player_id, int def_idx) {
     (void)player_id;
-    if (def_idx < 0 || def_idx >= AI_MAX_DEFS) return 50.0f;
-    if (!g_ai_listed[def_idx]) return 100.0f;
+    if (def_idx < 0 || def_idx >= AI_MAX_DEFS || !g_ai_listed[def_idx]) return 100.0f;
     int w = (int)(g_ai_weight[def_idx] * 100.0f);
     return (float)(w > 100 ? 100 : w);
 }
@@ -1416,10 +1415,9 @@ static int ai_pad_def_of(int builder_def) {
  * one the step was asked of. */
 static int g_ai_pad_taker = -1;
 
-/* An idle walking builder of the seat that stands nearer the pad's middle
- * than the actor, walks there and would put up a pad building no dearer
- * than the actor's, or -1. Each of the original's builders looks for the
- * pad nearest itself (legacy:21427), so it, not the actor, takes the pad. */
+/* An idle walking builder nearer the pad's middle than the actor, that
+ * walks there with a pad building no dearer, or -1: it takes the pad, as
+ * each of the original's builders goes for the pad nearest it (legacy:21427). */
 #define AI_PAD_KEEPERS 16
 static int ai_builder_free(const Unit *u, const UnitDef *def);
 static int ai_in_ferry(int p, int i);
@@ -1443,7 +1441,7 @@ static int ai_pad_keeper(const GameWorld *world, const Unit *units, int unit_cou
         const UnitDef *d = Units_GetDef(u->def_idx);
         if (!d || !(d->cap_flags & UNIT_CAP_BUILDER) || d->max_velocity <= 0.0f ||
             d->commander || ai_unit_is_monarch(d) || ai_def_is_ship(d) ||
-            !ai_builder_free(u, d)) continue;
+            u->cmd_kind != UNIT_CMD_NONE || !ai_builder_free(u, d)) continue;
         if (ai_in_ferry(p, i) || ai_riding(p, i) || ai_upgrading(p, i)) continue;
         int kl = ai_pad_def_of((int)u->def_idx);
         if (kl < 0 || Units_GetDef(kl)->build_cost > cost) continue;
@@ -1502,9 +1500,10 @@ static int ai_try_expand_to_sacred_site(const GameWorld *world,
             int32_t kx, ky;
             if (ai_pad_site(world, units, unit_count, actor->player_id, &on_way,
                             best_i, kl, &kx, &ky) &&
-                ai_site_reachable(units, k, kl, kx, ky)) {
+                ai_site_reachable(units, k, kl, kx, ky) &&
+                ai_begin_building(k, kl, kx, ky)) {
                 g_ai_pad_taker = k;
-                return ai_begin_building(k, kl, kx, ky);
+                return 1;
             }
         }
         int walks = ai_site_reachable(units, actor_idx, lode, best_x, best_y);
@@ -6858,7 +6857,7 @@ static int ai_upg_claims(int p, int32_t x, int32_t y) {
 }
 
 /* The seat's units, counted here rather than through ai_units_of, whose
- * snapshot a call this early in the think would move for the factories. */
+ * once-a-think snapshot a call before the factories' would move. */
 static int ai_upg_units(const Unit *units, int unit_count, int p) {
     int n = 0;
     for (int i = 0; i < unit_count; i++)
@@ -7106,7 +7105,8 @@ static void ai_upg_start(const GameWorld *world, const Unit *units, int unit_cou
         if (u->alive != UNIT_ALIVE_ACTIVE || u->player_id != p || ai_held(world, i)) continue;
         const UnitDef *d = Units_GetDef(u->def_idx);
         if (!d || !(d->cap_flags & UNIT_CAP_BUILDER) || d->max_velocity <= 0.0f ||
-            d->commander || ai_unit_is_monarch(d) || !ai_builder_free(u, d)) continue;
+            d->commander || ai_unit_is_monarch(d) || u->cmd_kind != UNIT_CMD_NONE ||
+            !ai_builder_free(u, d)) continue;
         if (ai_in_ferry(p, i) || ai_riding(p, i)) continue;
         int def = ai_upg_def_of(units, unit_count, p, (int)u->def_idx);
         if (def < 0 || !(Units_GetDef(def)->mogrium_income_per_sec > least)) continue;
@@ -7187,7 +7187,7 @@ static void ai_upg_start(const GameWorld *world, const Unit *units, int unit_cou
 }
 
 static void ai_upgrade_step(const GameWorld *world, const Unit *units, int unit_count,
-                            int p, int now, int free_pads) {
+                            int p, int now, int pad_wanted) {
     /* Without the tactic the seat keeps no readings, so its state is the
      * same as a build's without it. */
     int on = !(g_ai_tactics_off[p] & TAK_AI_TACTIC_UPGRADE) && !ai_on_mission(world);
@@ -7196,8 +7196,8 @@ static void ai_upgrade_step(const GameWorld *world, const Unit *units, int unit_
         ai_upg_advance(units, unit_count, p, now);
         return;
     }
-    /* A pad it can take is more mana for less than an upgrade. */
-    if (!on || free_pads > 0 || !g_ai_players[p].base_known ||
+    /* A free pad the plan still wants is more mana for less than an upgrade. */
+    if (!on || pad_wanted || !g_ai_players[p].base_known ||
         !ai_upg_calm(world, units, unit_count, p, now))
         return;
     ai_upg_start(world, units, unit_count, p, now);
@@ -7232,7 +7232,8 @@ static void ai_tick_player(const GameWorld *world, const Unit *units,
     AiPlanState ps;
     AiPlanCosts pc;
     ai_plan_read(world, units, unit_count, p, now, &ps, &pc);
-    ai_upgrade_step(world, units, unit_count, p, now, ps.free_sites);
+    ai_upgrade_step(world, units, unit_count, p, now,
+                    ps.free_sites > 0 && ps.lodestones + ps.lodestones_pending < ps.lode_target);
     AI_MARK(2);
     AiGoal army_goal = AI_GOAL_NONE;
     AiAction army_action = AI_Plan_NextAction(&ps, &pc, AI_ACTOR_ARMY, &army_goal);
