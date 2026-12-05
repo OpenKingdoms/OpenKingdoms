@@ -39,6 +39,8 @@ int  Multiplayer_HandleClick(const char *name, int widget_index);
 
 /* The Options dialog is up over the room. */
 int  Multiplayer_OptionsOpen(void);
+/* 1 while the Enhancements dialog is up over the room. */
+int  Multiplayer_RulesOpen(void);
 
 /* The map chooser, choosemap.gui for the host and viewmap.gui for
  * everyone else (legacy:136832-136851). It sits over the room, takes

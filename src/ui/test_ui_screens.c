@@ -77,6 +77,8 @@
 #include "tak_dataset.h"
 #include "tak_maps.h"
 #include "tak_palette.h"
+#include "tak_rules.h"
+#include "tak_rules_dialog.h"
 #include "tak_crash.h"
 #include "tak_game_sound.h"
 #include "tak_soundclass.h"
@@ -2810,7 +2812,27 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     int remastered_after = BattleSetup_Config()->remastered;
     (void)BattleSetup_Tick(&platform, 1.0f / 60.0f);
     (void)save_and_check_canvas("test_render_remastered_skirmish.bmp");
+    /* The Enhancements row under it names the preset and opens the
+     * dialog, whose Enhanced and Ok the skirmish keeps. */
+    int ebox = widget_index_named(rt, "Enhancements");
+    char ecap[64] = "";
+    if (ebox >= 0) snprintf(ecap, sizeof ecap, "%s",
+                            GUIRuntime_WidgetByName(rt, "EnhancementsText")->display_text);
+    uint32_t enh_before = BattleSetup_Config()->enhancements;
+    BattleSetup_Press("Enhancements");
+    int rules_opened = BattleSetup_RulesOpen();
+    RulesDialog_Press("Enhanced");
+    uint32_t enh_shown = RulesDialog_Mask();
+    (void)BattleSetup_Tick(&platform, 1.0f / 60.0f);
+    (void)save_and_check_canvas("test_render_rules_dialog.bmp");
+    RulesDialog_Press("Ok");
+    (void)BattleSetup_Tick(&platform, 1.0f / 60.0f);
+    uint32_t enh_after = BattleSetup_Config()->enhancements;
+    int rules_closed = !BattleSetup_RulesOpen();
     BattleSetup_Shutdown();
+    char enh_kept[32];
+    snprintf(enh_kept, sizeof enh_kept, "%s",
+             Settings_GetStr(TAK_GAMEOPTS_SKIRMISH ".Enhancements", ""));
     int saved_los = go_get(TAK_GAMEOPTS_SKIRMISH, "LosOn");
     int saved_mapping = go_get(TAK_GAMEOPTS_SKIRMISH, "MappingOn");
     int saved_death = go_get(TAK_GAMEOPTS_SKIRMISH, "MonarchDeath");
@@ -2875,6 +2897,19 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     if (mbox >= 0) {
         (void)Multiplayer_HandleClick("Remastered", mbox);
         took_remastered = mp_take_edit(c, &re);
+    }
+    /* The host's Enhancements dialog sends the room's word with the
+     * enhancement in its high half and the original's bits as they were. */
+    TAK_MsgRoomEdit ee;
+    memset(&ee, 0, sizeof ee);
+    int ehost = widget_index_named(mrt, "Enhancements"), took_enh = -1, room_rules = 0;
+    if (ehost >= 0) {
+        (void)Multiplayer_HandleClick("Enhancements", ehost);
+        room_rules = Multiplayer_RulesOpen();
+        RulesDialog_Press("sight.true_3d");
+        RulesDialog_Press("Ok");
+        (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
+        took_enh = mp_take_edit(c, &ee);
     }
     Multiplayer_Shutdown();
     NetSession_Disconnect();
@@ -2962,6 +2997,21 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     ASSERT_EQ_INT(0, took_remastered);
     ASSERT_EQ_INT(TAK_EDIT_OPTIONS, (int)re.field);
     ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_REMASTERED), (int)re.value);
+    /* Enhancements: Classic by default, Enhanced kept as its name. */
+    ASSERT(ebox >= 0);
+    ASSERT_EQ_STR("Enhancements: Classic", ecap);
+    ASSERT_EQ_INT(0, (int)enh_before);
+    ASSERT_EQ_INT(1, rules_opened);
+    ASSERT_EQ_INT((int)TAK_Rules_KnownMask(), (int)enh_shown);
+    ASSERT_EQ_INT((int)TAK_Rules_KnownMask(), (int)enh_after);
+    ASSERT_EQ_INT(1, rules_closed);
+    ASSERT_EQ_STR("Enhanced", enh_kept);
+    ASSERT(ehost >= 0);
+    ASSERT_EQ_INT(1, room_rules);
+    ASSERT_EQ_INT(0, took_enh);
+    ASSERT_EQ_INT(TAK_EDIT_OPTIONS, (int)ee.field);
+    ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT |
+                        TAK_Rules_ToRoomOptions(1u << TAK_ENH_TRUE_3D_SIGHT)), (int)ee.value);
 }
 
 /* The host's room: the boxes draw the room's rules and send edits, the

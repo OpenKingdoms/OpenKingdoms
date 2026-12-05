@@ -10,6 +10,7 @@
 #include "test_framework.h"
 #include "tak_net_protocol.h"
 #include "tak_bytes.h"
+#include "tak_rules.h"
 
 #include <string.h>
 
@@ -684,6 +685,92 @@ TEST(start_game_and_load_messages_round_trip) {
     ASSERT(TAK_Net_Validate(buf, n) != 0);
 }
 
+/* The enhancements ride in the high half of the options word, so the
+ * relay passes them untouched and every seat builds the same rules. A
+ * host game locked to its rules refuses a room on others, with why. */
+TEST(a_room_carries_its_enhancements_and_a_locked_host_refuses_other_rules) {
+    /* The registry: stable ids under the wire's limit, unique keys, and
+     * no local row before the accessor reads one (tak_rules.h). */
+    uint32_t seen = 0;
+    for (int i = 0; i < TAK_Rules_Count(); i++) {
+        const TAK_EnhInfo *e = TAK_Rules_At(i);
+        ASSERT((unsigned)e->id < (unsigned)TAK_ENH_ID_END);
+        ASSERT((seen & (1u << (unsigned)e->id)) == 0);
+        seen |= 1u << (unsigned)e->id;
+        ASSERT_EQ_INT(TAK_ENH_SIM, e->scope);
+        ASSERT(TAK_Rules_ByKey(e->key) == e);
+        ASSERT(e->deviation && e->owner && e->description[0]);
+    }
+    uint32_t all = TAK_Rules_KnownMask();
+    ASSERT_EQ_INT((int)seen, (int)all);
+    ASSERT_EQ_INT(0, (int)TAK_Rules_PresetMask(TAK_PRESET_CLASSIC));
+    ASSERT_EQ_INT((int)all, (int)TAK_Rules_PresetMask(TAK_PRESET_ENHANCED));
+    ASSERT_EQ_INT(TAK_PRESET_CLASSIC, TAK_Rules_PresetOf(0, all));
+    ASSERT_EQ_INT(TAK_PRESET_ENHANCED, TAK_Rules_PresetOf(all, all));
+
+    /* Specs: a preset, keys in any case, and a word that is neither. */
+    uint32_t m = 99;
+    char why[160];
+    ASSERT_EQ_INT(0, TAK_Rules_Parse("Enhanced", &m, why, sizeof why));
+    ASSERT_EQ_INT((int)all, (int)m);
+    ASSERT_EQ_INT(0, TAK_Rules_Parse(" SIGHT.true_3d, ", &m, why, sizeof why));
+    ASSERT_EQ_INT((int)(1u << TAK_ENH_TRUE_3D_SIGHT), (int)m);
+    ASSERT_EQ_INT(0, TAK_Rules_Parse(NULL, &m, why, sizeof why));
+    ASSERT_EQ_INT(0, (int)m);
+    ASSERT_EQ_INT(-1, TAK_Rules_Parse("classic,sight.fog", &m, why, sizeof why));
+    ASSERT(strstr(why, "sight.fog") != NULL);
+    char spec[64];
+    TAK_Rules_Format(all, spec, sizeof spec);
+    ASSERT_EQ_STR("Enhanced", spec);
+    TAK_Rules_Format(0, spec, sizeof spec);
+    ASSERT_EQ_STR("Classic", spec);
+
+    /* START_GAME carries the mask beside the original's own bits. */
+    TAK_MsgStartGame a, b;
+    memset(&a, 0, sizeof a);
+    strcpy(a.map_name, "Bleak Hollow");
+    a.turn_ticks = TAK_NET_TURN_TICKS;
+    a.options = TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_MAP_SCRIPT | TAK_Rules_ToRoomOptions(all);
+    size_t n = TAK_Msg_StartGameEncode(&a, buf, sizeof(buf));
+    TAK_NetFrame f;
+    ASSERT_EQ_INT(0, TAK_Net_Split(buf, n, &f));
+    ASSERT_EQ_INT(0, TAK_Msg_StartGameDecode(&b, f.payload, f.payload_len));
+    ASSERT_EQ_INT((int)all, (int)TAK_Rules_FromRoomOptions(b.options));
+    ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_MAP_SCRIPT),
+                  (int)(b.options & ~TAK_ROOMOPT_ENH_MASK));
+
+    /* An open lobby plays any room it knows the rules of. */
+    uint32_t classic_room = TAK_ROOMOPT_LINE_OF_SIGHT;
+    uint32_t enhanced_room = classic_room | TAK_Rules_ToRoomOptions(all);
+    uint32_t unknown_room = classic_room | (1u << (TAK_ROOMOPT_ENH_SHIFT + TAK_ENH_ID_LIMIT - 1));
+    ASSERT_EQ_INT(0, TAK_Rules_RoomRefusal(classic_room, why, sizeof why));
+    ASSERT_EQ_INT(0, TAK_Rules_RoomRefusal(enhanced_room, why, sizeof why));
+    ASSERT_EQ_INT(-1, TAK_Rules_RoomRefusal(unknown_room, why, sizeof why));
+    ASSERT(strstr(why, "does not have") != NULL);
+    ASSERT_EQ_INT(-1, TAK_Rules_Check(TAK_Rules_FromRoomOptions(unknown_room), why, sizeof why));
+
+    /* A host game locked to Enhanced: its lobby starts there whatever was
+     * kept, and a Classic room is refused in words a player reads. */
+    ASSERT_EQ_INT(-1, TAK_Rules_SetHost("Enhanced, sight.none", 1, why, sizeof why));
+    ASSERT_EQ_INT(0, TAK_Rules_HostLocked());
+    ASSERT_EQ_INT(0, TAK_Rules_SetHost("Enhanced", 1, why, sizeof why));
+    ASSERT_EQ_INT((int)all, (int)TAK_Rules_LobbyStart("Classic"));
+    ASSERT_EQ_INT(0, TAK_Rules_RoomRefusal(enhanced_room, why, sizeof why));
+    int refused = TAK_Rules_RoomRefusal(classic_room, why, sizeof why);
+    char said[160];
+    snprintf(said, sizeof said, "%s", why);
+    /* Left open, the host's choice is only where a fresh lobby starts. */
+    ASSERT_EQ_INT(0, TAK_Rules_SetHost("Enhanced", 0, why, sizeof why));
+    uint32_t fresh = TAK_Rules_LobbyStart(""), kept = TAK_Rules_LobbyStart("Classic");
+    int open_refused = TAK_Rules_RoomRefusal(classic_room, why, sizeof why);
+    ASSERT_EQ_INT(0, TAK_Rules_SetHost("Classic", 0, why, sizeof why));
+    ASSERT_EQ_INT(-1, refused);
+    ASSERT_EQ_STR("That game plays the Classic rules. This game plays only Enhanced.", said);
+    ASSERT_EQ_INT((int)all, (int)fresh);
+    ASSERT_EQ_INT(0, (int)kept);
+    ASSERT_EQ_INT(0, open_refused);
+}
+
 /* ── Commands and turns ─────────────────────────────────────────────── */
 
 TEST(cmd_round_trips_and_points_into_the_frame) {
@@ -1080,6 +1167,7 @@ int main(void) {
     RUN(room_list_carries_game_folder_models_from_protocol_eight);
     RUN(hello_names_the_mod_set_from_protocol_four_and_not_before);
     RUN(start_game_and_load_messages_round_trip);
+    RUN(a_room_carries_its_enhancements_and_a_locked_host_refuses_other_rules);
     RUN(cmd_round_trips_and_points_into_the_frame);
     RUN(cmd_refuses_a_zero_length_or_oversized_command);
     RUN(an_empty_turn_is_seven_bytes_and_carries_a_run);

@@ -158,6 +158,7 @@ paths = [
   "src/ui/battle_setup.c",
   "src/ui/map_browser.c",
   "src/ui/multiplayer.c",
+  "src/ui/rules_dialog.c",
   "src/ui/options.c",
   "src/ui/story.c",
   "src/ui/end_screen.c",

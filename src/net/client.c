@@ -8,6 +8,7 @@
 
 #include "tak_net_client.h"
 #include "tak_memory.h"
+#include "tak_rules.h"
 
 #include <string.h>
 
@@ -566,6 +567,11 @@ int TAK_NetClient_EditRoom(TAK_NetClient *c, const TAK_MsgRoomEdit *m) {
         if (c->seat == TAK_NET_SEAT_NONE) return -1;
         e.seat = c->seat;
     }
+    /* Nobody readies for rules this machine may not play: the host may
+     * change them after a join, and a join by code never saw them. */
+    if (e.field == TAK_EDIT_READY && c->seat < TAK_NET_SEATS &&
+        !c->room.slot[c->seat].ready &&
+        TAK_Rules_RoomRefusal(c->room.options, NULL, 0) != 0) return -1;
     QUEUE_ENCODED(c, TAK_Msg_RoomEditEncode(&e, _f, sizeof _f));
 }
 

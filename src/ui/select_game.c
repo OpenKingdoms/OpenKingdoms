@@ -38,6 +38,7 @@
 #include "tak_ui.h"
 #include "tak_util.h"
 #include "tak_web_stats.h"
+#include "tak_rules.h"
 
 #include <SDL.h>
 #include <stdio.h>
@@ -339,6 +340,12 @@ void SelectGame_WatchRow(int index) {
     const char *why = r->status == TAK_ROOM_IN_PROGRESS ? watch_refusal(r)
                     : "Only a game under way can be watched.";
     if (why) { set_status(why); return; }
+    /* A host game's lock is on playing, so only rules unknown here stop
+     * a watcher. */
+    if (TAK_Rules_Check(TAK_Rules_FromRoomOptions(r->options), NULL, 0) != 0) {
+        set_status("That game plays an enhancement this build does not have.");
+        return;
+    }
     TAK_MsgJoinRoom jr;
     memset(&jr, 0, sizeof jr);
     jr.room_id = r->room_id;
@@ -426,6 +433,11 @@ static void join_selected(void) {
         }
         return;
     }
+    char rules[SG_STATUS_MAX];
+    if (TAK_Rules_RoomRefusal(r->options, rules, sizeof rules) != 0) {
+        set_status(rules);
+        return;
+    }
     TAK_MsgJoinRoom jr;
     memset(&jr, 0, sizeof jr);
     jr.room_id = r->room_id;
@@ -502,7 +514,8 @@ static void host_game(void) {
         (defaults.remastered             ? TAK_ROOMOPT_REMASTERED       : 0u) |
         /* On, as the original turns it on for a scripted map
          * (legacy:138696). It changes nothing on any other. */
-        TAK_ROOMOPT_MAP_SCRIPT;
+        TAK_ROOMOPT_MAP_SCRIPT |
+        TAK_Rules_ToRoomOptions(defaults.enhancements);
     if (first_map(cr.map_name, sizeof cr.map_name, cr.map_fingerprint) != 0) {
         /* Without a map the server would take the room and then refuse
          * every attempt to start it, which is a worse answer than this. */
@@ -798,7 +811,17 @@ static void fill_info(void) {
         set_status(line);
     } else if (r && r->compat == 0 && (r->options & TAK_ROOMOPT_REMASTERED)) {
         set_status("That game plays the remastered battlefield rules.");
+    } else if (r && r->compat == 0 && TAK_Rules_FromRoomOptions(r->options)) {
+        char line[SG_STATUS_MAX];
+        snprintf(line, sizeof line, "That game plays the %s rules.",
+                 TAK_Rules_PresetName(TAK_Rules_PresetOf(TAK_Rules_FromRoomOptions(r->options),
+                                                         TAK_Rules_ScopeMask(TAK_ENH_SIM))));
+        set_status(line);
     }
+    /* A game this one may not play says why, over anything else. */
+    char why[SG_STATUS_MAX];
+    if (r && r->compat == 0 && TAK_Rules_RoomRefusal(r->options, why, sizeof why) != 0)
+        set_status(why);
 }
 
 int SelectGame_Scroll(void) { return sg.scroll; }
@@ -836,8 +859,15 @@ int SelectGame_RowText(int index, char *out, size_t cap) {
     char mod[TAK_NET_MOD_NAME_MAX + TAK_NET_MOD_VERSION_MAX + 2];
     TAK_ModSet_Label(s->mod_name, s->mod_version, mod, sizeof mod);
     const char *name = s->name[0] ? s->name : "(no name)";
-    /* A room on the remastered battlefield rules says so (D-036). */
-    const char *rules = (s->options & TAK_ROOMOPT_REMASTERED) ? "Remastered" : "";
+    /* A room on the remastered battlefield rules says so (D-036), and one
+     * with enhancements names their preset. */
+    char rules[48] = "";
+    uint32_t enh = TAK_Rules_FromRoomOptions(s->options);
+    const char *preset = enh ? TAK_Rules_PresetName(
+        TAK_Rules_PresetOf(enh, TAK_Rules_ScopeMask(TAK_ENH_SIM))) : "";
+    snprintf(rules, sizeof rules, "%s%s%s",
+             (s->options & TAK_ROOMOPT_REMASTERED) ? "Remastered" : "",
+             (s->options & TAK_ROOMOPT_REMASTERED) && preset[0] ? ", " : "", preset);
     if (mod[0] && rules[0]) snprintf(out, cap, "%s (%s, %s)", name, mod, rules);
     else if (mod[0]) snprintf(out, cap, "%s (%s)", name, mod);
     else if (rules[0]) snprintf(out, cap, "%s (%s)", name, rules);

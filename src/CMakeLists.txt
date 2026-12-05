@@ -137,6 +137,7 @@ set(TAK_UI_SOURCES
     ui/map_browser.c
     ui/options.c
     ui/keybinds_screen.c
+    ui/rules_dialog.c
     ui/keybinds_view.c
     ui/loading.c
     ui/credits.c
@@ -462,6 +463,7 @@ set(TAK_SCREEN_TEST_SOURCES
     ui/translate.c
     ui/options.c
     ui/keybinds_screen.c
+    ui/rules_dialog.c
     ui/keybinds_view.c
     ui/loading.c
     ui/credits.c
@@ -764,6 +766,7 @@ add_executable(test_unit_stall
     ui/translate.c
     ui/options.c
     ui/keybinds_screen.c
+    ui/rules_dialog.c
     ui/keybinds_view.c
     ui/loading.c
     ui/credits.c
@@ -2144,6 +2147,7 @@ add_executable(test_sim_hash
     game/test_sim_hash.c
     game/sim_hash.c
     game/sim_rand.c
+    core/rules.c
 )
 target_include_directories(test_sim_hash PRIVATE
     ${CMAKE_SOURCE_DIR}/include
@@ -2258,6 +2262,7 @@ add_executable(test_game_speed
     game/game_speed.c
     game/sim_hash.c
     game/sim_rand.c
+    core/rules.c
     core/game_loop.c
     ui/ingame_keys.c
     ui/keybinds.c
@@ -2365,6 +2370,7 @@ target_include_directories(test_replay PRIVATE
 add_executable(test_protocol
     net/test_protocol.c
     net/protocol.c
+    core/rules.c
 )
 target_include_directories(test_protocol PRIVATE
     ${CMAKE_SOURCE_DIR}/include
@@ -2479,6 +2485,7 @@ add_executable(relay_link
     net/ws.c
     net/protocol.c
     core/memory.c
+    core/rules.c
 )
 target_include_directories(relay_link PRIVATE
     ${CMAKE_SOURCE_DIR}/include

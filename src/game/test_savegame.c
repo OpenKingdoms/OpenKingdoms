@@ -26,6 +26,7 @@
 #include "tak_map_fingerprint.h"
 #include "tak_memory.h"
 #include "tak_savefile.h"
+#include "tak_rules.h"
 #include "tak_savegame.h"
 #include "tak_sha256.h"
 #include "tak_sim_hash.h"
@@ -1043,6 +1044,50 @@ TEST(a_save_from_before_claims_keeps_its_numbered_starts) {
     ASSERT_EQ_INT(1, Save_Info(sg)->cfg.numbered_starts);
     Save_ReadClose(sg);
     g_world->cfg.numbered_starts = 0;
+}
+
+/* A battle on enhancements loads on them, as CFGB 2 so an older build
+ * refuses it. One on the original's rules stays CFGB 1, and a section
+ * from before enhancements reads as the original's rules. */
+TEST(a_save_keeps_its_enhancements_and_an_older_one_plays_classic) {
+    char err[TAK_SAVE_ERR_MAX] = { 0 };
+    ASSERT_EQ_INT(0, setup(NULL));
+    uint32_t all = TAK_Rules_KnownMask();
+    g_world->cfg.enhancements = all;
+    ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
+    TAK_SaveReader *r = Save_OpenFile(SCRATCH, err, sizeof(err));
+    ASSERT_NOT_NULL(r);
+    size_t len = 0;
+    uint16_t version = 0;
+    const void *cfgb = Save_Section(r, TAK_SECT_CFGB, &version, &len);
+    ASSERT_NOT_NULL(cfgb);
+    BattleConfig whole, older;
+    memset(&whole, 0, sizeof whole);
+    memset(&older, 0, sizeof older);
+    Save_DebugReadConfig(cfgb, len, &whole);
+    Save_DebugReadConfig(cfgb, TAK_CFGB_WRITE_BYTES - 4, &older);
+    Save_Close(r);
+    ASSERT_EQ_INT(2, version);
+    ASSERT_EQ_INT((int)all, (int)whole.enhancements);
+    ASSERT_EQ_INT(0, (int)older.enhancements);
+    ASSERT_EQ_INT(0, older.numbered_starts);
+
+    empty_the_battle();
+    g_world->cfg.enhancements = 0;
+    TAK_SaveGame *sg = Save_Read(SCRATCH, err, sizeof(err));
+    ASSERT_NOT_NULL(sg);
+    ASSERT_EQ_INT((int)all, (int)Save_Info(sg)->cfg.enhancements);
+    ASSERT_EQ_INT(0, Save_Apply(sg, err, sizeof(err)));
+    Save_ReadClose(sg);
+    ASSERT_EQ_INT(1, TAK_Rules_On(&g_world->cfg, TAK_ENH_TRUE_3D_SIGHT));
+
+    g_world->cfg.enhancements = 0;
+    ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
+    r = Save_OpenFile(SCRATCH, err, sizeof(err));
+    ASSERT_NOT_NULL(r);
+    ASSERT_NOT_NULL(Save_Section(r, TAK_SECT_CFGB, &version, &len));
+    Save_Close(r);
+    ASSERT_EQ_INT(1, version);
 }
 
 TEST(every_world_scalar_survives) {
@@ -2070,6 +2115,7 @@ int main(int argc, char **argv) {
     RUN(a_battle_with_no_world_is_refused);
     RUN(a_battle_that_is_still_loading_is_refused);
     RUN(every_battle_config_field_survives);
+    RUN(a_save_keeps_its_enhancements_and_an_older_one_plays_classic);
     RUN(a_save_from_before_claims_keeps_its_numbered_starts);
     RUN(every_world_scalar_survives);
     RUN(the_camera_comes_back_where_it_was);

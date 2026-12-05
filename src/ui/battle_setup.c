@@ -49,6 +49,8 @@
 #include "tak_map_browser.h"
 #include "tak_web_stats.h"
 #include "tak_settings.h"
+#include "tak_rules.h"
+#include "tak_rules_dialog.h"
 #include <SDL.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -107,6 +109,7 @@ typedef struct {
     int          pending_nextstate;
     int          browser_open;   /* the load dialog, over the lobby */
     int          options_open;   /* the options dialog, over the lobby */
+    int          rules_open;     /* the Enhancements dialog, over the lobby */
     int          prev_esc;       /* Escape leaves on the frame it goes down */
     TAK_Platform *plat;          /* the one Init was given */
 
@@ -617,6 +620,11 @@ int BattleSetup_Init(TAK_Platform *platform) {
         for (int i = 0; i < BS_NUM_OPTIONS; i++) rows[i] = bs_option_bindings[i].widget_name;
         GUIDialog_AddOptionRow(&bs.dialog, rows, BS_NUM_OPTIONS, "Remastered",
                                TAK_REMASTERED_CAPTION, TAK_REMASTERED_TOOLTIP);
+        /* Ours, under it: the enhancements, which open their dialog. */
+        char caption[64];
+        RulesDialog_RowCaption(bs.cfg.enhancements, caption, (int)sizeof caption);
+        GUIDialog_AddOptionRow(&bs.dialog, rows, BS_NUM_OPTIONS, "Enhancements",
+                               caption, TAK_RULES_ROW_TOOLTIP);
     }
     bs.rt = GUIRuntime_Create(&bs.dialog);
     if (!bs.rt) { GUIDialog_Free(&bs.dialog); return -1; }
@@ -652,6 +660,7 @@ int BattleSetup_Init(TAK_Platform *platform) {
 void BattleSetup_Shutdown(void) {
     if (bs.browser_open) { SaveBrowser_Close(); bs.browser_open = 0; }
     if (bs.options_open) { Options_Shutdown(); bs.options_open = 0; }
+    if (bs.rules_open) { RulesDialog_Close(); bs.rules_open = 0; }
     if (!bs.initialized) return;
     /* The options are kept as the screen is left (legacy:136553-136560). */
     BattleSetup_SaveGameOptions(&bs.cfg, TAK_GAMEOPTS_SKIRMISH, 1);
@@ -684,6 +693,10 @@ static void sync_checkbox_visuals(void) {
                                      bs_option_bindings[i].widget_name,
                                      (*v) ? 4 : 3);
     }
+    char caption[64];
+    RulesDialog_RowCaption(bs.cfg.enhancements, caption, (int)sizeof caption);
+    GUIRuntime_SetWidgetText(bs.rt, "EnhancementsText", caption);
+    GUIRuntime_SetFrameOverride(bs.rt, "Enhancements", bs.cfg.enhancements ? 4 : 3);
 }
 
 /* Click dispatch for a widget inside the player-slot table. Returns 1 if
@@ -757,6 +770,9 @@ void BattleSetup_LoadGameOptions(BattleConfig *cfg, const char *section, int sid
     cfg->units_per_side = clamp_units(
         Settings_GetInt(gameopt_key(k, sizeof k, section, "FavoriteUnitsPerPlayer"),
                         cfg->units_per_side));
+    /* Kept as a spec, so a kept Enhanced takes in what a later build adds. */
+    cfg->enhancements = TAK_Rules_LobbyStart(
+        Settings_GetStr(gameopt_key(k, sizeof k, section, "Enhancements"), ""));
     if (!sides) return;
     cfg->players[0].side = gameopt_side(gameopt_key(k, sizeof k, section, "Side"),
                                         cfg->players[0].side);
@@ -775,6 +791,12 @@ void BattleSetup_SaveGameOptions(const BattleConfig *cfg, const char *section, i
     Settings_SetInt(gameopt_key(k, sizeof k, section, "AllowCheating"), cfg->power_codes != 0);
     Settings_SetInt(gameopt_key(k, sizeof k, section, "CrusadesBalance"), cfg->crusades_balance != 0);
     Settings_SetInt(gameopt_key(k, sizeof k, section, "FavoriteUnitsPerPlayer"), cfg->units_per_side);
+    /* A host game's fixed rules are its own, not the player's choice. */
+    if (!TAK_Rules_HostLocked()) {
+        char spec[128];
+        TAK_Rules_Format(cfg->enhancements, spec, sizeof spec);
+        Settings_SetStr(gameopt_key(k, sizeof k, section, "Enhancements"), spec);
+    }
     if (sides) {
         Settings_SetInt(gameopt_key(k, sizeof k, section, "Side"), cfg->players[0].side);
         /* The second seat's side, when it is open (legacy:137305-137307). */
@@ -1072,6 +1094,12 @@ static void bs_on_click(const char *clicked, int clicked_idx, int mx,
          * lobby as it was (legacy:137340-137347). */
         Options_SetReturnState(GAMESTATE_BATTLE_SETUP);
         if (Options_Init(platform) == 0) bs.options_open = 1;
+    }
+    else if (tak_stricmp(clicked, "Enhancements") == 0 ||
+             tak_stricmp(clicked, "EnhancementsText") == 0) {
+        if (RulesDialog_Open(bs.cfg.enhancements, !TAK_Rules_HostLocked(),
+                             "This game sets its own rules.") == 0)
+            bs.rules_open = 1;
     }
     else if (tak_stricmp(clicked, "LoadSkirmish") == 0) {
         /* The button is only drawn in skirmish (legacy:136655-136657)
@@ -1394,6 +1422,19 @@ int BattleSetup_Tick(TAK_Platform *platform, float frame_dt) {
         return GAMESTATE_BATTLE_SETUP;
     }
 
+    /* So does the Enhancements dialog. Ok keeps its boxes. */
+    if (bs.rules_open) {
+        bs_draw();
+        if (!RulesDialog_Tick(platform)) {
+            uint32_t mask = 0;
+            if (RulesDialog_Kept(&mask)) bs.cfg.enhancements = mask;
+            bs.rules_open = 0;
+            bs.prev_esc = 1;
+        }
+        UI_Present(platform);
+        return GAMESTATE_BATTLE_SETUP;
+    }
+
     /* The options dialog owns the frame the same way, over the lobby
      * drawn as it stands. */
     if (bs.options_open) {
@@ -1563,6 +1604,7 @@ void BattleSetup_Press(const char *name) {
 
 int BattleSetup_BrowserOpen(void) { return bs.initialized && bs.browser_open; }
 int BattleSetup_OptionsOpen(void) { return bs.initialized && bs.options_open; }
+int BattleSetup_RulesOpen(void) { return bs.initialized && bs.rules_open; }
 
 int BattleSetup_DebugKeyFrame(int scancode) {
     static Uint8 frame_keys[SDL_NUM_SCANCODES];

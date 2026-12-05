@@ -15,8 +15,9 @@
 
 static const TAK_EnhInfo k_rows[] = {
     { TAK_ENH_TRUE_3D_SIGHT, "sight.true_3d", "True 3D sight",
-      "Hills and ridges block what a unit can see",
-      "Sight", TAK_ENH_SIM, "D-060", TAK_IN_PRESET(TAK_PRESET_ENHANCED) },
+      "Sight reaches the same way in every direction, and a unit shows when "
+      "any part of it is in sight",
+      "Sight", TAK_ENH_SIM, "D-061", "src/game/fog.c", TAK_IN_PRESET(TAK_PRESET_ENHANCED) },
 };
 
 #define ROW_COUNT ((int)(sizeof k_rows / sizeof k_rows[0]))
@@ -34,10 +35,9 @@ static const struct {
     [TAK_PRESET_CUSTOM]   = { "Custom",   "Enhancements chosen one by one" },
 };
 
-/* The host game's choice and the player's own local ones. */
+/* The host game's choice. */
 static uint32_t s_host_mask;
 static int      s_host_locked;
-static uint32_t s_local_mask;
 
 static void say(char *why, size_t cap, const char *text) {
     if (why && cap) snprintf(why, cap, "%s", text);
@@ -142,6 +142,23 @@ int TAK_Rules_Parse(const char *spec, uint32_t *mask, char *why, size_t cap) {
     return 0;
 }
 
+void TAK_Rules_Format(uint32_t mask, char *out, size_t cap) {
+    if (!out || !cap) return;
+    out[0] = '\0';
+    TAK_PresetId p = TAK_Rules_PresetOf(mask, TAK_Rules_KnownMask());
+    if (p != TAK_PRESET_CUSTOM) {
+        snprintf(out, cap, "%s", TAK_Rules_PresetName(p));
+        return;
+    }
+    size_t used = 0;
+    for (int i = 0; i < ROW_COUNT; i++) {
+        if (!(mask & (1u << (unsigned)k_rows[i].id))) continue;
+        int n = snprintf(out + used, cap - used, "%s%s", used ? "," : "", k_rows[i].key);
+        if (n < 0 || (size_t)n >= cap - used) break;
+        used += (size_t)n;
+    }
+}
+
 int TAK_Rules_Check(uint32_t mask, char *why, size_t cap) {
     if (mask & ~TAK_Rules_KnownMask()) {
         say(why, cap, "It plays an enhancement this build does not have.");
@@ -169,8 +186,11 @@ int TAK_Rules_SetHost(const char *spec, int lock, char *why, size_t cap) {
 uint32_t TAK_Rules_HostMask(void) { return s_host_mask; }
 int TAK_Rules_HostLocked(void) { return s_host_locked; }
 
-uint32_t TAK_Rules_LobbyStart(uint32_t saved) {
-    return s_host_locked ? s_host_mask : (saved & TAK_Rules_KnownMask());
+uint32_t TAK_Rules_LobbyStart(const char *kept_spec) {
+    uint32_t m = s_host_mask;
+    if (!s_host_locked && kept_spec && kept_spec[0] &&
+        TAK_Rules_Parse(kept_spec, &m, NULL, 0) != 0) m = s_host_mask;
+    return m;
 }
 
 int TAK_Rules_RoomRefusal(uint32_t room_options, char *why, size_t cap) {
@@ -191,14 +211,4 @@ int TAK_Rules_RoomRefusal(uint32_t room_options, char *why, size_t cap) {
                      TAK_Rules_PresetName(theirs), TAK_Rules_PresetName(ours));
     }
     return -1;
-}
-
-uint32_t TAK_Rules_LocalMask(void) { return s_local_mask; }
-
-void TAK_Rules_SetLocalMask(uint32_t mask) {
-    s_local_mask = mask & TAK_Rules_ScopeMask(TAK_ENH_LOCAL);
-}
-
-uint32_t TAK_Rules_ForWorld(uint32_t battle_mask) {
-    return TAK_Rules_SimMask(battle_mask) | s_local_mask;
 }

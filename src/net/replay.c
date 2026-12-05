@@ -11,6 +11,7 @@
 
 #include "tak_bytes.h"
 #include "tak_memory.h"
+#include "tak_rules.h"
 #include "tak_sides.h"
 #include "tak_sim_hash.h"
 
@@ -21,6 +22,12 @@ static const char k_magic[8] = { 'O', 'K', 'R', 'E', 'P', 'L', 'A', 'Y' };
 
 /* Where the fields the close rewrites sit, and the checksum after them. */
 #define HDR_CHECKSUM_AT (TAK_REPLAY_HEADER_BYTES - 4)
+
+/* A file's header size by its format, 0 for a format this build lacks. */
+static size_t header_bytes(uint16_t version) {
+    if (version == TAK_REPLAY_VERSION) return TAK_REPLAY_HEADER_BYTES;
+    return version == 1 ? TAK_REPLAY_HEADER_V1_BYTES : 0;
+}
 
 /* A tag, a delta, a seat, a length and the largest command. */
 #define REC_MAX (1 + 5 + 1 + 5 + TAK_COMMAND_MAX_BYTES)
@@ -96,29 +103,32 @@ static void header_encode(const TAK_ReplayHeader *h, uint8_t out[TAK_REPLAY_HEAD
     }
     TAK_BW_U32(&w, h->end_tick);
     TAK_BW_U32(&w, h->command_count);
+    TAK_BW_U32(&w, TAK_Rules_SimMask(h->cfg.enhancements));
     TAK_BW_U32(&w, TAK_HashBytes(TAK_SIM_HASH_SEED, out, HDR_CHECKSUM_AT));
 }
 
-static int header_decode(const uint8_t in[TAK_REPLAY_HEADER_BYTES],
-                         TAK_ReplayHeader *h, char *err, size_t cap) {
+/* `in` holds at least the header its format names, which the caller
+ * read by header_bytes. */
+static int header_decode(const uint8_t *in, TAK_ReplayHeader *h, char *err, size_t cap) {
     memset(h, 0, sizeof *h);
     if (memcmp(in, k_magic, sizeof k_magic) != 0) {
         set_err(err, cap, "This is not a replay file.");
         return -1;
     }
-    TAK_ByteReader r;
-    TAK_BR_Init(&r, in, TAK_REPLAY_HEADER_BYTES);
-    (void)TAK_BR_Take(&r, sizeof k_magic);
-    h->version = TAK_BR_U16(&r);
-    uint16_t size = TAK_BR_U16(&r);
-    if (h->version != TAK_REPLAY_VERSION || size != TAK_REPLAY_HEADER_BYTES) {
+    h->version = tak_get_u16(in + sizeof k_magic);
+    uint16_t size = tak_get_u16(in + sizeof k_magic + 2);
+    size_t bytes = header_bytes(h->version);
+    if (!bytes || size != bytes) {
         if (err && cap)
             snprintf(err, cap, "This replay is in format %u, and this build reads format %u.",
                      (unsigned)h->version, (unsigned)TAK_REPLAY_VERSION);
         return -1;
     }
-    uint32_t want = TAK_HashBytes(TAK_SIM_HASH_SEED, in, HDR_CHECKSUM_AT);
-    if (tak_get_u32(in + HDR_CHECKSUM_AT) != want) {
+    TAK_ByteReader r;
+    TAK_BR_Init(&r, in, bytes);
+    (void)TAK_BR_Take(&r, sizeof k_magic + 4);
+    uint32_t want = TAK_HashBytes(TAK_SIM_HASH_SEED, in, bytes - 4);
+    if (tak_get_u32(in + bytes - 4) != want) {
         set_err(err, cap, "This replay's header is damaged.");
         return -1;
     }
@@ -157,6 +167,8 @@ static int header_decode(const uint8_t in[TAK_REPLAY_HEADER_BYTES],
     }
     h->end_tick = TAK_BR_U32(&r);
     h->command_count = TAK_BR_U32(&r);
+    /* Format 1 is from before enhancements, the original's rules. */
+    if (h->version >= 2) h->cfg.enhancements = TAK_BR_U32(&r);
     if (!TAK_BR_Ok(&r) || !TAK_Replay_HeaderValid(h)) {
         set_err(err, cap, "This replay's header is damaged.");
         return -1;
@@ -222,6 +234,8 @@ void TAK_Replay_Normalize(TAK_ReplayHeader *h) {
     c->crusades_balance = c->crusades_balance != 0;
     c->numbered_starts = c->numbered_starts != 0;
     c->remastered = c->remastered != 0;
+    /* A replay carries the battle's rules, never the recorder's view. */
+    c->enhancements = TAK_Rules_SimMask(c->enhancements);
 }
 
 /* ── variable length integers ─────────────────────────────────────── */
@@ -455,6 +469,7 @@ struct TAK_ReplayReader {
     uint8_t  buf[TAK_REPLAY_IO_BYTES];
     size_t   pos, len;
     uint8_t  eof;
+    long     head;         /* the header's size, by its format */
     long     off;          /* file offset of the next record */
     long     limit;        /* no record at or past this is played */
     uint32_t tick;
@@ -545,7 +560,7 @@ static int rd_record(TAK_ReplayReader *r, TAK_ReplayRecord *out) {
 static void rd_rewind(TAK_ReplayReader *r) {
     r->pos = r->len = 0;
     r->eof = 0;
-    r->off = TAK_REPLAY_HEADER_BYTES;
+    r->off = r->head;
     r->tick = 0;
     r->last_cp = 0;
     r->sum = TAK_SIM_HASH_SEED;
@@ -566,7 +581,8 @@ static FILE *open_header(const char *path, TAK_ReplayHeader *out,
         fclose(f);
         return NULL;
     }
-    if (got != sizeof head) {
+    size_t bytes = got >= sizeof k_magic + 4 ? header_bytes(tak_get_u16(head + sizeof k_magic)) : 0;
+    if (got < sizeof k_magic + 4 || (bytes && got < bytes)) {
         set_err(err, cap, "This replay is cut short.");
         fclose(f);
         return NULL;
@@ -579,7 +595,7 @@ static FILE *open_header(const char *path, TAK_ReplayHeader *out,
      * or copied, or listed. */
     long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
     if (size < 0 || (unsigned long)size > TAK_REPLAY_MAX_BYTES ||
-        fseek(f, TAK_REPLAY_HEADER_BYTES, SEEK_SET) != 0) {
+        fseek(f, (long)bytes, SEEK_SET) != 0) {
         set_err(err, cap, size < 0 ? "The replay file could not be read."
                                    : "This replay is larger than any recording this build writes.");
         fclose(f);
@@ -612,6 +628,7 @@ TAK_ReplayReader *TAK_Replay_Open(const char *path, TAK_ReplayHeader *hdr,
         return NULL;
     }
     int finished = (r->hdr.flags & TAK_REPLAYF_FINISHED) != 0;
+    r->head = (long)header_bytes(r->hdr.version);
     rd_rewind(r);
 
     /* The whole stream once, a window at a time. A finished recording
@@ -619,7 +636,7 @@ TAK_ReplayReader *TAK_Replay_Open(const char *path, TAK_ReplayHeader *hdr,
      * never closed plays up to the last checkpoint its checksum
      * vouches for, and whatever the tab wrote after that is dropped. */
     uint32_t end = 0;
-    long limit = TAK_REPLAY_HEADER_BYTES;
+    long limit = r->head;
     const char *why = NULL;
     TAK_ReplayRecord rec;
     for (;;) {
@@ -654,7 +671,7 @@ TAK_ReplayReader *TAK_Replay_Open(const char *path, TAK_ReplayHeader *hdr,
         return NULL;
     }
 
-    if (fseek(r->f, TAK_REPLAY_HEADER_BYTES, SEEK_SET) != 0) {
+    if (fseek(r->f, r->head, SEEK_SET) != 0) {
         set_err(err, err_cap, "The replay file could not be read.");
         fclose(r->f);
         tak_free(r);
@@ -697,6 +714,11 @@ int TAK_Replay_CheckCompatible(const TAK_ReplayHeader *hdr,
                      "This replay was recorded on engine build %u and this is build %u. "
                      "A replay plays only on the build that recorded it.",
                      (unsigned)hdr->engine_build_id, (unsigned)engine_build_id);
+        return -1;
+    }
+    /* After the build: one from a newer build lists and says that. */
+    if (TAK_Rules_Check(hdr->cfg.enhancements, NULL, 0) != 0) {
+        set_err(err, err_cap, "This replay plays an enhancement this build does not have.");
         return -1;
     }
     TAK_DataFingerprint none;

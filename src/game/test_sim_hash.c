@@ -12,6 +12,7 @@
 #include "tak_cob.h"
 #include "tak_cob_vm.h"
 #include "tak_economy.h"
+#include "tak_rules.h"
 #include "tak_sim_hash.h"
 #include "tak_sim_rand.h"
 #include "tak_unit.h"
@@ -369,6 +370,9 @@ static int test_every_subsystem_contributes(void) {
              g_world->cfg.players[1].kind = was == TAK_SLOT_AI ? TAK_SLOT_HUMAN : TAK_SLOT_AI,
              g_world->cfg.players[1].kind = was);
     }
+    POKE("the battle's enhancements",
+         g_world->cfg.enhancements = TAK_Rules_KnownMask(),
+         g_world->cfg.enhancements = 0);
 
     POKE("unit count",
          g_unit_count = FIX_UNITS - 1,

@@ -12,10 +12,9 @@
  *
  * The engine plays the original's rules, quirks included, until an
  * enhancement is turned on. A mask holds bit `id` for each one that is
- * on, and the one registry in rules.c names them all. Sim scope ones
- * travel with the battle (the room's options, START_GAME, the save, the
- * replay, the state hash). Local scope ones are the player's own and never
- * leave the machine.
+ * on, and the one registry in rules.c names them all. A battle's mask
+ * travels with it (the room's options, START_GAME, the save, the replay,
+ * the state hash), so every machine in a match plays the same rules.
  */
 
 /* The bit an enhancement takes in every mask, file and room. An id is
@@ -31,6 +30,9 @@ typedef enum TAK_EnhId {
  * ids stop here until the wire gives them a field of their own. */
 #define TAK_ENH_ID_LIMIT 16
 
+/* Local scope is reserved: the first local enhancement makes TAK_Rules_On
+ * read its bit from the player's own choice, never from a battle, so a
+ * battle's mask only ever holds sim bits. Until then every row is sim. */
 typedef enum TAK_EnhScope {
     TAK_ENH_SIM = 0,     /* what a lockstep peer computes, so a match shares it */
     TAK_ENH_LOCAL = 1    /* view, sound or interface on one machine */
@@ -55,6 +57,7 @@ typedef struct TAK_EnhInfo {
     const char  *group;        /* the menu heading it sits under */
     TAK_EnhScope scope;
     const char  *deviation;    /* its docs/MANUAL_DEVIATIONS.md entry */
+    const char  *owner;        /* the one file that asks TAK_Rules_On for it */
     uint32_t     presets;      /* TAK_IN_PRESET of each preset it is in */
 } TAK_EnhInfo;
 
@@ -89,6 +92,9 @@ TAK_PresetId TAK_Rules_PresetOf(uint32_t mask, uint32_t over);
  * case. "Enhanced" is every enhancement this build has. 0, or -1 with
  * the word it could not read in `why`. NULL or empty is Classic. */
 int TAK_Rules_Parse(const char *spec, uint32_t *mask, char *why, size_t cap);
+/* A mask as a spec: its preset's name, else its keys. Settings keep the
+ * spec, so a kept "Enhanced" takes in the enhancements a later build adds. */
+void TAK_Rules_Format(uint32_t mask, char *out, size_t cap);
 
 /* 0 when every bit is registered, else -1 and a reason a player reads. */
 int TAK_Rules_Check(uint32_t mask, char *why, size_t cap);
@@ -105,18 +111,13 @@ uint32_t TAK_Rules_FromRoomOptions(uint32_t options);
 int      TAK_Rules_SetHost(const char *spec, int lock, char *why, size_t cap);
 uint32_t TAK_Rules_HostMask(void);
 int      TAK_Rules_HostLocked(void);
-/* What a lobby starts on: the host's mask when locked, else `saved` with
- * its unknown bits dropped. */
-uint32_t TAK_Rules_LobbyStart(uint32_t saved);
+/* What a lobby starts on: the host's mask when locked, else the kept spec
+ * read (the host's choice when nothing was kept or it no longer reads). */
+uint32_t TAK_Rules_LobbyStart(const char *kept_spec);
 
 /* 0 when this machine may play a room on these options, else -1 and why:
- * a bit this build lacks, or a locked host on other rules. */
+ * a bit this build lacks, or a locked host on other rules. Watching only
+ * needs the bits known (TAK_Rules_Check). */
 int TAK_Rules_RoomRefusal(uint32_t room_options, char *why, size_t cap);
-
-/* The player's own local scope choices, which no battle carries. */
-uint32_t TAK_Rules_LocalMask(void);
-void     TAK_Rules_SetLocalMask(uint32_t mask);
-/* A world's mask: the battle's sim bits and this machine's local ones. */
-uint32_t TAK_Rules_ForWorld(uint32_t battle_mask);
 
 #endif /* TAK_RULES_H */
