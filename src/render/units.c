@@ -14998,10 +14998,11 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             u->route_flags |= UNIT_ROUTE_BLOCKED;
         if (u->blocked_ticks < 255) u->blocked_ticks++;
         if (refused == 2) {
-            /* Another unit is in the way. A squad converging on one
-             * point settles where it stands and packs. */
-            int settle = gd2 <= arrive * arrive;
+            /* Another unit is in the way. A squad sent to one point packs
+             * where it stands, and a blade on foot closes on its target as
+             * the original's attack does (legacy:11464-11496). */
             const UnitDef *hd = def_hull(u->def_idx);
+            int settle = gd2 <= arrive * arrive && (hd || !closing);
             if (hd) {
                 /* A fleet packs behind its own ships that ended a move to
                  * this point. One still on its yard or on a hull goes on. */
