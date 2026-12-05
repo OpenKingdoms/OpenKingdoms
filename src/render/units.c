@@ -692,11 +692,18 @@ int Units_RadarShowsToLocalPlayer(const Unit *u) {
     return (g_radar_bits[h >> 3] >> (h & 7)) & 1;
 }
 
+static int effect_is_sparkle(const ProjectileEffect *e);
+
 /* The original draws a unit's flames, puffs and wakes with the unit
  * itself (legacy:197494-197500, legacy:210545-210596), so they go when it
  * does, a cloaked one too. */
 int Units_EffectShows(const GameWorld *world, const ProjectileEffect *e) {
     if (!e) return 0;
+    /* A sparkle shows exactly when the unit it plays for does, under the
+     * fog or not, as in the original. */
+    if (effect_is_sparkle(e) && e->owner >= 0 && e->owner < g_unit_count &&
+        g_units[e->owner].stable_id == e->ring_owner_id)
+        return unit_visible_to_local_player(world, &g_units[e->owner]);
     /* A wake point has no sight test of its own (legacy:215190-215228). */
     if (!e->wake_owner_id && !Fog_ShowsAt(world, e->world_x, e->world_y)) return 0;
     uint32_t id = e->damage_owner_id ? e->damage_owner_id :
@@ -1061,12 +1068,6 @@ typedef struct ProjSpriteArt {
     uint8_t       alpha;        /* constant alpha it is drawn at     */
     uint8_t       add;          /* drawn added rather than blended   */
     uint8_t       sparkle;      /* a side's build or raise sparkles  */
-    /* A sparkle's star and halo, baked added into one picture a frame:
-     * each picture's place in the strip and its hot spot within it. */
-    GPU_Texture  *glow;
-    uint8_t       glow_failed;  /* its halo would not upload on this renderer */
-    SDL_Rect     *gsrc;
-    int          *gox, *goy;
     int           probe_frames; /* header frame count, -1 for none   */
     /* What a wandering shot's timing reads: the sequence's picture
      * count and the frames each picture holds, from the file. */
@@ -1088,6 +1089,13 @@ static uint32_t g_proj_art_epoch = 1;
 static uint32_t g_live_renderer_gen;
 static ProjSpriteArt g_proj_sprites[TAK_PROJ_SPRITE_MAX];
 static int           g_proj_sprite_count = 0;
+
+/* A build or raise sparkle, told by its art. */
+static int effect_is_sparkle(const ProjectileEffect *e) {
+    return e->sprite_idx >= 0 && e->sprite_idx < g_proj_sprite_count &&
+           g_proj_sprites[e->sprite_idx].sparkle;
+}
+
 /* Paletted effect sheets carry no alpha. Black smoke, the one that is not
  * light, lies over faint, as in the original. Picked by eye, not measured. */
 #define FX_PALETTED_ALPHA 80
@@ -1484,6 +1492,16 @@ static ProjectileEffect *proj_effect_slot(void) {
     e->owner = -1;
     e->land_explosion = -1;
     return e;
+}
+
+/* Slots proj_effect_slot could still hand out now. */
+static int proj_effect_free(void) {
+    int cap = g_fx_unit_emit ? TAK_MAX_PROJ_EFFECTS - TAK_PROJ_EFFECTS_KEPT
+                             : TAK_MAX_PROJ_EFFECTS;
+    int n = 0;
+    for (int i = 0; i < g_proj_effect_count && i < cap; i++)
+        if (!g_proj_effects[i].alive) n++;
+    return n + (cap > g_proj_effect_count ? cap - g_proj_effect_count : 0);
 }
 
 /* One-shot engine effect, 2 frames a picture (legacy:255140-255150,
@@ -6750,8 +6768,9 @@ static int sparkle_box(const UnitMesh *m, float lo[3], float hi[3]) {
 static struct { const UnitMesh *mesh; float half[3]; } g_sparkle_rings[SPARKLE_RINGS_MAX];
 static int g_sparkle_ring_count;
 
-/* The ring from the model box less its flat pad (legacy:198540-198576, and a
- * capture of a keep going up), or the footprint with no mesh. */
+/* The ring and its height (legacy:198540-198576), the height the model box's
+ * less its flat pad. Its radius is the smaller half extent of the model's
+ * root piece, fitted to five buildings seen in the original. */
 static void sparkle_ring(const UnitDef *d, int *out_radius, int *out_count,
                          int *out_height) {
     const UnitMesh *m = NULL;
@@ -6766,9 +6785,14 @@ static void sparkle_ring(const UnitDef *d, int *out_radius, int *out_count,
                 for (int i = 0; i < 3; i++) { lo[i] = m->aabb_min[i]; hi[i] = m->aabb_max[i]; }
             if (k == SPARKLE_RINGS_MAX) k = g_sparkle_ring_count = 0;
             g_sparkle_rings[k].mesh = m;
-            g_sparkle_rings[k].half[0] = (hi[0] - lo[0]) * 0.5f * UNIT_MODEL_TO_WORLD;
+            /* The root piece's own extent, or the box when the root has none. */
+            const int plate = m->node_count > 0 && m->nodes[0].half_xz[0] > 0.0f &&
+                              m->nodes[0].half_xz[1] > 0.0f;
+            g_sparkle_rings[k].half[0] = (plate ? m->nodes[0].half_xz[0]
+                                                : (hi[0] - lo[0]) * 0.5f) * UNIT_MODEL_TO_WORLD;
             g_sparkle_rings[k].half[1] = (hi[1] - lo[1]) * UNIT_MODEL_TO_WORLD;
-            g_sparkle_rings[k].half[2] = (hi[2] - lo[2]) * 0.5f * UNIT_MODEL_TO_WORLD;
+            g_sparkle_rings[k].half[2] = (plate ? m->nodes[0].half_xz[1]
+                                                : (hi[2] - lo[2]) * 0.5f) * UNIT_MODEL_TO_WORLD;
             g_sparkle_ring_count++;
         }
         hx = g_sparkle_rings[k].half[0];
@@ -6779,35 +6803,35 @@ static void sparkle_ring(const UnitDef *d, int *out_radius, int *out_count,
         hz = (float)((d->footprint_z > 0 ? d->footprint_z : 1) * 8);
         hy = 32.0f;
     }
-    int r = (int)sqrtf(hx * hx + hz * hz);
+    int r = (int)(hx < hz ? hx : hz);
     if (r < 1) r = 1;
     *out_radius = r;
     *out_count = d->bmcode == 1 ? r / 4 : r;
     *out_height = (int)hy;
 }
 
-/* How many sparkles are playing on a site now. A ring's sparkles loop,
- * the damage flames and smoke a unit also owns do not. */
+/* How many sparkles are playing on a site now, not the damage flames and
+ * smoke a unit also owns. */
 static int build_sparkles_live(int handle) {
+    if (handle < 0 || handle >= g_unit_count) return 0;
     int n = 0;
     for (int i = 0; i < g_proj_effect_count; i++) {
         const ProjectileEffect *e = &g_proj_effects[i];
-        if (e->alive && e->loops && e->owner == handle) n++;
+        if (e->alive && e->owner == handle && effect_is_sparkle(e) &&
+            e->ring_owner_id == g_units[handle].stable_id) n++;
     }
     return n;
 }
 
-/* One sparkle at a random angle and speed (legacy:201441-201455), a uniform
- * share of the radius out, so the ring fills as the original's. */
+/* One sparkle on the ring's edge at a random angle and speed
+ * (legacy:201441-201455). */
 static ProjectileEffect *spawn_ring_sparkle(int sprite, int32_t cx, int32_t cy,
                                             int32_t ground, int radius,
                                             int height, int rising,
-                                            uint32_t n) {
+                                            uint32_t n, int owner) {
     float a = (float)(n & 0xffffu) * (6.2831853f / 65536.0f);
-    uint32_t out = unit_deterministic_noise(n, 0x5a7eu, (uint32_t)radius) & 0xffffu;
-    float r = (float)radius * (float)out / 65536.0f;
-    int32_t x = cx + (int32_t)(r * tak_sinf(a));
-    int32_t y = cy - (int32_t)(r * tak_cosf(a));
+    int32_t x = cx + (int32_t)((float)radius * tak_sinf(a));
+    int32_t y = cy - (int32_t)((float)radius * tak_cosf(a));
     int32_t speed = 0x10000 + (int32_t)((n >> 16) & 0x7fffu) * 2;
     ProjectileEffect *e = spawn_unit_fx_moving(
         sprite, x, y, rising ? ground : ground + height,
@@ -6817,6 +6841,11 @@ static ProjectileEffect *spawn_ring_sparkle(int sprite, int32_t cx, int32_t cy,
     e->loops = 1;
     e->stop_fp = (rising ? ground + ground + height : ground) * 65536;
     e->behind = y < cy;
+    /* The unit it plays for, by slot and stable id, or none. */
+    if (owner >= 0 && owner < g_unit_count) {
+        e->owner = (int16_t)owner;
+        e->ring_owner_id = g_units[owner].stable_id;
+    }
     return e;
 }
 
@@ -6833,11 +6862,9 @@ static void raise_sparkles(const Unit *u, int u_idx, const UnitDef *def,
     int radius, count, height;
     sparkle_ring(def, &radius, &count, &height);
     if (build_sparkles_live(u_idx) < count) {
-        ProjectileEffect *e = spawn_ring_sparkle(
-            sprite, u->world_x, u->world_y,
-            unit_fx_height(w, u->world_x, u->world_y, u->flight_alt),
-            radius, height, 0, n);
-        if (e) e->owner = (int16_t)u_idx;
+        spawn_ring_sparkle(sprite, u->world_x, u->world_y,
+                           unit_fx_height(w, u->world_x, u->world_y, u->flight_alt),
+                           radius, height, 0, n, u_idx);
     }
     const struct MapFeature *mf = &w->features[fi];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
@@ -6849,7 +6876,7 @@ static void raise_sparkles(const Unit *u, int u_idx, const UnitDef *def,
     uint32_t n2 = unit_deterministic_noise(n, 0x9e37u, u->stable_id);
     spawn_ring_sparkle(sprite, mf->world_x, mf->world_y,
                        unit_fx_height(w, mf->world_x, mf->world_y, 0.0f),
-                       br, bh, 1, n2);
+                       br, bh, 1, n2, -1);
 }
 
 /* The side's build sparkle art from sidedata, or the raise art. */
@@ -6871,8 +6898,32 @@ static int build_sparkle_sprite(const UnitDef *d) {
  * a capture of the original's keep going up. */
 #define BUILD_WORKER_SHARE16 8
 
+/* From this many sixteenths built the site's ring holds fewer, set by eye
+ * against the original. */
+#define BUILD_SPARKLE_TAPER16 14
+
+/* A site's ring holds one sparkle per px of radius, a mobile unit's the
+ * reading's quarter of that, or half while it is being made, as seen in the
+ * original. */
+static int site_ring_count(const Unit *bt, const UnitDef *btd, int radius) {
+    int n = btd->bmcode != 1 ? radius
+          : bt->under_construction ? radius / 2 : radius / 4;
+    return n > 0 ? n : 1;
+}
+
+/* The site's ring holds fewer as it nears done, as in the original:
+ * whole at BUILD_SPARKLE_TAPER16 sixteenths built, none at the finish. */
+static int site_ring_taper(const Unit *bt, int count) {
+    if (!bt->under_construction || bt->max_health <= 0) return count;
+    int64_t left = (int64_t)bt->max_health - bt->health;
+    int64_t span = (int64_t)bt->max_health * (16 - BUILD_SPARKLE_TAPER16) / 16;
+    if (span > 0 && left < span) count = (int)((int64_t)count * (left > 0 ? left : 0) / span);
+    return count;
+}
+
 /* A faller on the worker's ring and a riser on the target's in turn, none
- * while a ring is full (legacy:12253-12257, 198995-198999, a capture). */
+ * while a ring is full (legacy:12253-12257, 198995-198999, a capture). A
+ * building making a unit sends no fallers, as in the original. */
 static void build_sparkles(Unit *bt, int bt_idx, const UnitDef *btd,
                            const UnitDef *magic_def, Unit *worker,
                            int worker_idx, const UnitDef *worker_def) {
@@ -6880,23 +6931,45 @@ static void build_sparkles(Unit *bt, int bt_idx, const UnitDef *btd,
     int sprite = build_sparkle_sprite(magic_def);
     if (sprite < 0) return;
     uint32_t seq = bt->build_fx_seq++;
+    const GameWorld *w = World_Get();
+    /* A site's first work fills its ring at once, evenly round it, as in the
+     * original. Effects are not saved, so a loaded site bursts its empty
+     * ring once more, thinned as at that point. The impacts' share is kept. */
+    if (seq == 0 && bt->under_construction && build_sparkles_live(bt_idx) == 0) {
+        int radius, count, height;
+        sparkle_ring(btd, &radius, &count, &height);
+        count = site_ring_taper(bt, site_ring_count(bt, btd, radius));
+        int32_t ground = unit_fx_height(w, bt->world_x, bt->world_y, 0.0f);
+        for (int i = 0; i < count && proj_effect_free() > TAK_PROJ_EFFECTS_KEPT; i++) {
+            uint32_t n = (unit_deterministic_noise(bt->stable_id, (uint32_t)i, 0xb5a7u) & 0xffff0000u) |
+                         ((uint32_t)i * 65536u / (uint32_t)count);
+            ProjectileEffect *e = spawn_ring_sparkle(sprite, bt->world_x, bt->world_y,
+                                                     ground, radius, height, 1, n, bt_idx);
+            if (!e) break;
+            /* Each at its own picture, or the whole ring repeats one pattern. */
+            e->age_ticks = (uint16_t)(unit_deterministic_noise(n, (uint32_t)i, 0x91c7u) %
+                                      (uint32_t)(proj_sprite_frames(sprite) * UNIT_FX_TICKS_PER_FRAME));
+        }
+    }
     if (!worker_def) worker = NULL;
     /* Each worker keeps its own turn, so two on one site both get fallers. */
     int rising = (int)((worker ? worker->build_fx_seq++ : seq) & 1u);
+    /* A building making a unit over itself sends none down its own ring, as
+     * in the original. */
+    if (!rising && worker && worker_def->bmcode != 1 && btd->bmcode == 1 &&
+        bt->under_construction) return;
     const Unit *on = rising || !worker ? bt : worker;
     int on_idx = on == bt ? bt_idx : worker_idx;
     int radius, count, height;
     sparkle_ring(on == bt ? btd : worker_def, &radius, &count, &height);
-    if (on != bt) count = count * BUILD_WORKER_SHARE16 / 16 > 0
-                        ? count * BUILD_WORKER_SHARE16 / 16 : 1;
+    if (on == bt) count = site_ring_taper(bt, site_ring_count(bt, btd, radius));
+    else count = count * BUILD_WORKER_SHARE16 / 16 > 0
+                 ? count * BUILD_WORKER_SHARE16 / 16 : 1;
     if (build_sparkles_live(on_idx) >= count) return;
-    const GameWorld *w = World_Get();
     uint32_t n = unit_deterministic_noise(bt->stable_id, seq, 0xb1d5u);
-    ProjectileEffect *e = spawn_ring_sparkle(
-        sprite, on->world_x, on->world_y,
-        unit_fx_height(w, on->world_x, on->world_y, on == bt ? 0.0f : on->flight_alt),
-        radius, height, rising, n);
-    if (e) e->owner = (int16_t)on_idx;
+    spawn_ring_sparkle(sprite, on->world_x, on->world_y,
+                       unit_fx_height(w, on->world_x, on->world_y, on == bt ? 0.0f : on->flight_alt),
+                       radius, height, rising, n, on_idx);
 }
 
 /* The purple flash a raised unit appears in: PurpleDeath from
@@ -10139,6 +10212,18 @@ static void bake_emit(const Obj3DNode *n,
         out->offset[0] = (float)n->offset_x;
         out->offset[1] = (float)n->offset_y;
         out->offset[2] = (float)n->offset_z;
+        out->half_xz[0] = out->half_xz[1] = 0.0f;
+        if (n->num_vertices > 0) {
+            float x0 = n->vertices[0].x, x1 = x0, z0 = n->vertices[0].z, z1 = z0;
+            for (int k = 1; k < n->num_vertices; k++) {
+                if (n->vertices[k].x < x0) x0 = n->vertices[k].x;
+                if (n->vertices[k].x > x1) x1 = n->vertices[k].x;
+                if (n->vertices[k].z < z0) z0 = n->vertices[k].z;
+                if (n->vertices[k].z > z1) z1 = n->vertices[k].z;
+            }
+            out->half_xz[0] = (x1 - x0) * 0.5f;
+            out->half_xz[1] = (z1 - z0) * 0.5f;
+        }
         out->emit_count = (uint8_t)(n->num_vertices < 2 ? n->num_vertices : 2);
         for (int k = 0; k < out->emit_count; k++) {
             out->emit[k][0] = n->vertices[k].x;
@@ -23506,10 +23591,7 @@ static int proj_sprite_ensure(TAK_Platform *plat, int sprite_idx) {
     if (ps->strip && (ps->owner != r || ps->epoch != g_proj_art_epoch ||
                       ps->owner_gen != g_live_renderer_gen)) {
         GPU_AbandonTexture(ps->strip);
-        GPU_AbandonTexture(ps->glow);
         ps->strip = NULL;
-        ps->glow = NULL;
-        ps->glow_failed = 0;
         ps->owner = NULL;
         ps->owner_gen = 0;
     }
@@ -23542,13 +23624,9 @@ static void proj_art_release_textures(void) {
         if (ps->strip && ps->epoch == g_proj_art_epoch &&
             ps->owner_gen == g_live_renderer_gen && g_live_renderer_gen != 0) {
             SDL_DestroyTexture(GPU_TextureSDL(ps->strip));
-            if (ps->glow) SDL_DestroyTexture(GPU_TextureSDL(ps->glow));
         }
         GPU_AbandonTexture(ps->strip);
-        GPU_AbandonTexture(ps->glow);
         ps->strip = NULL;
-        ps->glow = NULL;
-        ps->glow_failed = 0;
         ps->owner = NULL;
         ps->owner_gen = 0;
     }
@@ -23615,140 +23693,28 @@ static void render_projectile_sprites(const struct GameWorld *world,
     }
 }
 
-/* Build sparkles add over a wider faint halo, sizes in 16ths of the art,
- * and SPARKLE_SHOWN16 16ths of a ring draw (R-009). */
-#define SPARKLE_SCALE16 16
-#define SPARKLE_HALO_SCALE16 28
-#define SPARKLE_HALO_ALPHA 20
-#define SPARKLE_SHOWN16 10
+/* A sparkle fades over the ticks before its height ends it (R-009). */
+#define SPARKLE_FADE_TICKS 16
 
-/* Whether a sparkle is in the drawn share, fixed for its whole climb. */
-static int sparkle_shown(const ProjectileEffect *e) {
-    uint32_t h = (uint32_t)e->world_x * 0x9E3779B1u ^ (uint32_t)e->world_y * 0x85EBCA77u;
-    h ^= h >> 15;
-    h *= 0x2C1B3C6Du;
-    h ^= h >> 13;
-    return (int)(h & 15u) < SPARKLE_SHOWN16;
+/* The ticks a sparkle has left, this one counted, see tick_projectiles. */
+static int sparkle_ticks_left(const ProjectileEffect *e) {
+    if (!e->rise) return SPARKLE_FADE_TICKS + 1;
+    const int64_t gap = e->rise > 0 ? (int64_t)e->stop_fp - e->height_fp
+                                    : (int64_t)e->height_fp - e->stop_fp - 1;
+    const int64_t step = e->rise > 0 ? e->rise : -(int64_t)e->rise;
+    return gap < 0 ? 1 : (int)(gap / step) + 2;
 }
 
-/* Frame f of the art at (x, y), premultiplied, between its texels. */
-static void sparkle_sample(const ProjSpriteArt *ps, int f, float x, float y,
-                           float out[3]) {
-    const float fx = floorf(x), fy = floorf(y);
-    const float ax = x - fx, ay = y - fy;
-    const size_t stride = (size_t)ps->cell_w * (size_t)ps->num_frames;
-    out[0] = out[1] = out[2] = 0.0f;
-    for (int j = 0; j < 2; j++) {
-        const int py = (int)fy + j;
-        if (py < 0 || py >= ps->fh[f]) continue;
-        for (int i = 0; i < 2; i++) {
-            const int px = (int)fx + i;
-            if (px < 0 || px >= ps->fw[f]) continue;
-            const uint32_t c = ps->pixels[(size_t)py * stride + (size_t)f * (size_t)ps->cell_w + (size_t)px];
-            const float w = (i ? ax : 1.0f - ax) * (j ? ay : 1.0f - ay) * (float)(c >> 24) / 255.0f;
-            out[0] += w * (float)(c & 0xFFu);
-            out[1] += w * (float)((c >> 8) & 0xFFu);
-            out[2] += w * (float)((c >> 16) & 0xFFu);
-        }
-    }
-}
-
-/* px from the hot spot to the edge at m sixteenths, rounded out. */
-static int sparkle_reach(int px, int m) {
-    return px > 0 ? (px * m + 15) / 16 + 1 : 1;
-}
-
-/* Bake every frame's star and halo into one strip drawn added at full
- * alpha, each picture cut to what it lights, so a sparkle is one blit. */
-static int sparkle_glow_bake(TAK_Platform *plat, ProjSpriteArt *ps) {
-    const int nf = ps->num_frames, S = SPARKLE_SCALE16, H = SPARKLE_HALO_SCALE16;
-    const int M = S > H ? S : H;
-    if (!ps->gsrc) {
-        /* All three or none, so a later call never writes through a null. */
-        SDL_Rect *gsrc = (SDL_Rect *)tak_malloc(sizeof(SDL_Rect) * (size_t)nf);
-        int *gox = (int *)tak_malloc(sizeof(int) * (size_t)nf);
-        int *goy = (int *)tak_malloc(sizeof(int) * (size_t)nf);
-        if (!gsrc || !gox || !goy) {
-            if (gsrc) tak_free(gsrc);
-            if (gox) tak_free(gox);
-            if (goy) tak_free(goy);
-            return -1;
-        }
-        ps->gsrc = gsrc;
-        ps->gox = gox;
-        ps->goy = goy;
-    }
-    int cw = 1, ch = 1;
-    for (int f = 0; f < nf; f++) {
-        SDL_Rect *g = &ps->gsrc[f];
-        ps->gox[f] = sparkle_reach(ps->ox[f], M);
-        ps->goy[f] = sparkle_reach(ps->oy[f], M);
-        g->w = ps->fw[f] > 0 ? ps->gox[f] + sparkle_reach(ps->fw[f] - ps->ox[f], M) : 0;
-        g->h = ps->fh[f] > 0 ? ps->goy[f] + sparkle_reach(ps->fh[f] - ps->oy[f], M) : 0;
-        if (g->w > cw) cw = g->w;
-        if (g->h > ch) ch = g->h;
-    }
-    const size_t stride = (size_t)cw * (size_t)nf;
-    uint32_t *px = (uint32_t *)tak_malloc(sizeof(uint32_t) * stride * (size_t)ch);
-    if (!px) return -1;
-    memset(px, 0, sizeof(uint32_t) * stride * (size_t)ch);
-    const float halo = (float)SPARKLE_HALO_ALPHA / 255.0f;
-    for (int f = 0; f < nf; f++) {
-        SDL_Rect *g = &ps->gsrc[f];
-        int x0 = g->w, y0 = g->h, x1 = -1, y1 = -1;
-        for (int y = 0; y < g->h; y++) {
-            const float dy = (float)y + 0.5f - (float)ps->goy[f];
-            for (int x = 0; x < g->w; x++) {
-                const float dx = (float)x + 0.5f - (float)ps->gox[f];
-                float st[3], h[3];
-                sparkle_sample(ps, f, (float)ps->ox[f] + dx * 16.0f / (float)S - 0.5f,
-                               (float)ps->oy[f] + dy * 16.0f / (float)S - 0.5f, st);
-                sparkle_sample(ps, f, (float)ps->ox[f] + dx * 16.0f / (float)H - 0.5f,
-                               (float)ps->oy[f] + dy * 16.0f / (float)H - 0.5f, h);
-                uint32_t out = 0;
-                for (int k = 0; k < 3; k++) {
-                    float v = st[k] + h[k] * halo + 0.5f;
-                    if (v > 255.0f) v = 255.0f;
-                    out |= (uint32_t)v << (8 * k);
-                }
-                if (!out) continue;
-                px[(size_t)y * stride + (size_t)f * (size_t)cw + (size_t)x] = out | 0xFF000000u;
-                if (x < x0) x0 = x;
-                if (x > x1) x1 = x;
-                if (y < y0) y0 = y;
-                if (y > y1) y1 = y;
-            }
-        }
-        ps->gox[f] -= x0;
-        ps->goy[f] -= y0;
-        g->x = f * cw + x0;
-        g->y = y0;
-        g->w = x1 >= x0 ? x1 - x0 + 1 : 0;
-        g->h = y1 >= y0 ? y1 - y0 + 1 : 0;
-    }
-    GPU_Texture *tex = GPU_UploadRGBA(plat, px, cw * nf, ch);
-    tak_free(px);
-    if (!tex) return -1;
-    GPU_SetTextureBlend(tex, GPU_BLEND_ADD);
-    ps->glow = tex;
-    return 0;
-}
-
-static void blit_sparkle(TAK_Platform *plat, ProjSpriteArt *ps,
+/* A sparkle draws added at its art's size (R-009). */
+static void blit_sparkle(TAK_Platform *plat, const ProjSpriteArt *ps,
                          const ProjectileEffect *e, int frame, int sx, int sy) {
-    if (!sparkle_shown(e)) return;
-    if (!ps->glow && !ps->glow_failed && sparkle_glow_bake(plat, ps) != 0) ps->glow_failed = 1;
-    if (!ps->glow) {
-        /* No halo: the star alone, added. */
-        GPU_SetTextureBlend(ps->strip, GPU_BLEND_ADD);
-        blit_proj_sprite(plat, e->sprite_idx, frame, sx, sy);
-        GPU_SetTextureBlend(ps->strip, GPU_BLEND_ALPHA);
-        return;
-    }
-    const SDL_Rect *g = &ps->gsrc[frame];
-    if (g->w <= 0 || g->h <= 0) return;
-    SDL_Rect dst = { sx - ps->gox[frame], sy - ps->goy[frame], g->w, g->h };
-    GPU_DrawToWindow(plat, ps->glow, g, &dst);
+    const int left = sparkle_ticks_left(e);
+    const int a = left > SPARKLE_FADE_TICKS ? 255 : 255 * left / (SPARKLE_FADE_TICKS + 1);
+    GPU_SetTextureBlend(ps->strip, GPU_BLEND_ADD);
+    GPU_SetTextureMod(ps->strip, 255, 255, 255, (uint8_t)a);
+    blit_proj_sprite(plat, e->sprite_idx, frame, sx, sy);
+    GPU_SetTextureMod(ps->strip, 255, 255, 255, 255);
+    GPU_SetTextureBlend(ps->strip, GPU_BLEND_ALPHA);
 }
 
 /* A damage flame lies over the ground at half strength, letting it
@@ -24133,15 +24099,6 @@ static ConstructFX *load_construct_fx(const char *prefix) {
 
 int Units_DebugBuildSparkles(int handle) {
     return build_sparkles_live(handle);
-}
-
-int Units_DebugBuildSparkleCap(int handle) {
-    if (handle < 0 || handle >= g_unit_count) return 0;
-    const UnitDef *d = Units_GetDef(g_units[handle].def_idx);
-    if (!d) return 0;
-    int radius, count, height;
-    sparkle_ring(d, &radius, &count, &height);
-    return count;
 }
 
 int Units_DebugBuildSparkleRadius(int handle) {
