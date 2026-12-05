@@ -18826,12 +18826,10 @@ static void Units_TickCombat(void) {
                 if (u->cmd_kind == UNIT_CMD_RECLAIM && u->target < 0 &&
                     u->reclaim_tile_x >= 0) {
                     /* Feature sweep. Legacy counts a stored frame count
-                     * down and only then drops the feature record
-                     * (legacy:32318-32320, 32366-32371). Grabs of the
-                     * original take a frame for each `energy` whatever the
-                     * builder, and a body with none goes at once, so the
-                     * count is the energy, paid back pro rata (field parse
-                     * legacy:127332). */
+                     * down two a step, then whites the feature out
+                     * (legacy:32318-32320, 32366-32371). Grabs give that
+                     * count as the feature's `energy`, whatever the
+                     * builder, paid back pro rata (legacy:127332). */
                     GameWorld *rw = World_Get();
                     int fi = unit_reclaim_feature_idx(u, rw);
                     const FeatureDef *ffd = (fi >= 0)
@@ -24285,42 +24283,6 @@ static FeatureSprite *load_feature_sprite(const char *filename,
             fs->frame_w[0], fs->frame_h[0],
             fs->frame_off_x[0], fs->frame_off_y[0]);
     return fs;
-}
-
-int Units_DebugSetFeatureSprite(const char *filename, const char *seqname,
-                                int w, int h, uint8_t red, uint8_t green, uint8_t blue) {
-    if (!filename || !seqname || w <= 0 || h <= 0) return -1;
-    if (g_feat_sprite_count >= (int)(sizeof(g_feat_sprites) / sizeof(g_feat_sprites[0])))
-        return -1;
-    FeatureSprite *fs = &g_feat_sprites[g_feat_sprite_count];
-    memset(fs, 0, sizeof(*fs));
-    snprintf(fs->filename, sizeof(fs->filename), "%s", filename);
-    snprintf(fs->seqname, sizeof(fs->seqname), "%s", seqname);
-    uint8_t *pix = (uint8_t *)tak_malloc((size_t)w * (size_t)h * 4u);
-    fs->frame_pixels = (uint32_t **)tak_calloc(1, sizeof(uint32_t *));
-    fs->frame_w = (int *)tak_calloc(1, sizeof(int));
-    fs->frame_h = (int *)tak_calloc(1, sizeof(int));
-    fs->frame_off_x = (int *)tak_calloc(1, sizeof(int));
-    fs->frame_off_y = (int *)tak_calloc(1, sizeof(int));
-    fs->hold = (uint16_t *)tak_calloc(1, sizeof(uint16_t));
-    if (!pix || !fs->frame_pixels || !fs->frame_w || !fs->frame_h ||
-        !fs->frame_off_x || !fs->frame_off_y || !fs->hold) return -1;
-    for (size_t p = 0; p < (size_t)w * (size_t)h * 4u; p += 4) {
-        pix[p] = red;
-        pix[p + 1] = green;
-        pix[p + 2] = blue;
-        pix[p + 3] = 255;
-    }
-    fs->num_frames = 1;
-    fs->frame_pixels[0] = (uint32_t *)pix;
-    fs->frame_w[0] = w;
-    fs->frame_h[0] = h;
-    fs->frame_off_x[0] = w / 2;
-    fs->frame_off_y[0] = h / 2;
-    fs->hold[0] = 1;
-    fs->loaded_ok = 1;
-    g_feat_sprite_count++;
-    return 0;
 }
 
 /* A flame, its own truecolor TAF named after it, or a GAF in mod data. */

@@ -240,15 +240,13 @@ branch is gated on `canreclaim` (legacy:187127). The engine's sweep
 also takes down a building of your own, see D-015.
 
 The original keeps a swept feature a moment before it clears the cell,
-and plays no sprite (legacy:127856-127884, legacy:128007). Watched in
-play, that moment is a whiteout: the feature turns white where it
-stood and fades, a tree and a sprite feature alike, and its cells stay
-blocked until the fade ends. A sweep shows nothing of its own while it
-works besides the builder's mana sparkles, so a cancelled one leaves
-no trace. Frame grabs of a swept tree fit each frame of the white
-shape as ground plus alpha times (255 - ground): a plain alpha blend
-whose alpha falls in a straight line, 0.03 a frame, from 1 to 0 in 33
-to 34 frames at 30 a second. That is a unit whiteout's fade.
+and plays no sprite (legacy:127856-127884, legacy:128007). The record it
+keeps starts at full alpha, and seen in play that moment is a whiteout:
+the feature turns white where it stood and fades in a straight line over
+a unit whiteout's 34 frames, a tree and a sprite feature alike, and its
+cells stay blocked until the fade ends. A sweep shows nothing of its own
+while it works besides the builder's sparkles, so a cancelled one leaves
+no trace.
 
 The engine does the same. A finished sweep sets the instance's `swept`
 countdown, 68 ticks, which is in the hash and in a save. Through it the
@@ -258,15 +256,12 @@ spark passes it by, and a death or a burn under way stops. When the
 countdown ends the feature goes and its cells open. The 3D view draws
 no fade.
 
-How long the work takes follows the feature's `energy` and nothing of
-the builder. Grabs timed builders of workertime 10, 30 and 50 on trees
-of 250 energy and 1000 damage at 265, 252 and 266 frames from the
-first sparkle to the whiteout. A Knight's body, 1320 damage and no
-energy, goes in under a second, and a crop field of 525 energy takes
-about 18 s at game speed 10. So the engine takes one of the original's
-frames for each energy, two of its ticks, and sweeps a feature with
-none on the tick the work starts. While it works the builder shows its
-falling sparkles as when it builds, and the feature shows none.
+The work counts a stored frame count down two a step
+(legacy:32318-32320, legacy:32366-32371). Timed in the original, that
+count is the feature's `energy`, whatever the builder's `workertime`,
+and a body with none goes at once. The engine takes two of its ticks
+for each energy. While it works the builder shows its falling sparkles
+as when it builds, and the feature shows none.
 
 ## Raising the dead
 
