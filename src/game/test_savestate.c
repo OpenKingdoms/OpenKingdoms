@@ -1091,6 +1091,17 @@ static int units_on_their_way_to(int32_t x, int32_t y) {
     return hits;
 }
 
+/* Whether a unit of def stands within 16 px of (x, y). */
+static int unit_of_def_near(int def, int32_t x, int32_t y) {
+    int n = 0;
+    const Unit *u = Units_GetActive(&n);
+    for (int i = 0; i < n && u; i++)
+        if (u[i].alive == UNIT_ALIVE_ACTIVE && u[i].def_idx == def &&
+            abs(u[i].world_x - x) <= 16 && abs(u[i].world_y - y) <= 16)
+            return 1;
+    return 0;
+}
+
 static int units_of_def(int def) {
     int n = 0, hits = 0;
     const Unit *u = Units_GetActive(&n);
@@ -1142,6 +1153,7 @@ TEST(a_save_with_a_builder_on_its_way_still_raises_its_frame) {
     }
     ASSERT_EQ_INT(1, ordered);
     ASSERT_EQ_INT(1, units_with(is_on_its_way));
+    ASSERT_EQ_INT(1, units_on_their_way_to(site_x, site_y));
 
     char err[TAK_SAVE_ERR_MAX] = { 0 };
     int rc = save_then_replay(&plat, STATE_TICKS, err, sizeof(err));
@@ -1151,6 +1163,7 @@ TEST(a_save_with_a_builder_on_its_way_still_raises_its_frame) {
      * and put the frame up rather than dropping the order. */
     ASSERT_EQ_INT(0, units_on_their_way_to(site_x, site_y));
     ASSERT_EQ_INT(before + 1, units_of_def(def));
+    ASSERT_EQ_INT(1, unit_of_def_near(def, site_x, site_y));
 
     end_battle(&plat);
     UI_Shutdown();

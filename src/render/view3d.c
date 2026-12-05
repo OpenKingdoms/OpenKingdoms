@@ -1429,7 +1429,7 @@ static void draw_map_edge(const GameWorld *world) {
 }
 
 static void draw_water(const GameWorld *world) {
-    if (world->water_height <= 0 || !v.col_top) return;
+    if (world->water_height <= 0 || !v.col_top || 4 * v.cols > 65535) return;
     if (ensure_stream(4 * v.cols, 6 * v.cols) != 0) return;
     float y = (float)world->water_height;
     float r = 0.16f, g = 0.36f, b = 0.62f, a = 0.55f;
