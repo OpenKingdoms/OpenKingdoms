@@ -8938,8 +8938,10 @@ TEST(the_classic_view_draws_a_burning_tree) {
 }
 
 /* Every feature a map's name table lists resolves to a definition, on
- * the skirmish maps and the campaign's alike. The Temple of Blood map
- * pack names a zonhand_dead that no shipped file defines. */
+ * the skirmish maps and the campaign's alike, and every one placed has
+ * its picture, map after map as one long session reads them. The
+ * Temple of Blood map pack names a zonhand_dead that no shipped file
+ * defines. */
 TEST(every_feature_a_map_names_resolves) {
     if (setup_vfs() != 0) SKIP("no data dir");
     Features_LoadAll();
@@ -8948,37 +8950,52 @@ TEST(every_feature_a_map_names_resolves) {
     int skirmish = 0;
     int npaths = all_map_tnts(&paths, &skirmish);
 
-    int loaded = 0, names = 0, unresolved = 0, lost = 0;
+    int loaded = 0, names = 0, unresolved = 0, lost = 0, drawn = 0, undrawn = 0;
     for (int m = 0; m < npaths; m++) {
         TNTFile tnt;
         if (TNT_Load(&tnt, paths[m], rgba) != 0) continue;
         loaded++;
         for (int q = 0; q < tnt.num_feature_names; q++) {
             names++;
-            if (Features_FindByName(tnt.feature_names[q]) >= 0) continue;
-            if (tak_stricmp(tnt.feature_names[q], "zonhand_dead") == 0) continue;
             int placed = 0;
             for (int c = 0; tnt.feature_layer &&
                             c < tnt.width_tiles * tnt.height_tiles; c++) {
                 if (tnt.feature_layer[c] == q) placed++;
             }
+            const FeatureDef *fd = Features_GetByIndex(Features_FindByName(tnt.feature_names[q]));
+            if (fd) {
+                if (!placed || fd->object[0]) continue;
+                const uint32_t *px = NULL;
+                if (Units_FeatureSpriteFrame(fd, rgba, 0, &px, NULL, NULL, NULL, NULL) > 0 && px) {
+                    drawn++;
+                } else if (undrawn++ < 20) {
+                    printf("\n    %s: '%s' x%d has no picture", paths[m], fd->name, placed);
+                }
+                continue;
+            }
+            if (tak_stricmp(tnt.feature_names[q], "zonhand_dead") == 0) continue;
             if (unresolved++ < 20)
                 printf("\n    %s: '%s' x%d", paths[m], tnt.feature_names[q], placed);
             lost += placed;
         }
         TNT_Close(&tnt);
+        /* The pictures go with the battle's defs. */
+        Units_FreeDefs();
     }
     tak_free(paths);
     Features_FreeAll();
     VFS_Shutdown();
 
-    printf("\n    %d skirmish and %d campaign maps, %d names, %d unresolved, %d placements lost ",
-           skirmish, npaths - skirmish, names, unresolved, lost);
+    printf("\n    %d skirmish and %d campaign maps, %d names, %d unresolved, %d placements lost, "
+           "%d pictures, %d missing ",
+           skirmish, npaths - skirmish, names, unresolved, lost, drawn, undrawn);
     ASSERT(skirmish > 0);
     ASSERT(npaths > skirmish);
     ASSERT_EQ_INT(npaths, loaded);
     ASSERT_EQ_INT(0, unresolved);
     ASSERT_EQ_INT(0, lost);
+    ASSERT(drawn > 0);
+    ASSERT_EQ_INT(0, undrawn);
 }
 
 TEST(tech_tree_all_builder_menus_resolve) {

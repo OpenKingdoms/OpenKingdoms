@@ -732,6 +732,7 @@ static void lowercase_into(char *dst, size_t cap, const char *src);
 static void proj_model_drop_meshes(void);
 static void corpse_art_drop_meshes(void);
 static void corpse_art_reset(void);
+static void feature_sprites_free(void);
 static void proj_art_release_textures(void);
 static void shadow_mask_release(void);
 static void mass_release(void);
@@ -10821,6 +10822,7 @@ void Units_FreeDefs(void) {
     /* So do corpse meshes. The next world rebuilds them against its
      * own atlases and palette. */
     corpse_art_reset();
+    feature_sprites_free();
     scratch_free();
 }
 
@@ -24181,13 +24183,13 @@ static void render_construction_effects(const struct GameWorld *world,
  * clock (feature_frame_now).
  *
  * Cache key is (filename, seqname). Same filename, different seqname is
- * a separate entry — we open the GAF once but each sequence is its own
- * frame array. Capacity 256 handles all veruna / aramon / taros / zhon
- * sprites a single map could plausibly hit. */
+ * a separate entry, each sequence its own frame array, and the file is
+ * closed once its frames are decoded. The table grows as it needs and
+ * goes with the battle, so the next map decodes its art against its own
+ * palette. */
 typedef struct FeatureSprite {
     char       filename[40];
     char       seqname[40];
-    GAFFile   *gaf;
     int        num_frames;
     uint32_t **frame_pixels;
     int       *frame_w;
@@ -24197,8 +24199,48 @@ typedef struct FeatureSprite {
     uint16_t  *hold;               /* original frames each picture shows */
     int        loaded_ok;          /* 1 if frames[*] valid; 0 = load failed, don't retry */
 } FeatureSprite;
-static FeatureSprite g_feat_sprites[256];
-static int           g_feat_sprite_count = 0;
+/* Each entry is its own allocation, so a pointer to one holds while the
+ * table grows. */
+static FeatureSprite **g_feat_sprites;
+static int             g_feat_sprite_count, g_feat_sprite_cap;
+
+static FeatureSprite *feature_sprite_new(const char *filename, const char *seqname) {
+    if (g_feat_sprite_count >= g_feat_sprite_cap) {
+        int cap = g_feat_sprite_cap ? g_feat_sprite_cap * 2 : 256;
+        FeatureSprite **grown = (FeatureSprite **)tak_realloc(g_feat_sprites,
+                                                              sizeof(*grown) * (size_t)cap);
+        if (!grown) return NULL;
+        g_feat_sprites = grown;
+        g_feat_sprite_cap = cap;
+    }
+    FeatureSprite *fs = (FeatureSprite *)tak_calloc(1, sizeof(*fs));
+    if (!fs) return NULL;
+    snprintf(fs->filename, sizeof(fs->filename), "%s", filename);
+    snprintf(fs->seqname,  sizeof(fs->seqname),  "%s", seqname);
+    g_feat_sprites[g_feat_sprite_count++] = fs;
+    return fs;
+}
+
+static void tall_tex_forget_sprites(void);
+
+static void feature_sprites_free(void) {
+    tall_tex_forget_sprites();
+    for (int i = 0; i < g_feat_sprite_count; i++) {
+        FeatureSprite *fs = g_feat_sprites[i];
+        if (fs->frame_pixels)
+            for (int f = 0; f < fs->num_frames; f++) tak_free(fs->frame_pixels[f]);
+        tak_free(fs->frame_pixels);
+        tak_free(fs->frame_w);
+        tak_free(fs->frame_h);
+        tak_free(fs->frame_off_x);
+        tak_free(fs->frame_off_y);
+        tak_free(fs->hold);
+        tak_free(fs);
+    }
+    tak_free(g_feat_sprites);
+    g_feat_sprites = NULL;
+    g_feat_sprite_count = g_feat_sprite_cap = 0;
+}
 
 static FeatureSprite *load_feature_sprite(const char *filename,
                                            const char *seqname,
@@ -24206,18 +24248,14 @@ static FeatureSprite *load_feature_sprite(const char *filename,
     if (!filename || !*filename || !seqname || !*seqname) return NULL;
     /* Cache. */
     for (int i = 0; i < g_feat_sprite_count; i++) {
-        if (tak_stricmp(g_feat_sprites[i].filename, filename) == 0 &&
-            tak_stricmp(g_feat_sprites[i].seqname, seqname) == 0) {
-            return g_feat_sprites[i].loaded_ok ? &g_feat_sprites[i] : NULL;
+        FeatureSprite *c = g_feat_sprites[i];
+        if (tak_stricmp(c->filename, filename) == 0 &&
+            tak_stricmp(c->seqname, seqname) == 0) {
+            return c->loaded_ok ? c : NULL;
         }
     }
-    if (g_feat_sprite_count >= (int)(sizeof(g_feat_sprites)/sizeof(g_feat_sprites[0]))) {
-        return NULL;
-    }
-    FeatureSprite *fs = &g_feat_sprites[g_feat_sprite_count++];
-    memset(fs, 0, sizeof(*fs));
-    snprintf(fs->filename, sizeof(fs->filename), "%s", filename);
-    snprintf(fs->seqname,  sizeof(fs->seqname),  "%s", seqname);
+    FeatureSprite *fs = feature_sprite_new(filename, seqname);
+    if (!fs) return NULL;
 
     char gaf_path[128];
     snprintf(gaf_path, sizeof(gaf_path), "data/anims/%s.gaf", filename);
@@ -24236,7 +24274,6 @@ static FeatureSprite *load_feature_sprite(const char *filename,
     uint16_t num_frames = *(const uint16_t *)(gaf->data + seq_off);
     if (num_frames == 0) { GAF_Close(gaf); return NULL; }
 
-    fs->gaf          = gaf;
     fs->num_frames   = num_frames;
     fs->frame_pixels = (uint32_t **)tak_malloc(sizeof(uint32_t *) * num_frames);
     fs->frame_w      = (int *)tak_malloc(sizeof(int) * num_frames);
@@ -24246,6 +24283,7 @@ static FeatureSprite *load_feature_sprite(const char *filename,
     fs->hold         = (uint16_t *)tak_malloc(sizeof(uint16_t) * num_frames);
     if (!fs->frame_pixels || !fs->frame_w || !fs->frame_h ||
         !fs->frame_off_x || !fs->frame_off_y || !fs->hold) {
+        fs->num_frames = 0;
         GAF_Close(gaf);
         return NULL;
     }
@@ -24262,6 +24300,7 @@ static FeatureSprite *load_feature_sprite(const char *filename,
         fs->frame_off_x[f]  = fh->offset_x;
         fs->frame_off_y[f]  = fh->offset_y;
     }
+    GAF_Close(gaf);
     fs->loaded_ok = 1;
     fprintf(stderr, "FeatureSprite: %s/%s loaded (%d frames, frame0 %dx%d off=%d,%d)\n",
             filename, seqname, num_frames,
@@ -24276,15 +24315,11 @@ static FeatureSprite *load_flame_sprite(const char *name) {
     char key[40];
     snprintf(key, sizeof(key), "*%s", name);
     for (int i = 0; i < g_feat_sprite_count; i++) {
-        if (tak_stricmp(g_feat_sprites[i].filename, key) == 0)
-            return g_feat_sprites[i].loaded_ok ? &g_feat_sprites[i] : NULL;
+        FeatureSprite *c = g_feat_sprites[i];
+        if (tak_stricmp(c->filename, key) == 0) return c->loaded_ok ? c : NULL;
     }
-    if (g_feat_sprite_count >= (int)(sizeof(g_feat_sprites)/sizeof(g_feat_sprites[0])))
-        return NULL;
-    FeatureSprite *fs = &g_feat_sprites[g_feat_sprite_count++];
-    memset(fs, 0, sizeof(*fs));
-    snprintf(fs->filename, sizeof(fs->filename), "%s", key);
-    snprintf(fs->seqname, sizeof(fs->seqname), "%s", name);
+    FeatureSprite *fs = feature_sprite_new(key, name);
+    if (!fs) return NULL;
     ProjSpriteArt art;
     memset(&art, 0, sizeof(art));
     snprintf(art.file, sizeof(art.file), "%s", name);
@@ -24295,7 +24330,6 @@ static FeatureSprite *load_flame_sprite(const char *name) {
     if (seq_off < 0) return NULL;
     int n = *(const uint16_t *)(gaf->data + seq_off);
     if (n <= 0) { GAF_Close(gaf); return NULL; }
-    fs->gaf = gaf;
     fs->num_frames = n;
     fs->frame_pixels = (uint32_t **)tak_calloc((size_t)n, sizeof(uint32_t *));
     fs->frame_w = (int *)tak_calloc((size_t)n, sizeof(int));
@@ -24303,7 +24337,10 @@ static FeatureSprite *load_flame_sprite(const char *name) {
     fs->frame_off_x = (int *)tak_calloc((size_t)n, sizeof(int));
     fs->frame_off_y = (int *)tak_calloc((size_t)n, sizeof(int));
     if (!fs->frame_pixels || !fs->frame_w || !fs->frame_h ||
-        !fs->frame_off_x || !fs->frame_off_y) return NULL;
+        !fs->frame_off_x || !fs->frame_off_y) {
+        GAF_Close(gaf);
+        return NULL;
+    }
     const GameWorld *w = World_Get();
     for (int f = 0; f < n; f++) {
         FrameHeader *fh = NULL;
@@ -24315,6 +24352,7 @@ static FeatureSprite *load_flame_sprite(const char *name) {
         fs->frame_off_x[f] = fh->offset_x;
         fs->frame_off_y[f] = fh->offset_y;
     }
+    GAF_Close(gaf);
     fs->loaded_ok = 1;
     return fs;
 }
@@ -24600,6 +24638,11 @@ static SDL_Texture *tall_tex_for(SDL_Renderer *r, const FeatureSprite *fs, int f
     pick->epoch = g_proj_art_epoch;
     pick->used = ++g_tall_tex_clock;
     return tex;
+}
+
+/* The feature art goes: no slot may match a sprite by its old address. */
+static void tall_tex_forget_sprites(void) {
+    for (int i = 0; i < TALL_TEX_SLOTS; i++) g_tall_tex[i].fs = NULL;
 }
 
 /* Runs at world teardown with the renderer still up, just before the
