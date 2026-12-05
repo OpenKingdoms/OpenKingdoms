@@ -5654,29 +5654,22 @@ static int test_ai_steps_out_toward_the_unit_it_attacks(void) {
     return 0;
 }
 
-/* A-012. A fighter the profile does not name weighs what the named
- * fighters in its build list weigh on average, so a castle's unnamed
- * Centaur is not most of what it trains. The original gives such a
- * type 100 (legacy:19792), and with the bit off it keeps our old 50. */
-static int test_ai_an_unnamed_fighter_weighs_as_its_peers(void) {
+/* A profile weight multiplies the 100 every type starts at and clamps
+ * it, so 1 or more is 100 and only 0 keeps a type out (legacy:19792,
+ * legacy:20087-20095). */
+static int test_ai_a_profile_weight_switches_a_type_on_or_off(void) {
     GameWorld w;
     setup_ai_progression_fixture(&w);
-    for (int d = 4; d <= 5; d++) {
-        g_defs[d] = g_defs[3];
-        g_buildables[2][d - 3] = d;
-    }
+    for (int d = 4; d <= 6; d++) g_defs[d] = g_defs[3];
     strcpy(g_defs[4].unitname, "VERCEN");
     strcpy(g_defs[5].unitname, "VERKNIGH");
-    g_buildable_counts[2] = 3;
-    g_mock_profile = "weight TARTROOP 8\nweight VERKNIGH 4\n";
+    strcpy(g_defs[6].unitname, "VERPAL");
+    g_mock_profile = "weight TARTROOP 8\nweight VERKNIGH 0\nweight VERPAL 0.5\n";
     TAK_AI_ResetProfile();
-    ASSERT_EQ_INT(6, (int)TAK_AI_DebugWeightOf(2, 4));
-    ASSERT_EQ_INT(8, (int)TAK_AI_DebugWeightOf(2, 3));
-    ASSERT_EQ_INT(4, (int)TAK_AI_DebugWeightOf(2, 5));
-    /* A type that is no fighter keeps the default. */
-    ASSERT_EQ_INT(50, (int)TAK_AI_DebugWeightOf(2, 2));
-    TAK_AI_DebugSetTactics(2, TAK_AI_TACTIC_ALL & ~TAK_AI_TACTIC_MIX);
-    ASSERT_EQ_INT(50, (int)TAK_AI_DebugWeightOf(2, 4));
+    ASSERT_EQ_INT(100, (int)TAK_AI_DebugWeightOf(2, 3));
+    ASSERT_EQ_INT(100, (int)TAK_AI_DebugWeightOf(2, 4));
+    ASSERT_EQ_INT(0, (int)TAK_AI_DebugWeightOf(2, 5));
+    ASSERT_EQ_INT(50, (int)TAK_AI_DebugWeightOf(2, 6));
     return 0;
 }
 
@@ -6371,7 +6364,7 @@ int main(void) {
     if (test_ai_sweeps_the_rubble_a_unit_is_stuck_at() != 0) return 1;
     if (test_ai_steps_out_of_a_fire_that_hurts() != 0) return 1;
     if (test_ai_steps_out_toward_the_unit_it_attacks() != 0) return 1;
-    if (test_ai_an_unnamed_fighter_weighs_as_its_peers() != 0) return 1;
+    if (test_ai_a_profile_weight_switches_a_type_on_or_off() != 0) return 1;
     if (test_htn_group_holds_or_presses_on() != 0) return 1;
     if (test_ai_settles_the_far_pads_with_cover() != 0) return 1;
     if (test_ai_a_group_that_wins_holds_or_presses_on() != 0) return 1;

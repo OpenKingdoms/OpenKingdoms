@@ -74,7 +74,7 @@ const char *TAK_AI_DebugWaveReason(int player_id);
 #define TAK_AI_TACTIC_SQUAD     8   /* march in step (A-010) */
 #define TAK_AI_TACTIC_SWEEP     16  /* sweep the rubble a unit is stuck at (A-011) */
 #define TAK_AI_TACTIC_FIRE      32  /* step out of a fire that hurts (A-011) */
-#define TAK_AI_TACTIC_MIX       64  /* a varied build (A-012) */
+#define TAK_AI_TACTIC_MIX       64  /* unused: weights are the original's (A-012) */
 #define TAK_AI_TACTIC_EXPAND    128 /* settle every free pad, escorted (A-012) */
 #define TAK_AI_TACTIC_HOLD      256 /* press on or hold the ground (A-012) */
 #define TAK_AI_TACTIC_NAVAL     512 /* carry the army over water (A-013) */

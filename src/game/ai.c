@@ -31,15 +31,12 @@
 #include <string.h>
 
 /* AI profile: data/ai/*.txt console-cmd lines `weight <unit> <0-100>`
- * / `limit <unit> <n|-1>` (digs:ai). Unlisted types default 50 / -1,
- * an unlisted fighter its peers' weight (A-012). */
+ * / `limit <unit> <n|-1>`. Unlisted types weigh 100 and have no limit. */
 #define AI_MAX_DEFS 512
 static float   g_ai_weight[AI_MAX_DEFS];
 static int32_t g_ai_limit[AI_MAX_DEFS];
-/* Whether a weight line named the type, and what a type no line names
- * weighs instead: the mean of the named fighters in a list it is in. */
+/* Whether a weight line named the type. */
 static uint8_t g_ai_listed[AI_MAX_DEFS];
-static float   g_ai_peer_weight[AI_MAX_DEFS];
 static int     g_ai_profile_loaded = 0;
 /* The profile loaded, the mission's aiprofile or "default". */
 static char    g_ai_profile_name[64];
@@ -108,41 +105,6 @@ static int ai_stricmp(const char *a, const char *b) {
 
 void TAK_AI_ResetProfile(void) { g_ai_profile_loaded = 0; }
 
-static int ai_def_is_mobile_combat(const UnitDef *def);
-
-/* An unnamed fighter weighs the mean of the named fighters in its build
- * list. The original gives it 100 (legacy:19792), which makes Veruna's
- * unnamed Centaur most of what a castle trains. Ours (A-012). */
-static void ai_profile_peers(void) {
-    for (int i = 0; i < AI_MAX_DEFS; i++) g_ai_peer_weight[i] = g_ai_weight[i];
-    static uint8_t set[AI_MAX_DEFS];
-    memset(set, 0, sizeof(set));
-    int defs = Units_GetDefCount();
-    if (defs > AI_MAX_DEFS) defs = AI_MAX_DEFS;
-    for (int d = 0; d < defs; d++) {
-        int kids[32];
-        /* The data set's menus: the profile outlives a mission's roster. */
-        int n = Units_GetBuildMenu(d, kids, 32);
-        int32_t sum = 0;
-        int named = 0;
-        for (int k = 0; k < n; k++) {
-            if (kids[k] < 0 || kids[k] >= AI_MAX_DEFS || !g_ai_listed[kids[k]]) continue;
-            if (!ai_def_is_mobile_combat(Units_GetDef(kids[k]))) continue;
-            sum += (int32_t)g_ai_weight[kids[k]];
-            named++;
-        }
-        if (named == 0) continue;
-        /* A whole number, the same on every machine. */
-        for (int k = 0; k < n; k++) {
-            int c = kids[k];
-            if (c < 0 || c >= AI_MAX_DEFS || g_ai_listed[c] || set[c]) continue;
-            if (!ai_def_is_mobile_combat(Units_GetDef(c))) continue;
-            g_ai_peer_weight[c] = (float)(sum / named);
-            set[c] = 1;
-        }
-    }
-}
-
 /* A mission's own profile, ai\<aiprofile>.txt, else the default
  * (legacy:169124-169128, legacy:206363). A skirmish keeps the default. */
 static int ai_profile_read(const char *name, void **data, uint32_t *size) {
@@ -169,10 +131,7 @@ static void ai_profile_load(void) {
     uint32_t size = 0;
     if (!ai_profile_read(want, &data, &size)) {
         data = NULL;
-        if (!ai_profile_read("default", &data, &size)) {
-            ai_profile_peers();
-            return;
-        }
+        if (!ai_profile_read("default", &data, &size)) return;
     }
     char *txt = (char *)tak_malloc(size + 1);
     if (!txt) { tak_free(data); return; }
@@ -200,7 +159,6 @@ static void ai_profile_load(void) {
         }
     }
     tak_free(txt);
-    ai_profile_peers();
     fprintf(stderr, "AI profile: %d weights, %d limits\n",
             n_weights, n_limits);
 }
@@ -280,13 +238,15 @@ static int ai_naval_is(int def_idx, int flag) {
     return def_idx >= 0 && def_idx < AI_MAX_DEFS && (g_ai_def_naval[def_idx] & flag);
 }
 
-/* The weight a seat prices and draws a type by. */
+/* The weight a seat prices and draws a type by. A profile line multiplies
+ * the 100 a type starts at and clamps it, so any weight of 1 or more is
+ * 100 (legacy:19792, legacy:20087-20095, the product at 0x410ce3-0x410ce9). */
 static float ai_weight_of(int player_id, int def_idx) {
+    (void)player_id;
     if (def_idx < 0 || def_idx >= AI_MAX_DEFS) return 50.0f;
-    if (!g_ai_listed[def_idx] && player_id >= 0 && player_id <= TAK_MAX_PLAYERS &&
-        !(g_ai_tactics_off[player_id] & TAK_AI_TACTIC_MIX))
-        return g_ai_peer_weight[def_idx];
-    return g_ai_weight[def_idx];
+    if (!g_ai_listed[def_idx]) return 100.0f;
+    int w = (int)(g_ai_weight[def_idx] * 100.0f);
+    return (float)(w > 100 ? 100 : w);
 }
 
 /* The thinking seat's units by type, counted once a think over the

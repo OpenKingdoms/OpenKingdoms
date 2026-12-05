@@ -573,9 +573,9 @@ pull request, not here.
   and `ai_step_out_of_fire` in `src/game/ai.c`, the sweep row in
   `src/game/ai_plan.c` and the footing in `src/game/ai_htn.c`.
 
-## A-012: The computer settles every free pad under cover, holds the ground it wins and builds a varied army
+## A-012: The computer settles every free pad under cover and holds the ground it wins
 
-- Change: Three tactic bits. `TAK_AI_TACTIC_EXPAND`: a seat wants a
+- Change: Two tactic bits. `TAK_AI_TACTIC_EXPAND`: a seat wants a
   lodestone on every free sacred pad it can safely take, up to the
   profile's limit. A builder bound for a pad past the base's radius
   takes the fighters gathering at home as an escort, which stands 160 px
@@ -588,10 +588,8 @@ pull request, not here.
   A-009, as what is left of a spent group does on quiet ground away from
   home. A holding group answers a threat within 1536 px of home, a fit
   fighter idle in the field joins a group near it, and a wave still
-  nearer home than its target turns back when home is hit.
-  `TAK_AI_TACTIC_MIX`: a fighter the profile names no weight for weighs
-  the mean of the named fighters in its build list. With or without the
-  bits, a pad another idle builder of the seat stands nearer to and
+  nearer home than its target turns back when home is hit. With or
+  without the bits, a pad another idle builder of the seat stands nearer to and
   walks to goes to that builder, when its pad building costs no more.
 - Why: The original sends a spare builder with every spare ground and
   air unit of the pass as escort to the nearest safe sacred site, up to
@@ -600,18 +598,17 @@ pull request, not here.
   legacy:163074), and ours may send the monarch because Zhon's other
   builders summon before they build. Its group whose target dies picks
   the next from its own position (legacy:18293, legacy:18343), and one
-  with no target waits (legacy:18350). It weighs a type nobody named at
-  100 (legacy:19792), and the shipped profile (ai/default.txt in the
-  patch and Iron Plague) names no weight for the Centaur the patch added
-  to Veruna's castle, whose other troops weigh 3 to 8. The strength
-  test, the hold, the regroup, the turn back, the answer to a threat,
-  the halls at home and the peer weight are ours. Each of the original's
+  with no target waits (legacy:18350). The strength test, the hold, the
+  regroup, the turn back, the answer to a threat and the halls at home
+  are ours. The profile weights are the original's: every type starts at
+  100 (legacy:19792) and a weight line multiplies that and clamps it to
+  100 (legacy:20087-20095), so a weight only keeps a type in or out. Each of the original's
   builders looks for the pad nearest itself (legacy:21427), where ours
   hands the plan's step to the first idle builder, so the pad going to
   the nearer one is ours too.
 - Citation: The manual describes no AI rule at this level. Behaviour
   note `docs/notes/2026-09-04-legacy-ai.md`, "Roles" and "Attack waves".
-  The code is `ai_group_next`, `ai_escort` and `ai_profile_peers` in
+  The code is `ai_group_next` and `ai_escort` in
   `src/game/ai.c` and the group domain in `src/game/ai_htn.c`.
 
 ## A-013: A computer cut off by water carries its army over
