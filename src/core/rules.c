@@ -1,0 +1,204 @@
+/*
+ * rules.c: the enhancement registry and its presets (tak_rules.h,
+ * docs/ENHANCEMENTS.md).
+ *
+ * Every enhancement is one row below and nothing else in the engine lists
+ * them. A row is added with the checklist in the doc.
+ */
+
+#include "tak_rules.h"
+
+#include "tak_net_protocol.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static const TAK_EnhInfo k_rows[] = {
+    { TAK_ENH_TRUE_3D_SIGHT, "sight.true_3d", "True 3D sight",
+      "Hills and ridges block what a unit can see",
+      "Sight", TAK_ENH_SIM, "D-060", TAK_IN_PRESET(TAK_PRESET_ENHANCED) },
+};
+
+#define ROW_COUNT ((int)(sizeof k_rows / sizeof k_rows[0]))
+
+_Static_assert(TAK_ENH_ID_END <= TAK_ENH_ID_LIMIT, "an id the room's options word cannot carry");
+_Static_assert((TAK_ROOMOPT_ENH_MASK >> TAK_ROOMOPT_ENH_SHIFT) == (1u << TAK_ENH_ID_LIMIT) - 1u,
+               "the room's enhancement bits are TAK_ENH_ID_LIMIT wide");
+
+static const struct {
+    const char *name;
+    const char *description;
+} k_presets[TAK_PRESET_COUNT + 1] = {
+    [TAK_PRESET_CLASSIC]  = { "Classic",  "Everything as the original plays it" },
+    [TAK_PRESET_ENHANCED] = { "Enhanced", "Every enhancement on" },
+    [TAK_PRESET_CUSTOM]   = { "Custom",   "Enhancements chosen one by one" },
+};
+
+/* The host game's choice and the player's own local ones. */
+static uint32_t s_host_mask;
+static int      s_host_locked;
+static uint32_t s_local_mask;
+
+static void say(char *why, size_t cap, const char *text) {
+    if (why && cap) snprintf(why, cap, "%s", text);
+}
+
+static int same_word(const char *a, size_t n, const char *b) {
+    if (strlen(b) != n) return 0;
+    for (size_t i = 0; i < n; i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y) return 0;
+    }
+    return 1;
+}
+
+int TAK_Rules_Count(void) { return ROW_COUNT; }
+
+const TAK_EnhInfo *TAK_Rules_At(int index) {
+    return index >= 0 && index < ROW_COUNT ? &k_rows[index] : NULL;
+}
+
+const TAK_EnhInfo *TAK_Rules_Info(TAK_EnhId id) {
+    for (int i = 0; i < ROW_COUNT; i++)
+        if (k_rows[i].id == id) return &k_rows[i];
+    return NULL;
+}
+
+const TAK_EnhInfo *TAK_Rules_ByKey(const char *key) {
+    if (!key) return NULL;
+    for (int i = 0; i < ROW_COUNT; i++)
+        if (same_word(key, strlen(key), k_rows[i].key)) return &k_rows[i];
+    return NULL;
+}
+
+uint32_t TAK_Rules_KnownMask(void) {
+    uint32_t m = 0;
+    for (int i = 0; i < ROW_COUNT; i++) m |= 1u << (unsigned)k_rows[i].id;
+    return m;
+}
+
+uint32_t TAK_Rules_ScopeMask(TAK_EnhScope scope) {
+    uint32_t m = 0;
+    for (int i = 0; i < ROW_COUNT; i++)
+        if (k_rows[i].scope == scope) m |= 1u << (unsigned)k_rows[i].id;
+    return m;
+}
+
+const char *TAK_Rules_PresetName(TAK_PresetId p) {
+    if ((unsigned)p > (unsigned)TAK_PRESET_CUSTOM) p = TAK_PRESET_CUSTOM;
+    return k_presets[p].name;
+}
+
+const char *TAK_Rules_PresetDescription(TAK_PresetId p) {
+    if ((unsigned)p > (unsigned)TAK_PRESET_CUSTOM) p = TAK_PRESET_CUSTOM;
+    return k_presets[p].description;
+}
+
+uint32_t TAK_Rules_PresetMask(TAK_PresetId p) {
+    uint32_t m = 0;
+    if ((unsigned)p >= (unsigned)TAK_PRESET_COUNT) return 0;
+    for (int i = 0; i < ROW_COUNT; i++)
+        if (k_rows[i].presets & TAK_IN_PRESET(p)) m |= 1u << (unsigned)k_rows[i].id;
+    return m;
+}
+
+TAK_PresetId TAK_Rules_PresetOf(uint32_t mask, uint32_t over) {
+    for (int p = 0; p < TAK_PRESET_COUNT; p++)
+        if ((TAK_Rules_PresetMask((TAK_PresetId)p) & over) == (mask & over))
+            return (TAK_PresetId)p;
+    return TAK_PRESET_CUSTOM;
+}
+
+int TAK_Rules_Parse(const char *spec, uint32_t *mask, char *why, size_t cap) {
+    uint32_t m = 0;
+    const char *p = spec ? spec : "";
+    while (*p) {
+        while (*p == ',' || *p == ' ' || *p == '\t') p++;
+        const char *start = p;
+        while (*p && *p != ',' && *p != ' ' && *p != '\t') p++;
+        size_t n = (size_t)(p - start);
+        if (!n) continue;
+        int found = 0;
+        for (int k = 0; k < TAK_PRESET_COUNT && !found; k++)
+            if (same_word(start, n, k_presets[k].name)) {
+                m |= TAK_Rules_PresetMask((TAK_PresetId)k);
+                found = 1;
+            }
+        for (int i = 0; i < ROW_COUNT && !found; i++)
+            if (same_word(start, n, k_rows[i].key)) {
+                m |= 1u << (unsigned)k_rows[i].id;
+                found = 1;
+            }
+        if (!found) {
+            if (why && cap)
+                snprintf(why, cap, "\"%.*s\" is no preset or enhancement this build has.",
+                         (int)(n > 48 ? 48 : n), start);
+            return -1;
+        }
+    }
+    if (mask) *mask = m;
+    return 0;
+}
+
+int TAK_Rules_Check(uint32_t mask, char *why, size_t cap) {
+    if (mask & ~TAK_Rules_KnownMask()) {
+        say(why, cap, "It plays an enhancement this build does not have.");
+        return -1;
+    }
+    return 0;
+}
+
+uint32_t TAK_Rules_ToRoomOptions(uint32_t mask) {
+    return (TAK_Rules_SimMask(mask) << TAK_ROOMOPT_ENH_SHIFT) & TAK_ROOMOPT_ENH_MASK;
+}
+
+uint32_t TAK_Rules_FromRoomOptions(uint32_t options) {
+    return (options & TAK_ROOMOPT_ENH_MASK) >> TAK_ROOMOPT_ENH_SHIFT;
+}
+
+int TAK_Rules_SetHost(const char *spec, int lock, char *why, size_t cap) {
+    uint32_t m = 0;
+    if (TAK_Rules_Parse(spec, &m, why, cap) != 0) return -1;
+    s_host_mask = m;
+    s_host_locked = lock != 0;
+    return 0;
+}
+
+uint32_t TAK_Rules_HostMask(void) { return s_host_mask; }
+int TAK_Rules_HostLocked(void) { return s_host_locked; }
+
+uint32_t TAK_Rules_LobbyStart(uint32_t saved) {
+    return s_host_locked ? s_host_mask : (saved & TAK_Rules_KnownMask());
+}
+
+int TAK_Rules_RoomRefusal(uint32_t room_options, char *why, size_t cap) {
+    uint32_t room = TAK_Rules_FromRoomOptions(room_options);
+    if (TAK_Rules_Check(room, NULL, 0) != 0) {
+        say(why, cap, "That game plays an enhancement this build does not have.");
+        return -1;
+    }
+    uint32_t sim = TAK_Rules_ScopeMask(TAK_ENH_SIM);
+    if (!s_host_locked || room == (s_host_mask & sim)) return 0;
+    if (why && cap) {
+        TAK_PresetId theirs = TAK_Rules_PresetOf(room, sim);
+        TAK_PresetId ours = TAK_Rules_PresetOf(s_host_mask, sim);
+        if (theirs == TAK_PRESET_CUSTOM || ours == TAK_PRESET_CUSTOM)
+            snprintf(why, cap, "That game plays other enhancements than this game allows.");
+        else
+            snprintf(why, cap, "That game plays the %s rules. This game plays only %s.",
+                     TAK_Rules_PresetName(theirs), TAK_Rules_PresetName(ours));
+    }
+    return -1;
+}
+
+uint32_t TAK_Rules_LocalMask(void) { return s_local_mask; }
+
+void TAK_Rules_SetLocalMask(uint32_t mask) {
+    s_local_mask = mask & TAK_Rules_ScopeMask(TAK_ENH_LOCAL);
+}
+
+uint32_t TAK_Rules_ForWorld(uint32_t battle_mask) {
+    return TAK_Rules_SimMask(battle_mask) | s_local_mask;
+}

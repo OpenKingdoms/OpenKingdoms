@@ -122,6 +122,10 @@ typedef struct BattleConfig {
      * (legacy:139234). Only a match sets it: the original runs one in a
      * multiplayer game alone (legacy:177664). */
     int map_script;
+
+    /* The enhancements on, a bit for each by id (tak_rules.h). 0 is the
+     * original's rules. Code asks TAK_Rules_On, never the bits. */
+    uint32_t enhancements;
 } BattleConfig;
 
 /* The lobby row that turns them on, and its help line. */
