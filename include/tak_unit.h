@@ -469,7 +469,8 @@ typedef struct ProjectileEffect {
     /* Drawn added to what is under it rather than blended over it. */
     uint8_t  add;
     /* A burst's fire, drawn before the other effects of its pass so the
-     * same burst's dust lies over it. */
+     * same burst's dust lies over it. On a lit weapon's flash: drawn under
+     * every picture of the pass. */
     uint8_t  under;
     /* A ring particle on the far side of its unit, drawn before the units. */
     uint8_t  behind;
@@ -478,8 +479,7 @@ typedef struct ProjectileEffect {
     /* Provisional: a soft oblong of light, no picture, its half width
      * and height in px. 0 for any other effect. */
     uint8_t  glow_w, glow_h;
-    /* Its brightness and core, 16 times the root of its size against the
-     * original Wisp's flash. */
+    /* Its brightness in 16ths of the original Wisp's flash. */
     uint8_t  glow_root16;
     /* A large body's bloom: flatter in the middle than a strike's flash. */
     uint8_t  glow_flat;
