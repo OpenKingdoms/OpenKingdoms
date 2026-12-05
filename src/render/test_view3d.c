@@ -465,6 +465,35 @@ TEST(a_minimap_look_with_a_selection_moves_the_3d_view) {
     ASSERT(frame(&platform, &timer));
     InGame_DebugMouse(0, 0, 0, 0);
     platform.has_focus = 0;
+
+    /* With the whole map (D-062) the radar is the whole map, its picture
+     * over the original's play area at the same scale, so a point at the
+     * play area's corner sits at the picture's and nothing drifts. */
+    TAK_Rules_Set(&world->cfg, TAK_ENH_WHOLE_MAP, 1);
+    SDL_Rect wm, pic;
+    int got_rects = Minimap_DebugMapRect(&platform, &wm) &&
+                    Minimap_DebugPictureRect(&platform, &pic);
+    int32_t cx = -1, cy = -1, ex = -1, ey = -1;
+    int got_corner = got_rects &&
+        Minimap_PointToWorld(&platform, pic.x + pic.w, pic.y + pic.h, 1, &cx, &cy);
+    int got_edge = got_rects &&
+        Minimap_PointToWorld(&platform, wm.x + wm.w - 1, wm.y + wm.h - 1, 1, &ex, &ey);
+    TAK_Rules_Set(&world->cfg, TAK_ENH_WHOLE_MAP, 0);
+    const int W = world->map_pixels_w, H = world->map_pixels_h;
+    printf("(whole map: radar %dx%d, picture %dx%d, its corner at %d,%d, "
+           "the radar's at %d,%d) ", wm.w, wm.h, pic.w, pic.h, (int)cx, (int)cy,
+           (int)ex, (int)ey);
+    ASSERT(got_rects && got_corner && got_edge);
+    ASSERT(pic.w < wm.w && pic.h < wm.h);
+    ASSERT_EQ_INT(wm.x, pic.x);
+    ASSERT_EQ_INT(wm.y, pic.y);
+    ASSERT(abs(pic.w - (int)((int64_t)wm.w * (W - 32) / W)) <= 1);
+    ASSERT(abs(pic.h - (int)((int64_t)wm.h * (H - 128) / H)) <= 1);
+    const int tol_x = 2 * W / wm.w + 1, tol_y = 2 * H / wm.h + 1;
+    ASSERT(abs((int)cx - (W - 32)) <= tol_x);
+    ASSERT(abs((int)cy - (H - 128)) <= tol_y);
+    ASSERT(abs((int)ex - W) <= tol_x);
+    ASSERT(abs((int)ey - H) <= tol_y);
     shutdown_all(&platform);
 }
 

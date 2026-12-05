@@ -56,6 +56,9 @@ int Minimap_DebugDotRect(TAK_Platform *plat, int32_t world_x, int32_t world_y,
 /* Debug: the window-pixel rect the map image is drawn into, and how
  * many draws the fog over it has taken since the process began. */
 int      Minimap_DebugMapRect(TAK_Platform *plat, SDL_Rect *out);
+/* Where the map's picture lies inside that rect: all of it, or its top
+ * left with the whole map enhancement on (D-062). */
+int      Minimap_DebugPictureRect(TAK_Platform *plat, SDL_Rect *out);
 uint32_t Minimap_DebugFogDraws(void);
 
 /* Tab's full screen radar: the same map over the whole play area, its

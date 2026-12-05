@@ -191,23 +191,42 @@ static int minimap_slot_rect(TAK_Platform *plat, SDL_Rect *out) {
 /* Where the map image itself lands: aspect-preserving fit, centred in
  * the slot. Legacy fits the map into the radar surface the same way
  * (:208355-208400). Whatever the fit leaves over stays black. */
+/* The radar is the play area. The picture shows the original's, so with
+ * the border open (D-062) the radar grows by the border's share past it. */
 static int minimap_compute_rect(TAK_Platform *plat, SDL_Rect *out) {
     SDL_Rect slot;
     if (mm.src_w <= 0 || mm.src_h <= 0) return 0;
     if (!minimap_slot_rect(plat, &slot)) return 0;
     if (slot.w <= 0 || slot.h <= 0) return 0;
 
+    float aw = (float)mm.src_w, ah = (float)mm.src_h;
+    const GameWorld *world = World_Get();
+    if (world && World_BorderedW(world) > 0 && World_BorderedH(world) > 0) {
+        aw *= (float)World_PlayW(world) / (float)World_BorderedW(world);
+        ah *= (float)World_PlayH(world) / (float)World_BorderedH(world);
+    }
     int dw = slot.w;
-    int dh = (int)((float)slot.w * (float)mm.src_h / (float)mm.src_w + 0.5f);
+    int dh = (int)((float)slot.w * ah / aw + 0.5f);
     if (dh > slot.h) {
         dh = slot.h;
-        dw = (int)((float)slot.h * (float)mm.src_w / (float)mm.src_h + 0.5f);
+        dw = (int)((float)slot.h * aw / ah + 0.5f);
     }
     out->x = slot.x + (slot.w - dw) / 2;
     out->y = slot.y + (slot.h - dh) / 2;
     out->w = dw;
     out->h = dh;
     return 1;
+}
+
+/* Where the picture lies on the radar: all of it, or its top left with
+ * the border open, the strip past it left dark. */
+static SDL_Rect minimap_picture_rect(const GameWorld *world, const SDL_Rect *map) {
+    SDL_Rect pic = *map;
+    if (world && World_PlayW(world) > 0 && World_PlayH(world) > 0) {
+        pic.w = (int)((int64_t)map->w * World_BorderedW(world) / World_PlayW(world));
+        pic.h = (int)((int64_t)map->h * World_BorderedH(world) / World_PlayH(world));
+    }
+    return pic;
 }
 
 /* The radar picture is the play area as the screen shows it: a point
@@ -339,14 +358,21 @@ int Minimap_RenderThumbnail(uint8_t *out_rgb, int tw, int th) {
     const uint8_t *src = world->tnt.ingame_minimap_bg;
 
     /* Nearest sample of the overview image. The sidebar radar fits the
-     * image to its slot and leaves the margin black; here the panel is
-     * the picture, so the whole image is stretched into it. */
+     * image to its slot and leaves the margin black. Here the panel is
+     * the play area, so the image is stretched over the original's part
+     * of it, and the rest, with the border open, is left black. */
+    SDL_Rect panel = { 0, 0, tw, th };
+    SDL_Rect pic = minimap_picture_rect(world, &panel);
+    if (pic.w < 1) pic.w = 1;
+    if (pic.h < 1) pic.h = 1;
     for (int y = 0; y < th; y++) {
-        int sy = (int)(((int64_t)y * sh) / th);
-        if (sy >= sh) sy = sh - 1;
+        int sy = (int)(((int64_t)y * sh) / pic.h);
         for (int x = 0; x < tw; x++) {
-            int sx = (int)(((int64_t)x * sw) / tw);
-            if (sx >= sw) sx = sw - 1;
+            int sx = (int)(((int64_t)x * sw) / pic.w);
+            if (sx >= sw || sy >= sh) {
+                thumb_put(out_rgb, tw, th, x, y, 0, 0, 0);
+                continue;
+            }
             uint8_t r, g, b;
             SDL_GetRGB(world->terrain_rgba[src[(size_t)sy * (size_t)sw + sx]],
                        fmt, &r, &g, &b);
@@ -422,6 +448,13 @@ int Minimap_DebugMapRect(TAK_Platform *plat, SDL_Rect *out) {
     return plat && out && mm.tex ? minimap_compute_rect(plat, out) : 0;
 }
 
+int Minimap_DebugPictureRect(TAK_Platform *plat, SDL_Rect *out) {
+    SDL_Rect map;
+    if (!out || !Minimap_DebugMapRect(plat, &map)) return 0;
+    *out = minimap_picture_rect(World_Get(), &map);
+    return 1;
+}
+
 int Minimap_DebugDotRect(TAK_Platform *plat, int32_t world_x, int32_t world_y,
                          SDL_Rect *out) {
     SDL_Rect map;
@@ -452,13 +485,13 @@ void Minimap_Draw(TAK_Platform *plat) {
     SDL_RenderFillRect(plat->renderer, &slot);
     SDL_SetRenderDrawBlendMode(plat->renderer, prev_blend);
 
-    GPU_DrawToWindow(plat, mm.tex, NULL, &dst);
-
     const GameWorld *world = World_Get();
     if (!world) {
         fprintf(stderr, "Minimap_Draw: no GameWorld available\n");
         return;
     }
+    SDL_Rect pic = minimap_picture_rect(world, &dst);
+    GPU_DrawToWindow(plat, mm.tex, NULL, &pic);
 
     /* Per-cell composite, exactly legacy's three cases (:208407-208418):
      * never seen writes 0 (black), seen but not currently visible takes

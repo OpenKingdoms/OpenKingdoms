@@ -315,14 +315,26 @@ static inline int World_BorderClosed(const GameWorld *w) {
     return !TAK_Rules_On(&w->cfg, TAK_ENH_WHOLE_MAP);
 }
 
-static inline int World_PlayW(const GameWorld *w) {
-    return World_BorderClosed(w) && w->map_pixels_w > TAK_MAP_BORDER_EAST_PX
+/* The original's play area whatever the rules, which its radar picture
+ * shows. */
+static inline int World_BorderedW(const GameWorld *w) {
+    return w->map_pixels_w > TAK_MAP_BORDER_EAST_PX
          ? w->map_pixels_w - TAK_MAP_BORDER_EAST_PX : w->map_pixels_w;
 }
 
-static inline int World_PlayH(const GameWorld *w) {
-    return World_BorderClosed(w) && w->map_pixels_h > TAK_MAP_BORDER_SOUTH_PX
+static inline int World_BorderedH(const GameWorld *w) {
+    return w->map_pixels_h > TAK_MAP_BORDER_SOUTH_PX
          ? w->map_pixels_h - TAK_MAP_BORDER_SOUTH_PX : w->map_pixels_h;
+}
+
+/* The battle's play area: the original's, or the whole map with the
+ * border open. */
+static inline int World_PlayW(const GameWorld *w) {
+    return World_BorderClosed(w) ? World_BorderedW(w) : w->map_pixels_w;
+}
+
+static inline int World_PlayH(const GameWorld *w) {
+    return World_BorderClosed(w) ? World_BorderedH(w) : w->map_pixels_h;
 }
 
 /* The furthest east and south the camera's corner goes (legacy:120388-120389),
