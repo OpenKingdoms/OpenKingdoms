@@ -4329,6 +4329,10 @@ TEST(black_peace_follows_its_mission_file) {
     ASSERT(mage >= 0);
     ASSERT_EQ_INT(1, MissionOrders_Holds(mage));
     ASSERT_EQ_INT(UNIT_CMD_NONE, (int)units[mage].cmd_kind);
+    /* A profile weight multiplies the 100 a type starts at, so the tower's
+     * 1 is the full 100 and the wall's 0 stays 0 (legacy:19792, legacy:20087). */
+    ASSERT_EQ_INT(100, (int)TAK_AI_DebugWeightOf(2, Units_FindDefByName("ARAAT")));
+    ASSERT_EQ_INT(0, (int)TAK_AI_DebugWeightOf(2, Units_FindDefByName("ARAWALL")));
 
     /* Every mobile unit of the second seat gone is the win. */
     ASSERT_EQ_INT(0, world->skirmish_game_over);

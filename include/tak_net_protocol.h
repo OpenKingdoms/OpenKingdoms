@@ -235,8 +235,10 @@
  * an enemy near it, flyers ordered together take slots, and a flyer
  * climbs and lands 0.5 px a tick. 102: a blade between two ships reaches
  * once their hulls come within half a cell, and a walker closing with a
- * blade does not settle behind a stopped friend. */
-#define TAK_ENGINE_BUILD_ID           102
+ * blade does not settle behind a stopped friend. 103: on a mission map a
+ * profile weight multiplies the 100 a type starts at, an order list runs
+ * to 8191 characters, and a wall hits no map script trigger. */
+#define TAK_ENGINE_BUILD_ID           103
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u

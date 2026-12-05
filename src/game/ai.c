@@ -110,8 +110,8 @@ void TAK_AI_ResetProfile(void) { g_ai_profile_loaded = 0; }
 static int ai_def_is_mobile_combat(const UnitDef *def);
 
 /* An unnamed fighter weighs the mean of the named fighters in its build
- * list. The original gives it 100 (legacy:19792), which makes Veruna's
- * unnamed Centaur most of what a castle trains. Ours (A-012). */
+ * list. A skirmish reads weights as they stand, so the original's 100 for
+ * it (legacy:19792) would swamp the named ones. Ours (A-012). */
 static void ai_profile_peers(void) {
     for (int i = 0; i < AI_MAX_DEFS; i++) g_ai_peer_weight[i] = g_ai_weight[i];
     static uint8_t set[AI_MAX_DEFS];
@@ -282,6 +282,14 @@ static int ai_naval_is(int def_idx, int flag) {
 /* The weight a seat prices and draws a type by. */
 static float ai_weight_of(int player_id, int def_idx) {
     if (def_idx < 0 || def_idx >= AI_MAX_DEFS) return 50.0f;
+    /* On a mission a profile line multiplies the 100 a type starts at and
+     * clamps it, so any weight of 1 or more is 100 (legacy:19792,
+     * legacy:20087-20095). */
+    if (ai_on_mission(World_Get())) {
+        if (!g_ai_listed[def_idx]) return 100.0f;
+        int w = (int)(g_ai_weight[def_idx] * 100.0f);
+        return (float)(w > 100 ? 100 : w);
+    }
     if (!g_ai_listed[def_idx] && player_id >= 0 && player_id <= TAK_MAX_PLAYERS &&
         !(g_ai_tactics_off[player_id] & TAK_AI_TACTIC_MIX))
         return g_ai_peer_weight[def_idx];
