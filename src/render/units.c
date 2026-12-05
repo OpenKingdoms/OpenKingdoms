@@ -16810,8 +16810,8 @@ static float flyer_climb_ppt(const Unit *u, const UnitDef *def, float above) {
     if (above > 0.0f) {
         int32_t px, py;
         flyer_goal_point(u, def, &px, &py);
-        float near = above * 0.25f;
-        if (fabsf((float)(u->world_x - px)) < near && fabsf((float)(u->world_y - py)) < near)
+        float off = above * 0.25f;
+        if (fabsf((float)(u->world_x - px)) < off && fabsf((float)(u->world_y - py)) < off)
             rate *= 2.0f;
     }
     return rate;
