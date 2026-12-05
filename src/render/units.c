@@ -976,14 +976,17 @@ static int unit_can_see_target(const Unit *viewer, const Unit *target) {
 }
 
 static void unit_occ_fp(const Unit *u, int *fx, int *fz);
-static float unit_base_height(const GameWorld *w, const Unit *v);
 
 /* The unit's height and its type's model top, for sight. */
 static void unit_fog_body(const Unit *u, int32_t *y16, int32_t *top16) {
     int lo, hi;
     def_body_span(u->def_idx, &lo, &hi);
     const UnitDef *d = Units_GetDef(u->def_idx);
-    if (y16) *y16 = (int32_t)floorf(unit_base_height(World_Get(), u) * 65536.0f);
+    /* Its height as drawn: a floater at its waterline (legacy:234290-234308). */
+    const GameWorld *w = World_Get();
+    float y = w ? (float)Terrain_SampleHeight(w, u->world_x, u->world_y) + Units_DrawnAlt(w, u)
+                : 0.0f;
+    if (y16) *y16 = (int32_t)floorf(y * 65536.0f);
     if (top16) *top16 = d ? d->model_top16 : 32 * 65536;
 }
 

@@ -298,11 +298,15 @@ static void fog_jam(GameWorld *world, uint8_t *layer, int player_id,
     if (!jammed) return;
     for (int i = 0; i < unit_count; i++) {
         const Unit *u = &units[i];
-        if (u->alive != 1 || u->under_construction || !u->fog_lit ||
+        if ((u->alive != UNIT_ALIVE_ACTIVE && u->alive != UNIT_ALIVE_TRANSPORTED) ||
+            u->under_construction || !u->fog_lit ||
             !Fog_SharesSight(world, player_id, (int)u->player_id)) continue;
         int cx0 = u->fog_x / FOG_CELL_PX, cy0 = u->fog_y / FOG_CELL_PX;
-        for (int fy = cy0 - 1; fy <= cy0 + 1; fy++)
-            for (int fx = cx0 - 1; fx <= cx0 + 1; fx++)
+        /* What the stamp lit of the nine: the own cell alone for a sight
+         * under 16 by the original's rule (legacy:167375-167376). */
+        int r = (fog_rule(world) == FOG_CLASSIC && 2 * u->fog_sight / FOG_CELL_PX == 0) ? 0 : 1;
+        for (int fy = cy0 - r; fy <= cy0 + r; fy++)
+            for (int fx = cx0 - r; fx <= cx0 + r; fx++)
                 if (fx >= 0 && fy >= 0 && fx < world->fog_w && fy < world->fog_h)
                     layer[fog_idx(world, fx, fy)] = TAK_FOG_VISIBLE;
     }
@@ -395,7 +399,8 @@ void Fog_Update(GameWorld *world, int player_id) {
         int cx0 = ax / FOG_CELL_PX;
         int cy0 = ay / FOG_CELL_PX;
         if (rule == FOG_CLASSIC &&
-            (cx0 < 0 || cy0 < 0 || cx0 >= world->fog_w || cy0 >= world->fog_h))
+            (cx0 < 0 || cy0 < 0 || cx0 >= world->map_pixels_w / 32 ||
+             cy0 >= world->map_pixels_h / 32))
             continue;
         int reach = (rule == FOG_CLASSIC || most > 0) ? most : 1;
         int min_x = cx0 - reach;
