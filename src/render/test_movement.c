@@ -2385,31 +2385,37 @@ TEST(a_flyer_stopped_over_land_lands_where_it_is) {
     mv_end();
 }
 
-/* A flyer that crosses the shore keeps its height and comes to its
- * cruise height over the new floor at its climb, 0.5 px a tick. The
- * floor steps 40 px up in a tile here (D-060). */
+/* A flyer that crosses the shore keeps its height and comes to its cruise
+ * height over the new floor at its climb, a quarter of its speed and 1 px a
+ * frame at the least (legacy:184013-184036). The floor steps 40 px up here. */
 TEST(a_flyer_keeps_its_height_over_a_step_in_the_ground) {
     ASSERT_NOT_NULL(mv_island());
     int h = Units_Spawn(MV_FLY_DRAG, 1, 0, MV_SHORE_TX * 16 - 400, 1500);
     ASSERT(h >= 0);
     Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
     Units_OrderMove(h, MV_SHORE_TX * 16 + 500, 1500);
-    float last = 0.0f, worst = -1.0f;
+    float last = 0.0f, worst = -1.0f, bound = 0.0f;
     int up = 0;
     for (int t = 0; t < 900; t++) {
+        float speed = mv_unit(h)->cur_speed_ppt;
         Units_TickEngines();
         const Unit *u = mv_unit(h);
         float now = Units_DebugStandHeight(h);
         if (up && u->flying) {
             float d = now > last ? now - last : last - now;
             if (d > worst) worst = d;
+            float r = (speed > u->cur_speed_ppt ? speed : u->cur_speed_ppt) * 0.25f;
+            if (r > bound) bound = r;
         }
         if (u->flying && u->flight_alt >= 40.0f) up = 1;
         last = now;
     }
-    printf("(worst step in a tick: %.2f) ", (double)worst);
+    printf("(worst step in a tick: %.2f, a quarter of its speed: %.2f) ", (double)worst,
+           (double)bound);
     ASSERT(mv_unit(h)->world_x > MV_SHORE_TX * 16);
-    ASSERT(worst >= 0.0f && worst <= 0.51f);
+    /* The dragon flies fast enough to climb faster than 1 px a frame. */
+    ASSERT(worst > 0.51f);
+    ASSERT(worst <= bound + 0.01f);
     mv_end();
 }
 
@@ -2422,10 +2428,13 @@ TEST(a_landing_flyer_is_in_the_air_until_it_is_down) {
     Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
     Units_OrderMove(h, 2900, 1500);
     int stopped = 0, descent = 0, not_air = 0, down = 0, began = -1;
-    float began_at = -1.0f;
+    float began_at = -1.0f, last_alt = 0.0f, steepest = 0.0f;
     for (int t = 0; t < 4000 && !down; t++) {
+        last_alt = mv_unit(h)->flight_alt;
         Units_TickEngines();
         const Unit *u = mv_unit(h);
+        if (stopped && !u->flying && last_alt - u->flight_alt > steepest)
+            steepest = last_alt - u->flight_alt;
         if (!stopped && u->flying && u->flight_alt >= 60.0f) {
             Units_OrderStop(h);
             stopped = 1;
@@ -2444,9 +2453,13 @@ TEST(a_landing_flyer_is_in_the_air_until_it_is_down) {
     }
     mv_run(1);
     const Unit *u = mv_unit(h);
-    printf("(landing began %.0f px up, %d of %d descent ticks not in the air) ",
-           (double)began_at, not_air, descent);
+    printf("(landing began %.0f px up, %d of %d descent ticks not in the air, "
+           "down %.2f px a tick at most) ", (double)began_at, not_air, descent,
+           (double)steepest);
     ASSERT(down);
+    /* Onto the ground beneath it, it comes down at twice its climb
+     * (legacy:184019-184023). */
+    ASSERT(steepest >= 0.99f);
     ASSERT_EQ_INT(1, began);
     ASSERT(began_at > 40.0f);
     ASSERT(descent > 0);
