@@ -533,6 +533,7 @@ static uint32_t hash_features(uint32_t h, const GameWorld *w) {
         }
         if (f->rubble) h = TAK_HashI32(h, 0x400);
         if (f->sparks) h = TAK_HashI32(h, 0x800 | f->sparks);
+        if (f->swept) h = TAK_HashI32(h, 0x1000 | f->swept);
     }
     /* The wind and the frames the scenery keeps, where a map blows or
      * a feature has been set to work. */

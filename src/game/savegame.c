@@ -541,6 +541,7 @@ _Static_assert(P_END == TAK_PROJ_RECORD_BYTES, "PROJ layout and width disagree")
 #define F_FX         34u
 #define F_SPARK      35u
 #define F_ANIM_ON    36u   /* bit 0 the sequence, 1 the front flame, 2 the back */
+#define F_SWEPT      37u   /* 0 in an older record */
 #define F_ANIM_FRAME 38u
 #define F_ANIM_WAIT  40u
 #define F_FRONT_FRAME 42u
@@ -2249,6 +2250,7 @@ static void encode_feature(uint8_t *r, const struct MapFeature *f,
     tak_put_u32(r + F_FX_SERIAL, f->fx_serial);
     tak_put_u8(r + F_RUBBLE, f->rubble);
     tak_put_u8(r + F_SPARKS, f->sparks);
+    tak_put_u8(r + F_SWEPT, f->swept);
 }
 
 static void decode_feature(struct MapFeature *f, const uint8_t *r,
@@ -2284,6 +2286,7 @@ static void decode_feature(struct MapFeature *f, const uint8_t *r,
     f->fx_serial = tak_get_u32(r + F_FX_SERIAL);
     f->rubble = tak_get_u8(r + F_RUBBLE) & 1u;
     f->sparks = tak_get_u8(r + F_SPARKS);
+    f->swept = tak_get_u8(r + F_SWEPT);
 }
 
 /* ── fog ──────────────────────────────────────────────────────────── */

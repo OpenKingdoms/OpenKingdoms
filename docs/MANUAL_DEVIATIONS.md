@@ -898,15 +898,14 @@ pull request, not here.
   legacy:120568-120594). The Acolyte, the Dragon and the god of Aramon
   author one.
 
-## R-009: Build sparkles drawn fewer and added, with a halo
+## R-009: Build sparkles drawn added, fading at the end
 
-- Change: A build or raise sparkle draws added over a faint copy 1.75
-  times its size, and ten in sixteen of a ring's sparkles draw.
-- Why: The original shows fewer, softer stars than our full ring. The
-  data names only the art, so the share and the halo come from captures.
-- Citation: The ring box (legacy:198540-198551),
-  docs/notes/2026-09-04-rendering-visuals.md, "Build sparkles". The
-  manual is silent.
+- Change: A build or raise sparkle draws added at its art's size and
+  fades out over the 16 ticks before its height ends it.
+- Why: The original's sparkle blinks out at its end, and a short fade
+  reads better. Its blend for this art is not established.
+- Citation: docs/notes/2026-09-04-rendering-visuals.md, "Build
+  sparkles". The manual is silent.
 
 ## D-005: A map pack contributes only its map
 
@@ -1804,18 +1803,6 @@ pull request, not here.
 - Citation: the line and its cue (legacy:206939-207005,
   legacy:227378-227387), docs/notes/gameflow.md, "A fallen player". The
   manual is silent.
-
-## D-044: A finished sweep plays a flash
-
-- Change: when a sweep takes a feature off the map, the Death01 sequence
-  of the game's deathmagic sheet plays once where it stood. A cancelled
-  sweep, a feature that rots away or one removed any other way plays
-  nothing.
-- Why: ours removes the feature at once, where the original's lingers a
-  moment, so the flash shows the sweep is done.
-- Citation: the original lingers as an animating record and clears its
-  cell with no effect sprite (legacy:127856-127884, legacy:128007).
-  docs/notes/features.md.
 
 ## D-045: Radar and sight jamming, tags for mods
 

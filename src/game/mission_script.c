@@ -479,8 +479,10 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
         int from, to;
         ms_patrol_run(p, p->pc, &from, &to);
         if (from == to) {
-            /* One point: the unit's own patrol order does the rest. */
-            Units_OrderPatrol(handle, s->a * MS_CELL, s->b * MS_CELL);
+            /* One point: the unit's own patrol order does the rest. The
+             * engine gives a frame none, and lets the list's hold on it go. */
+            if (!Units_OrderPatrol(handle, s->a * MS_CELL, s->b * MS_CELL))
+                ms_let_go(handle);
             ms_program_free(p);
             return 0;
         }
@@ -491,8 +493,14 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
         const MsStep *n = &ms.step[p->first + next];
         int32_t nx = n->a * MS_CELL, ny = n->b * MS_CELL;
         if (!p->started) {
+            /* A frame's refusal ends the list as one point's does, so it
+             * waits on no patrol that was never taken. */
+            if (!Units_OrderPatrol(handle, px, py)) {
+                ms_let_go(handle);
+                ms_program_free(p);
+                return 0;
+            }
             p->started = 1;
-            Units_OrderPatrol(handle, px, py);
             UnitMoveLeg leg;
             memset(&leg, 0, sizeof leg);
             leg.kind = UNIT_LEG_PATROL;
@@ -560,7 +568,9 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     }
 
     case MS_STEP_SELF_DESTRUCT:
-        Units_DebugKillHandle(handle);
+        /* The self destruct's death, no blow's (legacy:228524). The engine
+         * gives a frame none, and lets the list's hold on it go. */
+        if (Units_SelfDestructNow(handle) < 0) ms_let_go(handle);
         ms_program_free(p);
         return 0;
 

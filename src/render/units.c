@@ -700,11 +700,18 @@ int Units_RadarShowsToLocalPlayer(const Unit *u) {
     return (g_radar_bits[h >> 3] >> (h & 7)) & 1;
 }
 
+static int effect_is_sparkle(const ProjectileEffect *e);
+
 /* The original draws a unit's flames, puffs and wakes with the unit
  * itself (legacy:197494-197500, legacy:210545-210596), so they go when it
  * does, a cloaked one too. */
 int Units_EffectShows(const GameWorld *world, const ProjectileEffect *e) {
     if (!e) return 0;
+    /* A sparkle shows exactly when the unit it plays for does, under the
+     * fog or not, as in the original. */
+    if (effect_is_sparkle(e) && e->owner >= 0 && e->owner < g_unit_count &&
+        g_units[e->owner].stable_id == e->ring_owner_id)
+        return unit_visible_to_local_player(world, &g_units[e->owner]);
     /* A wake point has no sight test of its own (legacy:215190-215228). */
     if (!e->wake_owner_id && !Fog_ShowsAt(world, e->world_x, e->world_y)) return 0;
     uint32_t id = e->damage_owner_id ? e->damage_owner_id :
@@ -1069,12 +1076,6 @@ typedef struct ProjSpriteArt {
     uint8_t       alpha;        /* constant alpha it is drawn at     */
     uint8_t       add;          /* drawn added rather than blended   */
     uint8_t       sparkle;      /* a side's build or raise sparkles  */
-    /* A sparkle's star and halo, baked added into one picture a frame:
-     * each picture's place in the strip and its hot spot within it. */
-    GPU_Texture  *glow;
-    uint8_t       glow_failed;  /* its halo would not upload on this renderer */
-    SDL_Rect     *gsrc;
-    int          *gox, *goy;
     int           probe_frames; /* header frame count, -1 for none   */
     /* What a wandering shot's timing reads: the sequence's picture
      * count and the frames each picture holds, from the file. */
@@ -1096,6 +1097,13 @@ static uint32_t g_proj_art_epoch = 1;
 static uint32_t g_live_renderer_gen;
 static ProjSpriteArt g_proj_sprites[TAK_PROJ_SPRITE_MAX];
 static int           g_proj_sprite_count = 0;
+
+/* A build or raise sparkle, told by its art. */
+static int effect_is_sparkle(const ProjectileEffect *e) {
+    return e->sprite_idx >= 0 && e->sprite_idx < g_proj_sprite_count &&
+           g_proj_sprites[e->sprite_idx].sparkle;
+}
+
 /* Paletted effect sheets carry no alpha. Black smoke, the one that is not
  * light, lies over faint, as in the original. Picked by eye, not measured. */
 #define FX_PALETTED_ALPHA 80
@@ -1494,6 +1502,16 @@ static ProjectileEffect *proj_effect_slot(void) {
     return e;
 }
 
+/* Slots proj_effect_slot could still hand out now. */
+static int proj_effect_free(void) {
+    int cap = g_fx_unit_emit ? TAK_MAX_PROJ_EFFECTS - TAK_PROJ_EFFECTS_KEPT
+                             : TAK_MAX_PROJ_EFFECTS;
+    int n = 0;
+    for (int i = 0; i < g_proj_effect_count && i < cap; i++)
+        if (!g_proj_effects[i].alive) n++;
+    return n + (cap > g_proj_effect_count ? cap - g_proj_effect_count : 0);
+}
+
 /* One-shot engine effect, 2 frames a picture (legacy:255140-255150,
  * :255772-255794, :161478-161485), which is 4 of our ticks. */
 #define UNIT_FX_TICKS_PER_FRAME 4
@@ -1579,18 +1597,21 @@ static void spawn_impact_effect(int explosion_idx, int32_t x, int32_t y,
 #define FX_GLOW_END_F     24    /* the frame it is gone, assumed */
 #define FX_GLOW_DRAW_X256 10    /* its 10% reach across draws in, 256ths a frame */
 #define FX_GLOW_DRAW_Y256 8     /* and down */
-#define FX_GLOW_CORE      9.6f  /* the white core's radius at the Wisp's size, px */
-#define FX_GLOW_CORE_F    8     /* the frame the core starts to shrink */
 #define FX_GLOW_MARGIN    0     /* how far a body's bloom reaches past it, px */
 #define FX_GLOW_TICKS     (FX_GLOW_END_F * 2)
 #define FX_GLOW_ASPECT16  13    /* the Wisp's reach down over across */
 #define FX_GLOW_REACH_X   52    /* the Wisp's 10% reach across, px */
-/* Sizes in 16ths of the Wisp's, by lightmap and by EXPLODE fire class.
- * Measured at 16 (Wisp) and 28 (VERPILL), the rest provisional. */
-static const uint8_t k_glow_lightmap16[4] = { 0, 12, 16, 28 };
+/* Sizes in 16ths of the Wisp's, by lightmap and by EXPLODE fire class. Large
+ * lightmap fitted to the original's grabs, medium and small set from runs near
+ * these sizes. Fire classes fitted to the Wisp and VERPILL, the rest provisional. */
+static const uint8_t k_glow_lightmap16[4] = { 0, 8, 16, 27 };
+/* A lightmap flash's lift in 16ths of the Wisp's: a large one reaches
+ * further but is dimmer than a fire burst of its size. */
+static const uint8_t k_glow_lightmap_root16[4] = { 0, 14, 15, 13 };
 static const uint8_t k_glow_class16[4] = { 12, 16, 21, 28 };
-/* The halo's tint, its lift (51, 43, 53) scaled up. */
-static const uint8_t k_glow_tint[3] = { 243, 205, 252 };
+/* The halo is laid over the ground toward white: the original's flash
+ * lifts sand a quarter as much as grass, as a blend to white does. */
+#define FX_GLOW_GROUND    45    /* the fitted grass's brightness */
 
 /* A body's bloom: FX_BLOOM_RISE px over its outline's middle, to the outline
  * up to VERPILL's size, wider and flatter past it as ARACASTL's (captures). */
@@ -1613,8 +1634,8 @@ static int lightmap_glow(const char *v) {
     return UNIT_GLOW_NONE;
 }
 
-/* The halo's middle lift `age` ticks in, brighter by the root of the size,
- * `root16` sixteenths, as VERPILL's against the Wisp's. */
+/* The halo's middle lift `age` ticks in, `root16` sixteenths of the
+ * Wisp's. */
 static int glow_alpha(int age, int root16) {
     const int f = age / 2;
     if (age < 0 || f >= FX_GLOW_END_F) return 0;
@@ -1635,16 +1656,6 @@ static int glow_reach256(int age, int axis) {
     return k > 80 ? k : 80;
 }
 
-/* The core's radius in 256ths of its first: whole to FX_GLOW_CORE_F, then
- * shrinking to nothing over 13 frames more. */
-static int glow_core256(int age) {
-    const int f = age / 2;
-    if (f == 0) return 170;
-    if (f <= FX_GLOW_CORE_F) return 256;
-    const int k = 256 - (f - FX_GLOW_CORE_F) * 256 / 13;
-    return k > 0 ? k : 0;
-}
-
 /* The halo's falloff: a bell, e to the -2.3026 r2, 0.1 at r = 1, the 10%
  * reach. A short series of a 16th of it, raised to the 16th, so no libm. */
 static float glow_falloff(float r2) {
@@ -1655,13 +1666,19 @@ static float glow_falloff(float r2) {
     return v;
 }
 
-/* A flash with a 10% reach of half_w by half_h px and a size of size16
+/* A flash's lift for a size of size16 sixteenths of the Wisp's, brighter
+ * by the root of the size, as VERPILL's against the Wisp's. */
+static int glow_root16(int size16) {
+    return (int)(4.0f * sqrtf((float)size16) + 0.5f);
+}
+
+/* A flash with a 10% reach of half_w by half_h px and a lift of root16
  * sixteenths of the Wisp's. */
-static void spawn_glow(int half_w, int half_h, int size16, int flat, int32_t x,
-                       int32_t y, int32_t height) {
-    if (half_w <= 0 || half_h <= 0 || size16 <= 0) return;
+static ProjectileEffect *spawn_glow(int half_w, int half_h, int root16, int flat,
+                                    int32_t x, int32_t y, int32_t height) {
+    if (half_w <= 0 || half_h <= 0 || root16 <= 0) return NULL;
     ProjectileEffect *e = proj_effect_slot();
-    if (!e) return;
+    if (!e) return NULL;
     e->world_x = x;
     e->world_y = y;
     e->height = height;
@@ -1669,21 +1686,23 @@ static void spawn_glow(int half_w, int half_h, int size16, int flat, int32_t x,
     e->life_ticks = FX_GLOW_TICKS;
     e->glow_w = (uint8_t)(half_w < 255 ? half_w : 255);
     e->glow_h = (uint8_t)(half_h < 255 ? half_h : 255);
-    e->glow_root16 = (uint8_t)(4.0f * sqrtf((float)size16) + 0.5f);
+    e->glow_root16 = (uint8_t)(root16 < 255 ? root16 : 255);
     e->glow_flat = (uint8_t)flat;
     e->alive = 1;
+    return e;
 }
 
-/* A flash of size16 at its own reach. */
-static void spawn_sized_glow(int size16, int32_t x, int32_t y, int32_t height) {
-    const int w = FX_GLOW_REACH_X * size16 / 16;
-    spawn_glow(w, w * FX_GLOW_ASPECT16 / 16, size16, 0, x, y, height);
-}
-
-/* A lit weapon's flash, on the ground or the sea where it lands. */
-static void spawn_lightmap_glow(int size, int32_t x, int32_t y) {
+/* A lit weapon's flash, on the ground or the sea under the burst, or at
+ * the burst's height when in_air: the unit struck or dying has flight_alt. */
+static void spawn_lightmap_glow(int size, int32_t x, int32_t y, int in_air,
+                                int32_t air_height) {
     if (size <= UNIT_GLOW_NONE || size > UNIT_GLOW_LARGE) return;
-    spawn_sized_glow(k_glow_lightmap16[size], x, y, unit_fx_height(World_Get(), x, y, 0.0f));
+    const int w = FX_GLOW_REACH_X * k_glow_lightmap16[size] / 16;
+    ProjectileEffect *e =
+        spawn_glow(w, w * FX_GLOW_ASPECT16 / 16, k_glow_lightmap_root16[size], 0, x, y,
+                   in_air ? air_height : unit_fx_height(World_Get(), x, y, 0.0f));
+    /* Under the burst's picture, which shows whole over it in the original. */
+    if (e) e->under = 1;
 }
 
 /* Fitted to captures of the original's TARHEL casting: added at full
@@ -1727,11 +1746,6 @@ static void nimbus_follow(ProjectileEffect *e) {
     e->world_x = u->world_x;
     e->world_y = u->world_y;
     e->height = unit_fx_height(World_Get(), u->world_x, u->world_y, 0.0f);
-}
-
-/* The core's radius in px `age` ticks in, for root16 as glow_alpha's. */
-static int glow_core_px(int age, int root16) {
-    return (int)(FX_GLOW_CORE * (float)root16 / 16.0f * (float)glow_core256(age) / 256.0f);
 }
 
 /* Engine gravity is 0x1fdb in 16.16 per legacy tick (legacy:224904);
@@ -1936,6 +1950,7 @@ static int spawn_projectile(int32_t x, int32_t y,
     }
     Projectile *p = &g_projectiles[slot];
     int drop_frames = 0;
+    float line_ticks = -1.0f;   /* a shot sent along its 3D line: its time there */
     p->world_x = x;
     p->world_y = y;
     float dx = (float)(tx - x);
@@ -2124,16 +2139,20 @@ static int spawn_projectile(int32_t x, int32_t y,
              * stretches a lobbed shot's flight time. */
             p->speed_ppt  = p->speed_ppt * (cp > 0.05f ? cp : 0.05f);
         } else if (meets && lw && p->speed_ppt > 0.0f &&
-                   (len >= 1.0f || source_weapon->los_kind == 2)) {
+                   (len >= 1.0f || source_weapon->los_kind == 2 ||
+                    p->turn_rate)) {
             /* Any other shot flies straight from the muzzle to the point
              * it aims at (legacy:246851-246866). */
             float rise = shot_aim_height(lw, tx, ty, target_handle) - p->height;
             float line = sqrtf(len * len + rise * rise);
-            if ((p->mind_control || source_weapon->los_kind == 2) &&
-                line >= 1.0f) {
+            if ((p->mind_control || source_weapon->los_kind == 2 ||
+                 p->turn_rate) && line >= 1.0f) {
                 /* weaponvelocity along the line, so a steep shot crosses
                  * the ground slower (legacy:246885-246892). A flame's
                  * front too, which may fall straight down. */
+                /* A guided shot leaves along its line too, straight up or
+                 * down at a target overhead. */
+                line_ticks = line / p->speed_ppt;
                 p->vel_up_ppt = rise * p->speed_ppt / line;
                 p->speed_ppt  = p->speed_ppt * len / line;
             } else if (len >= 1.0f) {
@@ -2147,7 +2166,8 @@ static int spawn_projectile(int32_t x, int32_t y,
 
     /* TTL = 1.5× the time to traverse the initial distance, so a
      * projectile whose target dodges out of the way still despawns. */
-    int ttl = (int)(len / (p->speed_ppt > 0 ? p->speed_ppt : 1) * 1.5f);
+    int ttl = (int)((line_ticks >= 0.0f ? line_ticks
+                     : len / (p->speed_ppt > 0 ? p->speed_ppt : 1)) * 1.5f);
     if (ttl < 30) ttl = 30;
     if (ttl > 1200) ttl = 1200;   /* slow weapons at long range */
     /* A dropped shot lives through its fall, however short its run. */
@@ -2986,7 +3006,8 @@ static void note_blast(const Projectile *p, const Unit *victim,
     b.height = p->height;
     float dx = p->dir_x * p->speed_ppt, dy = p->dir_y * p->speed_ppt;
     float up = p->vel_up_ppt;
-    if ((p->is_beam && !flame_front_flies(p)) || p->speed_ppt <= 0.0f) {
+    if ((p->is_beam && !flame_front_flies(p)) ||
+        (p->speed_ppt <= 0.0f && p->vel_up_ppt == 0.0f)) {
         /* A beam goes from the muzzle to where its ray stopped. */
         dx = (float)(p->world_x - p->src_x);
         dy = (float)(p->world_y - p->src_y);
@@ -3040,8 +3061,12 @@ static void projectile_impact_fx(const Projectile *p, const Unit *victim) {
     /* A storm's bursts are its drops', none without a drop. */
     if (p->hidden && wp && wp->remote_kind == 2) expl = -1;
     spawn_impact_effect(expl, p->world_x, p->world_y, (int32_t)p->height);
-    /* Provisional: a weapon that names a lightmap flashes where it lands. */
-    if (wp) spawn_lightmap_glow(wp->lightmap, p->world_x, p->world_y);
+    /* Provisional: a weapon that names a lightmap flashes where it lands,
+     * in the air on a flyer by flight_alt, as one landing has flying clear. */
+    if (wp)
+        spawn_lightmap_glow(wp->lightmap, p->world_x, p->world_y,
+                            victim && victim->flight_alt > 0.0f,
+                            (int32_t)p->height);
 }
 
 static int projectile_height_inside_flyer(const Unit *v, float height);
@@ -3162,7 +3187,8 @@ static void unit_death_blast(Unit *u, int handle) {
     play_projectile_hit_sound(&b, NULL);
     blast_shake_at(b.world_x, b.world_y, wp->shake_magnitude, wp->shake_duration);
     spawn_impact_effect(b.explosion_idx, b.world_x, b.world_y, (int32_t)b.height);
-    spawn_lightmap_glow(wp->lightmap, b.world_x, b.world_y);
+    spawn_lightmap_glow(wp->lightmap, b.world_x, b.world_y,
+                        u->flight_alt > 0.0f, (int32_t)b.height);
     apply_projectile_area_damage(&b);
     blast_scenery(&b, -1);
 }
@@ -4169,35 +4195,57 @@ static void wander_launch(int slot, const UnitWeapon *wp, const Unit *u,
     wander_note_heading(p);
 }
 
-/* A guided shot turns onto its live target by at most its turn rate a
- * frame (legacy:248046-248085). Aiming the climb at the target at once is
- * ours: the original turns its 3D line as a whole. */
+/* A guided shot turns its 3D line onto its live target by at most its
+ * turn rate a frame (legacy:248046-248085), keeping its speed along that
+ * line as Total Annihilation's missiles do. */
 static void guided_steer(Projectile *p, const GameWorld *gw) {
     if (!p->turn_rate || p->target < 0 || p->target >= g_unit_count) return;
+    if (!gw) return;
     const Unit *t = &g_units[p->target];
     if (t->alive != 1) return;
     float dx = (float)t->world_x - ((float)p->world_x + p->sub_x);
     float dy = (float)t->world_y - ((float)p->world_y + p->sub_y);
-    float run = sqrtf(dx * dx + dy * dy);
-    if (run < 1.0f) return;
-    float cur = tak_atan2f(p->dir_x, -p->dir_y);
-    float delta = tak_atan2f(dx, -dy) - cur;
-    while (delta >  3.14159265f) delta -= 6.2831853f;
-    while (delta < -3.14159265f) delta += 6.2831853f;
+    float dz = shot_aim_height(gw, t->world_x, t->world_y, p->target) - p->height;
+    float wl = sqrtf(dx * dx + dy * dy + dz * dz);
+    float cx = p->dir_x * p->speed_ppt, cy = p->dir_y * p->speed_ppt;
+    float cz = p->vel_up_ppt;
+    float v3 = sqrtf(cx * cx + cy * cy + cz * cz);
+    if (wl < 1.0f || v3 <= 0.0f) return;
+    cx /= v3; cy /= v3; cz /= v3;
+    float wx = dx / wl, wy = dy / wl, wz = dz / wl;
+    float dot = cx * wx + cy * wy + cz * wz;
+    float ox = wx - dot * cx, oy = wy - dot * cy, oz = wz - dot * cz;
+    float ol = sqrtf(ox * ox + oy * oy + oz * oz);
     float step = (float)p->turn_rate * (3.14159265f / 180.0f) / 60.0f;
-    if (delta > step) delta = step;
-    if (delta < -step) delta = -step;
-    if (delta != 0.0f) {
-        cur += delta;
-        p->dir_x = tak_sinf(cur);
-        p->dir_y = -tak_cosf(cur);
+    float nx = wx, ny = wy, nz = wz;
+    if (tak_atan2f(ol, dot) > step) {
+        /* Straight away, any way square to its line will do. */
+        if (ol < 1e-6f) {
+            ox = -p->dir_y;
+            oy = p->dir_x;
+            oz = 0.0f;
+            ol = sqrtf(ox * ox + oy * oy);
+        }
+        float cs = tak_cosf(step), sn = tak_sinf(step) / ol;
+        nx = cs * cx + sn * ox;
+        ny = cs * cy + sn * oy;
+        nz = cs * cz + sn * oz;
+        /* Nearly straight away, o keeps a trace along c. */
+        float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+        nx /= nl;
+        ny /= nl;
+        nz /= nl;
     }
-    if (gw) {
-        float rise = shot_aim_height(gw, t->world_x, t->world_y, p->target) - p->height;
-        p->vel_up_ppt = rise * p->speed_ppt / run;
+    /* Straight up or down it keeps its last heading to turn on from. */
+    float nh = sqrtf(nx * nx + ny * ny);
+    if (nh > 1e-4f) {
+        p->dir_x = nx / nh;
+        p->dir_y = ny / nh;
     }
+    p->speed_ppt = v3 * nh;
+    p->vel_up_ppt = v3 * nz;
     if (p->spin_pitch == 0.0f && p->spin_heading == 0.0f && p->spin_roll == 0.0f) {
-        p->heading = cur;
+        p->heading = tak_atan2f(p->dir_x, -p->dir_y);
         p->pitch = tak_atan2f(p->vel_up_ppt, p->speed_ppt);
     }
 }
@@ -4698,6 +4746,31 @@ void Units_DebugSetVeteranLevel(int handle, int level) {
     if (!d || d->kill_xp_value <= 0) return;
     if (level < 0) level = 0;
     u->experience_pts = level * d->kill_xp_value;
+}
+
+/* A veteran pays manapershot over its veteran multiplier (legacy:250539),
+ * in tenths as the damage scale does. A player's pool pays whole mana,
+ * never less than one, so its may-fire test and its charge agree. The
+ * tenths take 64 bits, and the pool cost stops at the largest float under
+ * 2^31 so the caller's (int32_t) cast holds. */
+static float shot_mana_cost(const Unit *u, const UnitDef *def,
+                            const UnitWeapon *wp) {
+    if (wp->mana_per_shot <= 0) return 0.0f;
+    int level = Units_GetVeteranLevel((int)(u - g_units));
+    int64_t tenths = (int64_t)wp->mana_per_shot * 10;
+    if (def->max_mana > 0)
+        return (float)tenths / (float)(10 + level);
+    int64_t pool_cost = tenths / (10 + level);
+    if (pool_cost > 0x7FFFFF80) pool_cost = 0x7FFFFF80;
+    return (float)(pool_cost < 1 ? 1 : pool_cost);
+}
+
+float Units_ShotManaCost(int handle, int slot) {
+    if (handle < 0 || handle >= g_unit_count) return 0.0f;
+    const Unit *u = &g_units[handle];
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!d || slot < 0 || slot >= d->num_weapons) return 0.0f;
+    return shot_mana_cost(u, d, &d->weapons[slot]);
 }
 
 static int unit_terrain_walkable(const GameWorld *w, const UnitDef *def,
@@ -5368,7 +5441,7 @@ static int sweep_area_take(int h, const UnitMoveLeg *leg) {
     for (int i = 0; i < w->feature_count; i++) {
         const struct MapFeature *mf = &w->features[i];
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-        if (!fd || mf->sink_ticks > 0) continue;
+        if (!fd || mf->sink_ticks > 0 || mf->swept) continue;
         if (!fd->reclaimable && !(raise && fd->resurrectable) &&
             !(animate && fd->animatable))
             continue;
@@ -6721,8 +6794,9 @@ static int unit_reclaim_feature_idx(const Unit *u, const GameWorld *w) {
         if ((int)w->features[i].tile_x == (int)u->reclaim_tile_x &&
             (int)w->features[i].tile_z == (int)u->reclaim_tile_y) {
             /* A body that has started to rot takes no more orders
-             * (legacy:129476, 129501). */
-            return Features_InstanceSinkTicks(w, i) > 0 ? -1 : i;
+             * (legacy:129476, 129501), nor does a swept one fading. */
+            return Features_InstanceSinkTicks(w, i) > 0 ||
+                   Features_InstanceSwept(w, i) ? -1 : i;
         }
     }
     return -1;
@@ -6813,8 +6887,9 @@ static int sparkle_box(const UnitMesh *m, float lo[3], float hi[3]) {
 static struct { const UnitMesh *mesh; float half[3]; } g_sparkle_rings[SPARKLE_RINGS_MAX];
 static int g_sparkle_ring_count;
 
-/* The ring from the model box less its flat pad (legacy:198540-198576, and a
- * capture of a keep going up), or the footprint with no mesh. */
+/* The ring and its height (legacy:198540-198576), the height the model box's
+ * less its flat pad. Its radius is the smaller half extent of the model's
+ * root piece, fitted to five buildings seen in the original. */
 static void sparkle_ring(const UnitDef *d, int *out_radius, int *out_count,
                          int *out_height) {
     const UnitMesh *m = NULL;
@@ -6829,9 +6904,14 @@ static void sparkle_ring(const UnitDef *d, int *out_radius, int *out_count,
                 for (int i = 0; i < 3; i++) { lo[i] = m->aabb_min[i]; hi[i] = m->aabb_max[i]; }
             if (k == SPARKLE_RINGS_MAX) k = g_sparkle_ring_count = 0;
             g_sparkle_rings[k].mesh = m;
-            g_sparkle_rings[k].half[0] = (hi[0] - lo[0]) * 0.5f * UNIT_MODEL_TO_WORLD;
+            /* The root piece's own extent, or the box when the root has none. */
+            const int plate = m->node_count > 0 && m->nodes[0].half_xz[0] > 0.0f &&
+                              m->nodes[0].half_xz[1] > 0.0f;
+            g_sparkle_rings[k].half[0] = (plate ? m->nodes[0].half_xz[0]
+                                                : (hi[0] - lo[0]) * 0.5f) * UNIT_MODEL_TO_WORLD;
             g_sparkle_rings[k].half[1] = (hi[1] - lo[1]) * UNIT_MODEL_TO_WORLD;
-            g_sparkle_rings[k].half[2] = (hi[2] - lo[2]) * 0.5f * UNIT_MODEL_TO_WORLD;
+            g_sparkle_rings[k].half[2] = (plate ? m->nodes[0].half_xz[1]
+                                                : (hi[2] - lo[2]) * 0.5f) * UNIT_MODEL_TO_WORLD;
             g_sparkle_ring_count++;
         }
         hx = g_sparkle_rings[k].half[0];
@@ -6842,35 +6922,35 @@ static void sparkle_ring(const UnitDef *d, int *out_radius, int *out_count,
         hz = (float)((d->footprint_z > 0 ? d->footprint_z : 1) * 8);
         hy = 32.0f;
     }
-    int r = (int)sqrtf(hx * hx + hz * hz);
+    int r = (int)(hx < hz ? hx : hz);
     if (r < 1) r = 1;
     *out_radius = r;
     *out_count = d->bmcode == 1 ? r / 4 : r;
     *out_height = (int)hy;
 }
 
-/* How many sparkles are playing on a site now. A ring's sparkles loop,
- * the damage flames and smoke a unit also owns do not. */
+/* How many sparkles are playing on a site now, not the damage flames and
+ * smoke a unit also owns. */
 static int build_sparkles_live(int handle) {
+    if (handle < 0 || handle >= g_unit_count) return 0;
     int n = 0;
     for (int i = 0; i < g_proj_effect_count; i++) {
         const ProjectileEffect *e = &g_proj_effects[i];
-        if (e->alive && e->loops && e->owner == handle) n++;
+        if (e->alive && e->owner == handle && effect_is_sparkle(e) &&
+            e->ring_owner_id == g_units[handle].stable_id) n++;
     }
     return n;
 }
 
-/* One sparkle at a random angle and speed (legacy:201441-201455), a uniform
- * share of the radius out, so the ring fills as the original's. */
+/* One sparkle on the ring's edge at a random angle and speed
+ * (legacy:201441-201455). */
 static ProjectileEffect *spawn_ring_sparkle(int sprite, int32_t cx, int32_t cy,
                                             int32_t ground, int radius,
                                             int height, int rising,
-                                            uint32_t n) {
+                                            uint32_t n, int owner) {
     float a = (float)(n & 0xffffu) * (6.2831853f / 65536.0f);
-    uint32_t out = unit_deterministic_noise(n, 0x5a7eu, (uint32_t)radius) & 0xffffu;
-    float r = (float)radius * (float)out / 65536.0f;
-    int32_t x = cx + (int32_t)(r * tak_sinf(a));
-    int32_t y = cy - (int32_t)(r * tak_cosf(a));
+    int32_t x = cx + (int32_t)((float)radius * tak_sinf(a));
+    int32_t y = cy - (int32_t)((float)radius * tak_cosf(a));
     int32_t speed = 0x10000 + (int32_t)((n >> 16) & 0x7fffu) * 2;
     ProjectileEffect *e = spawn_unit_fx_moving(
         sprite, x, y, rising ? ground : ground + height,
@@ -6880,6 +6960,11 @@ static ProjectileEffect *spawn_ring_sparkle(int sprite, int32_t cx, int32_t cy,
     e->loops = 1;
     e->stop_fp = (rising ? ground + ground + height : ground) * 65536;
     e->behind = y < cy;
+    /* The unit it plays for, by slot and stable id, or none. */
+    if (owner >= 0 && owner < g_unit_count) {
+        e->owner = (int16_t)owner;
+        e->ring_owner_id = g_units[owner].stable_id;
+    }
     return e;
 }
 
@@ -6896,11 +6981,9 @@ static void raise_sparkles(const Unit *u, int u_idx, const UnitDef *def,
     int radius, count, height;
     sparkle_ring(def, &radius, &count, &height);
     if (build_sparkles_live(u_idx) < count) {
-        ProjectileEffect *e = spawn_ring_sparkle(
-            sprite, u->world_x, u->world_y,
-            unit_fx_height(w, u->world_x, u->world_y, u->flight_alt),
-            radius, height, 0, n);
-        if (e) e->owner = (int16_t)u_idx;
+        spawn_ring_sparkle(sprite, u->world_x, u->world_y,
+                           unit_fx_height(w, u->world_x, u->world_y, u->flight_alt),
+                           radius, height, 0, n, u_idx);
     }
     const struct MapFeature *mf = &w->features[fi];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
@@ -6912,7 +6995,7 @@ static void raise_sparkles(const Unit *u, int u_idx, const UnitDef *def,
     uint32_t n2 = unit_deterministic_noise(n, 0x9e37u, u->stable_id);
     spawn_ring_sparkle(sprite, mf->world_x, mf->world_y,
                        unit_fx_height(w, mf->world_x, mf->world_y, 0.0f),
-                       br, bh, 1, n2);
+                       br, bh, 1, n2, -1);
 }
 
 /* The side's build sparkle art from sidedata, or the raise art. */
@@ -6934,8 +7017,32 @@ static int build_sparkle_sprite(const UnitDef *d) {
  * a capture of the original's keep going up. */
 #define BUILD_WORKER_SHARE16 8
 
+/* From this many sixteenths built the site's ring holds fewer, set by eye
+ * against the original. */
+#define BUILD_SPARKLE_TAPER16 14
+
+/* A site's ring holds one sparkle per px of radius, a mobile unit's the
+ * reading's quarter of that, or half while it is being made, as seen in the
+ * original. */
+static int site_ring_count(const Unit *bt, const UnitDef *btd, int radius) {
+    int n = btd->bmcode != 1 ? radius
+          : bt->under_construction ? radius / 2 : radius / 4;
+    return n > 0 ? n : 1;
+}
+
+/* The site's ring holds fewer as it nears done, as in the original:
+ * whole at BUILD_SPARKLE_TAPER16 sixteenths built, none at the finish. */
+static int site_ring_taper(const Unit *bt, int count) {
+    if (!bt->under_construction || bt->max_health <= 0) return count;
+    int64_t left = (int64_t)bt->max_health - bt->health;
+    int64_t span = (int64_t)bt->max_health * (16 - BUILD_SPARKLE_TAPER16) / 16;
+    if (span > 0 && left < span) count = (int)((int64_t)count * (left > 0 ? left : 0) / span);
+    return count;
+}
+
 /* A faller on the worker's ring and a riser on the target's in turn, none
- * while a ring is full (legacy:12253-12257, 198995-198999, a capture). */
+ * while a ring is full (legacy:12253-12257, 198995-198999, a capture). A
+ * building making a unit sends no fallers, as in the original. */
 static void build_sparkles(Unit *bt, int bt_idx, const UnitDef *btd,
                            const UnitDef *magic_def, Unit *worker,
                            int worker_idx, const UnitDef *worker_def) {
@@ -6943,23 +7050,63 @@ static void build_sparkles(Unit *bt, int bt_idx, const UnitDef *btd,
     int sprite = build_sparkle_sprite(magic_def);
     if (sprite < 0) return;
     uint32_t seq = bt->build_fx_seq++;
+    const GameWorld *w = World_Get();
+    /* A site's first work fills its ring at once, evenly round it, as in the
+     * original. Effects are not saved, so a loaded site bursts its empty
+     * ring once more, thinned as at that point. The impacts' share is kept. */
+    if (seq == 0 && bt->under_construction && build_sparkles_live(bt_idx) == 0) {
+        int radius, count, height;
+        sparkle_ring(btd, &radius, &count, &height);
+        count = site_ring_taper(bt, site_ring_count(bt, btd, radius));
+        int32_t ground = unit_fx_height(w, bt->world_x, bt->world_y, 0.0f);
+        for (int i = 0; i < count && proj_effect_free() > TAK_PROJ_EFFECTS_KEPT; i++) {
+            uint32_t n = (unit_deterministic_noise(bt->stable_id, (uint32_t)i, 0xb5a7u) & 0xffff0000u) |
+                         ((uint32_t)i * 65536u / (uint32_t)count);
+            ProjectileEffect *e = spawn_ring_sparkle(sprite, bt->world_x, bt->world_y,
+                                                     ground, radius, height, 1, n, bt_idx);
+            if (!e) break;
+            /* Each at its own picture, or the whole ring repeats one pattern. */
+            e->age_ticks = (uint16_t)(unit_deterministic_noise(n, (uint32_t)i, 0x91c7u) %
+                                      (uint32_t)(proj_sprite_frames(sprite) * UNIT_FX_TICKS_PER_FRAME));
+        }
+    }
     if (!worker_def) worker = NULL;
     /* Each worker keeps its own turn, so two on one site both get fallers. */
     int rising = (int)((worker ? worker->build_fx_seq++ : seq) & 1u);
+    /* A building making a unit over itself sends none down its own ring, as
+     * in the original. */
+    if (!rising && worker && worker_def->bmcode != 1 && btd->bmcode == 1 &&
+        bt->under_construction) return;
     const Unit *on = rising || !worker ? bt : worker;
     int on_idx = on == bt ? bt_idx : worker_idx;
     int radius, count, height;
     sparkle_ring(on == bt ? btd : worker_def, &radius, &count, &height);
-    if (on != bt) count = count * BUILD_WORKER_SHARE16 / 16 > 0
-                        ? count * BUILD_WORKER_SHARE16 / 16 : 1;
+    if (on == bt) count = site_ring_taper(bt, site_ring_count(bt, btd, radius));
+    else count = count * BUILD_WORKER_SHARE16 / 16 > 0
+                 ? count * BUILD_WORKER_SHARE16 / 16 : 1;
     if (build_sparkles_live(on_idx) >= count) return;
-    const GameWorld *w = World_Get();
     uint32_t n = unit_deterministic_noise(bt->stable_id, seq, 0xb1d5u);
-    ProjectileEffect *e = spawn_ring_sparkle(
-        sprite, on->world_x, on->world_y,
-        unit_fx_height(w, on->world_x, on->world_y, on == bt ? 0.0f : on->flight_alt),
-        radius, height, rising, n);
-    if (e) e->owner = (int16_t)on_idx;
+    spawn_ring_sparkle(sprite, on->world_x, on->world_y,
+                       unit_fx_height(w, on->world_x, on->world_y, on == bt ? 0.0f : on->flight_alt),
+                       radius, height, rising, n, on_idx);
+}
+
+/* A sweep's sparkles: the worker's fallers as it builds, every other
+ * work tick, and none over the feature. */
+static void sweep_sparkles(Unit *u, int u_idx, const UnitDef *def) {
+    if (!g_build_sparkles_on || !def) return;
+    if (u->build_fx_seq++ & 1u) return;
+    int sprite = build_sparkle_sprite(def);
+    if (sprite < 0) return;
+    int radius, count, height;
+    sparkle_ring(def, &radius, &count, &height);
+    count = count * BUILD_WORKER_SHARE16 / 16 > 0 ? count * BUILD_WORKER_SHARE16 / 16 : 1;
+    if (build_sparkles_live(u_idx) >= count) return;
+    const GameWorld *w = World_Get();
+    uint32_t n = unit_deterministic_noise(u->stable_id, u->build_fx_seq, 0x5e3bu);
+    spawn_ring_sparkle(sprite, u->world_x, u->world_y,
+                       unit_fx_height(w, u->world_x, u->world_y, u->flight_alt),
+                       radius, height, 0, n, u_idx);
 }
 
 /* The purple flash a raised unit appears in: PurpleDeath from
@@ -6969,17 +7116,6 @@ static void raise_flash(const GameWorld *w, int32_t x, int32_t y) {
     static int sprite = -2;
     if (sprite == -2) {
         sprite = proj_sprite_index("deathmagic", "PurpleDeath");
-        fx_sheet(sprite, 1);
-    }
-    if (sprite >= 0)
-        spawn_unit_fx(sprite, x, y, unit_fx_height(w, x, y, 0.0f));
-}
-
-/* A finished sweep flashes Death01 from the deathmagic sheet (D-044). */
-static void cleanup_flash(const GameWorld *w, int32_t x, int32_t y) {
-    static int sprite = -2;
-    if (sprite == -2) {
-        sprite = proj_sprite_index("deathmagic", "Death01");
         fx_sheet(sprite, 1);
     }
     if (sprite >= 0)
@@ -6999,6 +7135,7 @@ static int unit_tick_raise(Unit *u, const UnitDef *def) {
     const FeatureDef *ffd = (fi >= 0)
         ? Features_GetByIndex(rw->features[fi].global_idx) : NULL;
     int offers = ffd && Features_InstanceSinkTicks(rw, fi) == 0 &&
+                 !Features_InstanceSwept(rw, fi) &&
                  (u->raise_mode ? ffd->animatable : ffd->resurrectable);
     int tdef = offers ? raise_unit_def_for(u, def, ffd) : -1;
     if (tdef < 0) {
@@ -10203,6 +10340,18 @@ static void bake_emit(const Obj3DNode *n,
         out->offset[0] = (float)n->offset_x;
         out->offset[1] = (float)n->offset_y;
         out->offset[2] = (float)n->offset_z;
+        out->half_xz[0] = out->half_xz[1] = 0.0f;
+        if (n->num_vertices > 0) {
+            float x0 = n->vertices[0].x, x1 = x0, z0 = n->vertices[0].z, z1 = z0;
+            for (int k = 1; k < n->num_vertices; k++) {
+                if (n->vertices[k].x < x0) x0 = n->vertices[k].x;
+                if (n->vertices[k].x > x1) x1 = n->vertices[k].x;
+                if (n->vertices[k].z < z0) z0 = n->vertices[k].z;
+                if (n->vertices[k].z > z1) z1 = n->vertices[k].z;
+            }
+            out->half_xz[0] = (x1 - x0) * 0.5f;
+            out->half_xz[1] = (z1 - z0) * 0.5f;
+        }
         out->emit_count = (uint8_t)(n->num_vertices < 2 ? n->num_vertices : 2);
         for (int k = 0; k < out->emit_count; k++) {
             out->emit[k][0] = n->vertices[k].x;
@@ -12774,8 +12923,8 @@ static void build_stance_args(const Unit *u, const UnitDef *def,
     out[0] = (site_ang - hdg_ang) & 0xffff;
 }
 
-/* The death type a dying unit's scripts hear: 0 for a blow, 5 for a
- * self destruct, which runs no Killed (legacy:227124-227127). */
+/* Why a unit dies: 0 for a blow, 5 for a self destruct, 14 and 15 for
+ * stone and ice. Only a blow runs Killed and Dying (legacy:227124-227127). */
 #define UNIT_DEATH_SELF_DESTRUCT 5
 #define UNIT_DEATH_STONE        14
 #define UNIT_DEATH_FROZEN       15
@@ -12836,20 +12985,21 @@ static void enter_state(Unit *u, UnitAnimState new_state) {
         }
         case UNIT_ANIM_DYING: {
             /* Stone and ice run neither script (legacy:227124,
-             * legacy:227241-227256). */
+             * legacy:227241-227256). Nor does a self destruct, which
+             * whites out (legacy:233787-233792). */
             if (g_death_kind == UNIT_DEATH_STONE ||
-                g_death_kind == UNIT_DEATH_FROZEN) break;
+                g_death_kind == UNIT_DEATH_FROZEN ||
+                g_death_kind == UNIT_DEATH_SELF_DESTRUCT) break;
             /* Killed(severity, corpse type, flags). Legacy derives
              * severity from overkill against maximum hitpoints and
              * clamps it to 1..100 (legacy:227142, legacy:227241).
              * Death scripts branch on it. */
             int32_t args[3] = { unit_death_severity(u), 0, 0 };
-            if (g_death_kind != UNIT_DEATH_SELF_DESTRUCT)
-                u->killed_thread_slot = (int8_t)unit_start_script(
-                    u, "Killed", args, 3);
+            u->killed_thread_slot = (int8_t)unit_start_script(
+                u, "Killed", args, 3);
             /* Dying(kind) follows when the script exists: the fall
-             * animation and the death cry live there, kind 0 for a
-             * plain kill (legacy:227250-227256). */
+             * animation and the death cry live there. Only a blow gets
+             * here, so kind is 0 (legacy:227250-227256). */
             int32_t dying_args[1] = { g_death_kind };
             (void)unit_start_script(u, "Dying", dying_args, 1);
             break;
@@ -13151,7 +13301,7 @@ static void cob_host_explode(void *user, int node, int32_t how) {
         const int gw = FX_GLOW_REACH_X * size16 / 16, gh = gw * FX_GLOW_ASPECT16 / 16;
         spawn_glow(bloom_reach(gw, b[2], FX_BLOOM_FIT_W, FX_BLOOM_WIDEN16, FX_BLOOM_MAX_W),
                    bloom_reach(gh, b[3], FX_BLOOM_FIT_H, FX_BLOOM_TALLEN16, FX_BLOOM_MAX_H),
-                   size16,
+                   glow_root16(size16),
                    b[2] > FX_BLOOM_FIT_W,
                    u->world_x + b[0], u->world_y + b[1] - FX_BLOOM_RISE, base);
     }
@@ -13430,11 +13580,17 @@ static void apply_turned(Unit *t, int t_idx, int frozen) {
 
 /* A self destruct is death type 5: no Killed, so no body, the owner
  * counts the loss and nobody the kill, and SELFDESTRUCTAS bursts as the
- * death ends (legacy:227124-227127, 227331-227338). */
+ * death ends (legacy:227124-227127, 227331-227338). Its hit whites the
+ * unit out as port 31 does, so Dying never runs (legacy:233787-233792,
+ * legacy:227247-227256). */
 static void apply_self_destructed(Unit *t, int t_idx) {
     g_death_kind = UNIT_DEATH_SELF_DESTRUCT;
     apply_killed_as(t, t_idx, 0);
     g_death_kind = 0;
+    if (t->alive == UNIT_ALIVE_DYING) {
+        t->magic_death = 1;
+        t->magic_death_fade = UNIT_MAGIC_DEATH_TICKS;
+    }
     const UnitDef *d = Units_GetDef(t->def_idx);
     if (!d || !(d->death_weapon_set & 2u)) return;
     t->death_blast = 2;
@@ -13466,6 +13622,15 @@ int Units_ToggleSelfDestruct(const int *handles, int n) {
         changed++;
     }
     return changed;
+}
+
+/* A frame takes none, as Ctrl+D gives it none. */
+int Units_SelfDestructNow(int handle) {
+    Unit *u = order_unit(handle);
+    if (!u) return -1;
+    u->selfd_ticks = 0;
+    apply_self_destructed(u, handle);
+    return handle;
 }
 
 int Units_SelfDestructing(int handle) {
@@ -16488,13 +16653,13 @@ static void tick_weapon_draw(Unit *u, int shooter_idx, int slot,
     /* The shot pays as it leaves, what there is to pay with
      * (legacy:249460-249461). */
     if (wp->mana_per_shot > 0) {
+        float cost = shot_mana_cost(u, def, wp);
         if (def->max_mana > 0) {
-            if (u->mana >= (float)wp->mana_per_shot)
-                u->mana -= (float)wp->mana_per_shot;
+            if (u->mana >= cost) u->mana -= cost;
         } else {
             GameWorld *w = World_Get();
             if (w) (void)Economy_TrySpend(&w->economy, u->player_id,
-                                          wp->mana_per_shot);
+                                          (int32_t)cost);
         }
     }
     if (ground) {
@@ -17700,19 +17865,20 @@ static void unit_fire_slot(Unit *u, int i, const UnitDef *def, int slot,
                     (ground || tgt >= 0);
         int may_fire = 1;
         if (wp->mana_per_shot > 0) {
+            float cost = shot_mana_cost(u, def, wp);
             if (def->max_mana > 0) {
-                if (u->mana < (float)wp->mana_per_shot) may_fire = 0;
-                else if (!draws) u->mana -= (float)wp->mana_per_shot;
+                if (u->mana < cost) may_fire = 0;
+                else if (!draws) u->mana -= cost;
             } else {
                 GameWorld *w = World_Get();
                 if (!w) {
                     may_fire = 0;
                 } else if (draws) {
-                    if (Economy_GetMana(&w->economy, u->player_id) <
-                        wp->mana_per_shot) may_fire = 0;
+                    if ((float)Economy_GetMana(&w->economy, u->player_id) <
+                        cost) may_fire = 0;
                 } else if (!Economy_TrySpend(&w->economy,
                                              u->player_id,
-                                             wp->mana_per_shot)) {
+                                             (int32_t)cost)) {
                     may_fire = 0;
                 }
             }
@@ -17902,10 +18068,9 @@ static void caster_weapon_fallback(Unit *u, const UnitDef *def) {
     if (slot < 0 || slot >= def->num_weapons) slot = 0;
     float mana = -1.0f;
     while (slot > 0) {
-        int32_t cost = def->weapons[slot].mana_per_shot;
-        if (cost <= 0) break;
+        if (def->weapons[slot].mana_per_shot <= 0) break;
         if (mana < 0.0f) mana = caster_mana_available(u, def);
-        if (mana >= (float)cost) break;
+        if (mana >= shot_mana_cost(u, def, &def->weapons[slot])) break;
         slot--;
     }
     int from = u->weapon_slot;
@@ -19360,11 +19525,10 @@ static void Units_TickCombat(void) {
                 if (u->cmd_kind == UNIT_CMD_RECLAIM && u->target < 0 &&
                     u->reclaim_tile_x >= 0) {
                     /* Feature sweep. Legacy counts a stored frame count
-                     * down and only then drops the feature record
-                     * (legacy:32318-32320, 32366-32371). We spend the
-                     * feature's hit points at the builder's workertime
-                     * per tick and pay its `energy` back as mana pro
-                     * rata (field parse legacy:127332). */
+                     * down two a step, then whites the feature out
+                     * (legacy:32318-32320, 32366-32371). Grabs give that
+                     * count as the feature's `energy`, whatever the
+                     * builder, paid back pro rata (legacy:127332). */
                     GameWorld *rw = World_Get();
                     int fi = unit_reclaim_feature_idx(u, rw);
                     const FeatureDef *ffd = (fi >= 0)
@@ -19381,12 +19545,11 @@ static void Units_TickCombat(void) {
                     /* Each step of work on a body restarts its rot
                      * countdown, as raising does (legacy:32394). */
                     Features_RefreshDecompose(rw, fi);
-                    float hp_max = (ffd->damage > 0)
-                                 ? (float)ffd->damage : 1.0f;
-                    float worker = (def && def->worker_time > 0.0f)
-                                 ? def->worker_time : 1.0f;
+                    float hp_max = ffd->energy > 0.0f
+                                 ? ffd->energy * FEATURE_SWEEP_TICKS_PER_ENERGY : 1.0f;
                     float prev = u->reclaim_accum;
-                    u->reclaim_accum += worker;
+                    u->reclaim_accum += 1.0f;
+                    sweep_sparkles(u, (int)(u - g_units), def);
                     cloak_hold(u, def, CLOAK_WORK_TICKS);
                     if (u->reclaim_accum > hp_max) u->reclaim_accum = hp_max;
                     if (ffd->energy > 0.0f) {
@@ -19396,10 +19559,7 @@ static void Units_TickCombat(void) {
                             Economy_EarnF(&rw->economy, u->player_id, paid);
                     }
                     if (u->reclaim_accum >= hp_max) {
-                        int32_t fx = 0, fy = 0;
-                        int at = Features_InstanceCentre(rw, fi, &fx, &fy) == 0;
-                        if (Features_SweepInstance(rw, fi) == 0 && at)
-                            cleanup_flash(rw, fx, fy);
+                        Features_BeginSweep(rw, fi);
                         u->cmd_kind = UNIT_CMD_NONE;
                         u->reclaim_tile_x = -1;
                         u->reclaim_tile_y = -1;
@@ -23202,10 +23362,14 @@ static void Units_Submit(TAK_Platform *plat, const struct GameWorld *world,
                          int n) {
     if (!plat || !plat->renderer || !world) return;
     memset(g_debug_run_size, 0, sizeof(g_debug_run_size));
-    if (n <= 0) return;
+    collect_tall_features(world);
+    if (n <= 0) {
+        /* A tall whiteout goes down with no walker on screen too. */
+        flush_tall_features(plat, INT_MAX);
+        return;
+    }
     g_ov_frame++;
 
-    collect_tall_features(world);
     int run_start = 0;
     while (run_start < n) {
         const Unit *u0 = &g_units[g_draw_order[run_start]];
@@ -23506,6 +23670,68 @@ typedef struct StaticMeshInstance {
     float heading, pitch, roll;
 } StaticMeshInstance;
 
+/* One instance's verts into the scratch buffers from `v_off`, through
+ * the node transforms in g_scratch_node_xform. */
+static void static_mesh_project(const struct GameWorld *world, const UnitMesh *m,
+                                const StaticMeshInstance *p, FaceLight fl, int v_off)
+{
+    const int V = m->vert_count;
+    const float cam_x = (float)world->cam_x;
+    const float cam_y = (float)world->cam_y;
+    const float ta    = g_ta_scale;
+    const float tilt  = g_tan_tilt;
+    const float ux = p->world_x;
+    const float uz = p->world_y;
+    const float uh = p->height;
+    const float ch = tak_cosf(p->heading), sh = tak_sinf(p->heading);
+    const float cp = tak_cosf(p->pitch),   sp = tak_sinf(p->pitch);
+    const float cr = tak_cosf(p->roll),    sr = tak_sinf(p->roll);
+    light_mesh_faces(m, g_scratch_node_xform, NULL, 0, p->heading, p->pitch, p->roll, fl);
+    for (int v = 0; v < V; v++) {
+        const uint16_t node = m->vert_node_idx[v];
+        const NodeXform *x  = &g_scratch_node_xform[node];
+        const int i = v_off + v;
+        if (x->hidden) {
+            g_scratch_xy[2*i+0] = 0.0f;
+            g_scratch_xy[2*i+1] = 0.0f;
+            g_scratch_wy[i]     = 0.0f;
+            g_scratch_wet[i]    = 0;
+            g_scratch_hkey[i]   = 0.0f;
+            g_scratch_color[i]  = 0;
+            g_scratch_uv[2*i+0] = 0.0f;
+            g_scratch_uv[2*i+1] = 0.0f;
+            continue;
+        }
+        const float lx = m->positions[3*v+0];
+        const float ly = m->positions[3*v+1];
+        const float lz = m->positions[3*v+2];
+        const float mx = x->rot[0]*lx + x->rot[1]*ly + x->rot[2]*lz + x->trans[0];
+        const float my = x->rot[3]*lx + x->rot[4]*ly + x->rot[5]*lz + x->trans[1];
+        const float mz = x->rot[6]*lx + x->rot[7]*ly + x->rot[8]*lz + x->trans[2];
+        /* Roll about the model's forward axis, then pitch the
+         * nose, then the same yaw + handedness mirror the unit
+         * path uses (see submit_run). */
+        const float ax = cr*mx - sr*my;
+        const float ay = sr*mx + cr*my;
+        const float by = cp*ay - sp*mz;
+        const float bz = sp*ay + cp*mz;
+        const float rx = -(ch * ax + sh * bz);
+        const float rz = -(sh * ax - ch * bz);
+        const float wx = ux + rx * ta;
+        const float wy =      by * ta + uh;
+        const float wz = uz + rz * ta;
+        g_scratch_xy[2*i+0] = wx - cam_x;
+        g_scratch_xy[2*i+1] = wz - cam_y - wy * tilt;
+        g_scratch_wy[i]     = wy;
+        g_scratch_wet[i]    = 0;
+        g_scratch_hkey[i]   = model_height_key(by);
+        g_scratch_color[i]  = g_lit_color[v];
+        g_scratch_uv[2*i+0] = m->uvs[2*v+0] + g_lit_du[v];
+        g_scratch_uv[2*i+1] = m->uvs[2*v+1] + g_lit_dv[v];
+        g_scratch_row[i]    = g_lit_row[v];
+    }
+}
+
 /* One merged run: every instance here shares a mesh, so the whole
  * group goes out in one height ordered pass, the same rule the
  * unit path draws by (emit_height_ordered). */
@@ -23530,71 +23756,14 @@ static void submit_static_mesh_run(TAK_Platform *plat,
     if (ensure_scratch(V, m->tri_count * 3) != 0) return;
     compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !all_pieces);
 
-    const float cam_x = (float)world->cam_x;
-    const float cam_y = (float)world->cam_y;
-    const float ta    = g_ta_scale;
-    const float tilt  = g_tan_tilt;
-
     for (int start = 0; start < n; start += per_chunk) {
         int cn = n - start;
         if (cn > per_chunk) cn = per_chunk;
         const int total_verts = cn * V;
         if (ensure_scratch(total_verts, cn * m->tri_count * 3) != 0) continue;
 
-        for (int ci = 0; ci < cn; ci++) {
-            const StaticMeshInstance *p = &inst[start + ci];
-            const float ux = p->world_x;
-            const float uz = p->world_y;
-            const float uh = p->height;
-            const float ch = tak_cosf(p->heading), sh = tak_sinf(p->heading);
-            const float cp = tak_cosf(p->pitch),   sp = tak_sinf(p->pitch);
-            const float cr = tak_cosf(p->roll),    sr = tak_sinf(p->roll);
-            const int v_off = ci * V;
-            light_mesh_faces(m, g_scratch_node_xform, NULL, 0, p->heading, p->pitch, p->roll, fl);
-            for (int v = 0; v < V; v++) {
-                const uint16_t node = m->vert_node_idx[v];
-                const NodeXform *x  = &g_scratch_node_xform[node];
-                const int i = v_off + v;
-                if (x->hidden) {
-                    g_scratch_xy[2*i+0] = 0.0f;
-                    g_scratch_xy[2*i+1] = 0.0f;
-                    g_scratch_wy[i]     = 0.0f;
-                    g_scratch_wet[i]    = 0;
-                    g_scratch_hkey[i]   = 0.0f;
-                    g_scratch_color[i]  = 0;
-                    g_scratch_uv[2*i+0] = 0.0f;
-                    g_scratch_uv[2*i+1] = 0.0f;
-                    continue;
-                }
-                const float lx = m->positions[3*v+0];
-                const float ly = m->positions[3*v+1];
-                const float lz = m->positions[3*v+2];
-                const float mx = x->rot[0]*lx + x->rot[1]*ly + x->rot[2]*lz + x->trans[0];
-                const float my = x->rot[3]*lx + x->rot[4]*ly + x->rot[5]*lz + x->trans[1];
-                const float mz = x->rot[6]*lx + x->rot[7]*ly + x->rot[8]*lz + x->trans[2];
-                /* Roll about the model's forward axis, then pitch the
-                 * nose, then the same yaw + handedness mirror the unit
-                 * path uses (see submit_run). */
-                const float ax = cr*mx - sr*my;
-                const float ay = sr*mx + cr*my;
-                const float by = cp*ay - sp*mz;
-                const float bz = sp*ay + cp*mz;
-                const float rx = -(ch * ax + sh * bz);
-                const float rz = -(sh * ax - ch * bz);
-                const float wx = ux + rx * ta;
-                const float wy =      by * ta + uh;
-                const float wz = uz + rz * ta;
-                g_scratch_xy[2*i+0] = wx - cam_x;
-                g_scratch_xy[2*i+1] = wz - cam_y - wy * tilt;
-                g_scratch_wy[i]     = wy;
-                g_scratch_wet[i]    = 0;
-                g_scratch_hkey[i]   = model_height_key(by);
-                g_scratch_color[i]  = g_lit_color[v];
-                g_scratch_uv[2*i+0] = m->uvs[2*v+0] + g_lit_du[v];
-                g_scratch_uv[2*i+1] = m->uvs[2*v+1] + g_lit_dv[v];
-                g_scratch_row[i]    = g_lit_row[v];
-            }
-        }
+        for (int ci = 0; ci < cn; ci++)
+            static_mesh_project(world, m, &inst[start + ci], fl, ci * V);
 
         if (emit_depth(plat, m, cn, total_verts, 0) != 0)
             emit_height_ordered(plat, m, cn, total_verts);
@@ -24059,10 +24228,7 @@ static int proj_sprite_ensure(TAK_Platform *plat, int sprite_idx) {
     if (ps->strip && (ps->owner != r || ps->epoch != g_proj_art_epoch ||
                       ps->owner_gen != g_live_renderer_gen)) {
         GPU_AbandonTexture(ps->strip);
-        GPU_AbandonTexture(ps->glow);
         ps->strip = NULL;
-        ps->glow = NULL;
-        ps->glow_failed = 0;
         ps->owner = NULL;
         ps->owner_gen = 0;
     }
@@ -24082,7 +24248,7 @@ static int proj_sprite_ensure(TAK_Platform *plat, int sprite_idx) {
 }
 
 /* The provisional flash's pictures and the renderer they were made for. */
-static GPU_Texture *g_glow_tex[3];
+static GPU_Texture *g_glow_tex[2];
 static uint32_t     g_glow_gen;
 
 /* Drop every cached strip texture and retire the epoch. Called from
@@ -24095,17 +24261,13 @@ static void proj_art_release_textures(void) {
         if (ps->strip && ps->epoch == g_proj_art_epoch &&
             ps->owner_gen == g_live_renderer_gen && g_live_renderer_gen != 0) {
             SDL_DestroyTexture(GPU_TextureSDL(ps->strip));
-            if (ps->glow) SDL_DestroyTexture(GPU_TextureSDL(ps->glow));
         }
         GPU_AbandonTexture(ps->strip);
-        GPU_AbandonTexture(ps->glow);
         ps->strip = NULL;
-        ps->glow = NULL;
-        ps->glow_failed = 0;
         ps->owner = NULL;
         ps->owner_gen = 0;
     }
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 2; k++) {
         if (g_glow_tex[k] && g_glow_gen == g_live_renderer_gen && g_live_renderer_gen != 0)
             SDL_DestroyTexture(GPU_TextureSDL(g_glow_tex[k]));
         GPU_AbandonTexture(g_glow_tex[k]);
@@ -24168,155 +24330,43 @@ static void render_projectile_sprites(const struct GameWorld *world,
     }
 }
 
-/* Build sparkles add over a wider faint halo, sizes in 16ths of the art,
- * and SPARKLE_SHOWN16 16ths of a ring draw (R-009). */
-#define SPARKLE_SCALE16 16
-#define SPARKLE_HALO_SCALE16 28
-#define SPARKLE_HALO_ALPHA 20
-#define SPARKLE_SHOWN16 10
+/* A sparkle fades over the ticks before its height ends it (R-009). */
+#define SPARKLE_FADE_TICKS 16
 
-/* Whether a sparkle is in the drawn share, fixed for its whole climb. */
-static int sparkle_shown(const ProjectileEffect *e) {
-    uint32_t h = (uint32_t)e->world_x * 0x9E3779B1u ^ (uint32_t)e->world_y * 0x85EBCA77u;
-    h ^= h >> 15;
-    h *= 0x2C1B3C6Du;
-    h ^= h >> 13;
-    return (int)(h & 15u) < SPARKLE_SHOWN16;
+/* The ticks a sparkle has left, this one counted, see tick_projectiles. */
+static int sparkle_ticks_left(const ProjectileEffect *e) {
+    if (!e->rise) return SPARKLE_FADE_TICKS + 1;
+    const int64_t gap = e->rise > 0 ? (int64_t)e->stop_fp - e->height_fp
+                                    : (int64_t)e->height_fp - e->stop_fp - 1;
+    const int64_t step = e->rise > 0 ? e->rise : -(int64_t)e->rise;
+    return gap < 0 ? 1 : (int)(gap / step) + 2;
 }
 
-/* Frame f of the art at (x, y), premultiplied, between its texels. */
-static void sparkle_sample(const ProjSpriteArt *ps, int f, float x, float y,
-                           float out[3]) {
-    const float fx = floorf(x), fy = floorf(y);
-    const float ax = x - fx, ay = y - fy;
-    const size_t stride = (size_t)ps->cell_w * (size_t)ps->num_frames;
-    out[0] = out[1] = out[2] = 0.0f;
-    for (int j = 0; j < 2; j++) {
-        const int py = (int)fy + j;
-        if (py < 0 || py >= ps->fh[f]) continue;
-        for (int i = 0; i < 2; i++) {
-            const int px = (int)fx + i;
-            if (px < 0 || px >= ps->fw[f]) continue;
-            const uint32_t c = ps->pixels[(size_t)py * stride + (size_t)f * (size_t)ps->cell_w + (size_t)px];
-            const float w = (i ? ax : 1.0f - ax) * (j ? ay : 1.0f - ay) * (float)(c >> 24) / 255.0f;
-            out[0] += w * (float)(c & 0xFFu);
-            out[1] += w * (float)((c >> 8) & 0xFFu);
-            out[2] += w * (float)((c >> 16) & 0xFFu);
-        }
-    }
-}
-
-/* px from the hot spot to the edge at m sixteenths, rounded out. */
-static int sparkle_reach(int px, int m) {
-    return px > 0 ? (px * m + 15) / 16 + 1 : 1;
-}
-
-/* Bake every frame's star and halo into one strip drawn added at full
- * alpha, each picture cut to what it lights, so a sparkle is one blit. */
-static int sparkle_glow_bake(TAK_Platform *plat, ProjSpriteArt *ps) {
-    const int nf = ps->num_frames, S = SPARKLE_SCALE16, H = SPARKLE_HALO_SCALE16;
-    const int M = S > H ? S : H;
-    if (!ps->gsrc) {
-        /* All three or none, so a later call never writes through a null. */
-        SDL_Rect *gsrc = (SDL_Rect *)tak_malloc(sizeof(SDL_Rect) * (size_t)nf);
-        int *gox = (int *)tak_malloc(sizeof(int) * (size_t)nf);
-        int *goy = (int *)tak_malloc(sizeof(int) * (size_t)nf);
-        if (!gsrc || !gox || !goy) {
-            if (gsrc) tak_free(gsrc);
-            if (gox) tak_free(gox);
-            if (goy) tak_free(goy);
-            return -1;
-        }
-        ps->gsrc = gsrc;
-        ps->gox = gox;
-        ps->goy = goy;
-    }
-    int cw = 1, ch = 1;
-    for (int f = 0; f < nf; f++) {
-        SDL_Rect *g = &ps->gsrc[f];
-        ps->gox[f] = sparkle_reach(ps->ox[f], M);
-        ps->goy[f] = sparkle_reach(ps->oy[f], M);
-        g->w = ps->fw[f] > 0 ? ps->gox[f] + sparkle_reach(ps->fw[f] - ps->ox[f], M) : 0;
-        g->h = ps->fh[f] > 0 ? ps->goy[f] + sparkle_reach(ps->fh[f] - ps->oy[f], M) : 0;
-        if (g->w > cw) cw = g->w;
-        if (g->h > ch) ch = g->h;
-    }
-    const size_t stride = (size_t)cw * (size_t)nf;
-    uint32_t *px = (uint32_t *)tak_malloc(sizeof(uint32_t) * stride * (size_t)ch);
-    if (!px) return -1;
-    memset(px, 0, sizeof(uint32_t) * stride * (size_t)ch);
-    const float halo = (float)SPARKLE_HALO_ALPHA / 255.0f;
-    for (int f = 0; f < nf; f++) {
-        SDL_Rect *g = &ps->gsrc[f];
-        int x0 = g->w, y0 = g->h, x1 = -1, y1 = -1;
-        for (int y = 0; y < g->h; y++) {
-            const float dy = (float)y + 0.5f - (float)ps->goy[f];
-            for (int x = 0; x < g->w; x++) {
-                const float dx = (float)x + 0.5f - (float)ps->gox[f];
-                float st[3], h[3];
-                sparkle_sample(ps, f, (float)ps->ox[f] + dx * 16.0f / (float)S - 0.5f,
-                               (float)ps->oy[f] + dy * 16.0f / (float)S - 0.5f, st);
-                sparkle_sample(ps, f, (float)ps->ox[f] + dx * 16.0f / (float)H - 0.5f,
-                               (float)ps->oy[f] + dy * 16.0f / (float)H - 0.5f, h);
-                uint32_t out = 0;
-                for (int k = 0; k < 3; k++) {
-                    float v = st[k] + h[k] * halo + 0.5f;
-                    if (v > 255.0f) v = 255.0f;
-                    out |= (uint32_t)v << (8 * k);
-                }
-                if (!out) continue;
-                px[(size_t)y * stride + (size_t)f * (size_t)cw + (size_t)x] = out | 0xFF000000u;
-                if (x < x0) x0 = x;
-                if (x > x1) x1 = x;
-                if (y < y0) y0 = y;
-                if (y > y1) y1 = y;
-            }
-        }
-        ps->gox[f] -= x0;
-        ps->goy[f] -= y0;
-        g->x = f * cw + x0;
-        g->y = y0;
-        g->w = x1 >= x0 ? x1 - x0 + 1 : 0;
-        g->h = y1 >= y0 ? y1 - y0 + 1 : 0;
-    }
-    GPU_Texture *tex = GPU_UploadRGBA(plat, px, cw * nf, ch);
-    tak_free(px);
-    if (!tex) return -1;
-    GPU_SetTextureBlend(tex, GPU_BLEND_ADD);
-    ps->glow = tex;
-    return 0;
-}
-
-static void blit_sparkle(TAK_Platform *plat, ProjSpriteArt *ps,
+/* A sparkle draws added at its art's size (R-009). */
+static void blit_sparkle(TAK_Platform *plat, const ProjSpriteArt *ps,
                          const ProjectileEffect *e, int frame, int sx, int sy) {
-    if (!sparkle_shown(e)) return;
-    if (!ps->glow && !ps->glow_failed && sparkle_glow_bake(plat, ps) != 0) ps->glow_failed = 1;
-    if (!ps->glow) {
-        /* No halo: the star alone, added. */
-        GPU_SetTextureBlend(ps->strip, GPU_BLEND_ADD);
-        blit_proj_sprite(plat, e->sprite_idx, frame, sx, sy);
-        GPU_SetTextureBlend(ps->strip, GPU_BLEND_ALPHA);
-        return;
-    }
-    const SDL_Rect *g = &ps->gsrc[frame];
-    if (g->w <= 0 || g->h <= 0) return;
-    SDL_Rect dst = { sx - ps->gox[frame], sy - ps->goy[frame], g->w, g->h };
-    GPU_DrawToWindow(plat, ps->glow, g, &dst);
+    const int left = sparkle_ticks_left(e);
+    const int a = left > SPARKLE_FADE_TICKS ? 255 : 255 * left / (SPARKLE_FADE_TICKS + 1);
+    GPU_SetTextureBlend(ps->strip, GPU_BLEND_ADD);
+    GPU_SetTextureMod(ps->strip, 255, 255, 255, (uint8_t)a);
+    blit_proj_sprite(plat, e->sprite_idx, frame, sx, sy);
+    GPU_SetTextureMod(ps->strip, 255, 255, 255, 255);
+    GPU_SetTextureBlend(ps->strip, GPU_BLEND_ALPHA);
 }
 
 /* A damage flame lies over the ground at half strength, letting it
  * through as the original's do, fitted on a burning ARAKEEP. */
 #define DAMAGE_FLAME_ALPHA 128
 
-/* The flash's white halo bell (0), core disc (1) and a body's flatter bloom
- * (2), stretched to each. The halo's square is 1.25 of its 10% reach. */
+/* The flash's white halo bell (0) and a body's flatter bloom (1),
+ * stretched to each. The halo's square is 1.25 of its 10% reach. */
 #define GLOW_TEX 64
 #define GLOW_TEX_REACH 1.25f
 
 static GPU_Texture *glow_texture(TAK_Platform *plat, int which) {
     if (g_live_renderer_gen == 0) return NULL;
     if (g_glow_gen != g_live_renderer_gen) {
-        for (int k = 0; k < 3; k++) {
+        for (int k = 0; k < 2; k++) {
             GPU_AbandonTexture(g_glow_tex[k]);
             g_glow_tex[k] = NULL;
         }
@@ -24331,16 +24381,14 @@ static GPU_Texture *glow_texture(TAK_Platform *plat, int which) {
             const float r = sqrtf(fx * fx + fy * fy);
             float v = 0.0f;
             const float rr = r * GLOW_TEX_REACH;
-            if (which == 0 && r < 1.0f) v = glow_falloff(rr * rr);
-            else if (which == 2 && r < 1.0f) v = glow_falloff(rr * rr * rr);
-            else if (which == 1) v = r < 0.85f ? 1.0f : r < 1.0f ? (1.0f - r) / 0.15f : 0.0f;
+            if (r < 1.0f) v = glow_falloff(which ? rr * rr * rr : rr * rr);
             const uint32_t a = (uint32_t)(255.0f * v + 0.5f);
             px[y * GLOW_TEX + x] = (a << 24) | 0x00FFFFFFu;
         }
     g_glow_tex[which] = GPU_UploadRGBA(plat, px, GLOW_TEX, GLOW_TEX);
     if (!g_glow_tex[which]) return NULL;
     GPU_SetTextureFilter(g_glow_tex[which], 1);
-    GPU_SetTextureBlend(g_glow_tex[which], GPU_BLEND_ADD);
+    GPU_SetTextureBlend(g_glow_tex[which], GPU_BLEND_ALPHA);
     return g_glow_tex[which];
 }
 
@@ -24350,25 +24398,17 @@ static void blit_glow(TAK_Platform *plat, const struct GameWorld *world,
     if (lift <= 0) return;
     const int sx = e->world_x - world->cam_x;
     const int sy = e->world_y - world->cam_y - (int)((float)e->height * g_tan_tilt);
-    GPU_Texture *halo = glow_texture(plat, e->glow_flat ? 2 : 0);
+    GPU_Texture *halo = glow_texture(plat, e->glow_flat ? 1 : 0);
     if (halo) {
         const int w = (int)((float)e->glow_w * GLOW_TEX_REACH *
                             (float)glow_reach256(e->age_ticks, 0) / 256.0f);
         const int h = (int)((float)e->glow_h * GLOW_TEX_REACH *
                             (float)glow_reach256(e->age_ticks, 1) / 256.0f);
-        /* The tint's mean is 233, so this alpha lifts the middle by `lift`. */
-        const int a = lift * 255 / 233;
+        /* Lifts the fitted grass's middle by `lift`, lighter ground less. */
+        const int a = lift * 255 / (255 - FX_GLOW_GROUND);
         SDL_Rect dst = { sx - w, sy - h, 2 * w, 2 * h };
-        GPU_SetTextureMod(halo, k_glow_tint[0], k_glow_tint[1], k_glow_tint[2],
-                          (uint8_t)(a > 255 ? 255 : a));
+        GPU_SetTextureMod(halo, 255, 255, 255, (uint8_t)(a > 255 ? 255 : a));
         GPU_DrawToWindow(plat, halo, NULL, &dst);
-    }
-    GPU_Texture *core = glow_texture(plat, 1);
-    const int r = glow_core_px(e->age_ticks, e->glow_root16);
-    if (core && r > 0) {
-        SDL_Rect dst = { sx - r, sy - r, 2 * r, 2 * r };
-        GPU_SetTextureMod(core, 255, 255, 255, 255);
-        GPU_DrawToWindow(plat, core, NULL, &dst);
     }
 }
 
@@ -24438,6 +24478,13 @@ static void render_projectile_effects(const struct GameWorld *world,
                                       TAK_Platform *plat, int owner) {
     if (!plat || !plat->renderer) return;
     SDL_Renderer *r = plat->renderer;
+    /* A lit weapon's flash under every picture of the pass. */
+    for (int i = 0; i < g_proj_effect_count; i++) {
+        const ProjectileEffect *e = &g_proj_effects[i];
+        if (!e->alive || e->delay_ticks || !e->glow_w || !e->under ||
+            !effect_in_pass(e, owner) || !Units_EffectShows(world, e)) continue;
+        blit_glow(plat, world, e);
+    }
     /* A burst's fire first, so a dying building's dust hides it but for
      * glints, as in captures of the original. */
     for (int k = 0; k < 2 * g_proj_effect_count; k++) {
@@ -24464,8 +24511,8 @@ static void render_projectile_effects(const struct GameWorld *world,
      * under them, as in the original. */
     for (int i = 0; i < g_proj_effect_count; i++) {
         const ProjectileEffect *e = &g_proj_effects[i];
-        if (!e->alive || e->delay_ticks || !e->glow_w || !effect_in_pass(e, owner) ||
-            !Units_EffectShows(world, e)) continue;
+        if (!e->alive || e->delay_ticks || !e->glow_w || e->under ||
+            !effect_in_pass(e, owner) || !Units_EffectShows(world, e)) continue;
         blit_glow(plat, world, e);
     }
 }
@@ -24691,15 +24738,6 @@ int Units_DebugBuildSparkles(int handle) {
     return build_sparkles_live(handle);
 }
 
-int Units_DebugBuildSparkleCap(int handle) {
-    if (handle < 0 || handle >= g_unit_count) return 0;
-    const UnitDef *d = Units_GetDef(g_units[handle].def_idx);
-    if (!d) return 0;
-    int radius, count, height;
-    sparkle_ring(d, &radius, &count, &height);
-    return count;
-}
-
 int Units_DebugBuildSparkleRadius(int handle) {
     if (handle < 0 || handle >= g_unit_count) return 0;
     const UnitDef *d = Units_GetDef(g_units[handle].def_idx);
@@ -24899,6 +24937,57 @@ static void blit_feature_frame(SDL_Renderer *r,
     SDL_DestroyTexture(tex);
 }
 
+/* The whiteout's alpha of a swept feature, fading with its countdown. */
+static int swept_alpha(const struct MapFeature *mf) {
+    const int a = 255 * mf->swept / FEATURE_SWEPT_TICKS;
+    return a > 255 ? 255 : a;
+}
+
+/* 1 when feature `i` draws: shown, or swept and where the fog would
+ * show it standing, as its whiteout. */
+static int feature_drawn(const struct GameWorld *world, int i) {
+    const struct MapFeature *mf = &world->features[i];
+    if (!mf->swept) return Features_InstanceShown(world, i);
+    const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
+    int32_t x = mf->world_x, y = mf->world_y;
+    if (!fd || !fd->object[0]) Features_InstanceCentre(world, i, &x, &y);
+    return Fog_ShowsFeatureAt(world, fd ? fd->no_draw_under_gray : 0, x, y);
+}
+
+/* A copy of the frame in white with its own coverage kept, to free. */
+static uint8_t *feature_frame_white(const FeatureSprite *fs, int f) {
+    const uint32_t *pix = fs->frame_pixels[f];
+    const int w = fs->frame_w[f], h = fs->frame_h[f];
+    if (!pix || w <= 0 || h <= 0) return NULL;
+    const size_t bytes = (size_t)w * (size_t)h * 4u;
+    uint8_t *white = (uint8_t *)tak_malloc(bytes);
+    if (!white) return NULL;
+    memcpy(white, pix, bytes);
+    for (size_t p = 0; p < bytes; p += 4) white[p] = white[p + 1] = white[p + 2] = 255;
+    return white;
+}
+
+/* A swept feature's whiteout: the frame in white, faded by `alpha`. */
+static void blit_feature_frame_white(SDL_Renderer *r, const FeatureSprite *fs,
+                                     int frame_idx, int sx, int sy, int alpha) {
+    if (alpha <= 0) return;
+    uint8_t *white = feature_frame_white(fs, frame_idx);
+    if (!white) return;
+    const int w = fs->frame_w[frame_idx], h = fs->frame_h[frame_idx];
+    SDL_Texture *tex = SDL_CreateTexture(r,
+        SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (tex) {
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureAlphaMod(tex, (Uint8)alpha);
+        SDL_UpdateTexture(tex, NULL, white, w * 4);
+        const SDL_Rect dst = { sx - fs->frame_off_x[frame_idx],
+                               sy - fs->frame_off_y[frame_idx], w, h };
+        SDL_RenderCopy(r, tex, NULL, &dst);
+        SDL_DestroyTexture(tex);
+    }
+    tak_free(white);
+}
+
 /* A feature dying or burning shows the frame the simulation has reached
  * of its death or burn sequence, its shadow under it, and while it burns
  * the back flame behind and the front flame before it
@@ -24957,7 +25046,7 @@ static int feature_screen_anchor(const struct GameWorld *world, int i,
     if (sx < -128 || sy < -128 ||
         sx > world->viewport_w + 128 ||
         sy > world->viewport_h + 128) return 0;
-    if (!Features_InstanceShown(world, i)) return 0;
+    if (!feature_drawn(world, i)) return 0;
     *out_sx = sx;
     *out_sy = sy;
     return 1;
@@ -24967,6 +25056,11 @@ static int feature_screen_anchor(const struct GameWorld *world, int i,
  * frames, each picture for its own count (legacy:255756-255795). */
 static int feature_frame_now(const FeatureSprite *fs) {
     return GAF_LoopPicture(fs->hold, fs->num_frames, Units_ViewFrame());
+}
+
+/* Scenery 10 high or more, which the row pass draws among the units. */
+static int feature_tall(const FeatureDef *fd) {
+    return (fd->height & 0xff) >= 10;
 }
 
 static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
@@ -25005,6 +25099,13 @@ static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
             continue;
         }
         const struct MapFeature *mf = &world->features[i];
+        if (mf->swept) {
+            /* Its whiteout, where it stood, casting no shadow. A tall one
+             * fades once in its row instead. */
+            if (!feature_tall(fd))
+                blit_feature_frame_white(r, fs, feature_frame_now(fs), sx, sy, swept_alpha(mf));
+            continue;
+        }
         if (mf->fx == FEATURE_FX_DYING || mf->fx == FEATURE_FX_BURNING) {
             render_feature_at_work(world, r, fd, mf, sx, sy);
             continue;
@@ -25034,18 +25135,20 @@ static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
  * row (legacy:210713-210733). The height kept is the low byte of the
  * feature's `height` (legacy:127053-127054). The classic view lays all
  * scenery under the fog before any unit, so a tall feature goes down
- * again, body only, over each unit that stood behind it. */
+ * again, body only, over each unit that stood behind it. A swept one
+ * is not laid with the ground and goes down once, in its row. */
 typedef struct TallFeature {
     int            row;       /* map row of the anchor cell */
     int            idx;       /* world->features index, for ties */
     int            sx, sy;
     int            frame;
+    int            fade;      /* swept: its whiteout's alpha, else 0 */
     FeatureSprite *fs;
     SDL_Rect       rect;      /* where the sprite lands */
 } TallFeature;
 static TallFeature *g_tall;
 static int          g_tall_cap, g_tall_count, g_tall_next;
-/* Screen boxes of the walkers drawn so far this frame. */
+/* Screen boxes of the walkers and tall whiteouts drawn so far this frame. */
 static SDL_Rect     g_drawn_box[TAK_MAX_UNITS];
 static int          g_drawn_count;
 
@@ -25073,7 +25176,7 @@ static void collect_tall_features(const struct GameWorld *world) {
         if (mf->tile_x * 16 < x0 || mf->tile_x * 16 > x1 ||
             mf->tile_z * 16 < y0 || mf->tile_z * 16 > y1) continue;
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-        if (!fd || fd->object[0] || (fd->height & 0xff) < 10) continue;
+        if (!fd || fd->object[0] || !feature_tall(fd)) continue;
         if (mf->fx == FEATURE_FX_DYING || mf->fx == FEATURE_FX_BURNING) continue;
         int sx = 0, sy = 0;
         if (!feature_screen_anchor(world, i, &sx, &sy)) continue;
@@ -25099,6 +25202,7 @@ static void collect_tall_features(const struct GameWorld *world) {
         t->sx = sx;
         t->sy = sy;
         t->frame = f;
+        t->fade = mf->swept ? swept_alpha(mf) : 0;
         t->fs = fs;
         t->rect.x = sx - fs->frame_off_x[f];
         t->rect.y = sy - fs->frame_off_y[f];
@@ -25115,6 +25219,7 @@ static void collect_tall_features(const struct GameWorld *world) {
 typedef struct TallTex {
     const FeatureSprite *fs;
     int           frame;
+    int           white;      /* the frame in white, for a whiteout */
     SDL_Texture  *tex;
     SDL_Renderer *owner;
     uint32_t      owner_gen, epoch, used;
@@ -25122,14 +25227,18 @@ typedef struct TallTex {
 static TallTex  g_tall_tex[TALL_TEX_SLOTS];
 static uint32_t g_tall_tex_clock;
 
-static SDL_Texture *tall_tex_for(SDL_Renderer *r, const FeatureSprite *fs, int f) {
+static SDL_Texture *tall_tex_for(SDL_Renderer *r, const FeatureSprite *fs, int f,
+                                 int white) {
     if (g_live_renderer_gen == 0 || !fs->frame_pixels[f]) return NULL;
     TallTex *free_slot = NULL, *oldest = NULL;
     for (int i = 0; i < TALL_TEX_SLOTS; i++) {
         TallTex *t = &g_tall_tex[i];
         const int live = t->tex && t->owner == r && t->owner_gen == g_live_renderer_gen &&
                          t->epoch == g_proj_art_epoch;
-        if (live && t->fs == fs && t->frame == f) { t->used = ++g_tall_tex_clock; return t->tex; }
+        if (live && t->fs == fs && t->frame == f && t->white == white) {
+            t->used = ++g_tall_tex_clock;
+            return t->tex;
+        }
         if (!live) {
             t->tex = NULL;   /* another renderer's, never touched */
             if (!free_slot) free_slot = t;
@@ -25145,9 +25254,14 @@ static SDL_Texture *tall_tex_for(SDL_Renderer *r, const FeatureSprite *fs, int f
                                          fs->frame_w[f], fs->frame_h[f]);
     if (!tex) return NULL;
     SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-    SDL_UpdateTexture(tex, NULL, fs->frame_pixels[f], fs->frame_w[f] * 4);
+    uint8_t *pix = white ? feature_frame_white(fs, f) : NULL;
+    if (white && !pix) { SDL_DestroyTexture(tex); return NULL; }
+    SDL_UpdateTexture(tex, NULL, white ? (const void *)pix : fs->frame_pixels[f],
+                      fs->frame_w[f] * 4);
+    tak_free(pix);
     pick->fs = fs;
     pick->frame = f;
+    pick->white = white;
     pick->tex = tex;
     pick->owner = r;
     pick->owner_gen = g_live_renderer_gen;
@@ -25168,8 +25282,9 @@ static void tall_tex_release(void) {
     }
 }
 
-/* Lays the tall features of every row before `row` over the walkers
- * drawn so far, clipped to each walker's box so nothing else moves. */
+/* Lays the tall features of every row before `row` over the walkers and
+ * whiteouts drawn so far, clipped to each one's box so nothing else moves.
+ * A swept one's whiteout is not on the ground, so it goes down once, whole. */
 static void flush_tall_features(TAK_Platform *plat, int row) {
     if (!tall_feature_before(row)) return;
     depth_close();
@@ -25180,11 +25295,25 @@ static void flush_tall_features(TAK_Platform *plat, int row) {
     int changed = 0;
     for (; g_tall_next < g_tall_count && g_tall[g_tall_next].row < row; g_tall_next++) {
         const TallFeature *t = &g_tall[g_tall_next];
+        if (t->fade > 0) {
+            if (changed) SDL_RenderSetClipRect(r, clipped ? &prev : NULL);
+            changed = 0;
+            /* A tall feature of a later row goes down again over it. */
+            if (g_drawn_count < TAK_MAX_UNITS) g_drawn_box[g_drawn_count++] = t->rect;
+            SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame, 1);
+            if (!tex) {
+                blit_feature_frame_white(r, t->fs, t->frame, t->sx, t->sy, t->fade);
+                continue;
+            }
+            SDL_SetTextureAlphaMod(tex, (Uint8)t->fade);
+            SDL_RenderCopy(r, tex, NULL, &t->rect);
+            continue;
+        }
         for (int k = 0; k < g_drawn_count; k++) {
             SDL_Rect cut;
             if (!SDL_IntersectRect(&t->rect, &g_drawn_box[k], &cut)) continue;
             if (clipped && !SDL_IntersectRect(&cut, &prev, &cut)) continue;
-            SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame);
+            SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame, 0);
             if (!tex) continue;
             SDL_RenderSetClipRect(r, &cut);
             SDL_RenderCopy(r, tex, NULL, &t->rect);
@@ -25280,19 +25409,20 @@ enum { UNITS_SHADOW_NONE = 0, UNITS_SHADOW_GROUND = 1, UNITS_SHADOW_IN_ROW = 2 }
 
 /* A wall (isfeature) casts its shadow as the feature it becomes, whatever its
  * noshadow, just before its own body so it falls across the wall behind, as in
- * the original. Every other shadow goes down before any body. */
-static int Units_ShadowPass(const UnitDef *d, int under_construction) {
-    if (!d || d->floater || under_construction) return UNITS_SHADOW_NONE;
+ * the original. Every other shadow goes down before any body. A whiteout
+ * casts none: grabs of the original show bare ground through the fade. */
+static int Units_ShadowPass(const Unit *u, const UnitDef *d) {
+    if (!d || d->floater || u->under_construction || u->magic_death) return UNITS_SHADOW_NONE;
     if (d->no_shadow && !d->is_feature) return UNITS_SHADOW_NONE;
     return d->is_feature ? UNITS_SHADOW_IN_ROW : UNITS_SHADOW_GROUND;
 }
 
 static int unit_casts_shadow(const Unit *u, const UnitDef *d) {
-    return Units_ShadowPass(d, u->under_construction) != UNITS_SHADOW_NONE;
+    return Units_ShadowPass(u, d) != UNITS_SHADOW_NONE;
 }
 
 static int unit_shadow_in_row(const Unit *u, const UnitDef *d) {
-    return Units_ShadowPass(d, u->under_construction) == UNITS_SHADOW_IN_ROW;
+    return Units_ShadowPass(u, d) == UNITS_SHADOW_IN_ROW;
 }
 
 /* A model feature casts a silhouette unless its file says noshadow, as in
@@ -26081,6 +26211,53 @@ void Units_RenderFeatures(const struct GameWorld *world, TAK_Platform *plat) {
     render_features(world, plat);
 }
 
+/* A swept model feature's whiteout, in white and faded out through the
+ * silhouette group a unit's whiteout uses, in the pass that draws the
+ * standing ones. A swept sprite fades in the sprite and row passes. */
+static void submit_swept_models(TAK_Platform *plat, const struct GameWorld *world) {
+    if (!plat || !plat->renderer || !world->features) return;
+    for (int i = 0; i < world->feature_count; i++) {
+        const struct MapFeature *mf = &world->features[i];
+        if (!mf->swept) continue;
+        const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
+        if (!fd || !fd->object[0]) continue;
+        const int32_t x = mf->world_x, y = mf->world_y;
+        if (x < world->cam_x - 256 || x > world->cam_x + world->viewport_w + 256 ||
+            y < world->cam_y - 256 || y > world->cam_y + world->viewport_h + 256)
+            continue;
+        if (!feature_drawn(world, i)) continue;
+        const int alpha = swept_alpha(mf);
+        const int c = (mf->color_idx >= 0 && mf->color_idx <= 11) ? mf->color_idx : 0;
+        const UnitMesh *m = corpse_model_mesh(mf->global_idx, c);
+        if (!m || m->vert_count == 0 ||
+            ensure_scratch(m->vert_count, m->tri_count * 3) != 0) continue;
+        const StaticMeshInstance si = { (float)x, (float)y,
+            corpse_ground_height(world, mf), angle16_to_heading(mf->heading),
+            angle16_to_heading(mf->pitch), angle16_to_heading(mf->roll) };
+        compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !CORPSE_ALL_PIECES);
+        static_mesh_project(world, m, &si, feature_light(fd), 0);
+        SDL_Rect box;
+        if (silhouette_prepare(m, m->vert_count, &box) != 0) continue;
+        if (silhouette_open(plat) != 0) {
+            /* No offscreen target: white faces straight onto the scene. */
+            for (int v = 0; v < m->vert_count; v++) {
+                const uint32_t va = (g_scratch_color[v] >> 24) * (uint32_t)alpha / 255u;
+                g_scratch_color[v] = (va << 24) | 0x00FFFFFFu;
+            }
+            SDL_BlendMode was = SDL_BLENDMODE_BLEND;
+            SDL_GetRenderDrawBlendMode(plat->renderer, &was);
+            SDL_SetRenderDrawBlendMode(plat->renderer, SDL_BLENDMODE_BLEND);
+            silhouette_draw(plat, m, m->vert_count, 0);
+            SDL_SetRenderDrawBlendMode(plat->renderer, was);
+            continue;
+        }
+        g_sil.alpha = alpha;
+        g_sil.pal = NULL;
+        silhouette_add(plat, m, m->vert_count, box);
+        silhouette_close(plat);
+    }
+}
+
 void Units_Render(const struct GameWorld *world, TAK_Platform *plat) {
     if (!world || !plat) return;
     g_live_renderer_gen = plat->renderer_gen;
@@ -26094,6 +26271,7 @@ void Units_Render(const struct GameWorld *world, TAK_Platform *plat) {
      * so their models go out before the units, their shadows first. */
     render_feature_shadows(world, plat);
     submit_corpse_models(plat, world);
+    submit_swept_models(plat, world);
     /* Shadows go down before any unit body, the order the original
      * draws them in per unit (legacy:197243). */
     const int draw_n = build_draw_order(world);
