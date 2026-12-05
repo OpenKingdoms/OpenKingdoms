@@ -224,10 +224,10 @@
  * its target at its weapon's turnrate. 94: every shot with a flight leads
  * a moving target, unless its weapon sets dontleadtargets. 95: the
  * +UNITNAME and +AI power codes. 96: a computer cut off by water raises
- * its first transport and saves for it, and builds where it can. 101:
+ * its first transport and saves for it, and builds where it can. 100:
  * every self destruct whites out and runs neither Killed nor Dying, and a
  * mission's d order is a self destruct. */
-#define TAK_ENGINE_BUILD_ID           101
+#define TAK_ENGINE_BUILD_ID           100
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u

@@ -12767,7 +12767,7 @@ static void enter_state(Unit *u, UnitAnimState new_state) {
         case UNIT_ANIM_DYING: {
             /* Stone and ice run neither script (legacy:227124,
              * legacy:227241-227256). Nor does a self destruct, which
-             * whites out. */
+             * whites out (legacy:233787-233792). */
             if (g_death_kind == UNIT_DEATH_STONE ||
                 g_death_kind == UNIT_DEATH_FROZEN ||
                 g_death_kind == UNIT_DEATH_SELF_DESTRUCT) break;
@@ -13299,8 +13299,9 @@ static void apply_turned(Unit *t, int t_idx, int frozen) {
 
 /* A self destruct is death type 5: no Killed, so no body, the owner
  * counts the loss and nobody the kill, and SELFDESTRUCTAS bursts as the
- * death ends (legacy:227124-227127, 227331-227338). Every unit whites
- * out and runs no Dying, as a swordsman, a knight and TARKAM do. */
+ * death ends (legacy:227124-227127, 227331-227338). Its hit whites the
+ * unit out as port 31 does, so Dying never runs (legacy:233787-233792,
+ * legacy:227247-227256). */
 static void apply_self_destructed(Unit *t, int t_idx) {
     g_death_kind = UNIT_DEATH_SELF_DESTRUCT;
     apply_killed_as(t, t_idx, 0);

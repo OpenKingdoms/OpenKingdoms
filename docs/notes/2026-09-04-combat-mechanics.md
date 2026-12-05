@@ -1090,21 +1090,18 @@ Only Ctrl+D again, or the unit's death, ends the count.
 
 The end is a hit of 30000 the unit deals itself with death type 5
 (legacy:9086). That type runs no Killed script, so the unit leaves no
-body and throws no pieces (legacy:227124-227127). Its Dying does not
-run either, and every unit with a script whites out. A unit with no
-script goes at once, and every shipped unit has one. A swordsman and a
-knight, which both have a Dying, fade on Ctrl+D and do not fall.
-TARKAM's Dying plays two sounds and ends on port 26 without asking for
-the whiteout, and TARKAM still whites out on Ctrl+D. Its script's
-blasts are in Killed, and its `[EXPLODEAS]` never bursts on a self
-destruct, so it does not blow up. A grab of an Aramon keep's self
-destruct fits a plain alpha fade of the white shape, straight from
-full to nothing in 33 to 34 frames, the same fade port 31 starts. The
-engine starts that fade itself and runs neither script. The unit's
-player counts the loss and nobody the kill (legacy:227331-227338). A
-unit file can name a `[SELFDESTRUCTAS]` weapon to burst as the fade
-ends, and none in the shipped data does. A mission's `d` order is the
-same death (legacy:228524).
+body and throws no pieces (legacy:227124-227127). The hit also sets the
+unit's whiteout as port 31 does (legacy:233787-233792), and Dying runs
+only for a unit not whiting out (legacy:227247-227256), so it does not
+run either. Every unit whites out, a swordsman and a knight with no fall
+and TARKAM with no sound, and its `[EXPLODEAS]` never bursts. The engine
+starts that fade itself and runs neither script, and a unit with no
+script goes at once, where every shipped unit has one. The unit's player
+counts the loss and nobody the kill (legacy:227331-227338). A unit file
+can name a `[SELFDESTRUCTAS]` weapon to burst as the fade ends, and none
+in the shipped data does. A mission's `d` order gives the unit the
+SELFDESTRUCTFG order (legacy:228524-228534), and the engine takes the
+same death at once.
 
 The line the message list gives a fallen player is in
 [gameflow.md](gameflow.md).

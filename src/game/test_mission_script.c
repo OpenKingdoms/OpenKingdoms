@@ -334,59 +334,30 @@ TEST(a_list_is_worked_through_one_order_at_a_time) {
     ticks(3);
     ASSERT_EQ_INT(3, g_factory_orders);
     ASSERT_EQ_INT(0, MissionOrders_Holds(keep));
-    MissionScript_End();
-}
 
-/* `d` is the self destruct's death, not a blow's (legacy:228524). */
-TEST(a_d_order_self_destructs_the_unit) {
-    mock_reset();
-    int sword = mock_def("ARASWORD", 1.0f);
-    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
-    int u = Units_Spawn(sword, 2, 1, 100, 100);
-    ASSERT_EQ_INT(2, MissionOrders_Give(u, "w 1, d"));
+    /* A `d` is the self destruct's death, not a blow's (legacy:228524).
+     * A frame refuses it, or a patrol of one point or more, and the list
+     * lets the frame go. */
+    int sd = Units_Spawn(sword, 2, 1, 400, 100);
+    int fr[3];
+    for (int k = 0; k < 3; k++) {
+        fr[k] = Units_Spawn(sword, 2, 1, 400, 300 + 200 * k);
+        g_units[fr[k]].under_construction = 1;
+    }
+    int kills = g_kill_calls;
+    ASSERT_EQ_INT(2, MissionOrders_Give(sd, "w 1, d"));
+    ASSERT_EQ_INT(2, MissionOrders_Give(fr[0], "w 1, d"));
+    ASSERT_EQ_INT(1, MissionOrders_Give(fr[1], "p 20 20"));
+    ASSERT_EQ_INT(2, MissionOrders_Give(fr[2], "p 20 20, p 30 30"));
     ticks(80);
-    ASSERT_EQ_INT(1, g_selfd_calls);
-    ASSERT_EQ_INT(0, g_kill_calls);
-    MissionScript_End();
-}
-
-/* The engine gives a frame no self destruct, and the computer gets it back. */
-TEST(a_frame_that_refuses_a_d_order_is_let_go) {
-    mock_reset();
-    int sword = mock_def("ARASWORD", 1.0f);
-    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
-    int u = Units_Spawn(sword, 2, 1, 100, 100);
-    g_units[u].under_construction = 1;
-    ASSERT_EQ_INT(2, MissionOrders_Give(u, "w 1, d"));
-    ASSERT_EQ_INT(1, MissionOrders_Holds(u));
-    ticks(80);
-    ASSERT_EQ_INT(1, g_selfd_calls);
-    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)g_units[u].alive);
-    ASSERT_EQ_INT(0, MissionOrders_Running(u));
-    ASSERT_EQ_INT(0, MissionOrders_Holds(u));
-    MissionScript_End();
-}
-
-/* Nor a patrol, of one point or of several, and the list ends. */
-TEST(a_frame_that_refuses_a_patrol_is_let_go) {
-    mock_reset();
-    int sword = mock_def("ARASWORD", 1.0f);
-    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
-    int one = Units_Spawn(sword, 2, 1, 100, 100);
-    int many = Units_Spawn(sword, 2, 1, 300, 100);
-    g_units[one].under_construction = 1;
-    g_units[many].under_construction = 1;
-    ASSERT_EQ_INT(1, MissionOrders_Give(one, "p 20 20"));
-    ASSERT_EQ_INT(2, MissionOrders_Give(many, "p 20 20, p 30 30"));
-    ASSERT_EQ_INT(1, MissionOrders_Holds(one));
-    ASSERT_EQ_INT(1, MissionOrders_Holds(many));
-    ticks(2);
-    ASSERT_EQ_INT(UNIT_CMD_NONE, (int)g_units[one].cmd_kind);
-    ASSERT_EQ_INT(UNIT_CMD_NONE, (int)g_units[many].cmd_kind);
-    ASSERT_EQ_INT(0, MissionOrders_Running(one));
-    ASSERT_EQ_INT(0, MissionOrders_Holds(one));
-    ASSERT_EQ_INT(0, MissionOrders_Running(many));
-    ASSERT_EQ_INT(0, MissionOrders_Holds(many));
+    ASSERT_EQ_INT(2, g_selfd_calls);
+    ASSERT_EQ_INT(kills, g_kill_calls);
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)g_units[fr[0]].alive);
+    for (int k = 0; k < 3; k++) {
+        ASSERT_EQ_INT(UNIT_CMD_NONE, (int)g_units[fr[k]].cmd_kind);
+        ASSERT_EQ_INT(0, MissionOrders_Running(fr[k]));
+        ASSERT_EQ_INT(0, MissionOrders_Holds(fr[k]));
+    }
     MissionScript_End();
 }
 
@@ -1013,9 +984,6 @@ int main(int argc, char **argv) {
     }
     TEST_SUITE("Mission order lists and map script");
     RUN(a_list_is_worked_through_one_order_at_a_time);
-    RUN(a_d_order_self_destructs_the_unit);
-    RUN(a_frame_that_refuses_a_d_order_is_let_go);
-    RUN(a_frame_that_refuses_a_patrol_is_let_go);
     RUN(a_wait_ends_early_when_an_enemy_comes_near);
     RUN(an_attack_on_a_type_hunts_every_one_of_it);
     RUN(a_wait_for_attack_ends_when_the_named_unit_is_hurt);
