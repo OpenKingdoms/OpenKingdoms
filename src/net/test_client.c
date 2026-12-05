@@ -16,6 +16,7 @@
 #include "test_framework.h"
 
 #include "tak_net_client.h"
+#include "tak_rules.h"
 #include "tak_net_relay.h"
 #include "tak_net_ledger.h"
 #include "tak_net_player.h"
@@ -200,6 +201,22 @@ TEST(a_room_snapshot_names_our_own_seat) {
     ASSERT_EQ_INT(2, (int)g_c.seat);
     ASSERT_EQ_STR("a room", g_c.room.name);
     ASSERT(saw_event(TAK_NC_EV_ROOM_STATE));
+
+    /* Nobody readies for an enhancement this build does not have. */
+    TAK_MsgRoomEdit ready;
+    memset(&ready, 0, sizeof ready);
+    ready.field = TAK_EDIT_READY;
+    ready.value = 1;
+    rs.revision = 11;
+    rs.options = 1u << (TAK_ROOMOPT_ENH_SHIFT + TAK_ENH_ID_LIMIT - 1);
+    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 2100));
+    ASSERT_EQ_INT(-1, TAK_NetClient_EditRoom(&g_c, &ready));
+    rs.revision = 12;
+    rs.options = TAK_Rules_ToRoomOptions(TAK_Rules_KnownMask());
+    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 2200));
+    ASSERT_EQ_INT(0, TAK_NetClient_EditRoom(&g_c, &ready));
 }
 
 TEST(an_older_snapshot_never_walks_the_screen_backwards) {

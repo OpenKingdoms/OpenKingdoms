@@ -6,6 +6,7 @@
  */
 
 #include "tak_web_stats.h"
+#include "tak_rules.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -153,7 +154,7 @@ void WebStats_BattleBegan(const BattleConfig *cfg, const char *map, int local_pl
         js_num(&j, "ai", ai);
         if (ai) js_text(&j, "lvl", mixed ? "mixed" : level_name(level));
         if (strcmp(mode, "multiplayer") == 0) js_num(&j, "humans", humans);
-        js_num(&j, "rb", cfg->remastered ? 1 : 0);
+        js_num(&j, "rb", TAK_Rules_On(cfg, TAK_ENH_REMASTERED) ? 1 : 0);
     }
     js_text(&j, "mod", mod && mod[0] ? mod : "vanilla");
     int watching = strcmp(sub, "watch") == 0;

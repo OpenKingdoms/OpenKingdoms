@@ -9,6 +9,7 @@
  */
 
 #include "test_framework.h"
+#include "tak_rules.h"
 #include "test_hpi_builder.h"
 #include "tak_battle_config.h"
 #include "tak_cob_vm.h"
@@ -1613,7 +1614,7 @@ TEST(a_shipped_tree_burns_out_before_its_spark) {
 TEST(a_remastered_fire_burns_until_its_spark_and_spreads) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int s = lf_spawn(LF_TORCH, 1, LF_SX, LF_ROW);
     int t = lf_place(w, FD_TREE, 100, 100);
     int n = lf_place(w, FD_TREE, 102, 100);
@@ -1641,7 +1642,7 @@ TEST(a_remastered_fire_burns_until_its_spark_and_spreads) {
 TEST(a_remastered_forest_fire_saved_and_loaded_runs_on_the_same) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int s = lf_spawn(LF_TORCH, 1, LF_SX, LF_ROW);
     ASSERT(s >= 0);
     int lit = -1;
@@ -1693,7 +1694,7 @@ TEST(a_remastered_spark_reaches_a_tree_six_cells_off) {
     for (int rules = 0; rules < 2; rules++) {
         GameWorld *w = lf_world(0, 0);
         ASSERT_NOT_NULL(w);
-        w->cfg.remastered = rules;
+        TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, rules);
         int a = lf_place(w, FD_TREE, 100, 100);
         int six = lf_place(w, FD_TREE, 106, 103);
         int seven = lf_place(w, FD_TREE, 93, 100);
@@ -1719,7 +1720,7 @@ TEST(a_remastered_spark_reaches_a_tree_six_cells_off) {
 TEST(a_remastered_fire_throws_four_sparks_and_burns_until_the_last) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int a = lf_place(w, FD_TREE, 100, 100);
     int near = lf_place(w, FD_TREE, 102, 100);
     int far = lf_place(w, FD_TREE, 95, 100);
@@ -1756,7 +1757,7 @@ TEST(a_remastered_wind_carries_the_spark_downwind) {
     for (int k = 0; k < 3; k++) {
         GameWorld *w = lf_world(0, 0);
         ASSERT_NOT_NULL(w);
-        w->cfg.remastered = 1;
+        TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
         int a = lf_place(w, FD_TREE, 100, 100);
         int east8 = lf_place(w, FD_TREE, 108, 100);
         int west7 = lf_place(w, FD_TREE, 93, 100);
@@ -1790,7 +1791,7 @@ TEST(a_remastered_wind_favours_the_trees_downwind) {
     for (int windy = 0; windy < 2; windy++) {
         GameWorld *w = lf_world(0, 0);
         ASSERT_NOT_NULL(w);
-        w->cfg.remastered = 1;
+        TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
         if (windy) {
             Features_DebugSetWind(w, 2000, 0x4000);
             w->wind_next_frame = 0xFFFFFF00u;
@@ -1837,7 +1838,7 @@ TEST(a_remastered_calm_fire_spreads_alike_every_way) {
     for (int s = 0; s < 4; s++) {
         GameWorld *w = lf_world(0, 0);
         ASSERT_NOT_NULL(w);
-        w->cfg.remastered = 1;
+        TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
         World_SeedRand(500u + 31u * (uint32_t)s);
         int mid = -1;
         for (int z = -20; z <= 20; z++)
@@ -1880,7 +1881,7 @@ TEST(a_remastered_calm_fire_spreads_alike_every_way) {
 TEST(remastered_sparks_light_no_more_than_four_a_frame) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int src[10], dst[10];
     for (int k = 0; k < 10; k++) {
         src[k] = lf_place(w, FD_TREE, 40 + 10 * k, 100);
@@ -1907,7 +1908,7 @@ TEST(remastered_sparks_light_no_more_than_four_a_frame) {
 TEST(a_remastered_spark_with_nothing_to_light_never_waits) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int alone = lf_place(w, FD_TREE, 20, 20);
     int src[10], dst[10];
     for (int k = 0; k < 10; k++) {
@@ -1939,7 +1940,7 @@ TEST(a_remastered_spark_with_nothing_to_light_never_waits) {
 static GameWorld *lf_sparse_wood(void) {
     GameWorld *w = lf_world(0, 0);
     if (!w) return NULL;
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     Features_WindBegin(w, 100, 2000);
     int first = -1;
     for (int z = 0; z < 8; z++)
@@ -2372,7 +2373,7 @@ TEST(a_remastered_battle_breaks_a_rock_the_original_cannot) {
     for (int i = 0; i < 3; i++) ASSERT(Units_DebugBlastAt(s, 0, x, y));
     ASSERT_EQ_INT(1, w->feature_count);
     ASSERT_EQ_INT(0, w->features[r].damage_taken);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     ASSERT(Units_DebugBlastAt(s, 0, x, y));
     ASSERT_EQ_INT(2000, w->features[r].damage_taken);
     ASSERT(Units_DebugBlastAt(s, 0, x, y));
@@ -2390,7 +2391,7 @@ TEST(a_sweeping_spell_reaches_scenery_under_the_remastered_rules) {
     int t = lf_place(w, FD_TREE, 90, 90);
     ASSERT(sw >= 0 && t >= 0);
     lf_ticks(4);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     ASSERT(Units_DebugBlastAt(sw, 0, 90 * 16 + 8, 90 * 16 + 8));
     ASSERT_EQ_INT(FEATURE_FX_DYING, w->features[t].fx);
     lf_end();
@@ -2405,7 +2406,7 @@ TEST(fire_hurts_under_the_remastered_rules) {
     for (int rules = 0; rules < 2; rules++) {
         GameWorld *w = lf_world(0, 0);
         ASSERT_NOT_NULL(w);
-        w->cfg.remastered = rules;
+        TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, rules);
         int s = lf_spawn(LF_TORCH, 1, LF_SX, LF_ROW);
         int by = lf_spawn(LF_TARGET, 2, 100 * 16 + 8, 100 * 16 + 30);
         int t = lf_place(w, FD_TREE, 100, 100);
@@ -2428,7 +2429,7 @@ TEST(fire_hurts_under_the_remastered_rules) {
 TEST(rubble_blocks_until_swept_under_the_remastered_rules) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int s = lf_spawn(LF_CANNON, 1, LF_SX, LF_ROW);
     int wl = lf_place(w, FD_WALL, 90, 90);
     ASSERT(s >= 0 && wl >= 0);
@@ -2453,7 +2454,7 @@ TEST(rubble_blocks_until_swept_under_the_remastered_rules) {
 TEST(the_remastered_rules_come_back_with_a_save) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int s = lf_spawn(LF_CANNON, 1, LF_SX, LF_ROW);
     ASSERT(s >= 0);
     lf_ticks(4);
@@ -2462,14 +2463,14 @@ TEST(the_remastered_rules_come_back_with_a_save) {
     const char *path = "lf_rules_save.oksave";
     remove(path);
     ASSERT_EQ_INT(0, Save_Write(path, err, sizeof err));
-    w->cfg.remastered = 0;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 0);
     ASSERT(TAK_SimHash() != on);
     TAK_SaveGame *sg = Save_Read(path, err, sizeof err);
     ASSERT_NOT_NULL(sg);
-    ASSERT_EQ_INT(1, Save_Info(sg)->cfg.remastered);
+    ASSERT_EQ_INT(1, TAK_Rules_On(&Save_Info(sg)->cfg, TAK_ENH_REMASTERED));
     ASSERT_EQ_INT(0, Save_Apply(sg, err, sizeof err));
     Save_ReadClose(sg);
-    ASSERT_EQ_INT(1, w->cfg.remastered);
+    ASSERT_EQ_INT(1, TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED));
     ASSERT_EQ_INT((int)on, (int)TAK_SimHash());
     remove(path);
     lf_end();
@@ -5208,7 +5209,7 @@ TEST(a_wandering_shot_wounds_the_scenery_it_passes) {
     for (int rules = 0; rules < 2; rules++) {
         GameWorld *w = lf_world(0, 0);
         ASSERT_NOT_NULL(w);
-        w->cfg.remastered = rules;
+        TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, rules);
         int s = lf_spawn(LF_TWISTER, 1, LF_SX, LF_ROW);
         int aim = lf_spawn(LF_TARGET, 2, LF_SX + 600, LF_ROW);
         int r = lf_place(w, FD_ROCK, 60, 99);

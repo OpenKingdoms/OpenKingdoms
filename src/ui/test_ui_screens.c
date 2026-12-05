@@ -78,6 +78,8 @@
 #include "tak_dataset.h"
 #include "tak_maps.h"
 #include "tak_palette.h"
+#include "tak_rules.h"
+#include "tak_rules_dialog.h"
 #include "tak_crash.h"
 #include "tak_game_sound.h"
 #include "tak_soundclass.h"
@@ -2796,22 +2798,39 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     ASSERT_EQ_INT(0, Settings_Load());
     ASSERT_EQ_INT(0, BattleSetup_Init(&platform));
     BattleConfig next = *BattleSetup_Config();
-    /* The Remastered Battlefield row is ours (D-036), one row under the
-     * original's last rule, and it sets the rule. Iron Plague only. */
+    /* The Enhancements row is ours, one row under the original's last
+     * rule (Iron Plague's Crusades). It names the preset and opens the
+     * dialog, where the remastered battlefield (D-036) is one box. */
     int ip = install_has_iron_plague_files();
     GUIRuntime *rt = BattleSetup_Runtime();
-    int box = widget_index_named(rt, "Remastered");
+    int ebox = widget_index_named(rt, "Enhancements");
     int crus = widget_index_named(rt, "CrusadesBalance");
-    int cap = widget_index_named(rt, "RemasteredText");
+    int cap = widget_index_named(rt, "EnhancementsText");
     SDL_Rect rb = { 0 }, rc = { 0 };
-    if (box >= 0) rb = GUIRuntime_WidgetAt(rt, box)->rect;
+    if (ebox >= 0) rb = GUIRuntime_WidgetAt(rt, ebox)->rect;
     if (crus >= 0) rc = GUIRuntime_WidgetAt(rt, crus)->rect;
-    int remastered_before = BattleSetup_Config()->remastered;
-    BattleSetup_Press("Remastered");
-    int remastered_after = BattleSetup_Config()->remastered;
+    const GUIWidget *ecw = GUIRuntime_WidgetByName(rt, "EnhancementsText");
+    char ecap[64] = "";
+    if (ecw) snprintf(ecap, sizeof ecap, "%s", ecw->display_text);
+    uint32_t enh_before = BattleSetup_Config()->enhancements;
+    BattleSetup_Press("Enhancements");
+    int rules_opened = BattleSetup_RulesOpen();
+    RulesDialog_Press("battlefield.remastered");
+    int remastered_box = (int)RulesDialog_Mask();
+    RulesDialog_Press("Enhanced");
+    uint32_t enh_shown = RulesDialog_Mask();
+    (void)BattleSetup_Tick(&platform, 1.0f / 60.0f);
+    (void)save_and_check_canvas("test_render_rules_dialog.bmp");
+    RulesDialog_Press("Ok");
     (void)BattleSetup_Tick(&platform, 1.0f / 60.0f);
     (void)save_and_check_canvas("test_render_remastered_skirmish.bmp");
+    uint32_t enh_after = BattleSetup_Config()->enhancements;
+    int remastered_after = TAK_Rules_On(BattleSetup_Config(), TAK_ENH_REMASTERED);
+    int rules_closed = !BattleSetup_RulesOpen();
     BattleSetup_Shutdown();
+    char enh_kept[32];
+    snprintf(enh_kept, sizeof enh_kept, "%s",
+             Settings_GetStr(TAK_GAMEOPTS_SKIRMISH ".Enhancements", ""));
     int saved_los = go_get(TAK_GAMEOPTS_SKIRMISH, "LosOn");
     int saved_mapping = go_get(TAK_GAMEOPTS_SKIRMISH, "MappingOn");
     int saved_death = go_get(TAK_GAMEOPTS_SKIRMISH, "MonarchDeath");
@@ -2819,6 +2838,7 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     /* The hosted set is its own: the skirmish's choices are not in it. */
     go_put(TAK_GAMEOPTS_NETGAME, "MappingOn", 0);
     go_put(TAK_GAMEOPTS_NETGAME, "FavoriteUnitsPerPlayer", 900);
+    Settings_SetStr(TAK_GAMEOPTS_NETGAME ".Enhancements", "Enhanced");
     ASSERT_EQ_INT(0, SelectGame_Init(&platform));
     NetSession_BeginWithoutLink("Player");
     TAK_NetClient *c = NetSession_Client();
@@ -2861,21 +2881,27 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
             break;
         }
     }
-    /* The server takes both and says so. */
-    n = mp_encode_room_hosted(msg, sizeof msg, 2, 707, TAK_ROOMOPT_LINE_OF_SIGHT,
+    /* The server takes both and says so, the room on Enhanced. */
+    uint32_t enh_room = TAK_Rules_ToRoomOptions(TAK_Rules_KnownMask());
+    n = mp_encode_room_hosted(msg, sizeof msg, 2, 707, TAK_ROOMOPT_LINE_OF_SIGHT | enh_room,
                               500 + TAK_UNITS_PER_SIDE_STEP, 0);
     (void)TAK_NetClient_OnMessage(c, msg, n, 1200);
     (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
     (void)save_and_check_canvas("test_render_remastered_room.bmp");
-    /* The room's Remastered box sends the rule as an option bit. */
+    /* The host's Enhancements dialog sends the room's word with the
+     * enhancements changed and the original's bits as they were. The
+     * remastered battlefield stays on its old bit. */
     mp_drain(c);
-    int mbox = widget_index_named(mrt, "Remastered");
-    TAK_MsgRoomEdit re;
-    memset(&re, 0, sizeof re);
-    int took_remastered = -1;
-    if (mbox >= 0) {
-        (void)Multiplayer_HandleClick("Remastered", mbox);
-        took_remastered = mp_take_edit(c, &re);
+    TAK_MsgRoomEdit ee;
+    memset(&ee, 0, sizeof ee);
+    int ehost = widget_index_named(mrt, "Enhancements"), took_enh = -1, room_rules = 0;
+    if (ehost >= 0) {
+        (void)Multiplayer_HandleClick("Enhancements", ehost);
+        room_rules = Multiplayer_RulesOpen();
+        RulesDialog_Press("sight.true_3d");
+        RulesDialog_Press("Ok");
+        (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
+        took_enh = mp_take_edit(c, &ee);
     }
     Multiplayer_Shutdown();
     NetSession_Disconnect();
@@ -2884,6 +2910,9 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     int kept_crusades = go_get(TAK_GAMEOPTS_NETGAME, "CrusadesBalance");
     int kept_units = go_get(TAK_GAMEOPTS_NETGAME, "FavoriteUnitsPerPlayer");
     int kept_skirmish = go_get(TAK_GAMEOPTS_SKIRMISH, "CrusadesBalance");
+    char kept_enh[32];
+    snprintf(kept_enh, sizeof kept_enh, "%s",
+             Settings_GetStr(TAK_GAMEOPTS_NETGAME ".Enhancements", ""));
 
     BattleSetup_SaveGameOptions(&defaults, TAK_GAMEOPTS_SKIRMISH, 1);
     BattleSetup_SaveGameOptions(&defaults, TAK_GAMEOPTS_NETGAME, 0);
@@ -2921,7 +2950,8 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     ASSERT_EQ_INT(!next.monarch_expendable, saved_death);
     ASSERT_EQ_INT(1, hosted);
     ASSERT_EQ_INT((int)(defaults.line_of_sight ? TAK_ROOMOPT_LINE_OF_SIGHT : 0u) |
-                  (int)TAK_ROOMOPT_MAP_REVEALED | (int)TAK_ROOMOPT_MAP_SCRIPT,
+                  (int)TAK_ROOMOPT_MAP_REVEALED | (int)TAK_ROOMOPT_MAP_SCRIPT |
+                  (int)TAK_Rules_ToRoomOptions(TAK_Rules_KnownMask()),
                   (int)cr.options);
     ASSERT_EQ_INT(900, (int)cr.unit_cap);
     ASSERT_EQ_INT(0, took);
@@ -2950,19 +2980,31 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     /* A dropped player's seat waits a minute by default. */
     ASSERT_EQ_INT(60, (int)cr.timeout_secs);
     if (!ip) {
-        SKIP_MARK("install has no Iron Plague, so no Remastered row");
+        SKIP_MARK("install has no Iron Plague, so no Enhancements row");
         return;
     }
-    ASSERT(box >= 0 && crus >= 0 && cap >= 0);
+    ASSERT(ebox >= 0 && crus >= 0 && cap >= 0);
     ASSERT_EQ_INT(rc.x, rb.x);
-    /* The panel has the Units row under Crusades, so the rows close up. */
     ASSERT(rb.y > rc.y + 13 && rb.y + 13 < 193);
-    ASSERT_EQ_INT(0, remastered_before);
+    /* Enhancements: Classic by default, Enhanced kept as its name. */
+    ASSERT_EQ_STR("Enhancements: Classic", ecap);
+    ASSERT_EQ_INT(0, (int)enh_before);
+    ASSERT_EQ_INT(1, rules_opened);
+    ASSERT_EQ_INT((int)(1u << TAK_ENH_REMASTERED), remastered_box);
+    ASSERT_EQ_INT((int)TAK_Rules_KnownMask(), (int)enh_shown);
+    ASSERT_EQ_INT((int)TAK_Rules_KnownMask(), (int)enh_after);
     ASSERT_EQ_INT(1, remastered_after);
-    ASSERT(mbox >= 0);
-    ASSERT_EQ_INT(0, took_remastered);
-    ASSERT_EQ_INT(TAK_EDIT_OPTIONS, (int)re.field);
-    ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_REMASTERED), (int)re.value);
+    ASSERT_EQ_INT(1, rules_closed);
+    ASSERT_EQ_STR("Enhanced", enh_kept);
+    /* The room on Enhanced, with remastered on 0x0080, takes 3D sight off. */
+    ASSERT_EQ_INT((int)(TAK_ROOMOPT_REMASTERED |
+                        TAK_Rules_ToRoomOptions(1u << TAK_ENH_TRUE_3D_SIGHT)), (int)enh_room);
+    ASSERT(ehost >= 0);
+    ASSERT_EQ_INT(1, room_rules);
+    ASSERT_EQ_INT(0, took_enh);
+    ASSERT_EQ_INT(TAK_EDIT_OPTIONS, (int)ee.field);
+    ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_REMASTERED), (int)ee.value);
+    ASSERT_EQ_STR("Enhanced", kept_enh);
 }
 
 /* The host's room: the boxes draw the room's rules and send edits, the
@@ -5216,7 +5258,7 @@ static void ai_duel_once(TAK_Platform *platform, int plain_seat, int mask,
     BattleConfig_SetDefaults(&cfg);
     strncpy(cfg.map_name, map, sizeof(cfg.map_name) - 1);
     cfg.seed = seed;
-    cfg.remastered = remastered;
+    TAK_Rules_Set(&cfg, TAK_ENH_REMASTERED, remastered);
     if (getenv("TAK_AI_DUEL_EXPENDABLE"))
         cfg.monarch_expendable = atoi(getenv("TAK_AI_DUEL_EXPENDABLE")) != 0;
     if (sides) sscanf(sides, "%d,%d", &cfg.players[0].side, &cfg.players[1].side);
@@ -8359,7 +8401,7 @@ static void forest_fire_run(int tree, int remastered, int gap, uint32_t seed,
     *burnt = *total = 0;
     BattleConfig cfg;
     BattleConfig_SetDefaults(&cfg);
-    cfg.remastered = remastered;
+    TAK_Rules_Set(&cfg, TAK_ENH_REMASTERED, remastered);
     if (World_BeginLoad(NULL, &cfg, "synthetic", "aramon") != 0) return;
     GameWorld *w = World_Get();
     if (!w) { World_End(NULL); return; }
@@ -8709,7 +8751,7 @@ static int fire_run_map(const char *path, int remastered, int wind, uint32_t see
     memset(r, 0, sizeof *r);
     BattleConfig cfg;
     BattleConfig_SetDefaults(&cfg);
-    cfg.remastered = remastered;
+    TAK_Rules_Set(&cfg, TAK_ENH_REMASTERED, remastered);
     if (World_BeginLoad(NULL, &cfg, "synthetic", "aramon") != 0) return -1;
     GameWorld *w = World_Get();
     if (!w || TNT_Load(&w->tnt, path, rgba) != 0) { World_End(NULL); return -1; }
@@ -8818,7 +8860,7 @@ static void fire_run_square(int tree, int gap, int speed, uint32_t seed, double 
     memset(out, 0, 8 * sizeof(double));
     BattleConfig cfg;
     BattleConfig_SetDefaults(&cfg);
-    cfg.remastered = 1;
+    TAK_Rules_Set(&cfg, TAK_ENH_REMASTERED, 1);
     if (World_BeginLoad(NULL, &cfg, "synthetic", "aramon") != 0) return;
     GameWorld *w = World_Get();
     World_SeedRand(seed);
@@ -14841,7 +14883,14 @@ TEST(a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot) {
     n = TAK_Msg_StartGameEncode(&sg, msg, sizeof msg);
     ASSERT(n > 0);
     ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(c, msg, n, 1100));
+    /* A seat builds no world for an enhancement this build lacks. */
+    TAK_MsgStartGame odd = c->start;
+    odd.options |= 1u << (TAK_ROOMOPT_ENH_SHIFT + TAK_ENH_ID_LIMIT - 1);
+    ASSERT_EQ_INT(-1, MP_BeginMatchWorld(&platform, &odd));
+    ASSERT_EQ_STR("That game plays an enhancement this build does not have.",
+                  MP_BuildRefusal());
     ASSERT_EQ_INT(0, MP_BeginMatchWorld(&platform, &c->start));
+    ASSERT_EQ_STR("", MP_BuildRefusal());
     ASSERT_EQ_INT(0, Loading_Init(&platform));
     ASSERT_EQ_INT(GAMESTATE_GAME_LOADING, pl_run_loading(&platform, 900));
     TAK_MsgGo go;

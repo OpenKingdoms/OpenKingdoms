@@ -24,6 +24,7 @@
  */
 
 #include "SDL.h"
+#include "tak_rules.h"
 #include "tak_unit.h"
 #include "tak_sides.h"
 #include "tak_sim_rand.h"
@@ -2928,7 +2929,8 @@ static void apply_projectile_area_damage(const Projectile *p) {
 static void blast_scenery(const Projectile *p, int struck) {
     const GameWorld *bw = World_Get();
     /* The sweeping spells reach scenery under the remastered rules (D-036). */
-    if ((p->blast_flags & UNIT_BLAST_UNITS_ONLY) && !(bw && bw->cfg.remastered)) return;
+    if ((p->blast_flags & UNIT_BLAST_UNITS_ONLY) &&
+        !(bw && TAK_Rules_On(&bw->cfg, TAK_ENH_REMASTERED))) return;
     if (struck >= 0 && p->area_of_effect < BLAST_DIRECT_BELOW) return;
     Features_Blast(World_Get(), p->world_x, p->world_y, p->height,
                    p->area_of_effect >> 1, p->damage,

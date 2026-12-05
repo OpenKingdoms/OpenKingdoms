@@ -6,6 +6,7 @@
  */
 
 #include "test_framework.h"
+#include "tak_rules.h"
 #include "tak_web_stats.h"
 
 #include <stdio.h>
@@ -66,7 +67,7 @@ TEST(a_skirmish_names_its_map_its_computer_players_and_the_side_played) {
     reset();
     BattleConfig cfg;
     lineup(&cfg, TAK_SIDE_ZHON, 2, 2);
-    cfg.remastered = 1;
+    TAK_Rules_Set(&cfg, TAK_ENH_REMASTERED, 1);
     WebStats_Starting("skirmish", NULL);
     WebStats_BattleBegan(&cfg, "Tropical Paradise", 1, 0, 0, NULL);
     ASSERT_EQ_STR("start", g_kind);
@@ -75,7 +76,7 @@ TEST(a_skirmish_names_its_map_its_computer_players_and_the_side_played) {
     /* Computer players at more than one level are mixed, and a mod set
      * is named. */
     cfg.players[2].ai_difficulty = 0;
-    cfg.remastered = 0;
+    TAK_Rules_Set(&cfg, TAK_ENH_REMASTERED, 0);
     WebStats_Starting("skirmish", NULL);
     WebStats_BattleBegan(&cfg, "Tropical Paradise", 1, 0, 0, "TA:K Enhanced 2.1");
     ASSERT(strstr(g_json, "\"lvl\":\"mixed\",\"rb\":0,\"mod\":\"TA:K Enhanced 2.1\"") != NULL);

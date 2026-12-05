@@ -36,6 +36,7 @@
 #include "tak_web_stats.h"
 
 #include <SDL.h>
+#include "tak_rules.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -595,6 +596,9 @@ static int story_begin(TAK_Platform *platform, const char *mission_file) {
     BattleConfig cfg;
     BattleConfig_SetDefaults(&cfg);
     copy_bounded(cfg.map_name, sizeof(cfg.map_name), m.stem);
+    /* A mission has no lobby, so it plays the host game's rules, which
+     * for TA: Kingdoms are the original's. */
+    cfg.enhancements = TAK_Rules_HostMask();
 
     char kingdom[32];
     kingdom[0] = '\0';

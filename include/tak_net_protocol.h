@@ -241,8 +241,10 @@
  * computer weighs by that rule, builds with a builder it captures, and
  * may upgrade a home lodestone. 105: walkers and build sites keep out of
  * the map's border, flyers are held only by the map's edge, and a flyer
- * climbs at a quarter of its speed. */
-#define TAK_ENGINE_BUILD_ID           105
+ * climbs at a quarter of its speed. 106: a room's enhancements ride in
+ * the high half of its options word, so a build that would ignore them is
+ * kept out. */
+#define TAK_ENGINE_BUILD_ID           106
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
@@ -478,6 +480,11 @@ typedef enum TAK_NetPaceReason {
 /* Use Map Script: a scripted map plays its .crt (legacy:139234). On
  * when a room opens, as the original sets it for such a map. */
 #define TAK_ROOMOPT_MAP_SCRIPT        0x0100u
+/* The enhancements a room plays, its sim scope bits by id (tak_rules.h),
+ * in the high half. The relay passes them on like any other bit, and the
+ * engine build a room needs keeps a build that reads them otherwise out. */
+#define TAK_ROOMOPT_ENH_SHIFT         16
+#define TAK_ROOMOPT_ENH_MASK          0xffff0000u
 
 /* HELLO flag bits. */
 #define TAK_HELLOF_IRON_PLAGUE    0x01u

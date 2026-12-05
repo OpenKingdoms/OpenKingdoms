@@ -33,8 +33,12 @@
  */
 
 #define TAK_REPLAY_EXT          ".okreplay"
-#define TAK_REPLAY_VERSION      1
-#define TAK_REPLAY_HEADER_BYTES 576
+/* 2: the battle's sim enhancements before the checksum. A format 1
+ * header, four bytes shorter, still reads and plays the original's
+ * rules. */
+#define TAK_REPLAY_VERSION      2
+#define TAK_REPLAY_HEADER_BYTES 580
+#define TAK_REPLAY_HEADER_V1_BYTES 576
 /* A recording stops taking commands here. Hours of a busy match fit in
  * a few megabytes, so this is a guard, not a limit anyone meets. */
 #define TAK_REPLAY_MAX_BYTES    (16u * 1024u * 1024u)

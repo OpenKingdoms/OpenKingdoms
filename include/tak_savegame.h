@@ -69,9 +69,10 @@
  * corrupting saves. */
 #define TAK_DEFS_RECORD_BYTES  12u
 #define TAK_CFGB_BYTES        548u
-/* What this build writes: the record, then each seat's claimed start and
- * a flags byte. A section without them is from before claims. */
-#define TAK_CFGB_WRITE_BYTES  (TAK_CFGB_BYTES + 9u)
+/* What this build writes: the record, then each seat's claimed start, a
+ * flags byte and the sim enhancements. A section without the starts is
+ * from before claims, one without the enhancements plays Classic. */
+#define TAK_CFGB_WRITE_BYTES  (TAK_CFGB_BYTES + 13u)
 #define TAK_WRLD_BYTES        829u
 /* What this build writes: the record, then the engine tick, the console's
  * changes and a kill count for each of 18 conditions, which a reader that

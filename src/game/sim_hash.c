@@ -5,6 +5,7 @@
 #include "tak_economy.h"
 #include "tak_mission_script.h"
 #include "tak_map_scenario.h"
+#include "tak_rules.h"
 #include "tak_sim_rand.h"
 #include "tak_unit.h"
 #include "tak_world.h"
@@ -638,7 +639,11 @@ static uint32_t hash_world(uint32_t h, const GameWorld *w) {
     h = TAK_HashI32(h, w->cfg.line_of_sight);
     h = TAK_HashI32(h, w->cfg.map_revealed);
     /* The remastered rules decide what breaks, blocks and burns. */
-    if (w->cfg.remastered) h = TAK_HashI32(h, 0x52454d53);
+    if (TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED)) h = TAK_HashI32(h, 0x52454d53);
+    /* The other enhancements, only when there are any, so a battle on the
+     * original's rules, or the remastered ones alone, hashes as before. */
+    uint32_t enh = TAK_Rules_SimMask(w->cfg.enhancements) & ~(1u << TAK_ENH_REMASTERED);
+    if (enh) h = TAK_HashU32(TAK_HashI32(h, 0x454e4843), enh);
     h = TAK_HashI32(h, w->console.double_shot);
     h = TAK_HashI32(h, w->console.half_shot);
     for (int p = 0; p <= TAK_MAX_PLAYERS; p++) {

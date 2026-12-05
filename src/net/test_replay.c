@@ -12,6 +12,7 @@
 #include "tak_bytes.h"
 #include "tak_memory.h"
 #include "tak_replay.h"
+#include "tak_rules.h"
 #include "tak_sides.h"
 #include "tak_sim_hash.h"
 
@@ -40,6 +41,7 @@ static TAK_ReplayHeader rp_header(void) {
     h.cfg.units_per_side = 700;
     h.cfg.map_revealed = 1;
     h.cfg.crusades_balance = 1;
+    h.cfg.enhancements = TAK_Rules_KnownMask();
     for (int i = 0; i < TAK_MAX_PLAYERS; i++) {
         PlayerSlot *p = &h.cfg.players[i];
         p->kind = i < 3 ? (i == 2 ? TAK_SLOT_AI : TAK_SLOT_HUMAN) : TAK_SLOT_CLOSED;
@@ -190,6 +192,8 @@ TEST(what_is_written_reads_back_the_same) {
     ASSERT_EQ_INT(1, got.cfg.map_revealed);
     ASSERT_EQ_INT(1, got.cfg.crusades_balance);
     ASSERT_EQ_INT(want.cfg.line_of_sight, got.cfg.line_of_sight);
+    ASSERT(got.cfg.enhancements != 0);
+    ASSERT_EQ_INT((int)want.cfg.enhancements, (int)got.cfg.enhancements);
     for (int i = 0; i < TAK_MAX_PLAYERS; i++) {
         const PlayerSlot *a = &want.cfg.players[i], *b = &got.cfg.players[i];
         ASSERT_EQ_INT(a->kind, b->kind);
@@ -359,6 +363,44 @@ TEST(another_format_version_is_refused) {
     remove(RP_FILE);
 }
 
+/* A format 1 file, from before enhancements, still lists and opens, and
+ * plays the original's rules with the remastered ones when it says so. */
+TEST(a_format_one_replay_plays_the_original_rules) {
+    ASSERT_EQ_INT(0, rp_write(RP_FILE, 40, 1, NULL));
+    static uint8_t buf[1 << 16];
+    FILE *f = fopen(RP_FILE, "rb");
+    ASSERT_NOT_NULL(f);
+    size_t n = fread(buf, 1, sizeof buf, f);
+    fclose(f);
+    /* Format 1 ends at the command count, then its checksum. */
+    size_t v1 = TAK_REPLAY_HEADER_V1_BYTES;
+    memmove(buf + v1, buf + TAK_REPLAY_HEADER_BYTES, n - TAK_REPLAY_HEADER_BYTES);
+    n -= TAK_REPLAY_HEADER_BYTES - v1;
+    tak_put_u16(buf + 8, 1);
+    tak_put_u16(buf + 10, (uint16_t)v1);
+    tak_put_u32(buf + v1 - 4, TAK_HashBytes(TAK_SIM_HASH_SEED, buf, v1 - 4));
+    f = fopen(RP_FILE, "wb");
+    ASSERT_NOT_NULL(f);
+    fwrite(buf, 1, n, f);
+    fclose(f);
+    char err[TAK_REPLAY_ERR_MAX] = "";
+    TAK_ReplayHeader got;
+    ASSERT_EQ_INT(0, TAK_Replay_ReadHeader(RP_FILE, &got, err, sizeof err));
+    TAK_ReplayReader *r = TAK_Replay_Open(RP_FILE, &got, NULL, err, sizeof err);
+    if (!r) printf("(%s) ", err);
+    ASSERT_NOT_NULL(r);
+    int commands = 0;
+    TAK_ReplayRecord rec;
+    while (TAK_Replay_Next(r, &rec) == 1) commands += rec.kind == TAK_REPLAY_REC_COMMAND;
+    TAK_Replay_Close(r);
+    remove(RP_FILE);
+    ASSERT_EQ_INT(1, got.version);
+    /* Format 1 carried only the remastered rules, as a byte. */
+    ASSERT_EQ_INT((int)(1u << TAK_ENH_REMASTERED), (int)got.cfg.enhancements);
+    ASSERT_EQ_STR("Two Rivers", got.cfg.map_name);
+    ASSERT_EQ_INT(40, commands);
+}
+
 /* ── compatibility ─────────────────────────────────────────────────── */
 
 TEST(the_build_and_the_data_must_match) {
@@ -374,6 +416,14 @@ TEST(the_build_and_the_data_must_match) {
     ASSERT_EQ_INT(-1, TAK_Replay_CheckCompatible(&h, 13, &fp, err, sizeof err));
     ASSERT(strstr(err, "engine build 12") != NULL);
     ASSERT(strstr(err, "build 13") != NULL);
+
+    /* An enhancement this build lacks, said after the build. */
+    TAK_ReplayHeader newer = h;
+    newer.cfg.enhancements |= 1u << (TAK_ENH_ID_LIMIT - 1);
+    ASSERT_EQ_INT(-1, TAK_Replay_CheckCompatible(&newer, 13, &fp, err, sizeof err));
+    ASSERT(strstr(err, "build 13") != NULL);
+    ASSERT_EQ_INT(-1, TAK_Replay_CheckCompatible(&newer, 12, &fp, err, sizeof err));
+    ASSERT_EQ_STR("This replay plays an enhancement this build does not have.", err);
 
     TAK_DataFingerprint other = fp;
     other.group[TAK_DATA_GROUP_SCRIPTS] ^= 1u;
@@ -499,7 +549,8 @@ static int craft_end(uint32_t tick, uint32_t count) {
     craft_record(TAK_REPLAY_REC_END, tick, body, 4);
     tak_put_u32(g_craft + 564, tick);
     tak_put_u32(g_craft + 568, count);
-    tak_put_u32(g_craft + 572, TAK_HashBytes(TAK_SIM_HASH_SEED, g_craft, 572));
+    tak_put_u32(g_craft + TAK_REPLAY_HEADER_BYTES - 4,
+                TAK_HashBytes(TAK_SIM_HASH_SEED, g_craft, TAK_REPLAY_HEADER_BYTES - 4));
     FILE *f = fopen(RP_FILE, "wb");
     if (!f) return -1;
     fwrite(g_craft, 1, g_craft_n, f);
@@ -602,7 +653,8 @@ static int rp_forged_refused(void (*forge)(uint8_t *head)) {
     size_t n = fread(buf, 1, sizeof buf, f);
     fclose(f);
     forge(buf);
-    tak_put_u32(buf + 572, TAK_HashBytes(TAK_SIM_HASH_SEED, buf, 572));
+    tak_put_u32(buf + TAK_REPLAY_HEADER_BYTES - 4,
+                TAK_HashBytes(TAK_SIM_HASH_SEED, buf, TAK_REPLAY_HEADER_BYTES - 4));
     f = fopen(RP_FILE, "wb");
     if (!f) return 0;
     fwrite(buf, 1, n, f);
@@ -686,7 +738,8 @@ TEST(a_rule_toggle_that_is_not_zero_or_one_is_refused) {
     size_t n = fread(buf, 1, sizeof buf, f);
     fclose(f);
     buf[252] = 2;   /* line of sight */
-    tak_put_u32(buf + 572, TAK_HashBytes(TAK_SIM_HASH_SEED, buf, 572));
+    tak_put_u32(buf + TAK_REPLAY_HEADER_BYTES - 4,
+                TAK_HashBytes(TAK_SIM_HASH_SEED, buf, TAK_REPLAY_HEADER_BYTES - 4));
     f = fopen(RP_FILE, "wb");
     ASSERT_NOT_NULL(f);
     fwrite(buf, 1, n, f);
@@ -910,6 +963,7 @@ int main(int argc, char **argv) {
     RUN(a_damaged_byte_anywhere_is_refused);
     RUN(a_file_that_is_not_a_replay_is_refused);
     RUN(another_format_version_is_refused);
+    RUN(a_format_one_replay_plays_the_original_rules);
     TEST_SUITE("Hostile files");
     RUN(a_crafted_stream_that_keeps_the_rules_opens);
     RUN(an_end_tick_past_the_longest_battle_is_refused);
