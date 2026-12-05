@@ -23916,9 +23916,8 @@ static void render_projectile_effects(const struct GameWorld *world,
     }
 }
 
-/* Draw the projectiles that have no art of their own: beams, and the
- * fallback bright disc for weapons with neither `model` nor
- * `weaponart` (melee-adjacent and Remote Effect entries). */
+/* Draw the beams, and the bright disc that stands in for a shot whose
+ * weapon names a model or a picture that would not load. */
 
 /* A bolt's inner colour laid over, a 1 px core at 0.88 and a soft band to
  * 16 px either side, as captures of the original measure it. */
@@ -23988,6 +23987,18 @@ static void draw_bolt(const struct GameWorld *world, TAK_Platform *plat,
     GPU_SetDrawBlend(plat, was);
 }
 
+/* A weapon that names no art flies unseen, as in the original, which
+ * draws a shot's shadow, model and picture and nothing else
+ * (legacy:246697-246791, legacy:247017-247093). The disc is ours, kept
+ * for art that is named but missing, a mod's lost file say. */
+static int proj_art_missing(TAK_Platform *plat, const Projectile *p) {
+    if (p->art_kind == UNIT_WEAPON_ART_MODEL)
+        return p->art_idx < 0 || !proj_model_mesh(p->art_idx, p->color_idx);
+    if (p->art_kind == UNIT_WEAPON_ART_SPRITE)
+        return p->art_idx < 0 || proj_sprite_ensure(plat, p->art_idx) != 0;
+    return 0;
+}
+
 static void render_projectiles(const struct GameWorld *world,
                                 TAK_Platform *plat) {
     if (!plat || !plat->renderer) return;
@@ -24000,9 +24011,8 @@ static void render_projectiles(const struct GameWorld *world,
         if (!p->alive || p->hidden) continue;
         if (p->is_beam && p->visual_kind == UNIT_PROJECTILE_VIS_FLAME) continue;
         if (!p->is_beam && p->visual_kind == UNIT_PROJECTILE_VIS_REMOTE) continue;
-        /* Model and sprite projectiles are drawn by their own passes. */
-        if (!p->is_beam && (p->art_kind == UNIT_WEAPON_ART_MODEL ||
-                            p->art_kind == UNIT_WEAPON_ART_SPRITE)) continue;
+        /* Art that loads is drawn by its own pass. */
+        if (!p->is_beam && !proj_art_missing(plat, p)) continue;
         if (!projectile_visible_to_local_player(world, p)) continue;
         /* A beam ends where its ray stopped, a shot is where it flies. */
         int sx = p->world_x - world->cam_x;
