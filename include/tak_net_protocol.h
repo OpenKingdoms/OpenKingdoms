@@ -233,8 +233,10 @@
  * and a mission's d order is a self destruct. 101: a flyer in the air
  * flies a course of its own and hooks round onto its point, a guard takes
  * an enemy near it, flyers ordered together take slots, and a flyer
- * climbs and lands 0.5 px a tick. */
-#define TAK_ENGINE_BUILD_ID           101
+ * climbs and lands 0.5 px a tick. 102: a blade between two ships reaches
+ * once their hulls come within half a cell, and a walker closing with a
+ * blade does not settle behind a stopped friend. */
+#define TAK_ENGINE_BUILD_ID           102
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
