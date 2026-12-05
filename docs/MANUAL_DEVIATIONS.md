@@ -573,9 +573,9 @@ pull request, not here.
   and `ai_step_out_of_fire` in `src/game/ai.c`, the sweep row in
   `src/game/ai_plan.c` and the footing in `src/game/ai_htn.c`.
 
-## A-012: The computer settles every free pad under cover, holds the ground it wins and builds a varied army
+## A-012: The computer settles every free pad under cover and holds the ground it wins
 
-- Change: Three tactic bits. `TAK_AI_TACTIC_EXPAND`: a seat wants a
+- Change: Two tactic bits. `TAK_AI_TACTIC_EXPAND`: a seat wants a
   lodestone on every free sacred pad it can safely take, up to the
   profile's limit. A builder bound for a pad past the base's radius
   takes the fighters gathering at home as an escort, which stands 160 px
@@ -588,9 +588,9 @@ pull request, not here.
   A-009, as what is left of a spent group does on quiet ground away from
   home. A holding group answers a threat within 1536 px of home, a fit
   fighter idle in the field joins a group near it, and a wave still
-  nearer home than its target turns back when home is hit.
-  `TAK_AI_TACTIC_MIX`: a fighter the profile names no weight for weighs
-  the mean of the named fighters in its build list.
+  nearer home than its target turns back when home is hit. With or
+  without the bits, a pad another idle builder of the seat stands nearer to and
+  walks to goes to that builder, when its pad building costs no more.
 - Why: The original sends a spare builder with every spare ground and
   air unit of the pass as escort to the nearest safe sacred site, up to
   the profile's limit (legacy:16503, legacy:16320-16328), but from roles
@@ -598,15 +598,17 @@ pull request, not here.
   legacy:163074), and ours may send the monarch because Zhon's other
   builders summon before they build. Its group whose target dies picks
   the next from its own position (legacy:18293, legacy:18343), and one
-  with no target waits (legacy:18350). It weighs a type nobody named at
-  100 (legacy:19792), and the shipped profile (ai/default.txt in the
-  patch and Iron Plague) names no weight for the Centaur the patch added
-  to Veruna's castle, whose other troops weigh 3 to 8. The strength
-  test, the hold, the regroup, the turn back, the answer to a threat,
-  the halls at home and the peer weight are ours.
+  with no target waits (legacy:18350). The strength test, the hold, the
+  regroup, the turn back, the answer to a threat and the halls at home
+  are ours. The profile weights are the original's: every type starts at
+  100 (legacy:19792) and a weight line multiplies that and clamps it to
+  100 (legacy:20087-20095), so a weight only keeps a type in or out.
+  Each of the original's builders looks for the pad nearest itself
+  (legacy:21427), where ours hands the plan's step to the first idle
+  builder, so the pad going to the nearer one is ours too.
 - Citation: The manual describes no AI rule at this level. Behaviour
   note `docs/notes/2026-09-04-legacy-ai.md`, "Roles" and "Attack waves".
-  The code is `ai_group_next`, `ai_escort` and `ai_profile_peers` in
+  The code is `ai_group_next` and `ai_escort` in
   `src/game/ai.c` and the group domain in `src/game/ai_htn.c`.
 
 ## A-013: A computer cut off by water carries its army over
@@ -782,6 +784,23 @@ pull request, not here.
   skirmish AI never loads a transport (A-013).
 - Citation: The manual describes no AI rule at this level.
 
+## A-020: A computer at peace upgrades a home lodestone
+
+- Change: Under `TAK_AI_TACTIC_UPGRADE`, in a skirmish, a seat with a
+  free builder that makes a pad building earning more than one of its
+  lodestones, a tier II builder such as the Acolyte or the Shaman with
+  its Divine Lodestone, takes down that lodestone with the self destruct
+  and raises the better one on the same pad. One at a time, the lodestone
+  nearest home first, only inside the home radius with no enemy seen
+  there, only while no free pad its builders could take is left, and
+  only while it lost under one unit a second over the last 30 s and has
+  more units than 2 minutes before. It takes down nothing else it owns.
+- Why: A playtest on Ghost Shipping asked for it. On a map with few pads
+  a Divine Lodestone at home is the only way to more mana. The original's
+  computer never does it. A player's only way to take down a unit of
+  their own in the original is the self destruct (legacy:122248-122294).
+- Citation: The manual describes no AI rule at this level.
+
 ## T-001: Flying transports load and unload by the ground rules
 
 - Change: The Roc and the Ghost Ship pick up and set down units the way
@@ -933,11 +952,14 @@ pull request, not here.
   this order, and the way left may not fall faster than the unit walked.
   Ground closed starts the ladder over. A unit whose body comes within
   32 px of a stopped friend, or a ship within its arrival reach of one,
-  still ends its order, so a crowd sent to one point packs. A unit
-  blocked by another in a corridor too narrow to pass keeps its order on
-  a kept rung, and nothing moves the blocker. The original scales every
-  retry delay by a per def speed byte derived from maxvelocity
-  (legacy:162838-162851, legacy:184656-184658).
+  still ends its order, so a crowd sent to one point packs. A walker
+  closing on an enemy to strike it with a blade is no such crowd and
+  goes round what blocks it, as the original's attack closes until it
+  reaches (legacy:11464-11496). A unit blocked by another in a corridor
+  too narrow to pass keeps its order on a kept rung, and nothing moves
+  the blocker. The original scales every retry delay by a per def speed
+  byte derived from maxvelocity (legacy:162838-162851,
+  legacy:184656-184658).
 - Why: The constant in the original's formula cannot be read at
   legacy:162841-162842, so flat tick counts stand in, deterministic in
   the simulation hash. A unit that paces covers ground and gets nowhere,
@@ -1053,6 +1075,9 @@ pull request, not here.
     the pad to its cell test (legacy:9363-9382).
   - An aura between two ships reaches from hull line to hull line, not
     centre to centre (legacy:237131-237139).
+  - A blade between two ships reaches once their hulls come within half
+    a cell, where the original's blade reaches once the cells touch
+    (legacy:246390-246403).
 - Why: the original keeps units apart by their move class's cells alone
   (legacy:163193-163195, legacy:219329-219340), and a ship's class is a
   square one and a half to three times shorter than its hull, so fleets

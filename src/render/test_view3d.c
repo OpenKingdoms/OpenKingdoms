@@ -601,6 +601,39 @@ TEST(a_projectile_in_flight_is_drawn_in_the_3d_view) {
     View3DDrawCounts c = View3D_DebugDrawCounts();
     printf("(units %d projectiles %d beams %d) ", c.units, c.projectiles, c.beams);
     ASSERT(c.projectiles + c.beams >= 1);
+
+    /* Kirenna's Water Ball names no art and flies unseen, as in the
+     * classic view (legacy:247017-247093). */
+    Units_StopUnit(0);
+    Units_DebugSetAggro(0, UNIT_AGGRO_PASSIVE);
+    int live = 1;
+    for (int i = 0; i < 600 && live; i++) {
+        InGame_DebugRunSimTicks(1);
+        int pn = 0;
+        const Projectile *ps = Units_GetProjectiles(&pn);
+        live = 0;
+        for (int k = 0; k < pn; k++) live |= ps[k].alive;
+    }
+    ASSERT(!live);
+    units = Units_GetActive(&n);
+    int kir = Units_Spawn(Units_FindDefByName("VERMAGE"), 1, 0, units[0].world_x, units[0].world_y + 64);
+    int foe = Units_Spawn(Units_FindDefByName("ARAARCH"), 2, 1, units[0].world_x + 250, units[0].world_y + 64);
+    ASSERT(kir >= 0 && foe >= 0);
+    Units_DebugSetAggro(kir, UNIT_AGGRO_PASSIVE);
+    Units_DebugSetAggro(foe, UNIT_AGGRO_PASSIVE);
+    ASSERT_EQ_INT(1, Units_DebugFireAt(kir, 0, foe));
+    int ball = 0;
+    for (int i = 0; i < 30 && !ball; i++) {
+        InGame_DebugRunSimTicks(1);
+        int pn = 0;
+        const Projectile *ps = Units_GetProjectiles(&pn);
+        for (int k = 0; k < pn; k++) ball |= ps[k].alive && ps[k].age_ticks >= 4;
+    }
+    ASSERT(ball);
+    ASSERT(frame(&platform, &timer));
+    c = View3D_DebugDrawCounts();
+    printf("(water ball: projectiles %d) ", c.projectiles);
+    ASSERT_EQ_INT(0, c.projectiles);
     shutdown_all(&platform);
 }
 

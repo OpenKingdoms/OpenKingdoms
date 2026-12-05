@@ -1638,10 +1638,11 @@ int               Units_NanoframeBodyShown(const Unit *u);
  * when the side names none. */
 const uint32_t   *Units_BuildPaletteRGBA(const char *side_prefix);
 
-/* A map feature's sprite, decoded once and cached: frame `frame` of
- * the def's sequence in RGBA, its size, and the hotspot the classic
- * view anchors on the feature's footprint centre. Returns the frame
- * count, 0 when the def has no sprite or it failed to load. */
+/* A map feature's sprite, decoded once a battle and cached: frame
+ * `frame` of the def's sequence in RGBA, its size, and the hotspot the
+ * classic view anchors on the feature's footprint centre. The pixels
+ * last until Units_FreeDefs. Returns the frame count, 0 when the def
+ * has no sprite or it failed to load. */
 struct FeatureDef;
 int               Units_FeatureSpriteFrame(const struct FeatureDef *fd,
                                            const uint32_t *palette, int frame,
@@ -2468,6 +2469,10 @@ int               Units_IsBuildSiteClear(int def_idx,
 int               Units_IsBuildSiteClearFacing(int def_idx,
                                                 int32_t world_x, int32_t world_y,
                                                 int facing);
+/* The same with one unit taken away, as a building about to go would be. */
+int               Units_IsBuildSiteClearWithout(int def_idx,
+                                                int32_t world_x, int32_t world_y,
+                                                int without);
 /* The cursor's test as a seat knows the site: ground it never saw is
  * refused, and units count only where it sees now (legacy:39263-39305,
  * 218741-218806). A viewer below 1 sees everything. */

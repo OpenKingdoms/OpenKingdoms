@@ -15,6 +15,18 @@ static void copy_str(char *dst, size_t cap, const char *src) {
     dst[cap - 1] = '\0';
 }
 
+/* A copy of at most cap - 1 characters, on the heap. */
+static char *dup_str(const char *src, size_t cap) {
+    if (!src) src = "";
+    size_t n = strlen(src);
+    if (n > cap - 1) n = cap - 1;
+    char *out = (char *)tak_malloc(n + 1);
+    if (!out) return NULL;
+    memcpy(out, src, n);
+    out[n] = '\0';
+    return out;
+}
+
 static int parse_size_text(const char *text, int *out_x, int *out_y) {
     int x = 0, y = 0;
     if (!text || !out_x || !out_y) return -1;
@@ -524,6 +536,7 @@ void Mission_Free(MissionData *mission) {
     if (!mission) return;
     for (i = 0; i < mission->placement_count; i++) {
         Mission_FreeCommands(mission->placements[i].commands);
+        tak_free(mission->placements[i].initial_mission);
     }
     if (mission->placements) tak_free(mission->placements);
     if (mission->objectives) tak_free(mission->objectives);
@@ -800,16 +813,19 @@ int Mission_LoadOTA(const char *vfs_path, MissionData *out) {
                 p.angle = TDF_ReadInt(tdf, "Angle", 0);
                 p.health_percent = TDF_ReadInt(tdf, "HealthPercentage", 100);
                 p.mana_percent = TDF_ReadInt(tdf, "ManaPercentage", 100);
-                copy_str(p.initial_mission, sizeof(p.initial_mission),
-                         TDF_ReadString(tdf, "InitialMission", ""));
-                if (Mission_ParseInitialMission(p.initial_mission,
+                p.initial_mission = dup_str(TDF_ReadString(tdf, "InitialMission", ""),
+                                            0x2000);
+                if (!p.initial_mission ||
+                    Mission_ParseInitialMission(p.initial_mission,
                                                 &p.commands,
                                                 &p.command_count) != 0) {
+                    tak_free(p.initial_mission);
                     TDF_PopSection(tdf);
                     goto done;
                 }
                 if (append_placement(out, &capacity, &p) != 0) {
                     Mission_FreeCommands(p.commands);
+                    tak_free(p.initial_mission);
                     TDF_PopSection(tdf);
                     goto done;
                 }
