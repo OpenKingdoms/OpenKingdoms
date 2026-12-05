@@ -1398,7 +1398,8 @@ TEST(a_small_blast_on_a_unit_hits_it_alone) {
 
 /* A splash shot that strikes its target bursts on the target's body, as
  * one struck inside a unit's quad does in the original, so the target
- * takes the whole hit (legacy:245414-245424, 245164-245217). */
+ * takes the whole hit (legacy:245414-245424, 245164-245217). A lit shot
+ * on a flyer flashes there in the air, not on the ground under it. */
 TEST(a_splash_shot_that_strikes_its_target_bursts_on_it) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int s = lf_spawn(LF_CANNON, 1, LF_SX, LF_ROW);
@@ -1409,6 +1410,28 @@ TEST(a_splash_shot_that_strikes_its_target_bursts_on_it) {
     printf("(took %d, burst at x %d) ", 100000 - lf_unit(t)->health, (int)r.x);
     ASSERT_EQ_INT(100000 - 2000, lf_unit(t)->health);
     ASSERT_EQ_INT(LF_TX, r.x);
+    lf_end();
+
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    UnitWeapon *bw = (UnitWeapon *)&Units_GetDef(LF_BOLT)->weapons[0];
+    bw->lightmap = UNIT_GLOW_MEDIUM;   /* test-only */
+    s = lf_spawn(LF_BOLT, 1, LF_SX, LF_ROW);
+    int h = lf_spawn(LF_HAWK, 2, LF_SX + 160, LF_ROW);
+    ASSERT(s >= 0 && h >= 0);
+    ((Unit *)lf_unit(h))->flight_alt = 100.0f;   /* test-only */
+    r = lf_fire(s, h, 120);
+    ASSERT(r.fired);
+    ASSERT(lf_unit(h)->health < 500);
+    int n = 0, glow = -1;
+    const ProjectileEffect *fx = Units_GetProjectileEffects(&n);
+    for (int i = 0; i < n; i++)
+        if (fx[i].alive && fx[i].glow_w) glow = i;
+    ASSERT(glow >= 0);
+    printf("(shot at %d, flash at %d) ", (int)r.height, (int)fx[glow].height);
+    ASSERT(r.height > LF_GROUND + 50);
+    const int off = (int)fx[glow].height - (int)r.height;
+    ASSERT(off >= -1 && off <= 1);
+    ASSERT(fx[glow].under);
     lf_end();
 }
 
