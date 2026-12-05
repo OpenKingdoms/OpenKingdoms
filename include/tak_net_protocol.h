@@ -241,8 +241,10 @@
  * computer weighs by that rule, builds with a builder it captures, and
  * may upgrade a home lodestone. 105: walkers and build sites keep out of
  * the map's border, flyers are held only by the map's edge, and a flyer
- * climbs at a quarter of its speed. */
-#define TAK_ENGINE_BUILD_ID           105
+ * climbs at a quarter of its speed. 106: a room's enhancements ride in
+ * the high half of its options word, so a build that would ignore them is
+ * kept out. */
+#define TAK_ENGINE_BUILD_ID           106
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
