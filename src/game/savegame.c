@@ -371,10 +371,10 @@ _Static_assert(DEFS_HASH + 8u == TAK_DEFS_RECORD_BYTES,
 #define U_BUILD_WAIT    (U_BUILD_ENDLESS + 2u)
 #define U_BUILD_DEF     (U_BUILD_ENDLESS + 3u)
 #define U_LEG_ENDLESS   (U_BUILD_ENDLESS + 5u)
-/* Version 11 on: a flyer's crowd score, the air leg it flies, how near
- * its point its move ends and the frames it holds. An older record
- * reads back uncrowded, on no leg, with the ring still to draw and
- * nothing held. */
+/* Version 11 on: a flyer's crowd score, the air leg it flies, the ring
+ * its move falls back to with the bit that says it has, and the frames
+ * it holds. An older record reads back uncrowded, on no leg, with the
+ * ring still to draw and nothing held. */
 #define U_AIR_CROWD     (U_LEG_ENDLESS + 2u)
 #define U_AIR_MODE      (U_AIR_CROWD + 1u)
 #define U_AIR_REACH     (U_AIR_CROWD + 2u)
@@ -433,7 +433,13 @@ _Static_assert(DEFS_HASH + 8u == TAK_DEFS_RECORD_BYTES,
 /* Version 23 on: the heading each weapon's aim was asked for. An older
  * record reads back 0, and an aim off it is asked again. */
 #define U_AIM_HDG       (U_LEG_ENDLESS_HI + 2u)
-#define U_END           (U_AIM_HDG + 6u)
+/* Version 24 on: a flyer's course, with 2 in the byte before it, and the
+ * floor it last flew over. An older record reads back the unit's heading
+ * and no floor. */
+#define U_COURSE_SET    (U_AIM_HDG + 6u)
+#define U_COURSE        (U_COURSE_SET + 1u)
+#define U_AIR_FLOOR     (U_COURSE + 2u)
+#define U_END           (U_AIR_FLOOR + 1u)
 _Static_assert(U_END == TAK_UNIT_RECORD_BYTES, "UNIT layout and width disagree");
 
 /* Where leg i of a unit record starts: the first sixteen in their
@@ -535,6 +541,7 @@ _Static_assert(P_END == TAK_PROJ_RECORD_BYTES, "PROJ layout and width disagree")
 #define F_FX         34u
 #define F_SPARK      35u
 #define F_ANIM_ON    36u   /* bit 0 the sequence, 1 the front flame, 2 the back */
+#define F_SWEPT      37u   /* 0 in an older record */
 #define F_ANIM_FRAME 38u
 #define F_ANIM_WAIT  40u
 #define F_FRONT_FRAME 42u
@@ -660,7 +667,7 @@ _Static_assert(CT_END == TAK_COB_THREAD_BYTES,
 #define VER_THMB 1
 #define VER_STRT 1
 #define VER_SUMM 1
-#define VER_UNIT 23
+#define VER_UNIT 24
 #define VER_UPTH 1
 #define VER_UCOB 1
 #define VER_PROJ 5
@@ -1285,6 +1292,9 @@ static void encode_unit(uint8_t *r, const Unit *u, const DefOrdinals *o) {
     tak_put_u8(r + U_DEATH_DONE, u->death_finished);
     tak_put_u8(r + U_MAGIC_FADE, u->magic_death_fade);
     tak_put_u32(r + U_PASS_ID, u->pass_id);
+    tak_put_u8(r + U_COURSE_SET, 2);
+    tak_put_u16(r + U_COURSE, u->course);
+    tak_put_u8(r + U_AIR_FLOOR, u->air_floor);
     for (int s = 0; s < 3; s++)
         tak_put_u32(r + U_SLOT_ID + 4u * (unsigned)s, u->slot_id[s]);
     /* Bits 3-4 hold a held order's facing. */
@@ -1567,6 +1577,10 @@ static int decode_unit(Unit *u, const uint8_t *r, const TAK_SaveGame *sg,
     u->death_finished = tak_get_u8(r + U_DEATH_DONE);
     u->magic_death_fade = tak_get_u8(r + U_MAGIC_FADE);
     u->pass_id = tak_get_u32(r + U_PASS_ID);
+    u->course = tak_get_u8(r + U_COURSE_SET) == 2
+              ? tak_get_u16(r + U_COURSE)
+              : (uint16_t)(int32_t)(u->heading * (65536.0f / 6.2831853f));
+    u->air_floor = tak_get_u8(r + U_AIR_FLOOR);
     for (int s = 0; s < 3; s++)
         u->slot_id[s] = tak_get_u32(r + U_SLOT_ID + 4u * (unsigned)s);
     uint8_t summons = tak_get_u8(r + U_BUILD_ENDLESS);
@@ -2236,6 +2250,7 @@ static void encode_feature(uint8_t *r, const struct MapFeature *f,
     tak_put_u32(r + F_FX_SERIAL, f->fx_serial);
     tak_put_u8(r + F_RUBBLE, f->rubble);
     tak_put_u8(r + F_SPARKS, f->sparks);
+    tak_put_u8(r + F_SWEPT, f->swept);
 }
 
 static void decode_feature(struct MapFeature *f, const uint8_t *r,
@@ -2271,6 +2286,7 @@ static void decode_feature(struct MapFeature *f, const uint8_t *r,
     f->fx_serial = tak_get_u32(r + F_FX_SERIAL);
     f->rubble = tak_get_u8(r + F_RUBBLE) & 1u;
     f->sparks = tak_get_u8(r + F_SPARKS);
+    f->swept = tak_get_u8(r + F_SWEPT);
 }
 
 /* ── fog ──────────────────────────────────────────────────────────── */

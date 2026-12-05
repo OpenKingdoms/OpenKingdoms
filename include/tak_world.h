@@ -236,6 +236,9 @@ typedef struct GameWorld {
         /* Sparks a burning feature throws after the one spark counts
          * down to, under the remastered rules (D-036). */
         uint8_t  sparks;
+        /* Ticks left of the whiteout a finished sweep starts. The
+         * feature keeps its cells and takes no orders until it ends. */
+        uint8_t  swept;
     } *features;
     int        feature_count;
     int        feature_cap;   /* allocated entries; >= feature_count */

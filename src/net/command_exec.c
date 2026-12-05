@@ -13,9 +13,11 @@
 #include "tak_battle_config.h"
 #include "tak_economy.h"
 #include "tak_fog.h"
+#include "tak_trig.h"
 #include "tak_unit.h"
 #include "tak_world.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -353,6 +355,58 @@ static int exec_leg(int handle, int kind, const TAK_GameCommand *cmd,
     return Units_OrderLeg(handle, &leg, g_exec_mode);
 }
 
+static const UnitDef *exec_def(int handle) {
+    int n = 0;
+    const Unit *units = Units_GetActive(&n);
+    return handle >= 0 && handle < n ? Units_GetDef(units[handle].def_idx) : NULL;
+}
+
+/* Where slot number `slot` of a flock lies round (x, y), kept on the map:
+ * slot 0 on the point and ring r, of 6r slots, r spacings out. */
+static void exec_air_slot(int slot, int spacing, int32_t *x, int32_t *y) {
+    if (slot <= 0 || spacing <= 0) return;
+    /* Ring r starts at slot 1 + 3r(r - 1). */
+    int r = 1;
+    while (1 + 3 * r * (r + 1) <= slot) r++;
+    int j = slot - (1 + 3 * r * (r - 1));
+    float a = 6.2831853f * (float)j / (float)(6 * r);
+    float reach = (float)(r * spacing);
+    const GameWorld *w = World_Get();
+    int64_t nx = (int64_t)*x + (int32_t)floorf(tak_sinf(a) * reach + 0.5f);
+    int64_t ny = (int64_t)*y + (int32_t)floorf(-tak_cosf(a) * reach + 0.5f);
+    int64_t max_x = w && w->map_pixels_w > 0 ? w->map_pixels_w - 1 : INT32_MAX;
+    int64_t max_y = w && w->map_pixels_h > 0 ? w->map_pixels_h - 1 : INT32_MAX;
+    *x = (int32_t)(nx < 0 ? 0 : nx > max_x ? max_x : nx);
+    *y = (int32_t)(ny < 0 ? 0 : ny > max_y ? max_y : ny);
+}
+
+/* Flyers sent to one point each take a slot round it, where the original
+ * has them contend for the point (M-017). Gives the slots' spacing, a
+ * footprint and a cell, or 0 with under two flyers in the command. */
+static int exec_air_group(int count) {
+    int flyers = 0, widest = 1;
+    for (int i = 0; i < count; i++) {
+        const UnitDef *d = exec_def(g_exec_handles[i]);
+        if (!d || !d->can_fly) continue;
+        flyers++;
+        if (d->footprint_x > widest) widest = d->footprint_x;
+        if (d->footprint_z > widest) widest = d->footprint_z;
+    }
+    return flyers < 2 ? 0 : widest * 16 + 16;
+}
+
+/* A plain move for one unit of a command, a flyer of a group to its
+ * slot. *next is the next slot to deal. */
+static int exec_plain_move(int handle, const TAK_GameCommand *cmd, int mode,
+                           int spacing, int *next) {
+    TAK_GameCommand c = *cmd;
+    const UnitDef *d = exec_def(handle);
+    if (spacing > 0 && d && d->can_fly)
+        exec_air_slot((*next)++, spacing, &c.target_x, &c.target_y);
+    return mode ? exec_leg(handle, UNIT_LEG_MOVE, &c, -1)
+                : Units_OrderMove(handle, c.target_x, c.target_y);
+}
+
 /* How many a factory command names, TAK_FACTORY_ALL standing for the
  * original's ten million. */
 static int exec_factory_count(const TAK_GameCommand *cmd) {
@@ -368,13 +422,13 @@ static int exec_unit_command(const TAK_GameCommand *cmd, int count) {
     g_exec_mode = mode;
 
     switch (cmd->type) {
-        case TAK_CMD_MOVE:
+        case TAK_CMD_MOVE: {
+            int spacing = exec_air_group(count), next = 0;
             for (int i = 0; i < count; i++)
-                applied += mode
-                    ? exec_leg(g_exec_handles[i], UNIT_LEG_MOVE, cmd, -1)
-                    : Units_OrderMove(g_exec_handles[i],
-                                      cmd->target_x, cmd->target_y);
+                applied += exec_plain_move(g_exec_handles[i], cmd, mode,
+                                           spacing, &next);
             break;
+        }
         case TAK_CMD_MOVE_FORMATION: {
             /* The group is the seat's and the number the sender gave the
              * move, so the commands of one big move keep one pace. The

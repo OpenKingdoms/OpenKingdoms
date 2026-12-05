@@ -156,8 +156,16 @@ int  Features_FindAnimatableAt(const struct GameWorld *world,
  * shift down by one and the cell stops blocking movement and drawing
  * from the next query on. Returns 0 on success. */
 int  Features_RemoveInstance(struct GameWorld *world, int idx);
-/* Features_RemoveInstance for a builder that swept the instance away. */
+/* A finished sweep whites the feature out where it stood, a unit
+ * whiteout's fade. It keeps its cells and takes no orders through it,
+ * then goes. The work takes one of the original's frames an `energy`. */
+#define FEATURE_SWEPT_TICKS 68
+#define FEATURE_SWEEP_TICKS_PER_ENERGY 2
+int  Features_BeginSweep(struct GameWorld *world, int idx);
+/* Features_RemoveInstance for a sweep's whiteout that has ended. */
 int  Features_SweepInstance(struct GameWorld *world, int idx);
+/* Ticks left of instance `idx`'s sweep whiteout, 0 when it has none. */
+int  Features_InstanceSwept(const struct GameWorld *world, int idx);
 
 /* What happens to a placed feature, told to a host that draws more than
  * the original. idx is the instance when it happened. A dead or burnt

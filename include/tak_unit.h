@@ -74,6 +74,7 @@ typedef struct UnitMeshNode {
     uint8_t emit_count;         /* of the piece's first two vertices, below */
     uint8_t _pad;
     float   offset[3];          /* static offset from parent (TA units) */
+    float   half_xz[2];         /* the piece's own vertices' half extents, x and z */
     /* The piece's first two 3DO vertices, node-local: a wake or thrust
      * runs from one toward the other. */
     float   emit[2][3];
@@ -473,6 +474,8 @@ typedef struct ProjectileEffect {
     uint8_t  under;
     /* A ring particle on the far side of its unit, drawn before the units. */
     uint8_t  behind;
+    /* A sparkle's unit's stable id, so a reused slot does not claim it. */
+    uint32_t ring_owner_id;
     /* Provisional: a soft oblong of light, no picture, its half width
      * and height in px. 0 for any other effect. */
     uint8_t  glow_w, glow_h;
@@ -650,6 +653,8 @@ typedef struct UnitDef {
      * none never turns its body onto what it shoots (legacy:162866,
      * legacy:249301-249306). */
     float    turn_in_place_rate;
+    /* bankscale, how far a flyer is drawn rolled into its turns. */
+    float    bank_scale;
 
     /* Capability bitmask — drives which action buttons appear when
      * this unit is selected (legacy:150627+, where each bit of the
@@ -1013,6 +1018,10 @@ typedef struct UnitMoveLeg {
  * under it straight away, with no glide (legacy:24296-24382). */
 #define UNIT_AIR_LOOK    5
 
+/* Set in Unit.air_band once a flyer's move has given its point up for
+ * its ring, which the low bits give in 16 px (M-017). */
+#define UNIT_AIR_BAND_RING 0x80u
+
 /* Unit.hover_state, the hover attack's stages (legacy:30164-30449):
  * closing to within its distance plus 160 px, a point to pick next
  * frame, holding it until a look, a random bearing to pick next frame,
@@ -1149,14 +1158,23 @@ typedef struct Unit {
      * legacy:24297-24399). air_crowd is the crowd score, air_mode a
      * UNIT_AIR_* leg flown to (air_x, air_y) until within air_reach px,
      * and air_circles counts the circles flown round (air_ox, air_oy) at
-     * bearing air_bearing while no landing spot is clear. air_band is
-     * how near its point a move ends, in 16 px, 0 before it is drawn,
-     * and air_hold the frames before the move may end or, once it has,
-     * before the flyer may land. */
+     * bearing air_bearing while no landing spot is clear. air_band's
+     * low bits are the ring a move falls back to, in 16 px: rand(5) + 5,
+     * or 1 for a product off its factory, which draws none. 0 is not yet
+     * drawn, and UNIT_AIR_BAND_RING is set once the move has given its
+     * point up for the ring (M-017). On a patrol it is the draw of the
+     * point the leg makes for, 1 to 127, and every order clears it.
+     * air_hold is the frames before the move may end or, once it has,
+     * before the flyer may land. course is the way it travels, 65536ths
+     * of a turn, which its heading turns onto and need not match
+     * (flyer_seek). air_floor is the floor it last flew over plus 1, 0
+     * when down, so it keeps its height where the floor steps (D-060). */
     int8_t     air_crowd;
     uint8_t    air_mode;
     uint8_t    air_band;
     uint8_t    air_hold;
+    uint8_t    air_floor;
+    uint16_t   course;
     uint8_t    air_reach;
     uint8_t    air_circles;
     uint16_t   air_bearing;
@@ -1712,6 +1730,9 @@ float             Units_SiteHeight(const struct GameWorld *w, int def_idx,
 /* How opaque a unit is drawn, 0..255: a ghost at half (legacy:197442-197457,
  * legacy:372436-372441), or 255. */
 int               Units_DrawnAlpha(const Unit *u);
+/* The roll a unit is drawn at: its own and a flyer's bank into its turn.
+ * Drawing only. */
+float             Units_DrawRoll(const Unit *u);
 
 /* Test hook: the height a unit stands at for the simulation, its shots
  * and the shots aimed at it. -1 for a bad handle. */
@@ -2105,6 +2126,10 @@ int               Units_DebugHealthBarRect(int handle, SDL_Rect *out);
 int               Units_GetHealthBarsOn(void);
 /* The unit's own mana reserve. Returns 0 for a unit without one. */
 int               Units_GetMana(int handle, float *out_cur, float *out_max);
+/* What one shot of weapon `slot` costs this unit in mana, a veteran's
+ * discount taken off, in whole mana and at least 1 from a player's pool.
+ * 0 for a weapon that costs none. */
+float             Units_ShotManaCost(int handle, int slot);
 /* The scales a mission's script sets with SetAttribute, in percent.
  * A set clamps to 1..10000. 100 is the unit as authored. */
 int               Units_SetAttackPercent(int handle, int pct);
@@ -2228,9 +2253,8 @@ int               Units_IsUnderConstruction(int handle);
  * none has loaded. */
 int               Units_ConstructFxFrames(const char *side_prefix);
 /* The build sparkles a site carries: how many are playing on it now,
- * and how many its ring holds (legacy:198576). */
+ * and its ring's radius in px. */
 int               Units_DebugBuildSparkles(int handle);
-int               Units_DebugBuildSparkleCap(int handle);
 int               Units_DebugBuildSparkleRadius(int handle);
 int               Units_CanStandAt(int handle, int32_t x, int32_t y);
 /* Veteran rank 0..10 (0 = not a veteran). */
@@ -2247,6 +2271,9 @@ int               Units_CanHelpBuild(int helper, int frame);
 int               Units_ToggleSelfDestruct(const int *handles, int n);
 /* 1 while the unit counts down to its self destruct. */
 int               Units_SelfDestructing(int handle);
+/* The self destruct goes off now, as a mission's `d` order has it.
+ * Returns the handle, or -1 when there is no live finished unit there. */
+int               Units_SelfDestructNow(int handle);
 /* The cloak order, on or off, for a unit that can cloak. Returns 1 when
  * it was taken. */
 int               Units_OrderCloak(int handle, int on);
