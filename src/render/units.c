@@ -1942,6 +1942,7 @@ static int spawn_projectile(int32_t x, int32_t y,
     }
     Projectile *p = &g_projectiles[slot];
     int drop_frames = 0;
+    float line_ticks = -1.0f;   /* a shot sent along its 3D line: its time there */
     p->world_x = x;
     p->world_y = y;
     float dx = (float)(tx - x);
@@ -2130,16 +2131,20 @@ static int spawn_projectile(int32_t x, int32_t y,
              * stretches a lobbed shot's flight time. */
             p->speed_ppt  = p->speed_ppt * (cp > 0.05f ? cp : 0.05f);
         } else if (meets && lw && p->speed_ppt > 0.0f &&
-                   (len >= 1.0f || source_weapon->los_kind == 2)) {
+                   (len >= 1.0f || source_weapon->los_kind == 2 ||
+                    p->turn_rate)) {
             /* Any other shot flies straight from the muzzle to the point
              * it aims at (legacy:246851-246866). */
             float rise = shot_aim_height(lw, tx, ty, target_handle) - p->height;
             float line = sqrtf(len * len + rise * rise);
-            if ((p->mind_control || source_weapon->los_kind == 2) &&
-                line >= 1.0f) {
+            if ((p->mind_control || source_weapon->los_kind == 2 ||
+                 p->turn_rate) && line >= 1.0f) {
                 /* weaponvelocity along the line, so a steep shot crosses
                  * the ground slower (legacy:246885-246892). A flame's
                  * front too, which may fall straight down. */
+                /* A guided shot leaves along its line too, straight up or
+                 * down at a target overhead. */
+                line_ticks = line / p->speed_ppt;
                 p->vel_up_ppt = rise * p->speed_ppt / line;
                 p->speed_ppt  = p->speed_ppt * len / line;
             } else if (len >= 1.0f) {
@@ -2153,7 +2158,8 @@ static int spawn_projectile(int32_t x, int32_t y,
 
     /* TTL = 1.5× the time to traverse the initial distance, so a
      * projectile whose target dodges out of the way still despawns. */
-    int ttl = (int)(len / (p->speed_ppt > 0 ? p->speed_ppt : 1) * 1.5f);
+    int ttl = (int)((line_ticks >= 0.0f ? line_ticks
+                     : len / (p->speed_ppt > 0 ? p->speed_ppt : 1)) * 1.5f);
     if (ttl < 30) ttl = 30;
     if (ttl > 1200) ttl = 1200;   /* slow weapons at long range */
     /* A dropped shot lives through its fall, however short its run. */
@@ -2992,7 +2998,8 @@ static void note_blast(const Projectile *p, const Unit *victim,
     b.height = p->height;
     float dx = p->dir_x * p->speed_ppt, dy = p->dir_y * p->speed_ppt;
     float up = p->vel_up_ppt;
-    if ((p->is_beam && !flame_front_flies(p)) || p->speed_ppt <= 0.0f) {
+    if ((p->is_beam && !flame_front_flies(p)) ||
+        (p->speed_ppt <= 0.0f && p->vel_up_ppt == 0.0f)) {
         /* A beam goes from the muzzle to where its ray stopped. */
         dx = (float)(p->world_x - p->src_x);
         dy = (float)(p->world_y - p->src_y);
@@ -4180,35 +4187,57 @@ static void wander_launch(int slot, const UnitWeapon *wp, const Unit *u,
     wander_note_heading(p);
 }
 
-/* A guided shot turns onto its live target by at most its turn rate a
- * frame (legacy:248046-248085). Aiming the climb at the target at once is
- * ours: the original turns its 3D line as a whole. */
+/* A guided shot turns its 3D line onto its live target by at most its
+ * turn rate a frame (legacy:248046-248085), keeping its speed along that
+ * line as Total Annihilation's missiles do. */
 static void guided_steer(Projectile *p, const GameWorld *gw) {
     if (!p->turn_rate || p->target < 0 || p->target >= g_unit_count) return;
+    if (!gw) return;
     const Unit *t = &g_units[p->target];
     if (t->alive != 1) return;
     float dx = (float)t->world_x - ((float)p->world_x + p->sub_x);
     float dy = (float)t->world_y - ((float)p->world_y + p->sub_y);
-    float run = sqrtf(dx * dx + dy * dy);
-    if (run < 1.0f) return;
-    float cur = tak_atan2f(p->dir_x, -p->dir_y);
-    float delta = tak_atan2f(dx, -dy) - cur;
-    while (delta >  3.14159265f) delta -= 6.2831853f;
-    while (delta < -3.14159265f) delta += 6.2831853f;
+    float dz = shot_aim_height(gw, t->world_x, t->world_y, p->target) - p->height;
+    float wl = sqrtf(dx * dx + dy * dy + dz * dz);
+    float cx = p->dir_x * p->speed_ppt, cy = p->dir_y * p->speed_ppt;
+    float cz = p->vel_up_ppt;
+    float v3 = sqrtf(cx * cx + cy * cy + cz * cz);
+    if (wl < 1.0f || v3 <= 0.0f) return;
+    cx /= v3; cy /= v3; cz /= v3;
+    float wx = dx / wl, wy = dy / wl, wz = dz / wl;
+    float dot = cx * wx + cy * wy + cz * wz;
+    float ox = wx - dot * cx, oy = wy - dot * cy, oz = wz - dot * cz;
+    float ol = sqrtf(ox * ox + oy * oy + oz * oz);
     float step = (float)p->turn_rate * (3.14159265f / 180.0f) / 60.0f;
-    if (delta > step) delta = step;
-    if (delta < -step) delta = -step;
-    if (delta != 0.0f) {
-        cur += delta;
-        p->dir_x = tak_sinf(cur);
-        p->dir_y = -tak_cosf(cur);
+    float nx = wx, ny = wy, nz = wz;
+    if (tak_atan2f(ol, dot) > step) {
+        /* Straight away, any way square to its line will do. */
+        if (ol < 1e-6f) {
+            ox = -p->dir_y;
+            oy = p->dir_x;
+            oz = 0.0f;
+            ol = sqrtf(ox * ox + oy * oy);
+        }
+        float cs = tak_cosf(step), sn = tak_sinf(step) / ol;
+        nx = cs * cx + sn * ox;
+        ny = cs * cy + sn * oy;
+        nz = cs * cz + sn * oz;
+        /* Nearly straight away, o keeps a trace along c. */
+        float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+        nx /= nl;
+        ny /= nl;
+        nz /= nl;
     }
-    if (gw) {
-        float rise = shot_aim_height(gw, t->world_x, t->world_y, p->target) - p->height;
-        p->vel_up_ppt = rise * p->speed_ppt / run;
+    /* Straight up or down it keeps its last heading to turn on from. */
+    float nh = sqrtf(nx * nx + ny * ny);
+    if (nh > 1e-4f) {
+        p->dir_x = nx / nh;
+        p->dir_y = ny / nh;
     }
+    p->speed_ppt = v3 * nh;
+    p->vel_up_ppt = v3 * nz;
     if (p->spin_pitch == 0.0f && p->spin_heading == 0.0f && p->spin_roll == 0.0f) {
-        p->heading = cur;
+        p->heading = tak_atan2f(p->dir_x, -p->dir_y);
         p->pitch = tak_atan2f(p->vel_up_ppt, p->speed_ppt);
     }
 }
