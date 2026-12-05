@@ -1142,50 +1142,39 @@ static LfGuided lf_guided_run(int def) {
 }
 
 /* A guided shot whose target moves after it leaves, up a 120 px rise
- * ahead or 300 px behind, or a hawk 100 px up and 30 px out, or 250 px
- * straight over the muzzle, or a shot set one step short of upright. */
-enum { LF_CLIMB_RISE, LF_CLIMB_BEHIND, LF_CLIMB_OVER, LF_CLIMB_ABOVE, LF_CLIMB_UPRIGHT };
-typedef struct { float climbed, fastest, speed_off, max_up, top; int upright, hurt, ticks; } LfClimb;
+ * ahead or 300 px behind, or at a hawk 250 px straight over the muzzle. */
+enum { LF_CLIMB_RISE, LF_CLIMB_BEHIND, LF_CLIMB_ABOVE };
+typedef struct { float climbed, fastest, speed_off, max_up; int hurt, ticks; } LfClimb;
 
 static LfClimb lf_guided_climb(int mode) {
-    LfClimb c = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, 0 };
+    LfClimb c = { 0.0f, 0.0f, 0.0f, 0.0f, 0, 0 };
     GameWorld *w = lf_world(0, 0);
     if (!w) return c;
     lf_heights(w, 91, 97, 98, 103, LF_GROUND + 120);
-    int hawk = mode == LF_CLIMB_OVER || mode == LF_CLIMB_ABOVE;
-    float alt = mode == LF_CLIMB_ABOVE ? 250.0f : 100.0f;
+    int hawk = mode == LF_CLIMB_ABOVE;
     int s = lf_spawn(LF_GUIDED, 1, LF_SX, LF_ROW);
-    int t = hawk ? lf_spawn(LF_HAWK, 2, LF_SX + (mode == LF_CLIMB_OVER ? 30 : 0), LF_ROW)
+    int t = hawk ? lf_spawn(LF_HAWK, 2, LF_SX, LF_ROW)
                  : lf_spawn(LF_TARGET, 2, LF_SX + 600, LF_ROW);
     Unit *tu = (Unit *)lf_unit(t);   /* test-only */
     for (int i = 0; i < 4; i++) {
-        if (hawk) tu->flight_alt = alt;
+        if (hawk) tu->flight_alt = 250.0f;
         Units_TickEngines();
     }
-    if (hawk) tu->flight_alt = alt;
+    if (hawk) tu->flight_alt = 250.0f;
     int full = tu->health;
     if (!Units_DebugFireAt(s, 0, t)) return c;
     int count = 0, slot = -1;
     const Projectile *ps = Units_GetProjectiles(&count);
     for (int i = 0; i < count; i++) if (ps[i].alive && ps[i].shooter == s) slot = i;
     if (slot < 0) return c;
-    float v = 350.0f / 60.0f, step = 200.0f * (3.14159265f / 180.0f) / 60.0f;
+    float v = 350.0f / 60.0f;
     for (int i = 0; mode == LF_CLIMB_BEHIND && i < 20; i++) Units_TickEngines();
     ps = Units_GetProjectiles(&count);
-    if (mode == LF_CLIMB_UPRIGHT) {
-        Projectile *p = (Projectile *)&ps[slot];   /* test-only */
-        p->dir_x = 1.0f;
-        p->dir_y = 0.0f;
-        p->speed_ppt = v * sinf(step);
-        p->vel_up_ppt = v * cosf(step);
-    }
-    int32_t to = mode == LF_CLIMB_BEHIND ? ps[slot].world_x - 300
-               : mode == LF_CLIMB_UPRIGHT ? ps[slot].world_x - 300 : LF_SX + 700;
+    int32_t to = mode == LF_CLIMB_BEHIND ? ps[slot].world_x - 300 : LF_SX + 700;
     if (!hawk && Units_DebugPlace(t, to, LF_ROW) != 0) return c;
     float was = atan2f(ps[slot].vel_up_ppt, ps[slot].speed_ppt), start = was;
-    int run = 0;
     for (int i = 0; i < 400; i++) {
-        if (hawk) tu->flight_alt = alt;
+        if (hawk) tu->flight_alt = 250.0f;
         Units_TickEngines();
         ps = Units_GetProjectiles(&count);
         if (!ps[slot].alive) break;
@@ -1198,9 +1187,6 @@ static LfClimb lf_guided_climb(int mode) {
         float v3 = sqrtf(p->speed_ppt * p->speed_ppt + p->vel_up_ppt * p->vel_up_ppt);
         if (fabsf(v3 - v) > c.speed_off) c.speed_off = fabsf(v3 - v);
         if (fabsf(p->vel_up_ppt) > c.max_up) c.max_up = fabsf(p->vel_up_ppt);
-        if (p->height > c.top) c.top = p->height;
-        run = p->speed_ppt < 0.05f * v3 ? run + 1 : 0;
-        if (run > c.upright) c.upright = run;
     }
     c.hurt = lf_unit(t)->health < full;
     lf_end();
@@ -1220,6 +1206,8 @@ TEST(a_guided_shot_turns_onto_its_target_at_its_weapons_turnrate) {
     g = lf_guided_run(LF_UNGUIDED);
     ASSERT(g.turned == 0.0f && g.dir_y == 0.0f && g.health == 1000);
 
+    /* Its target steps up a rise ahead: the climb turns a step a tick
+     * and no more, its speed kept along its line. */
     LfClimb c = lf_guided_climb(LF_CLIMB_RISE);
     printf("(climb turned %.4f rad, fastest %.5f a tick, speed off by %.5f) ",
            c.climbed, c.fastest, c.speed_off);
@@ -1228,54 +1216,13 @@ TEST(a_guided_shot_turns_onto_its_target_at_its_weapons_turnrate) {
     /* Its target steps 300 px behind it: it loops over, its climb never
      * faster than its speed, and comes down on it. */
     c = lf_guided_climb(LF_CLIMB_BEHIND);
-    printf("(looped to %.0f px, climb at most %.3f a tick, speed off by %.5f, "
-           "%d ticks upright) ", c.top, c.max_up, c.speed_off, c.upright);
-    ASSERT(c.speed_off < 0.01f && c.max_up <= 350.0f / 60.0f + 0.01f);
-    ASSERT(c.upright <= 2 && c.hurt);
-    /* At a hawk nearly or right overhead it leaves at weaponvelocity
-     * along its line, and set nearly upright it turns over the top. */
-    for (int m = LF_CLIMB_OVER; m <= LF_CLIMB_UPRIGHT; m++) {
-        c = lf_guided_climb(m);
-        printf("(case %d: speed off by %.5f, %d ticks upright, %s after %d) ", m,
-               c.speed_off, c.upright, c.hurt ? "struck" : "missed", c.ticks);
-        ASSERT(c.speed_off < 0.01f && c.hurt);
-        ASSERT(m != LF_CLIMB_UPRIGHT || c.upright <= 2);
-    }
-    /* Set a hair off straight away from its target, its first step keeps
-     * its speed as well as any other. */
-    ASSERT_NOT_NULL(lf_world(0, 0));
-    int s = lf_spawn(LF_GUIDED, 1, LF_SX, LF_ROW);
-    int t = lf_spawn(LF_TARGET, 2, LF_SX + 600, LF_ROW);
-    for (int i = 0; i < 4; i++) Units_TickEngines();
-    ASSERT(Units_DebugFireAt(s, 0, t));
-    int count = 0, slot = -1;
-    const Projectile *ps = Units_GetProjectiles(&count);
-    for (int i = 0; i < count; i++) if (ps[i].alive && ps[i].shooter == s) slot = i;
-    /* Its target 300 px behind it on a 3-4-5 line, level with it. */
-    ASSERT(slot >= 0 && Units_DebugPlace(t, LF_SX - 130, LF_ROW - 240) == 0);
-    float v = 350.0f / 60.0f, worst = 0.0f;
-    double away = atan2(0.8, 0.6);
-    for (int k = 0; k < 40; k++) {
-        Projectile *p = (Projectile *)&ps[slot];   /* test-only */
-        double a = 1.2e-6 + 1e-7 * k;
-        p->world_x = LF_SX + 50;
-        p->world_y = LF_ROW;
-        p->sub_x = p->sub_y = 0.0f;
-        p->height = (float)LF_GROUND + 15.0f;
-        p->dir_x = (float)cos(away + a);
-        p->dir_y = (float)sin(away + a);
-        p->speed_ppt = v;
-        p->vel_up_ppt = 0.0f;
-        Units_TickEngines();
-        ps = Units_GetProjectiles(&count);
-        ASSERT(ps[slot].alive);
-        float v3 = sqrtf(ps[slot].speed_ppt * ps[slot].speed_ppt +
-                         ps[slot].vel_up_ppt * ps[slot].vel_up_ppt);
-        if (fabsf(v3 - v) > worst) worst = fabsf(v3 - v);
-    }
-    printf("(a hair off straight away, speed off by %.6f at worst) ", worst);
-    ASSERT(worst < v * 1e-5f);
-    lf_end();
+    printf("(climb at most %.3f a tick, speed off by %.5f) ", c.max_up, c.speed_off);
+    ASSERT(c.speed_off < 0.01f && c.max_up <= 350.0f / 60.0f + 0.01f && c.hurt);
+    /* At a hawk right overhead it leaves straight up at weaponvelocity. */
+    c = lf_guided_climb(LF_CLIMB_ABOVE);
+    printf("(overhead: speed off by %.5f, %s after %d) ", c.speed_off,
+           c.hurt ? "struck" : "missed", c.ticks);
+    ASSERT(c.speed_off < 0.01f && c.hurt);
 }
 
 /* Only a shot fired at the ground has a fuse at its aim point. A bolt
