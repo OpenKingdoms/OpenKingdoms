@@ -425,6 +425,10 @@ static int test_every_subsystem_contributes(void) {
          g_units[0].air_mode = 0);
     POKE("move ring", g_units[0].air_band = 6, g_units[0].air_band = 0);
     POKE("frames held", g_units[0].air_hold = 3, g_units[0].air_hold = 0);
+    POKE("floor flown over", g_units[0].air_floor = 9, g_units[0].air_floor = 0);
+    g_units[0].flying = 1;
+    POKE("a flyer's course", g_units[0].course = 0x1234, g_units[0].course = 0);
+    g_units[0].flying = 0;
     g_units[0].air_mode = UNIT_AIR_SPOT;
     POKE("air leg reach", g_units[0].air_reach = 8, g_units[0].air_reach = 0);
     POKE("air leg point", g_units[0].air_x = 77, g_units[0].air_x = 0);

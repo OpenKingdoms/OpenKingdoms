@@ -966,7 +966,7 @@ static int hud_weapon_button_state(int slot) {
     if (!sel || n <= 0) return -1;
     float mana = 0.0f, mana_max = 0.0f;
     Units_GetMana(sel[0], &mana, &mana_max);
-    if (mana < (float)def->weapons[slot].mana_per_shot) return 0;
+    if (mana < Units_ShotManaCost(sel[0], slot)) return 0;
     return Units_GetSelectedWeaponSlot() == slot ? 1 : 2;
 }
 
