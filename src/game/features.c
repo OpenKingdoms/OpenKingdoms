@@ -397,11 +397,15 @@ int Features_InstanceCentre(const struct GameWorld *world, int idx,
 }
 
 int Features_InstanceShown(const struct GameWorld *world, int idx) {
+    if (!Features_InstanceInSight(world, idx)) return 0;
+    return !world->features[idx].swept;   /* drawn as its whiteout */
+}
+
+int Features_InstanceInSight(const struct GameWorld *world, int idx) {
     if (!world || !world->features) return 0;
     if (idx < 0 || idx >= world->feature_count) return 0;
     const struct MapFeature *mf = &world->features[idx];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-    if (mf->swept) return 0;   /* drawn as its whiteout */
     int fp_x, fp_z;
     Features_InstanceFootprint(world, idx, &fp_x, &fp_z);
     int32_t x0 = (int32_t)mf->tile_x * 16, z0 = (int32_t)mf->tile_z * 16;

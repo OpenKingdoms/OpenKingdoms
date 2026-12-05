@@ -25032,12 +25032,7 @@ static int swept_alpha(const struct MapFeature *mf) {
 /* 1 when feature `i` draws: shown, or swept and where the fog would
  * show it standing, as its whiteout. */
 static int feature_drawn(const struct GameWorld *world, int i) {
-    const struct MapFeature *mf = &world->features[i];
-    if (!mf->swept) return Features_InstanceShown(world, i);
-    const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-    int32_t x = mf->world_x, y = mf->world_y;
-    if (!fd || !fd->object[0]) Features_InstanceCentre(world, i, &x, &y);
-    return Fog_ShowsFeatureAt(world, fd ? fd->no_draw_under_gray : 0, x, y);
+    return Features_InstanceInSight(world, i);
 }
 
 /* A copy of the frame in white with its own coverage kept, to free. */
