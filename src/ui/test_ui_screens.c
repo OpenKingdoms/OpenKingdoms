@@ -4951,8 +4951,9 @@ typedef struct DuelTally {
      * standing: the most at once and the seconds each one more came up. */
     int64_t  regen_s[3];
     int      better_most[3], better_up[3][4];
-    /* The seconds each lodestone upgrade (A-020) began and ended. */
-    int      upg_stage[3], upg_n[3], upg_from[3][8], upg_to[3][8];
+    /* The seconds each lodestone upgrade (A-020) began and ended, and
+     * whether it raised the new building. */
+    int      upg_stage[3], upg_n[3], upg_from[3][8], upg_to[3][8], upg_done[3][8];
 } DuelTally;
 enum { DUEL_HOME, DUEL_ASHORE, DUEL_ABOARD, DUEL_TRANSPORT, DUEL_SHIP, DUEL_FLYER, DUEL_UNKNOWN };
 static char g_duel_names[DUEL_DEFS][16];
@@ -5032,13 +5033,17 @@ static void duel_sample(DuelTally *t, int second) {
     }
     for (int p = 1; p <= 2; p++) {
         if (world) t->regen_s[p] += Economy_GetRegenRate(&world->economy, p);
-        int st = TAK_AI_DebugUpgradeStage(p);
-        if (st != 0 && t->upg_stage[p] == 0 && t->upg_n[p] < 8) {
+        int st = TAK_AI_DebugUpgradeStage(p), done = TAK_AI_DebugCount(p, TAK_AI_COUNT_UPGRADES);
+        int k = t->upg_n[p] - 1;
+        if (k >= 0 && t->upg_to[p][k] < 0 && (st == 0 || done > t->upg_done[p][k])) {
+            t->upg_to[p][k] = second;
+            t->upg_done[p][k] = done > t->upg_done[p][k];
+        }
+        if (st != 0 && (k < 0 || t->upg_to[p][k] >= 0) && t->upg_n[p] < 8) {
             t->upg_from[p][t->upg_n[p]] = second;
+            t->upg_done[p][t->upg_n[p]] = done;
             t->upg_to[p][t->upg_n[p]++] = -1;
         }
-        if (st == 0 && t->upg_stage[p] != 0 && t->upg_n[p] > 0)
-            t->upg_to[p][t->upg_n[p] - 1] = second;
         t->upg_stage[p] = st;
         for (int k = t->better_most[p]; k < better[p] && k < 4; k++) t->better_up[p][k] = second;
         if (better[p] > t->better_most[p]) t->better_most[p] = better[p];
@@ -5338,8 +5343,10 @@ static void ai_duel_once(TAK_Platform *platform, int plain_seat, int mask,
                 tally->better_up[p][0], tally->better_up[p][1], tally->better_up[p][2],
                 tally->better_up[p][3]);
         for (int k = 0; k < tally->upg_n[p]; k++)
-            fprintf(stderr, "duel:   seat %d upgrade from %d s to %d s\n", p,
-                    tally->upg_from[p][k], tally->upg_to[p][k]);
+            fprintf(stderr, "duel:   seat %d upgrade from %d s to %d s, %s\n", p,
+                    tally->upg_from[p][k], tally->upg_to[p][k],
+                    tally->upg_to[p][k] < 0 ? "under way" :
+                    tally->upg_done[p][k] ? "raised" : "dropped");
         int64_t fs = tally->home_s[p] + tally->away_s[p];
         fprintf(stderr, "duel:   seat %d lodestones on average %d.%02d of %d pads, at "
                 "5/10/15/20 min %d %d %d %d, fighters at home %d%% of the time, "

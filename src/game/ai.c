@@ -1464,12 +1464,13 @@ static int ai_in_ferry(int p, int i);
 static int ai_riding(int p, int i);
 static int ai_walks_to(const GameWorld *world, const MoveClassDef *mc, int slope,
                        int h, int32_t ax, int32_t ay, int32_t x, int32_t y);
-static int ai_pad_keepers(const Unit *units, int unit_count, int actor_idx,
-                          int *out) {
+static int ai_pad_keepers(const GameWorld *world, const Unit *units, int unit_count,
+                          int actor_idx, int *out) {
     int p = units[actor_idx].player_id, n = 0;
     for (int i = 0; i < unit_count && n < AI_PAD_KEEPERS; i++) {
         const Unit *u = &units[i];
-        if (i == actor_idx || u->alive != UNIT_ALIVE_ACTIVE || u->player_id != p) continue;
+        if (i == actor_idx || u->alive != UNIT_ALIVE_ACTIVE || u->player_id != p ||
+            ai_held(world, i)) continue;
         const UnitDef *d = Units_GetDef(u->def_idx);
         if (!d || !(d->cap_flags & UNIT_CAP_BUILDER) || d->max_velocity <= 0.0f ||
             d->commander || ai_unit_is_monarch(d) || !ai_builder_free(u, d)) continue;
@@ -1498,7 +1499,7 @@ static int ai_try_expand_to_sacred_site(const GameWorld *world,
     AiOnWay on_way;
     ai_on_way_read(units, unit_count, actor->player_id, &on_way);
     int keepers[AI_PAD_KEEPERS];
-    int kept = ai_pad_keepers(units, unit_count, actor_idx, keepers);
+    int kept = ai_pad_keepers(world, units, unit_count, actor_idx, keepers);
 
     /* The nearest pad the builder can walk to (legacy:17327). One it
      * cannot is remembered as failed, which takes it off the plan's
@@ -6871,13 +6872,24 @@ static int ai_upg_claims(int p, int32_t x, int32_t y) {
     return g->stage != AI_UPG_NONE && ai_within(x, y, g->x, g->y, 128);
 }
 
-static void ai_upg_sample(const GameWorld *world, int p, int now) {
+/* The seat's units, counted here rather than through ai_units_of, whose
+ * snapshot a call this early in the think would move for the factories. */
+static int ai_upg_units(const Unit *units, int unit_count, int p) {
+    int n = 0;
+    for (int i = 0; i < unit_count; i++)
+        n += units[i].player_id == p && (units[i].alive == UNIT_ALIVE_ACTIVE ||
+                                         units[i].alive == UNIT_ALIVE_TRANSPORTED);
+    return n;
+}
+
+static void ai_upg_sample(const GameWorld *world, const Unit *units, int unit_count,
+                          int p, int now) {
     AiUpgrade *g = &g_ai_upg[p];
     int last = (g->next + AI_UPG_SAMPLES - 1) % AI_UPG_SAMPLES;
     if (g->at[last] >= 0 && now >= g->at[last] &&
         now - g->at[last] < AI_UPG_SAMPLE_TICKS) return;
     g->at[g->next] = now;
-    g->units[g->next] = ai_units_of(p);
+    g->units[g->next] = ai_upg_units(units, unit_count, p);
     g->losses[g->next] = world->stats[p].losses;
     g->next = (g->next + 1) % AI_UPG_SAMPLES;
 }
@@ -6892,11 +6904,13 @@ static int ai_upg_reading(const AiUpgrade *g, int now, int ago) {
 }
 
 /* More units than 2 minutes ago, and under one loss a second of late. */
-static int ai_upg_calm(const GameWorld *world, int p, int now) {
+static int ai_upg_calm(const GameWorld *world, const Unit *units, int unit_count,
+                       int p, int now) {
     const AiUpgrade *g = &g_ai_upg[p];
     int grown = ai_upg_reading(g, now, AI_UPG_GROWTH_TICKS);
     int lost = ai_upg_reading(g, now, AI_UPG_LOSS_TICKS);
-    if (grown < 0 || lost < 0 || ai_units_of(p) <= g->units[grown]) return 0;
+    if (grown < 0 || lost < 0 || ai_upg_units(units, unit_count, p) <= g->units[grown])
+        return 0;
     int64_t n = (int64_t)world->stats[p].losses - g->losses[lost];
     return n * 60 < (int64_t)(now - g->at[lost]);
 }
@@ -7172,12 +7186,13 @@ static void ai_upgrade_step(const GameWorld *world, const Unit *units, int unit_
     /* Without the tactic the seat keeps no readings, so its state is the
      * same as a build's without it. */
     int on = !(g_ai_tactics_off[p] & TAK_AI_TACTIC_UPGRADE) && !ai_on_mission(world);
-    if (on) ai_upg_sample(world, p, now);
+    if (on) ai_upg_sample(world, units, unit_count, p, now);
     if (g_ai_upg[p].stage != AI_UPG_NONE) {
         ai_upg_advance(units, unit_count, p, now);
         return;
     }
-    if (!on || !g_ai_players[p].base_known || !ai_upg_calm(world, p, now)) return;
+    if (!on || !g_ai_players[p].base_known || !ai_upg_calm(world, units, unit_count, p, now))
+        return;
     ai_upg_start(world, units, unit_count, p, now);
 }
 

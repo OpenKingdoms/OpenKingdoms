@@ -371,13 +371,6 @@ int Units_OrderRepair(int handle, int target_handle) {
     (void)handle; (void)target_handle;
     return 1;
 }
-int Units_NearestFreeSpot(int def_idx, int32_t x, int32_t y, int max_r,
-                          int32_t *out_x, int32_t *out_y) {
-    (void)def_idx; (void)max_r;
-    *out_x = x;
-    *out_y = y;
-    return 1;
-}
 int Occ_QueryTileStatic(const struct GameWorld *w, int tx, int ty, int player_id) {
     (void)w; (void)tx; (void)ty; (void)player_id;
     return 0;
