@@ -1571,18 +1571,21 @@ static void spawn_impact_effect(int explosion_idx, int32_t x, int32_t y,
 #define FX_GLOW_END_F     24    /* the frame it is gone, assumed */
 #define FX_GLOW_DRAW_X256 10    /* its 10% reach across draws in, 256ths a frame */
 #define FX_GLOW_DRAW_Y256 8     /* and down */
-#define FX_GLOW_CORE      9.6f  /* the white core's radius at the Wisp's size, px */
-#define FX_GLOW_CORE_F    8     /* the frame the core starts to shrink */
 #define FX_GLOW_MARGIN    0     /* how far a body's bloom reaches past it, px */
 #define FX_GLOW_TICKS     (FX_GLOW_END_F * 2)
 #define FX_GLOW_ASPECT16  13    /* the Wisp's reach down over across */
 #define FX_GLOW_REACH_X   52    /* the Wisp's 10% reach across, px */
-/* Sizes in 16ths of the Wisp's, by lightmap and by EXPLODE fire class.
- * Measured at 16 (Wisp) and 28 (VERPILL), the rest provisional. */
-static const uint8_t k_glow_lightmap16[4] = { 0, 12, 16, 28 };
+/* Sizes in 16ths of the Wisp's, by lightmap and by EXPLODE fire class. Large
+ * lightmap fitted to the original's grabs, medium and small set from runs near
+ * these sizes. Fire classes fitted to the Wisp and VERPILL, the rest provisional. */
+static const uint8_t k_glow_lightmap16[4] = { 0, 8, 16, 27 };
+/* A lightmap flash's lift in 16ths of the Wisp's: a large one reaches
+ * further but is dimmer than a fire burst of its size. */
+static const uint8_t k_glow_lightmap_root16[4] = { 0, 14, 15, 13 };
 static const uint8_t k_glow_class16[4] = { 12, 16, 21, 28 };
-/* The halo's tint, its lift (51, 43, 53) scaled up. */
-static const uint8_t k_glow_tint[3] = { 243, 205, 252 };
+/* The halo is laid over the ground toward white: the original's flash
+ * lifts sand a quarter as much as grass, as a blend to white does. */
+#define FX_GLOW_GROUND    45    /* the fitted grass's brightness */
 
 /* A body's bloom: FX_BLOOM_RISE px over its outline's middle, to the outline
  * up to VERPILL's size, wider and flatter past it as ARACASTL's (captures). */
@@ -1605,8 +1608,8 @@ static int lightmap_glow(const char *v) {
     return UNIT_GLOW_NONE;
 }
 
-/* The halo's middle lift `age` ticks in, brighter by the root of the size,
- * `root16` sixteenths, as VERPILL's against the Wisp's. */
+/* The halo's middle lift `age` ticks in, `root16` sixteenths of the
+ * Wisp's. */
 static int glow_alpha(int age, int root16) {
     const int f = age / 2;
     if (age < 0 || f >= FX_GLOW_END_F) return 0;
@@ -1627,16 +1630,6 @@ static int glow_reach256(int age, int axis) {
     return k > 80 ? k : 80;
 }
 
-/* The core's radius in 256ths of its first: whole to FX_GLOW_CORE_F, then
- * shrinking to nothing over 13 frames more. */
-static int glow_core256(int age) {
-    const int f = age / 2;
-    if (f == 0) return 170;
-    if (f <= FX_GLOW_CORE_F) return 256;
-    const int k = 256 - (f - FX_GLOW_CORE_F) * 256 / 13;
-    return k > 0 ? k : 0;
-}
-
 /* The halo's falloff: a bell, e to the -2.3026 r2, 0.1 at r = 1, the 10%
  * reach. A short series of a 16th of it, raised to the 16th, so no libm. */
 static float glow_falloff(float r2) {
@@ -1647,13 +1640,19 @@ static float glow_falloff(float r2) {
     return v;
 }
 
-/* A flash with a 10% reach of half_w by half_h px and a size of size16
+/* A flash's lift for a size of size16 sixteenths of the Wisp's, brighter
+ * by the root of the size, as VERPILL's against the Wisp's. */
+static int glow_root16(int size16) {
+    return (int)(4.0f * sqrtf((float)size16) + 0.5f);
+}
+
+/* A flash with a 10% reach of half_w by half_h px and a lift of root16
  * sixteenths of the Wisp's. */
-static void spawn_glow(int half_w, int half_h, int size16, int flat, int32_t x,
-                       int32_t y, int32_t height) {
-    if (half_w <= 0 || half_h <= 0 || size16 <= 0) return;
+static ProjectileEffect *spawn_glow(int half_w, int half_h, int root16, int flat,
+                                    int32_t x, int32_t y, int32_t height) {
+    if (half_w <= 0 || half_h <= 0 || root16 <= 0) return NULL;
     ProjectileEffect *e = proj_effect_slot();
-    if (!e) return;
+    if (!e) return NULL;
     e->world_x = x;
     e->world_y = y;
     e->height = height;
@@ -1661,21 +1660,23 @@ static void spawn_glow(int half_w, int half_h, int size16, int flat, int32_t x,
     e->life_ticks = FX_GLOW_TICKS;
     e->glow_w = (uint8_t)(half_w < 255 ? half_w : 255);
     e->glow_h = (uint8_t)(half_h < 255 ? half_h : 255);
-    e->glow_root16 = (uint8_t)(4.0f * sqrtf((float)size16) + 0.5f);
+    e->glow_root16 = (uint8_t)(root16 < 255 ? root16 : 255);
     e->glow_flat = (uint8_t)flat;
     e->alive = 1;
+    return e;
 }
 
-/* A flash of size16 at its own reach. */
-static void spawn_sized_glow(int size16, int32_t x, int32_t y, int32_t height) {
-    const int w = FX_GLOW_REACH_X * size16 / 16;
-    spawn_glow(w, w * FX_GLOW_ASPECT16 / 16, size16, 0, x, y, height);
-}
-
-/* A lit weapon's flash, on the ground or the sea where it lands. */
-static void spawn_lightmap_glow(int size, int32_t x, int32_t y) {
+/* A lit weapon's flash, on the ground or the sea under the burst, or at
+ * the burst's height when in_air: the unit struck or dying has flight_alt. */
+static void spawn_lightmap_glow(int size, int32_t x, int32_t y, int in_air,
+                                int32_t air_height) {
     if (size <= UNIT_GLOW_NONE || size > UNIT_GLOW_LARGE) return;
-    spawn_sized_glow(k_glow_lightmap16[size], x, y, unit_fx_height(World_Get(), x, y, 0.0f));
+    const int w = FX_GLOW_REACH_X * k_glow_lightmap16[size] / 16;
+    ProjectileEffect *e =
+        spawn_glow(w, w * FX_GLOW_ASPECT16 / 16, k_glow_lightmap_root16[size], 0, x, y,
+                   in_air ? air_height : unit_fx_height(World_Get(), x, y, 0.0f));
+    /* Under the burst's picture, which shows whole over it in the original. */
+    if (e) e->under = 1;
 }
 
 /* Fitted to captures of the original's TARHEL casting: added at full
@@ -1719,11 +1720,6 @@ static void nimbus_follow(ProjectileEffect *e) {
     e->world_x = u->world_x;
     e->world_y = u->world_y;
     e->height = unit_fx_height(World_Get(), u->world_x, u->world_y, 0.0f);
-}
-
-/* The core's radius in px `age` ticks in, for root16 as glow_alpha's. */
-static int glow_core_px(int age, int root16) {
-    return (int)(FX_GLOW_CORE * (float)root16 / 16.0f * (float)glow_core256(age) / 256.0f);
 }
 
 /* Engine gravity is 0x1fdb in 16.16 per legacy tick (legacy:224904);
@@ -3032,8 +3028,12 @@ static void projectile_impact_fx(const Projectile *p, const Unit *victim) {
     /* A storm's bursts are its drops', none without a drop. */
     if (p->hidden && wp && wp->remote_kind == 2) expl = -1;
     spawn_impact_effect(expl, p->world_x, p->world_y, (int32_t)p->height);
-    /* Provisional: a weapon that names a lightmap flashes where it lands. */
-    if (wp) spawn_lightmap_glow(wp->lightmap, p->world_x, p->world_y);
+    /* Provisional: a weapon that names a lightmap flashes where it lands,
+     * in the air on a flyer by flight_alt, as one landing has flying clear. */
+    if (wp)
+        spawn_lightmap_glow(wp->lightmap, p->world_x, p->world_y,
+                            victim && victim->flight_alt > 0.0f,
+                            (int32_t)p->height);
 }
 
 static int projectile_height_inside_flyer(const Unit *v, float height);
@@ -3154,7 +3154,8 @@ static void unit_death_blast(Unit *u, int handle) {
     play_projectile_hit_sound(&b, NULL);
     blast_shake_at(b.world_x, b.world_y, wp->shake_magnitude, wp->shake_duration);
     spawn_impact_effect(b.explosion_idx, b.world_x, b.world_y, (int32_t)b.height);
-    spawn_lightmap_glow(wp->lightmap, b.world_x, b.world_y);
+    spawn_lightmap_glow(wp->lightmap, b.world_x, b.world_y,
+                        u->flight_alt > 0.0f, (int32_t)b.height);
     apply_projectile_area_damage(&b);
     blast_scenery(&b, -1);
 }
@@ -13020,7 +13021,7 @@ static void cob_host_explode(void *user, int node, int32_t how) {
         const int gw = FX_GLOW_REACH_X * size16 / 16, gh = gw * FX_GLOW_ASPECT16 / 16;
         spawn_glow(bloom_reach(gw, b[2], FX_BLOOM_FIT_W, FX_BLOOM_WIDEN16, FX_BLOOM_MAX_W),
                    bloom_reach(gh, b[3], FX_BLOOM_FIT_H, FX_BLOOM_TALLEN16, FX_BLOOM_MAX_H),
-                   size16,
+                   glow_root16(size16),
                    b[2] > FX_BLOOM_FIT_W,
                    u->world_x + b[0], u->world_y + b[1] - FX_BLOOM_RISE, base);
     }
@@ -23541,7 +23542,7 @@ static int proj_sprite_ensure(TAK_Platform *plat, int sprite_idx) {
 }
 
 /* The provisional flash's pictures and the renderer they were made for. */
-static GPU_Texture *g_glow_tex[3];
+static GPU_Texture *g_glow_tex[2];
 static uint32_t     g_glow_gen;
 
 /* Drop every cached strip texture and retire the epoch. Called from
@@ -23564,7 +23565,7 @@ static void proj_art_release_textures(void) {
         ps->owner = NULL;
         ps->owner_gen = 0;
     }
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 2; k++) {
         if (g_glow_tex[k] && g_glow_gen == g_live_renderer_gen && g_live_renderer_gen != 0)
             SDL_DestroyTexture(GPU_TextureSDL(g_glow_tex[k]));
         GPU_AbandonTexture(g_glow_tex[k]);
@@ -23767,15 +23768,15 @@ static void blit_sparkle(TAK_Platform *plat, ProjSpriteArt *ps,
  * through as the original's do, fitted on a burning ARAKEEP. */
 #define DAMAGE_FLAME_ALPHA 128
 
-/* The flash's white halo bell (0), core disc (1) and a body's flatter bloom
- * (2), stretched to each. The halo's square is 1.25 of its 10% reach. */
+/* The flash's white halo bell (0) and a body's flatter bloom (1),
+ * stretched to each. The halo's square is 1.25 of its 10% reach. */
 #define GLOW_TEX 64
 #define GLOW_TEX_REACH 1.25f
 
 static GPU_Texture *glow_texture(TAK_Platform *plat, int which) {
     if (g_live_renderer_gen == 0) return NULL;
     if (g_glow_gen != g_live_renderer_gen) {
-        for (int k = 0; k < 3; k++) {
+        for (int k = 0; k < 2; k++) {
             GPU_AbandonTexture(g_glow_tex[k]);
             g_glow_tex[k] = NULL;
         }
@@ -23790,16 +23791,14 @@ static GPU_Texture *glow_texture(TAK_Platform *plat, int which) {
             const float r = sqrtf(fx * fx + fy * fy);
             float v = 0.0f;
             const float rr = r * GLOW_TEX_REACH;
-            if (which == 0 && r < 1.0f) v = glow_falloff(rr * rr);
-            else if (which == 2 && r < 1.0f) v = glow_falloff(rr * rr * rr);
-            else if (which == 1) v = r < 0.85f ? 1.0f : r < 1.0f ? (1.0f - r) / 0.15f : 0.0f;
+            if (r < 1.0f) v = glow_falloff(which ? rr * rr * rr : rr * rr);
             const uint32_t a = (uint32_t)(255.0f * v + 0.5f);
             px[y * GLOW_TEX + x] = (a << 24) | 0x00FFFFFFu;
         }
     g_glow_tex[which] = GPU_UploadRGBA(plat, px, GLOW_TEX, GLOW_TEX);
     if (!g_glow_tex[which]) return NULL;
     GPU_SetTextureFilter(g_glow_tex[which], 1);
-    GPU_SetTextureBlend(g_glow_tex[which], GPU_BLEND_ADD);
+    GPU_SetTextureBlend(g_glow_tex[which], GPU_BLEND_ALPHA);
     return g_glow_tex[which];
 }
 
@@ -23809,25 +23808,17 @@ static void blit_glow(TAK_Platform *plat, const struct GameWorld *world,
     if (lift <= 0) return;
     const int sx = e->world_x - world->cam_x;
     const int sy = e->world_y - world->cam_y - (int)((float)e->height * g_tan_tilt);
-    GPU_Texture *halo = glow_texture(plat, e->glow_flat ? 2 : 0);
+    GPU_Texture *halo = glow_texture(plat, e->glow_flat ? 1 : 0);
     if (halo) {
         const int w = (int)((float)e->glow_w * GLOW_TEX_REACH *
                             (float)glow_reach256(e->age_ticks, 0) / 256.0f);
         const int h = (int)((float)e->glow_h * GLOW_TEX_REACH *
                             (float)glow_reach256(e->age_ticks, 1) / 256.0f);
-        /* The tint's mean is 233, so this alpha lifts the middle by `lift`. */
-        const int a = lift * 255 / 233;
+        /* Lifts the fitted grass's middle by `lift`, lighter ground less. */
+        const int a = lift * 255 / (255 - FX_GLOW_GROUND);
         SDL_Rect dst = { sx - w, sy - h, 2 * w, 2 * h };
-        GPU_SetTextureMod(halo, k_glow_tint[0], k_glow_tint[1], k_glow_tint[2],
-                          (uint8_t)(a > 255 ? 255 : a));
+        GPU_SetTextureMod(halo, 255, 255, 255, (uint8_t)(a > 255 ? 255 : a));
         GPU_DrawToWindow(plat, halo, NULL, &dst);
-    }
-    GPU_Texture *core = glow_texture(plat, 1);
-    const int r = glow_core_px(e->age_ticks, e->glow_root16);
-    if (core && r > 0) {
-        SDL_Rect dst = { sx - r, sy - r, 2 * r, 2 * r };
-        GPU_SetTextureMod(core, 255, 255, 255, 255);
-        GPU_DrawToWindow(plat, core, NULL, &dst);
     }
 }
 
@@ -23897,6 +23888,13 @@ static void render_projectile_effects(const struct GameWorld *world,
                                       TAK_Platform *plat, int owner) {
     if (!plat || !plat->renderer) return;
     SDL_Renderer *r = plat->renderer;
+    /* A lit weapon's flash under every picture of the pass. */
+    for (int i = 0; i < g_proj_effect_count; i++) {
+        const ProjectileEffect *e = &g_proj_effects[i];
+        if (!e->alive || e->delay_ticks || !e->glow_w || !e->under ||
+            !effect_in_pass(e, owner) || !Units_EffectShows(world, e)) continue;
+        blit_glow(plat, world, e);
+    }
     /* A burst's fire first, so a dying building's dust hides it but for
      * glints, as in captures of the original. */
     for (int k = 0; k < 2 * g_proj_effect_count; k++) {
@@ -23923,8 +23921,8 @@ static void render_projectile_effects(const struct GameWorld *world,
      * under them, as in the original. */
     for (int i = 0; i < g_proj_effect_count; i++) {
         const ProjectileEffect *e = &g_proj_effects[i];
-        if (!e->alive || e->delay_ticks || !e->glow_w || !effect_in_pass(e, owner) ||
-            !Units_EffectShows(world, e)) continue;
+        if (!e->alive || e->delay_ticks || !e->glow_w || e->under ||
+            !effect_in_pass(e, owner) || !Units_EffectShows(world, e)) continue;
         blit_glow(plat, world, e);
     }
 }
