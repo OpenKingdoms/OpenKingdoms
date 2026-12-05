@@ -472,7 +472,7 @@ TEST(a_patrol_of_several_points_goes_round_them) {
     ASSERT_EQ_INT(1, g_leg_calls);
     ASSERT_EQ_INT(UNIT_LEG_PATROL, g_last_leg_kind);
     ASSERT_EQ_INT(160, g_last_leg_y);
-    /* 128 px short, as a flyer is (D-049), its patrol turns for the next. */
+    /* Short of its point, as a flyer is (D-051), its patrol turns for the next. */
     g_units[u].world_x = 32;
     g_units[u].cmd_x = 160; g_units[u].cmd_y = 160;
     ticks(2);
@@ -768,6 +768,10 @@ TEST(every_unit_that_steps_into_a_trigger_on_one_tick_is_heard) {
     ticks(1);
     ASSERT_EQ_INT(1, g_unit_count);
     for (int i = 0; i < 20; i++) Units_Spawn(sword, 1, 0, 15 * 16, 12 * 16);
+    /* A wall is never heard (legacy:226964-226966, legacy:178227-178228). */
+    int wall = mock_def("TARWALL", 0.0f);
+    g_defs[wall].is_feature = 1;
+    Units_Spawn(wall, 1, 0, 15 * 16, 12 * 16);
     ticks(1);
     int zombies = 0;
     for (int i = 0; i < g_unit_count; i++) {

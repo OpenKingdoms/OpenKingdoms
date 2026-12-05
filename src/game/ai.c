@@ -240,7 +240,7 @@ static int ai_naval_is(int def_idx, int flag) {
 
 /* The weight a seat prices and draws a type by. A profile line multiplies
  * the 100 a type starts at and clamps it, so any weight of 1 or more is
- * 100 (legacy:19792, legacy:20087-20095, the product at 0x410ce3-0x410ce9). */
+ * 100 (legacy:19792, legacy:20087-20095). */
 static float ai_weight_of(int player_id, int def_idx) {
     (void)player_id;
     if (def_idx < 0 || def_idx >= AI_MAX_DEFS || !g_ai_listed[def_idx]) return 100.0f;

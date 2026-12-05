@@ -4329,6 +4329,10 @@ TEST(black_peace_follows_its_mission_file) {
     ASSERT(mage >= 0);
     ASSERT_EQ_INT(1, MissionOrders_Holds(mage));
     ASSERT_EQ_INT(UNIT_CMD_NONE, (int)units[mage].cmd_kind);
+    /* A profile weight multiplies the 100 a type starts at, so the tower's
+     * 1 is the full 100 and the wall's 0 stays 0 (legacy:19792, legacy:20087). */
+    ASSERT_EQ_INT(100, (int)TAK_AI_DebugWeightOf(2, Units_FindDefByName("ARAAT")));
+    ASSERT_EQ_INT(0, (int)TAK_AI_DebugWeightOf(2, Units_FindDefByName("ARAWALL")));
 
     /* Every mobile unit of the second seat gone is the win. */
     ASSERT_EQ_INT(0, world->skirmish_game_over);
@@ -8974,8 +8978,10 @@ TEST(the_classic_view_draws_a_burning_tree) {
 }
 
 /* Every feature a map's name table lists resolves to a definition, on
- * the skirmish maps and the campaign's alike. The Temple of Blood map
- * pack names a zonhand_dead that no shipped file defines. */
+ * the skirmish maps and the campaign's alike, and every one placed has
+ * its picture, map after map as one long session reads them. The
+ * Temple of Blood map pack names a zonhand_dead that no shipped file
+ * defines. */
 TEST(every_feature_a_map_names_resolves) {
     if (setup_vfs() != 0) SKIP("no data dir");
     Features_LoadAll();
@@ -8984,37 +8990,52 @@ TEST(every_feature_a_map_names_resolves) {
     int skirmish = 0;
     int npaths = all_map_tnts(&paths, &skirmish);
 
-    int loaded = 0, names = 0, unresolved = 0, lost = 0;
+    int loaded = 0, names = 0, unresolved = 0, lost = 0, drawn = 0, undrawn = 0;
     for (int m = 0; m < npaths; m++) {
         TNTFile tnt;
         if (TNT_Load(&tnt, paths[m], rgba) != 0) continue;
         loaded++;
         for (int q = 0; q < tnt.num_feature_names; q++) {
             names++;
-            if (Features_FindByName(tnt.feature_names[q]) >= 0) continue;
-            if (tak_stricmp(tnt.feature_names[q], "zonhand_dead") == 0) continue;
             int placed = 0;
             for (int c = 0; tnt.feature_layer &&
                             c < tnt.width_tiles * tnt.height_tiles; c++) {
                 if (tnt.feature_layer[c] == q) placed++;
             }
+            const FeatureDef *fd = Features_GetByIndex(Features_FindByName(tnt.feature_names[q]));
+            if (fd) {
+                if (!placed || fd->object[0]) continue;
+                const uint32_t *px = NULL;
+                if (Units_FeatureSpriteFrame(fd, rgba, 0, &px, NULL, NULL, NULL, NULL) > 0 && px) {
+                    drawn++;
+                } else if (undrawn++ < 20) {
+                    printf("\n    %s: '%s' x%d has no picture", paths[m], fd->name, placed);
+                }
+                continue;
+            }
+            if (tak_stricmp(tnt.feature_names[q], "zonhand_dead") == 0) continue;
             if (unresolved++ < 20)
                 printf("\n    %s: '%s' x%d", paths[m], tnt.feature_names[q], placed);
             lost += placed;
         }
         TNT_Close(&tnt);
+        /* The pictures go with the battle's defs. */
+        Units_FreeDefs();
     }
     tak_free(paths);
     Features_FreeAll();
     VFS_Shutdown();
 
-    printf("\n    %d skirmish and %d campaign maps, %d names, %d unresolved, %d placements lost ",
-           skirmish, npaths - skirmish, names, unresolved, lost);
+    printf("\n    %d skirmish and %d campaign maps, %d names, %d unresolved, %d placements lost, "
+           "%d pictures, %d missing ",
+           skirmish, npaths - skirmish, names, unresolved, lost, drawn, undrawn);
     ASSERT(skirmish > 0);
     ASSERT(npaths > skirmish);
     ASSERT_EQ_INT(npaths, loaded);
     ASSERT_EQ_INT(0, unresolved);
     ASSERT_EQ_INT(0, lost);
+    ASSERT(drawn > 0);
+    ASSERT_EQ_INT(0, undrawn);
 }
 
 TEST(tech_tree_all_builder_menus_resolve) {
@@ -11612,11 +11633,55 @@ TEST(a_dragons_breath_starts_at_its_firing_piece) {
     corpse_shutdown(&platform);
 }
 
+/* The classic view's placeholder disc pixels around a shot of the
+ * caster's first weapon, fired from (x, y) at a foe 300 px east. */
+static int shot_disc_pixels(TAK_Platform *platform, GameWorld *world,
+                            int caster_def, int foe_def, int32_t x, int32_t y) {
+    int caster = Units_Spawn(caster_def, 1, 0, x, y);
+    int foe = Units_Spawn(foe_def, 2, 1, x + 300, y);
+    if (caster < 0 || foe < 0) return -1;
+    Units_DebugSetAggro(caster, UNIT_AGGRO_PASSIVE);
+    Units_DebugSetAggro(foe, UNIT_AGGRO_PASSIVE);
+    for (int t = 0; t < 4; t++) Units_TickEngines();
+    const Projectile *shot = NULL;
+    int fired = Units_DebugFireAt(caster, 0, foe);
+    for (int t = 0; fired && t < 30 && !shot; t++) {
+        Units_TickEngines();
+        int n = 0;
+        const Projectile *ps = Units_GetProjectiles(&n);
+        for (int i = 0; i < n && !shot; i++)
+            if (ps[i].alive && !ps[i].is_beam && ps[i].age_ticks >= 4) shot = &ps[i];
+    }
+    int disc = -1;
+    uint32_t *px = (uint32_t *)malloc((size_t)platform->window_w * platform->window_h * 4);
+    if (shot && px) {
+        world->cam_x = shot->world_x - 320;
+        world->cam_y = shot->world_y - (int)(shot->height * Units_GetTanTilt()) - 240;
+        SDL_SetRenderDrawColor(platform->renderer, 0, 0, 0, 255);
+        SDL_RenderClear(platform->renderer);
+        Units_Render(world, platform);
+        if (SDL_RenderReadPixels(platform->renderer, NULL, SDL_PIXELFORMAT_RGBA32,
+                                 px, platform->window_w * 4) == 0) {
+            disc = 0;
+            for (int yy = 220; yy < 260; yy++)
+                for (int xx = 300; xx < 340; xx++) {
+                    const uint8_t *c = (const uint8_t *)&px[yy * platform->window_w + xx];
+                    disc += c[0] == 80 && c[1] == 235 && c[2] == 255;
+                }
+        }
+    }
+    free(px);
+    Units_DebugRemove(caster);
+    Units_DebugRemove(foe);
+    for (int t = 0; t < 120; t++) Units_TickEngines();
+    return disc;
+}
+
 /* Every weapon must resolve to the art the original fires: its own 3DO
  * `model`, its `weaponart` GAF sequence, or a held beam for the
  * lightning/flame Line-of-Sight subtypes. Guards the bug where every
- * projectile drew as the same generic orb. Then the builders' lists and
- * every wandering weapon's run in a battle. */
+ * projectile drew as the same generic orb. Then the builders' lists,
+ * every wandering weapon's run and the Water Ball's flight in a battle. */
 TEST(weapon_art_resolves_per_weapon) {
     if (setup_vfs() != 0) SKIP("no data dir");
     ASSERT(Units_LoadDefs() > 0);
@@ -11640,8 +11705,9 @@ TEST(weapon_art_resolves_per_weapon) {
         { "ARAKING",  1, UNIT_WEAPON_ART_MODEL,  "zonrock"   },
         /* Elsin's lightning holds a beam instead of flying. */
         { "ARAKING",  0, UNIT_WEAPON_ART_BEAM,   ""          },
-        /* Melee carries no projectile art at all. */
+        /* Melee carries no projectile art at all, nor Kirenna's Water Ball. */
         { "ARASWORD", 0, UNIT_WEAPON_ART_NONE,   ""          },
+        { "VERMAGE",  0, UNIT_WEAPON_ART_NONE,   ""          },
     };
     for (size_t i = 0; i < sizeof(expect) / sizeof(expect[0]); i++) {
         int def = Units_FindDefByName(expect[i].unit);
@@ -11861,11 +11927,28 @@ TEST(weapon_art_resolves_per_weapon) {
             for (int t = 0; t < 4; t++) Units_TickEngines();
         }
     }
+    /* Kirenna's Water Ball names no art and flies unseen, as in the
+     * original (legacy:247017-247093). Art that is named but missing
+     * keeps the placeholder disc. */
+    int kir_def = Units_FindDefByName("VERMAGE");
+    int ball_disc = -1, lost_disc = -1;
+    if (ground && kir_def >= 0) {
+        UnitWeapon *ball = (UnitWeapon *)&Units_GetDef(kir_def)->weapons[0];
+        ball_disc = shot_disc_pixels(&platform, world, kir_def, warch_def, cx, cy);
+        UnitWeapon kept = *ball;
+        ball->art_kind = UNIT_WEAPON_ART_SPRITE;
+        snprintf(ball->art_name, sizeof ball->art_name, "nosuchart");
+        lost_disc = shot_disc_pixels(&platform, world, kir_def, warch_def, cx, cy);
+        *ball = kept;
+    }
+    printf("[water ball disc %d, missing art disc %d] ", ball_disc, lost_disc);
     corpse_shutdown(&platform);
     ASSERT(ground);
     ASSERT(found >= 4);
     ASSERT(witch);
     ASSERT_EQ_INT(0, bad);
+    ASSERT_EQ_INT(0, ball_disc);
+    ASSERT(lost_disc > 0);
 }
 
 /* Visual probe: an Aramon rolling siege tower (ARATRE, weaponart

@@ -487,7 +487,7 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
             return 0;
         }
         /* Several: walked here without end. The next point is queued behind
-         * each, and a unit that turns for it 128 px short (D-049) goes on. */
+         * each, and a unit that turns for it short of the point (D-051) goes on. */
         int32_t px = s->a * MS_CELL, py = s->b * MS_CELL;
         int next = p->pc >= to ? from : p->pc + 1;
         const MsStep *n = &ms.step[p->first + next];
@@ -850,12 +850,18 @@ static void ms_events(void) {
         if (!u || Units_IsUnderConstruction(i)) continue;
         ms.unit_def[i] = (int16_t)u->def_idx;
         ms.unit_owner[i] = (uint8_t)u->player_id;
+        /* A wall is made with a flag that keeps it out of this look: no
+         * UnitCreated and no trigger (legacy:226964-226966,
+         * legacy:178227-178228). Its UnitDestroyed still comes (legacy:227287). */
+        const UnitDef *d = Units_GetDef(u->def_idx);
+        int wall = d && d->is_feature;
         if (!ms.unit_id[i]) {
             int32_t args[2] = { i + 1, (int32_t)u->player_id - 1 };
             ms.unit_id[i] = u->stable_id;
-            ms.unit_bits[i] = MS_CREATED_BIT;
-            ms_call_now("UnitCreated", args, 2);
+            ms.unit_bits[i] = wall ? 0u : MS_CREATED_BIT;
+            if (!wall) ms_call_now("UnitCreated", args, 2);
         }
+        if (wall) continue;
         for (int t = 0; t < TAK_MS_TRIGGERS; t++) {
             if (!ms.trigger[t].used || (ms.unit_bits[i] & (1u << t))) continue;
             if (!ms_in_trigger(&ms.trigger[t], u)) continue;

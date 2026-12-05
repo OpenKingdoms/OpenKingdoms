@@ -653,6 +653,8 @@ typedef struct UnitDef {
      * none never turns its body onto what it shoots (legacy:162866,
      * legacy:249301-249306). */
     float    turn_in_place_rate;
+    /* bankscale, how far a flyer is drawn rolled into its turns. */
+    float    bank_scale;
 
     /* Capability bitmask — drives which action buttons appear when
      * this unit is selected (legacy:150627+, where each bit of the
@@ -1016,6 +1018,10 @@ typedef struct UnitMoveLeg {
  * under it straight away, with no glide (legacy:24296-24382). */
 #define UNIT_AIR_LOOK    5
 
+/* Set in Unit.air_band once a flyer's move has given its point up for
+ * its ring, which the low bits give in 16 px (M-017). */
+#define UNIT_AIR_BAND_RING 0x80u
+
 /* Unit.hover_state, the hover attack's stages (legacy:30164-30449):
  * closing to within its distance plus 160 px, a point to pick next
  * frame, holding it until a look, a random bearing to pick next frame,
@@ -1152,14 +1158,23 @@ typedef struct Unit {
      * legacy:24297-24399). air_crowd is the crowd score, air_mode a
      * UNIT_AIR_* leg flown to (air_x, air_y) until within air_reach px,
      * and air_circles counts the circles flown round (air_ox, air_oy) at
-     * bearing air_bearing while no landing spot is clear. air_band is
-     * how near its point a move ends, in 16 px, 0 before it is drawn,
-     * and air_hold the frames before the move may end or, once it has,
-     * before the flyer may land. */
+     * bearing air_bearing while no landing spot is clear. air_band's
+     * low bits are the ring a move falls back to, in 16 px: rand(5) + 5,
+     * or 1 for a product off its factory, which draws none. 0 is not yet
+     * drawn, and UNIT_AIR_BAND_RING is set once the move has given its
+     * point up for the ring (M-017). On a patrol it is the draw of the
+     * point the leg makes for, 1 to 127, and every order clears it.
+     * air_hold is the frames before the move may end or, once it has,
+     * before the flyer may land. course is the way it travels, 65536ths
+     * of a turn, which its heading turns onto and need not match
+     * (flyer_seek). air_floor is the floor it last flew over plus 1, 0
+     * when down, so it keeps its height where the floor steps (D-060). */
     int8_t     air_crowd;
     uint8_t    air_mode;
     uint8_t    air_band;
     uint8_t    air_hold;
+    uint8_t    air_floor;
+    uint16_t   course;
     uint8_t    air_reach;
     uint8_t    air_circles;
     uint16_t   air_bearing;
@@ -1623,10 +1638,11 @@ int               Units_NanoframeBodyShown(const Unit *u);
  * when the side names none. */
 const uint32_t   *Units_BuildPaletteRGBA(const char *side_prefix);
 
-/* A map feature's sprite, decoded once and cached: frame `frame` of
- * the def's sequence in RGBA, its size, and the hotspot the classic
- * view anchors on the feature's footprint centre. Returns the frame
- * count, 0 when the def has no sprite or it failed to load. */
+/* A map feature's sprite, decoded once a battle and cached: frame
+ * `frame` of the def's sequence in RGBA, its size, and the hotspot the
+ * classic view anchors on the feature's footprint centre. The pixels
+ * last until Units_FreeDefs. Returns the frame count, 0 when the def
+ * has no sprite or it failed to load. */
 struct FeatureDef;
 int               Units_FeatureSpriteFrame(const struct FeatureDef *fd,
                                            const uint32_t *palette, int frame,
@@ -1715,6 +1731,9 @@ float             Units_SiteHeight(const struct GameWorld *w, int def_idx,
 /* How opaque a unit is drawn, 0..255: a ghost at half (legacy:197442-197457,
  * legacy:372436-372441), or 255. */
 int               Units_DrawnAlpha(const Unit *u);
+/* The roll a unit is drawn at: its own and a flyer's bank into its turn.
+ * Drawing only. */
+float             Units_DrawRoll(const Unit *u);
 
 /* Test hook: the height a unit stands at for the simulation, its shots
  * and the shots aimed at it. -1 for a bad handle. */

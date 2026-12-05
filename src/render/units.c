@@ -97,6 +97,14 @@ static float   g_proj_shake_sec[TAK_MAX_PROJECTILES];
  * the store like the shake, so neither saved nor hashed. */
 static int16_t g_proj_def[TAK_MAX_PROJECTILES];
 static int8_t  g_proj_wslot[TAK_MAX_PROJECTILES];
+/* How far a turning flyer's course may lead its facing toward its point:
+ * 15 degrees, so a slight correction flies at the point and a turn is
+ * flown as a hook, forward and round. */
+#define FLYER_LEAD_RAD 0.2617994f
+/* A flyer's bank into its turn, radians (bank_tick). Drawn only, so
+ * neither saved nor hashed. */
+static float   g_bank[TAK_MAX_UNITS];
+static float   g_bank_pace[TAK_MAX_UNITS];    /* its best share of top speed in a turn */
 /* A breath's caster by stable id, 0 when not known. Drawing only,
  * neither saved nor hashed. */
 static uint32_t g_proj_sid[TAK_MAX_PROJECTILES];
@@ -739,6 +747,7 @@ static void lowercase_into(char *dst, size_t cap, const char *src);
 static void proj_model_drop_meshes(void);
 static void corpse_art_drop_meshes(void);
 static void corpse_art_reset(void);
+static void feature_sprites_free(void);
 static void proj_art_release_textures(void);
 static void shadow_mask_release(void);
 static void mass_release(void);
@@ -5313,6 +5322,13 @@ static Unit *order_target(int handle) {
  * still behind it. */
 static int g_leg_taking;
 
+/* An order given past order_fresh: a flyer's next move draws its ring
+ * and frames again and has its one try at the point (M-017). */
+static void order_air_fresh(Unit *u) {
+    u->air_band = 0;
+    u->air_hold = 0;
+}
+
 /* A new order that is not queued: the legs behind the old one, its
  * formation and the heading it was to take or hold all go. */
 static void order_fresh(Unit *u) {
@@ -6017,11 +6033,16 @@ static int unit_may_mend(const Unit *u, const UnitDef *d, int h, int t) {
            !unit_players_are_enemies(u->player_id, m->player_id);
 }
 
+/* How far from its charge a flyer on guard flies, seen in the original. */
+#define GUARD_LEASH_PX 544
+
 /* A guard first answers what has just hit its charge with an attack,
  * whatever its own stance, then mends its charge or helps build it,
  * then joins the build or repair its charge is at. Each goes ahead of
  * the guard, which resumes once it is done (legacy:14035-14255,
- * legacy:181888-181915). */
+ * legacy:181888-181915). With none of those it takes an enemy near it
+ * as its stance lets a unit with no order, on the same leash from its
+ * charge, seen in the original. */
 static void guard_take_work(Unit *u, int h, const UnitDef *d) {
     if (u->cmd_kind != UNIT_CMD_GUARD || u->target < 0 ||
         u->target >= g_unit_count || u->leg_count >= UNIT_MOVE_LEGS_MAX)
@@ -6049,6 +6070,38 @@ static void guard_take_work(Unit *u, int h, const UnitDef *d) {
         else if (charge->cmd_kind == UNIT_CMD_REPAIR &&
                  unit_may_mend(u, d, h, charge->target))
             took = Units_OrderRepair(h, charge->target);
+    }
+    /* It looks twice a second. */
+    if (!took && d->num_weapons > 0 && d->sight_distance > 0 &&
+        u->aggro_mode != UNIT_AGGRO_PASSIVE &&
+        (g_sim_tick + u->stable_id) % 30u == 0) {
+        int64_t r = unit_search_radius(u, d);
+        int f = r <= 0 ? -1 : d->fire_at_will_random
+              ? ugrid_random_enemy(u, h, r, &d->weapons[0])
+              : ugrid_nearest_enemy(u, h, r, &d->weapons[0]);
+        /* Its post is its charge, so each fight starts its leash there. A
+         * flyer takes a post only here, on its guard's leash. */
+        int post = 0;
+        if (f >= 0) {
+            unit_post_take(u, d);
+            if (d->can_fly && d->max_velocity > 0.0f && !d->roams &&
+                u->aggro_mode == UNIT_AGGRO_OFFENSIVE) {
+                u->post_set = UNIT_POST_FIGHT;
+                u->post_leash = GUARD_LEASH_PX;
+            }
+            post = u->post_set == UNIT_POST_FIGHT;
+            if (post) {
+                u->post_x = charge->world_x;
+                u->post_y = charge->world_y;
+            }
+            if (!unit_post_may_take(u, d, &g_units[f])) f = -1;
+            u->post_set = UNIT_POST_NONE;
+        }
+        if (f >= 0 && Units_OrderAttack(h, f)) {
+            took = 1;
+            u->attack_explicit = 0;
+            if (post) u->post_set = UNIT_POST_FIGHT;
+        }
     }
     g_leg_taking = 0;
     if (!took) return;
@@ -6322,6 +6375,15 @@ void Units_CommandMoveUnit(int handle, int32_t world_x, int32_t world_y) {
     if (handle < 0 || handle >= g_unit_count) return;
     Unit *u = &g_units[handle];
     if (u->alive != 1) return;
+    /* The computer sends the same move again and again: that is one. Sent
+     * idle to the point it was last sent to, a flyer has had its try there. */
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    int same = u->cmd_x == world_x && u->cmd_y == world_y;
+    if (same && u->cmd_kind == UNIT_CMD_NONE && d && d->can_fly) {
+        u->air_band = UNIT_AIR_BAND_RING;
+    } else if (!same || u->cmd_kind != UNIT_CMD_MOVE) {
+        order_air_fresh(u);
+    }
     u->cmd_kind = UNIT_CMD_MOVE;
     u->cmd_x = world_x;
     u->cmd_y = world_y;
@@ -6337,6 +6399,7 @@ void Units_CommandPatrolUnit(int handle, int32_t world_x, int32_t world_y) {
     if (handle < 0 || handle >= g_unit_count) return;
     Unit *u = &g_units[handle];
     if (u->alive != 1) return;
+    order_air_fresh(u);
     u->cmd_kind = UNIT_CMD_PATROL;
     u->cmd_x = world_x;
     u->cmd_y = world_y;
@@ -6380,6 +6443,7 @@ static void command_attack_unit_ex(int handle, int target_handle, int respect_fo
     if (handle == target_handle) return;
     if (!unit_players_are_enemies(u->player_id, t->player_id)) return;
     if (respect_fog && !unit_can_see_target(u, t)) return;
+    order_air_fresh(u);
     u->cmd_kind = UNIT_CMD_ATTACK;
     u->attack_explicit = UNIT_ATTACK_ORDER;
     u->target = (int16_t)target_handle;
@@ -6439,6 +6503,7 @@ int Units_CommandFightUnit(int handle, int target_handle) {
         u->post_y = u->world_y;
         u->post_leash = (uint16_t)d->leash_length;
     }
+    order_air_fresh(u);
     u->cmd_kind = UNIT_CMD_ATTACK;
     u->attack_explicit = UNIT_ATTACK_FIGHT;
     u->target = (int16_t)target_handle;
@@ -9645,6 +9710,7 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
     out->brake_rate     = TDF_ReadFloat(tdf, "brakerate",    0.0f);
     out->turn_rate      = TDF_ReadFloat(tdf, "turnrate",     0.0f);
     out->turn_in_place_rate = TDF_ReadFloat(tdf, "turninplacerate", 0.0f);
+    out->bank_scale     = TDF_ReadFloat(tdf, "bankscale",    0.0f);
 
     /* Capability flags drive per-unit action button visibility.
      * The decomp reads these from the same UNITINFO section as the
@@ -10978,6 +11044,7 @@ void Units_FreeDefs(void) {
     /* So do corpse meshes. The next world rebuilds them against its
      * own atlases and palette. */
     corpse_art_reset();
+    feature_sprites_free();
     scratch_free();
 }
 
@@ -11328,6 +11395,8 @@ void Units_ClearInstances(void) {
     memset(g_units, 0, sizeof(g_units));
     memset(g_projectiles, 0, sizeof(g_projectiles));
     memset(g_proj_effects, 0, sizeof(g_proj_effects));
+    memset(g_bank, 0, sizeof g_bank);
+    memset(g_bank_pace, 0, sizeof g_bank_pace);
     g_unit_count = 0;
     g_projectile_count = 0;
     g_proj_effect_count = 0;
@@ -11671,6 +11740,8 @@ int Units_Spawn(int def_idx, int player_id, int team_color_idx,
     u->heading        = 0.0f;
     u->pitch          = 0.0f;
     u->roll           = 0.0f;
+    g_bank[slot]      = 0.0f;
+    g_bank_pace[slot] = 0.0f;
     u->velocity       = 0;
     u->health         = def->max_health > 0 ? def->max_health : 100;
     u->max_health     = u->health;
@@ -11704,6 +11775,7 @@ int Units_Spawn(int def_idx, int player_id, int team_color_idx,
     u->build_thread_slot  = -1;
     u->move_rate_tier     = -1;   /* unset: first update always reports */
     u->turn_dir_sign      = 0;
+    u->course             = 0;
     for (int ev = 0; ev < UNIT_SCRIPT_EV_COUNT; ev++) u->script_ev[ev] = 0;
     for (int wi = 0; wi < 3; wi++) {
         u->weapon_state[wi].cooldown_ticks = 0;
@@ -12950,6 +13022,64 @@ static void enter_state(Unit *u, UnitAnimState new_state) {
  * radians, 0 when it did not. */
 static float g_turn_left;
 
+/* A flyer rolls toward the inside of its turn by the turn still to make,
+ * so hard as a big turn begins and easing out, and by how far its course
+ * leads its facing (D-051). */
+#define BANK_TOP      0.5585054f   /* 32 degrees at top speed, bankscale 1 */
+#define BANK_FULL     1.5707963f   /* this much turn left banks it in full */
+#define BANK_LEAST    0.0872665f   /* under 5 degrees left is no turn */
+#define BANK_SLIP     0.3f         /* of the full bank, with its course 15 degrees off */
+#define BANK_IN       0.045f       /* a tick at the most, 5 degrees a frame */
+#define BANK_EASE     0.1f         /* of the gap a tick, so it eases into its roll */
+#define BANK_OUT      0.015f       /* of the gap a tick, coming back */
+#define BANK_MAX      0.9494591f   /* 54 degrees, and no flyer further */
+
+static void bank_tick(const Unit *u, int i, const UnitDef *def, float left) {
+    float b = g_bank[i];
+    float want = 0.0f;
+    if (u->flying && def->can_fly && def->bank_scale > 0.0f &&
+        u->alive == UNIT_ALIVE_ACTIVE) {
+        float top = def->max_velocity * 0.5f;
+        float pace = top > 0.0f ? u->cur_speed_ppt / top : 0.0f;
+        if (pace > 1.0f) pace = 1.0f;
+        float part = fabsf(left) / BANK_FULL;
+        if (fabsf(left) < BANK_LEAST) {
+            part = 0.0f;
+            g_bank_pace[i] = 0.0f;
+        }
+        if (part > 1.0f) part = 1.0f;
+        if (pace > g_bank_pace[i]) g_bank_pace[i] = pace;
+        float slip = pace > 0.0f
+                   ? (float)u->course * (6.2831853f / 65536.0f) - u->heading : 0.0f;
+        while (slip >  3.14159265f) slip -= 6.2831853f;
+        while (slip < -3.14159265f) slip += 6.2831853f;
+        if (slip >  FLYER_LEAD_RAD) slip =  FLYER_LEAD_RAD;
+        if (slip < -FLYER_LEAD_RAD) slip = -FLYER_LEAD_RAD;
+        float share = (left < 0.0f ? -part : part) * g_bank_pace[i] +
+                      BANK_SLIP * pace * slip / FLYER_LEAD_RAD;
+        if (share >  1.0f) share =  1.0f;
+        if (share < -1.0f) share = -1.0f;
+        want = BANK_TOP * def->bank_scale * share;
+        if (want >  BANK_MAX) want =  BANK_MAX;
+        if (want < -BANK_MAX) want = -BANK_MAX;
+    }
+    /* Further over, or over to the other side: it rolls. Else it eases. */
+    if (want * b < 0.0f || fabsf(want) > fabsf(b)) {
+        float step = (want - b) * BANK_EASE;
+        if (step >  BANK_IN) step =  BANK_IN;
+        if (step < -BANK_IN) step = -BANK_IN;
+        g_bank[i] = b + step;
+    } else {
+        g_bank[i] = b + (want - b) * BANK_OUT;
+    }
+}
+
+float Units_DrawRoll(const Unit *u) {
+    int i = (int)(u - g_units);
+    if (i < 0 || i >= TAK_MAX_UNITS) return u->roll;
+    return u->roll + g_bank[i];
+}
+
 /* Legacy caches the movement rate tier and invokes MoveRate only when
  * it changes (legacy:184448). Kingdoms has no StartMoving/StopMoving:
  * scripts branch on rate > 0 to swap between the moving and idle pose,
@@ -12966,6 +13096,9 @@ static void update_move_rate(Unit *u, const UnitDef *def, int turning) {
         (u->cur_speed_ppt > 0.0f || turning)) {
         tier = 1;
     }
+    /* A holding hover attacker's glide is graded by its speed too. */
+    if (u->anim_state == UNIT_ANIM_ATTACKING && u->flying && u->cur_speed_ppt > 0.0f)
+        tier = 1;
     if (tier == u->move_rate_tier) return;
     u->move_rate_tier = (int8_t)tier;
     int32_t args[1] = { tier };
@@ -13410,6 +13543,7 @@ static void apply_killed_as(Unit *t, int t_idx, int bursts) {
     t->cur_speed_ppt = 0.0f;
     t->move_rate_tier = 0;
     t->turn_dir_sign = 0;
+    t->course = 0;
     unit_clear_path(t);
     t->corpse_type = 0;
     t->paralyzed_ticks = 0;
@@ -13850,6 +13984,17 @@ static int ship_hulls_apart(const UnitDef *d, int32_t x, int32_t y,
     ship_hull_at(e, ex, ey, eheading, &b);
     float need = a.r + b.r + margin;
     return ship_hull_d2(&a, &b) >= need * need;
+}
+
+/* Two ships touch once their hulls come within half a cell. The hulls
+ * hold them further apart than the original's cells would (M-012). */
+#define UNIT_HULL_CONTACT_PX 8.0f
+static int ships_touch(const Unit *u, const Unit *t) {
+    const UnitDef *ud = def_hull(u->def_idx);
+    const UnitDef *td = ud ? def_hull(t->def_idx) : NULL;
+    return td && !ship_hulls_apart(ud, u->world_x, u->world_y, u->heading, td,
+                                   t->world_x, t->world_y, t->heading,
+                                   UNIT_HULL_CONTACT_PX);
 }
 
 /* Whether ship d sails from (x0, y0) straight to (x1, y1) without coming
@@ -14796,24 +14941,12 @@ static void unit_avoid_offset(const GameWorld *w, const Unit *u,
 double g_walk_prof_ms[4];
 double g_walk_calls;
 #define WALK_MARK(k) do { if (g_cmb_prof_on) { double t_ = eng_now_ms(); g_walk_prof_ms[k] += t_ - walk_t; walk_t = t_; } } while (0)
-/* A heading the walk holds while it moves, set by a hover attacker
- * turned onto its target. */
-static int   g_walk_face_on;
-static float g_walk_face;
-static int   g_walk_creep;   /* turned onto a unit, off the heading at a creep */
-
-/* A flyer's speed off its heading in px a tick. Each frame the original
- * turns all but brakerate of it onto the heading, then thrusts by
- * acceleration against a drag of acceleration over maxvelocity
- * (legacy:183961-184004, legacy:184045-184057), which settles here. */
-static float flyer_creep_ppt(const UnitDef *def) {
-    float top = def->max_velocity;
-    if (top <= 0.0f) return 0.0f;
-    /* No acceleration is instant, as the walk takes it. */
-    float a = def->acceleration > 0.0f && def->acceleration < top ? def->acceleration : top;
-    float b = def->brake_rate > 0.0f ? def->brake_rate : 0.0f;
-    return (2.0f * b + a) / (2.0f - a / top) * 0.5f;
-}
+/* Set for a hover attacker that holds its point this tick: the attack
+ * state glides it rather than stopping it. Cleared every tick. */
+static uint8_t g_hover_glide[TAK_MAX_UNITS];
+/* The bearing and distance to its target, for one still turning onto it. */
+static float   g_hover_bearing[TAK_MAX_UNITS];
+static float   g_hover_far[TAK_MAX_UNITS];
 
 /* Turn toward a heading by a rate in 65536ths of a turn per 30 Hz frame,
  * at once when the rate is 0. */
@@ -14911,11 +15044,237 @@ static int unit_closing_to_strike(const Unit *u, const UnitDef *def) {
     return weapon_is_melee(&def->weapons[slot]);
 }
 
+/* The map's rim a flyer's step never goes further into, px. */
+#define AIR_RIM_PX 32
+
+/* A flyer's step ending in the map's rim further out than it began.
+ * One back in from the rim is let be. */
+static int air_step_out(int32_t x0, int32_t y0, int32_t nx, int32_t ny) {
+    const GameWorld *w = World_Get();
+    if (!w || w->map_pixels_w <= 2 * AIR_RIM_PX || w->map_pixels_h <= 2 * AIR_RIM_PX) return 0;
+    int32_t mw = w->map_pixels_w - AIR_RIM_PX, mh = w->map_pixels_h - AIR_RIM_PX;
+    return (nx < AIR_RIM_PX && nx < x0) || (ny < AIR_RIM_PX && ny < y0) ||
+           (nx > mw && nx > x0) || (ny > mh && ny > y0);
+}
+
+/* A flyer's point on the rim's inner edge, so one in the rim is reached. */
+static void air_rim_clamp(int32_t *x, int32_t *y) {
+    const GameWorld *w = World_Get();
+    if (!w || w->map_pixels_w <= 2 * AIR_RIM_PX || w->map_pixels_h <= 2 * AIR_RIM_PX) return;
+    const int32_t mw = w->map_pixels_w - AIR_RIM_PX, mh = w->map_pixels_h - AIR_RIM_PX;
+    *x = *x < AIR_RIM_PX ? AIR_RIM_PX : *x > mw ? mw : *x;
+    *y = *y < AIR_RIM_PX ? AIR_RIM_PX : *y > mh ? mh : *y;
+}
+
+/* A flyer carried on along its course at its speed for a tick in which
+ * its walk did not move it. */
+static void flyer_coast(Unit *u) {
+    float v = u->cur_speed_ppt;
+    if (v <= 0.0f) return;
+    float c = (float)u->course * (6.2831853f / 65536.0f);
+    float fx = u->subpixel_x + tak_sinf(c) * v;
+    float fy = u->subpixel_y - tak_cosf(c) * v;
+    int32_t mx = (int32_t)floorf(fx), my = (int32_t)floorf(fy);
+    int32_t nx = u->world_x + mx, ny = u->world_y + my;
+    if (air_step_out(u->world_x, u->world_y, nx, ny)) return;
+    u->world_x = nx;
+    u->world_y = ny;
+    u->subpixel_x = fx - (float)mx;
+    u->subpixel_y = fy - (float)my;
+}
+
+static int64_t flyer_band_px(const Unit *u);
+
+/* How far from its point a flyer's move with another queued behind it
+ * ends: its ring, as the original's move ends (legacy:25066-25110), or 0. */
+static float flyer_handover(const Unit *u) {
+    if (!u->flying || u->move_group) return 0.0f;
+    if (u->cmd_kind != UNIT_CMD_MOVE || u->leg_count <= 0 ||
+        u->legs[0].kind != UNIT_LEG_MOVE)
+        return 0.0f;
+    return (float)flyer_band_px(u);
+}
+
+/* The turn a flyer makes onto its next queued move or patrol leg, in
+ * radians, or -1 with none: at its ring short of (px, py) on a move, at
+ * the point on a patrol. *next is how long the next leg is. A step out, a
+ * glide and a formation's move have no corner. */
+static float flyer_corner(const Unit *u, int32_t px, int32_t py, float *next) {
+    *next = 0.0f;
+    if (!u->flying || u->move_group) return -1.0f;
+    if (u->air_mode != UNIT_AIR_NONE && u->air_mode != UNIT_AIR_LOOK) return -1.0f;
+    int32_t qx, qy;
+    if (u->cmd_kind == UNIT_CMD_MOVE && u->leg_count > 0 &&
+        u->legs[0].kind == UNIT_LEG_MOVE) {
+        qx = u->legs[0].x;
+        qy = u->legs[0].y;
+    } else if (u->cmd_kind == UNIT_CMD_PATROL && u->target < 0 &&
+               u->post_set != UNIT_POST_FIGHT) {
+        qx = u->patrol_x;
+        qy = u->patrol_y;
+        if (u->leg_count > 0 && u->legs[0].kind == UNIT_LEG_PATROL) {
+            qx = u->legs[0].x;
+            qy = u->legs[0].y;
+        }
+    } else {
+        return -1.0f;
+    }
+    float hx = (float)(px - u->world_x) - u->subpixel_x;
+    float hy = (float)(py - u->world_y) - u->subpixel_y;
+    float hlen = sqrtf(hx * hx + hy * hy);
+    /* Over the point its heading is the way in. */
+    if (hlen < 16.0f) {
+        hx = tak_sinf(u->heading);
+        hy = -tak_cosf(u->heading);
+        hlen = 1.0f;
+    }
+    /* A move turns where it ends, on its ring short of the point. */
+    float ring = flyer_handover(u);
+    if (ring > hlen) ring = hlen;
+    float nx = (float)(qx - px) + hx / hlen * ring;
+    float ny = (float)(qy - py) + hy / hlen * ring;
+    if (nx == 0.0f && ny == 0.0f) return -1.0f;
+    *next = sqrtf(nx * nx + ny * ny);
+    return fabsf(tak_atan2f(hx * ny - hy * nx, hx * nx + hy * ny));
+}
+
+/* How fast a flyer moves any way but ahead, px a tick, from the seek's
+ * brake and drag (legacy:183961-184057, D-039): 0.05 for the Iron Beak,
+ * 0.27 the Wisp. */
+static float flyer_back_ppt(const UnitDef *def) {
+    float top = def->max_velocity;
+    if (top <= 0.0f) return 0.0f;
+    float a = def->acceleration > 0.0f && def->acceleration < top ? def->acceleration : top;
+    float b = def->brake_rate > 0.0f ? def->brake_rate : 0.0f;
+    float v = (2.0f * b + a) / (2.0f - a / top) * 0.5f;
+    return v < top * 0.5f ? v : top * 0.5f;
+}
+
+/* The share of its top speed a flyer is never under as it turns, and that
+ * a slow one gains to with its point a quarter turn or more off. The
+ * original's Wisp and Sky Knight come down to it and no further. */
+#define FLYER_TURN_SHARE 0.22f
+/* The share a fast flyer eases down to in such a turn: it carries its
+ * speed round, and a sharp turn costs it some. Set by eye beside the
+ * original's dragons. */
+#define FLYER_CARRY_SHARE 0.3f
+
+/* One tick of a flyer's own mover toward `want`: hooking round with way on
+ * when `ahead` is over 0, straight at it when 0, no faster than `cap` and
+ * down to `end` px a tick `dist` px on (D-051). Gives the step. */
+static void flyer_seek(Unit *u, const UnitDef *def, float want, float dist,
+                       float end, float cap, float ahead, float top, float acc,
+                       float brk, float *step_x, float *step_y) {
+    float off = want - u->heading;
+    while (off >  3.14159265f) off -= 6.2831853f;
+    while (off < -3.14159265f) off += 6.2831853f;
+    /* What it gains speed to, what it eases down to, and what it must
+     * brake to. */
+    float gain, keep, most;
+    if (ahead > 0.0f) {
+        float c = fabsf(off) < 1.5707963f ? tak_cosf(off) : 0.0f;
+        float foot = top * FLYER_CARRY_SHARE;
+        gain = ahead + (top - ahead) * c * c;
+        keep = foot + (top - foot) * c * c;
+        most = cap < ahead ? ahead : cap;
+        if (off >  FLYER_LEAD_RAD) off =  FLYER_LEAD_RAD;
+        if (off < -FLYER_LEAD_RAD) off = -FLYER_LEAD_RAD;
+        want = u->heading + off;
+    } else {
+        gain = top;
+        if (fabsf(off) > FLYER_LEAD_RAD) {
+            float back = flyer_back_ppt(def);
+            if (back < gain) gain = back;
+        }
+        keep = gain;
+        most = cap < gain ? cap : gain;
+    }
+    if (end >= 0.0f) {
+        float lim = sqrtf(end * end + 2.0f * brk * (dist > 0.0f ? dist : 0.0f));
+        if (lim < most) most = lim;
+    }
+    float v = u->cur_speed_ppt;
+    if (v > top) v = top;
+    float c = (float)u->course * (6.2831853f / 65536.0f);
+    /* It brakes by the larger of its brakerate and its drag
+     * (legacy:183961-184057). */
+    float drag = top > 0.0f ? acc * v / top : 0.0f;
+    float loss = drag > brk ? drag : brk;
+    /* Its course comes round by its turnrate and what its thrust adds. One
+     * that must go back the way it came sheds its speed first. */
+    float round = want - c;
+    while (round >  3.14159265f) round -= 6.2831853f;
+    while (round < -3.14159265f) round += 6.2831853f;
+    if (v <= loss) {
+        c = want;
+    } else if (fabsf(round) > 1.5707963f) {
+        most = 0.0f;
+    } else {
+        float turn = def->turn_rate * (6.2831853f / 65536.0f) * 0.5f + acc / v;
+        if (round >  turn) round =  turn;
+        if (round < -turn) round = -turn;
+        c += round;
+    }
+    if (gain > most) gain = most;
+    if (v > most) {
+        v -= loss;
+        if (v < most) v = most;
+    } else if (v < gain) {
+        v += acc * (1.0f - v / top);
+        if (v > gain) v = gain;
+    } else if (v > keep && top > 0.0f) {
+        v -= (acc < top ? acc / top : 1.0f) * (v - keep);
+    }
+    if (v > 0.0f) u->course = (uint16_t)(int32_t)(c * (65536.0f / 6.2831853f));
+    c = (float)u->course * (6.2831853f / 65536.0f);
+    u->cur_speed_ppt = v;
+    *step_x = tak_sinf(c) * v;
+    *step_y = -tak_cosf(c) * v;
+}
+
+/* Where a flyer's leg with a corner at its end is done: a queued move on
+ * its ring (legacy:25066-25110), a patrol leg within 8 px, and each as far
+ * out as a turn at its top speed needs to come out on the next leg (D-051). */
+static float flyer_leg_reach(const Unit *u, const UnitDef *def, float corner, float next) {
+    float ring = flyer_handover(u);
+    if (ring <= 0.0f) {
+        if (u->cmd_kind != UNIT_CMD_PATROL) return 0.0f;
+        ring = 8.0f;
+    }
+    float turn = def->turn_rate * (6.2831853f / 65536.0f) * 0.5f;
+    if (turn <= 0.0f) return ring;
+    float circle = def->max_velocity * 0.5f / turn;
+    /* The tangent of half the corner to a quarter turn, and from there,
+     * as a reversal has no corner to cut, less again by its sine. */
+    float arc = circle * (corner < 1.5707963f
+                          ? tak_sinf(corner * 0.5f) / tak_cosf(corner * 0.5f)
+                          : tak_sinf(corner));
+    if (arc > next * 0.5f) arc = next * 0.5f;
+    if (arc > 320.0f) arc = 320.0f;
+    return ring > arc ? ring : arc;
+}
+
+/* A flyer's patrol leg makes for a point drawn within 24 px of its patrol
+ * point and on the map, so a flock on one route does not fly one line. The
+ * draw is in air_band, 1 to 127: a 32nd of a turn and a quarter of 24 px. */
+static void flyer_patrol_goal(Unit *u, int32_t *goal_x, int32_t *goal_y) {
+    if (!u->flying || u->target >= 0) return;
+    if (u->air_band == 0) u->air_band = (uint8_t)(World_Rand(127) + 1);
+    float a = (float)(u->air_band & 31u) * (6.2831853f / 32.0f);
+    float r = (float)((u->air_band >> 5) + 1u) * 6.0f;
+    int32_t x = *goal_x + (int32_t)(tak_sinf(a) * r);
+    int32_t y = *goal_y - (int32_t)(tak_cosf(a) * r);
+    air_rim_clamp(&x, &y);
+    *goal_x = x;
+    *goal_y = y;
+}
+
 static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     extern int g_cmb_prof_on;
     double walk_t = g_cmb_prof_on ? eng_now_ms() : 0.0;
     if (g_cmb_prof_on) g_walk_calls += 1.0;
     GameWorld *w = World_Get();
+    if (def->can_fly) air_rim_clamp(&gx, &gy);
     int self_h = (int)(u - g_units);
     const int32_t final_x = gx;
     const int32_t final_y = gy;
@@ -14971,6 +15330,13 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
      * tests reach on every step (legacy:246390-246428). */
     int formation = u->cmd_kind == UNIT_CMD_MOVE && u->move_group;
     int closing = unit_closing_to_strike(u, def);
+    /* A flyer's move with another queued behind it ends on its ring short
+     * of the point, and the next starts there (legacy:25066-25110). */
+    float corner_next = 0.0f;
+    int hop = 0;
+    float corner = def->can_fly ? flyer_corner(u, ex, ey, &corner_next) : -1.0f;
+    float ring = corner >= 0.0f ? flyer_leg_reach(u, def, corner, corner_next) : 0.0f;
+    if (ring > 0.0f && (float)gd2 <= ring * ring) return 1;
     if (gd2 < ((formation || closing) ? 4 : 64)) {
         /* The route ended short of the point because someone stood on
          * it when it was planned. Ask again in half a second, walking at
@@ -15034,12 +15400,21 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     {
         float dx = (float)(ax - u->world_x);
         float dy = (float)(ay - u->world_y);
-        if (g_walk_face_on) {
-            unit_turn_at(u, turn_rate, g_walk_face);
-        } else if (dx != 0.0f || dy != 0.0f) {
+        if (dx != 0.0f || dy != 0.0f) {
             float delta = tak_atan2f(dx, -dy) - u->heading;
             while (delta >  3.14159265f) delta -= 6.2831853f;
             while (delta < -3.14159265f) delta += 6.2831853f;
+            /* A flyer stays facing away from a point behind it that it
+             * backs onto sooner than it would come round. */
+            if (u->flying && def->can_fly && corner < 0.0f && turn_rate > 0.0f &&
+                fabsf(delta) > 1.5707963f) {
+                float round = 3.14159265f / (turn_rate * (6.2831853f / 65536.0f) * 0.5f);
+                float back = flyer_back_ppt(def) * round;
+                if ((float)gd2 <= back * back) {
+                    delta += delta > 0.0f ? -3.14159265f : 3.14159265f;
+                    hop = 1;
+                }
+            }
             g_turn_left = delta;
             if (turn_rate > 0.0f) {
                 float step = turn_rate * (6.2831853f / 65536.0f) * 0.5f;
@@ -15066,6 +15441,8 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
      * 30 Hz frame, so a tick applies half of each in per-frame units,
      * a quarter in per-tick units. */
     float v = u->cur_speed_ppt;
+    float fly_x = 0.0f, fly_y = 0.0f;
+    int flew = 0;
     {
         int32_t sx, sy;
         unit_aim_point(u, p[0], p[1], p[2], p[3], 80, &sx, &sy);
@@ -15075,7 +15452,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
         float accel_ppt = def->acceleration > 0.0f
                         ? def->acceleration * ground * 0.25f : max_ppt;
         float brake_ppt = brake_pf * 0.25f;
-        int he = g_walk_face_on ? 0 : unit_heading_err_units(u, sx, sy);
+        int he = unit_heading_err_units(u, sx, sy);
         float turn_dist = turn_rate > 0.0f ? v_pf * (float)he / turn_rate : 0.0f;
         float stop_dist = brake_pf > 0.0f
                         ? (v_pf * v_pf) / (2.0f * brake_pf) : 0.0f;
@@ -15083,38 +15460,49 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
         float d_aim = sqrtf(adx * adx + ady * ady);
         float ndx = (float)(p[4] - u->world_x), ndy = (float)(p[5] - u->world_y);
         float d_next = sqrtf(ndx * ndx + ndy * ndy);
-        if (2.0f * turn_dist < d_aim && stop_dist < d_next) v += accel_ppt;
-        else v -= brake_ppt;
+        if (u->flying && def->can_fly) {
+            /* A flyer flies by its own mover (legacy:183961-184057). It
+             * stops only on a point with nothing queued behind it. */
+            float wx = (float)(ax - u->world_x), wy = (float)(ay - u->world_y);
+            float want = wx != 0.0f || wy != 0.0f ? tak_atan2f(wx, -wy) : u->heading;
+            float turn = turn_rate * (6.2831853f / 65536.0f) * 0.5f;
+            float end = corner < 0.0f ? 0.0f : -1.0f, cap = max_ppt;
+            /* It hooks round onto its point with way on, but for a point
+             * it backs onto or one inside the smallest circle it flies. */
+            float ahead = max_ppt * FLYER_TURN_SHARE;
+            if (hop || turn <= 0.0f) {
+                ahead = 0.0f;
+            } else {
+                float to = want - u->heading;
+                while (to >  3.14159265f) to -= 6.2831853f;
+                while (to < -3.14159265f) to += 6.2831853f;
+                /* No faster than its circle still reaches the point. */
+                float side = fabsf(to) < 1.5707963f ? tak_sinf(fabsf(to)) : 1.0f;
+                float reach = side > 0.0f ? turn * d_next / (2.0f * side) : max_ppt;
+                if (reach < ahead) ahead = 0.0f;
+                else if (reach < cap) cap = reach;
+            }
+            flyer_seek(u, def, want, d_next, end, cap, ahead, max_ppt, accel_ppt,
+                       brake_ppt, &fly_x, &fly_y);
+            v = u->cur_speed_ppt;
+            flew = 1;
+        } else if (2.0f * turn_dist < d_aim && stop_dist < d_next) {
+            v += accel_ppt;
+        } else {
+            v -= brake_ppt;
+        }
         if (v > max_ppt) v = max_ppt;
         if (v < 0.0f) v = 0.0f;
     }
 
-    /* Move along the heading (legacy:183366-183372). A flyer holding a
-     * heading moves at its point, turned onto a unit at full speed only
-     * along that heading and at its creep any other way
-     * (legacy:183992-184004). */
+    /* Move along the heading (legacy:183366-183372), a flyer along its
+     * course. */
     float dir_x = tak_sinf(u->heading);
     float dir_y = -tak_cosf(u->heading);
     float step_x = dir_x * v, step_y = dir_y * v;
-    if (g_walk_face_on) {
-        float sx = (float)(ax - u->world_x), sy = (float)(ay - u->world_y);
-        float len = sqrtf(sx * sx + sy * sy);
-        step_x = len > 0.0f ? sx / len * v : 0.0f;
-        step_y = len > 0.0f ? sy / len * v : 0.0f;
-    }
-    if (g_walk_face_on && g_walk_creep) {
-        float fwd = step_x * dir_x + step_y * dir_y;
-        if (fwd < 0.0f) fwd = 0.0f;
-        float ox = step_x - dir_x * fwd, oy = step_y - dir_y * fwd;
-        float off = sqrtf(ox * ox + oy * oy);
-        float creep = flyer_creep_ppt(def);
-        if (off > creep) {
-            ox *= creep / off;
-            oy *= creep / off;
-        }
-        step_x = dir_x * fwd + ox;
-        step_y = dir_y * fwd + oy;
-        v = sqrtf(step_x * step_x + step_y * step_y);
+    if (flew) {
+        step_x = fly_x;
+        step_y = fly_y;
     }
     float fx = u->subpixel_x + step_x;
     float fy = u->subpixel_y + step_y;
@@ -15122,6 +15510,14 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     int32_t my = (int32_t)floorf(fy);
     int32_t nx = u->world_x + mx;
     int32_t ny = u->world_y + my;
+    /* A flyer keeps only the part of its step that takes it no further
+     * out into the map's rim, so it slides along the edge as it turns. */
+    if (flew && air_step_out(u->world_x, u->world_y, nx, u->world_y)) {
+        nx = u->world_x; mx = 0; fx -= floorf(fx);
+    }
+    if (flew && air_step_out(u->world_x, u->world_y, u->world_x, ny)) {
+        ny = u->world_y; my = 0; fy -= floorf(fy);
+    }
     /* A unit already standing on illegal ground (mission placement,
      * factory exit) must be allowed to step OUT, otherwise every
      * candidate fails the same predicate and it is immobilised. */
@@ -15160,10 +15556,11 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             u->route_flags |= UNIT_ROUTE_BLOCKED;
         if (u->blocked_ticks < 255) u->blocked_ticks++;
         if (refused == 2) {
-            /* Another unit is in the way. A squad converging on one
-             * point settles where it stands and packs. */
-            int settle = gd2 <= arrive * arrive;
+            /* Another unit is in the way. A squad sent to one point packs
+             * where it stands, and a blade on foot closes on its target as
+             * the original's attack does (legacy:11464-11496). */
             const UnitDef *hd = def_hull(u->def_idx);
+            int settle = gd2 <= arrive * arrive && (hd || !closing);
             if (hd) {
                 /* A fleet packs behind its own ships that ended a move to
                  * this point. One still on its yard or on a hull goes on. */
@@ -15373,10 +15770,11 @@ static int64_t unit_reach_d2(const Unit *u, const Unit *t) {
 /* Squared gap between the tiles two walkers hold, zero when they touch.
  * Walkers hold their cells here, so two bodies in contact can stand
  * up to 47 px apart centre to centre (M-005). A structure keeps
- * unit_reach_d2's footprint measure. */
+ * unit_reach_d2's footprint measure. Two ships touch by their hulls. */
 static int64_t unit_body_gap_d2(const Unit *u, const Unit *t) {
     const UnitDef *td = Units_GetDef(t->def_idx);
     if (!td || td->max_velocity <= 0.0f) return unit_reach_d2(u, t);
+    if (ships_touch(u, t)) return 0;
     int ufx, ufz, tfx, tfz;
     unit_occ_fp(u, &ufx, &ufz);
     unit_occ_fp(t, &tfx, &tfz);
@@ -15602,8 +16000,10 @@ static void shot_lead(const GameWorld *w, const Unit *u, const Unit *t,
                unit_base_height(w, u);
     float flight = sqrtf(dx * dx + dy * dy + dh * dh) / (speed_pps / 60.0f);
     float ahead = flight * (52428.0f / 65536.0f) * v;
-    *tx += (int32_t)floorf(tak_sinf(t->heading) * ahead + 0.5f);
-    *ty += (int32_t)floorf(-tak_cosf(t->heading) * ahead + 0.5f);
+    /* A flyer travels its course, which its facing need not match (D-051). */
+    float way = t->flying ? (float)t->course * (6.2831853f / 65536.0f) : t->heading;
+    *tx += (int32_t)floorf(tak_sinf(way) * ahead + 0.5f);
+    *ty += (int32_t)floorf(-tak_cosf(way) * ahead + 0.5f);
 }
 
 static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
@@ -16334,10 +16734,10 @@ static int unit_def_has_flight(const UnitDef *def) {
     return def && def->can_fly;
 }
 
-/* D-026: a flyer that took off holds its weapons until it reaches its
- * cruise height. The original turns them off at BeginFlight
- * (legacy:24120) and on again at a later stage of its air attack
- * (legacy:25797). */
+/* D-026: a flyer that took off holds its weapons for its first 8 px of
+ * climb. The original turns them off at BeginFlight (legacy:24120) and
+ * on again at a later stage of its air attack (legacy:25797). */
+#define FLYER_FIRE_ALT 8.0f
 static int hover_attack_alt(const Unit *u, const UnitDef *def);
 
 /* The height a flyer in the air makes for: its cruise height, or its
@@ -16347,13 +16747,48 @@ static float flyer_height(const Unit *u, const UnitDef *def) {
          ? (float)hover_attack_alt(u, def) : (float)def->cruise_alt;
 }
 
-/* A flyer holds its fire on the ground and while it climbs. Standby
- * turns its weapons off (legacy:24543) and only an air attack turns them
- * on (legacy:25797), which D-026 ties to reaching cruise height. */
+/* Standby turns a flyer's weapons off (legacy:24543) and an air attack turns
+ * them on (legacy:25797), here from D-026's bar or the height it makes for. */
 static int flyer_holds_fire(const Unit *u, const UnitDef *def) {
-    return def && def->can_fly &&
-           (!u->flying || u->flight_alt < flyer_height(u, def));
+    if (!def || !def->can_fly) return 0;
+    float bar = flyer_height(u, def);
+    if (bar > FLYER_FIRE_ALT) bar = FLYER_FIRE_ALT;
+    return !u->flying || u->flight_alt < bar;
 }
+
+/* A flyer keeps the height it has when the floor under it steps, and
+ * flight_tick brings it back to its cruise height at its climb. It is
+ * never under the ground it flies at, where the original's can be (D-060). */
+static void flyer_keep_height(Unit *u, const UnitDef *d) {
+    const GameWorld *w = World_Get();
+    if (!w || !d || !d->can_fly) return;
+    if (!u->flying && u->flight_alt <= 0.0f) {
+        u->air_floor = 0;
+        return;
+    }
+    int floor = Terrain_SampleHeight(w, u->world_x, u->world_y);
+    if (w->water_height > floor) floor = w->water_height;
+    if (floor > 254) floor = 254;
+    if (floor < 0) floor = 0;
+    int step = u->air_floor ? floor - ((int)u->air_floor - 1) : 0;
+    if (step) {
+        u->flight_alt -= (float)step;
+        if (u->flying && u->flight_alt < 1.0f) u->flight_alt = 1.0f;
+    }
+    u->air_floor = (uint8_t)(floor + 1);
+}
+
+/* Every flyer, for one moved by anything but its own flight. */
+static void flyers_keep_height(void) {
+    for (int i = 0; i < g_unit_count; i++)
+        if (g_units[i].alive == UNIT_ALIVE_ACTIVE)
+            flyer_keep_height(&g_units[i], Units_GetDef(g_units[i].def_idx));
+}
+
+/* How fast a flyer climbs and comes down, px of height a tick, the same
+ * for every flyer: 1 px a frame in the original, measured on three
+ * (D-060). */
+#define FLYER_CLIMB_PPT 0.5f
 
 static void flight_tick(Unit *u, const UnitDef *def, const GameWorld *w) {
     if (!def->can_fly) return;
@@ -16367,6 +16802,7 @@ static void flight_tick(Unit *u, const UnitDef *def, const GameWorld *w) {
                u->cmd_kind != UNIT_CMD_NONE || u->target >= 0;
     if (!u->flying && lift) {
         u->flying = 1;
+        flyer_keep_height(u, def);   /* the floor it lifts from */
         unit_start_script(u, "BeginFlight", NULL, 0);
         occ_sync_mobile((int)(u - g_units));   /* leaves its cells */
     }
@@ -16377,13 +16813,11 @@ static void flight_tick(Unit *u, const UnitDef *def, const GameWorld *w) {
         unit_start_script(u, "setSFXoccupy", &arg, 1);
         u->sfx_occupy = (uint8_t)occ;
     }
-    float step = def->max_velocity * 30.0f / 60.0f;
-    if (step < 0.5f) step = 0.5f;
     if (u->flight_alt < target) {
-        u->flight_alt += step;
+        u->flight_alt += FLYER_CLIMB_PPT;
         if (u->flight_alt > target) u->flight_alt = target;
     } else if (u->flight_alt > target) {
-        u->flight_alt -= step;
+        u->flight_alt -= FLYER_CLIMB_PPT;
         if (u->flight_alt < target) u->flight_alt = target;
     }
 }
@@ -16443,11 +16877,12 @@ static int air_flyers_on(int self, int tx, int ty, int fx, int fz,
 
 typedef struct AirFlyer {
     int16_t h, tx, ty;
-    uint8_t fx, fz, count;
+    uint8_t fx, fz, count, still, moving;
 } AirFlyer;
 
 static AirFlyer g_air[TAK_MAX_UNITS];
 static uint8_t  g_air_count[TAK_MAX_UNITS];
+static uint8_t  g_air_still[TAK_MAX_UNITS];
 
 static int air_flyer_cmp(const void *a, const void *b) {
     const AirFlyer *p = (const AirFlyer *)a, *q = (const AirFlyer *)b;
@@ -16471,6 +16906,9 @@ static void air_traffic_pass(void) {
         g_air[n].fx = (uint8_t)fx;
         g_air[n].fz = (uint8_t)fz;
         g_air[n].count = 0;
+        g_air[n].still = 0;
+        /* One stepping out of a crowd is leaving, however slowly it turns. */
+        g_air[n].moving = u->cur_speed_ppt >= 0.5f || u->air_mode == UNIT_AIR_STEP;
         n++;
     }
     if (n > 1) qsort(g_air, (size_t)n, sizeof g_air[0], air_flyer_cmp);
@@ -16482,15 +16920,24 @@ static void air_traffic_pass(void) {
                             q->tx, q->ty, q->fx, q->fz)) continue;
             if (p->count <= AIR_NEAR_MAX) p->count++;
             if (q->count <= AIR_NEAR_MAX) q->count++;
+            if (!q->moving && p->still <= AIR_NEAR_MAX) p->still++;
+            if (!p->moving && q->still <= AIR_NEAR_MAX) q->still++;
         }
     }
     memset(g_air_count, 0, (size_t)g_unit_count);
-    for (int a = 0; a < n; a++) g_air_count[g_air[a].h] = g_air[a].count;
+    memset(g_air_still, 0, (size_t)g_unit_count);
+    for (int a = 0; a < n; a++) {
+        g_air_count[g_air[a].h] = g_air[a].count;
+        g_air_still[g_air[a].h] = g_air[a].still;
+    }
     for (int i = 0; i < g_unit_count; i++) {
         Unit *u = &g_units[i];
         if (u->alive != UNIT_ALIVE_ACTIVE || u->under_construction) continue;
         if (!unit_def_has_flight(Units_GetDef(u->def_idx))) continue;
-        int c = g_air_count[i];
+        /* Holding its point, a hover attacker counts only sharers under
+         * 1 px a frame (D-039). Closing in, on a run or not attacking, all. */
+        int hovering = u->hover_state > UNIT_HOVER_CLOSE && u->hover_state < UNIT_RUN_IN;
+        int c = hovering ? g_air_still[i] : g_air_count[i];
         int score = u->air_crowd > 10 ? 10 : u->air_crowd;
         score += c > AIR_NEAR_MAX ? 14 : c == 0 ? -2 : c;
         u->air_crowd = (int8_t)(score < 0 ? 0 : score);
@@ -16636,7 +17083,8 @@ static void flyer_land(Unit *u, int h, const UnitDef *def) {
  * clear, else make for the first clear one of 12 spots on the cell
  * lattice, each rand(129 + 32k) - (64 + 16k) px off on both axes, else
  * circle to 160 px from where the search began, a third of a turn on
- * from the last try. */
+ * from the last try. Each try after the first circles 32 px further out,
+ * to 480 px, which is ours: a big flock finds ground sooner (M-017). */
 static void flyer_land_if_can(Unit *u, int h, const UnitDef *def) {
     const GameWorld *w = World_Get();
     if (flyer_spot_clear(w, u, h, def, u->world_x, u->world_y)) {
@@ -16670,8 +17118,10 @@ static void flyer_land_if_can(Unit *u, int h, const UnitDef *def) {
     if (u->air_circles < 255) u->air_circles++;
     float ax, ay;
     air_dir(u->air_bearing, &ax, &ay);
-    air_leg(u, UNIT_AIR_CIRCLE, u->air_ox + (int32_t)(ax * 160.0f),
-            u->air_oy + (int32_t)(ay * 160.0f), 64);
+    int tries = u->air_circles > 11 ? 11 : u->air_circles;
+    float out = 160.0f + 32.0f * (float)(tries - 1);
+    air_leg(u, UNIT_AIR_CIRCLE, u->air_ox + (int32_t)(ax * out),
+            u->air_oy + (int32_t)(ay * out), 64);
 }
 
 /* The score past which a flyer at its order steps out: 4 for most of
@@ -16696,20 +17146,24 @@ static int flyer_crowd_limit(const Unit *u) {
     }
 }
 
-/* VTOL_Move ends once the flyer is within (rand(5) + 5) * 16 px of its
- * point, and no sooner than rand(10) + 5 frames after it set out
- * (legacy:25066-25110). It makes for the nearest point of that ring and
- * brakes onto it, and the walk's arrival there ends the move. */
-static void flyer_move_band(Unit *u, const UnitDef *def,
+/* The ring a flyer's move falls back to, in px. */
+static int64_t flyer_band_px(const Unit *u) {
+    return (int64_t)(u->air_band & ~UNIT_AIR_BAND_RING) * 16;
+}
+
+/* A move makes for its point, and for the nearest point of its ring
+ * (legacy:25066-25110) once the crowd has stepped it out there (M-017). */
+static void flyer_move_goal(Unit *u, const UnitDef *def,
                             int32_t *goal_x, int32_t *goal_y) {
     if (!unit_def_has_flight(def) || u->move_group) return;
-    if (u->air_band == 0) {
-        u->air_band = (uint8_t)(World_Rand(5) + 5);
+    if (flyer_band_px(u) == 0) {
+        u->air_band = (uint8_t)((u->air_band & UNIT_AIR_BAND_RING) | (World_Rand(5) + 5));
         u->air_hold = (uint8_t)(World_Rand(10) + 5);
     }
+    if (!(u->air_band & UNIT_AIR_BAND_RING)) return;
     int64_t dx = (int64_t)u->world_x - u->cmd_x;
     int64_t dy = (int64_t)u->world_y - u->cmd_y;
-    int64_t band = (int64_t)u->air_band * 16;
+    int64_t band = flyer_band_px(u);
     int64_t d2 = dx * dx + dy * dy;
     if (d2 <= band * band) {
         *goal_x = u->world_x;
@@ -16719,6 +17173,16 @@ static void flyer_move_band(Unit *u, const UnitDef *def,
     float s = (float)band / sqrtf((float)d2);
     *goal_x = u->cmd_x + (int32_t)((float)dx * s);
     *goal_y = u->cmd_y + (int32_t)((float)dy * s);
+}
+
+/* A flyer on a move stepped out of a crowd within its ring of the point
+ * gives the point up for the ring (M-017). */
+static void flyer_move_crowded(Unit *u) {
+    if (u->cmd_kind != UNIT_CMD_MOVE || u->move_group || !u->air_band) return;
+    int64_t dx = (int64_t)u->world_x - u->cmd_x;
+    int64_t dy = (int64_t)u->world_y - u->cmd_y;
+    int64_t band = flyer_band_px(u);
+    if (dx * dx + dy * dy <= band * band) u->air_band |= UNIT_AIR_BAND_RING;
 }
 
 /* Whether a flyer holds more than a tenth of its top speed
@@ -16770,6 +17234,7 @@ static int flyer_air_tick(Unit *u, int h, const UnitDef *def,
              (u->hover_state < UNIT_RUN_IN && (u->hover_events & UNIT_HOVER_FAR)))) {
             int fx, fz;
             unit_occ_fp(u, &fx, &fz);
+            flyer_move_crowded(u);
             flyer_step_out(u, h, ((int)World_Rand(15) + fx) * 16);
         } else if (idle && !u->air_hold && u->air_mode == UNIT_AIR_NONE &&
                    flyer_fast(u, def)) {
@@ -16813,6 +17278,8 @@ static void patrol_next_leg(Unit *u) {
     u->patrol_y = u->cmd_y;
     u->cmd_x = next_x;
     u->cmd_y = next_y;
+    /* A flyer draws its next point afresh. */
+    u->air_band = 0;
     unit_clear_path(u);
 }
 
@@ -16820,18 +17287,17 @@ static void patrol_next_leg(Unit *u) {
  *
  * A flyer with hoverattack closes only to its hoverattackdistance plus
  * 160 px. It then sets its weapons on the target and holds its own
- * bearing from it at that distance, picking its point again whenever it
- * fires, a shot of its lands without hurting the other side, it reaches
- * the point or 15 to 29 frames go by, and fires as it flies
- * (legacy:30139-30449). Crowded, it steps out further than other flyers
- * and gives the attack up after a few step outs (legacy:30616-30705). */
+ * bearing from it at that distance, gliding in and out along the line
+ * to it (D-039), picking its point again whenever it fires, a shot of
+ * its lands without hurting the other side, it reaches the point or 15
+ * to 29 frames go by, and fires as it flies (legacy:30139-30449).
+ * Crowded, it steps out further than other flyers and gives the attack
+ * up after a few step outs (legacy:30616-30705). */
 
 /* A point is reached where the walk stops for it, within 8 px. The
  * original's move stops within 4 (legacy:30362-30364), but a point the walk
  * calls reached and this did not would hold the flyer there for good. */
 #define HOVER_REACH_PX 8
-/* How near its point a hover attacker flies turned onto its target. */
-#define HOVER_FACE_PX 320
 
 static int hover_slot(const Unit *u, const UnitDef *def) {
     int slot = u->weapon_slot;
@@ -17043,6 +17509,96 @@ static void hover_frame(Unit *u, int h, const UnitDef *def, const Unit *t,
     }
 }
 
+/* A point a holding flyer reaches by gliding: on the line from its
+ * target through it, the hover attack's own picks (legacy:30254-30315),
+ * as against a step out or a flight round, which it turns and flies to. */
+#define HOVER_LINE_PX 24
+static int hover_point_on_line(const Unit *u, int32_t tx, int32_t ty,
+                               int32_t px, int32_t py) {
+    if (u->hover_state != UNIT_HOVER_PICK && u->hover_state != UNIT_HOVER_WAIT)
+        return 0;
+    if (!(u->hover_events & UNIT_HOVER_ARMED)) return 0;
+    float fx = (float)(tx - u->world_x), fy = (float)(ty - u->world_y);
+    float len = sqrtf(fx * fx + fy * fy);
+    if (len < 1.0f) return 0;
+    float ex = (float)(px - u->world_x), ey = (float)(py - u->world_y);
+    float lat = (ex * fy - ey * fx) / len;
+    return lat <= (float)HOVER_LINE_PX && lat >= -(float)HOVER_LINE_PX;
+}
+
+/* Turned onto (tx, ty) to within 0x400 of a turn. */
+static int unit_body_on_line(const Unit *u, int32_t tx, int32_t ty) {
+    int32_t dx = tx - u->world_x, dy = ty - u->world_y;
+    if (dx == 0 && dy == 0) return 1;
+    int32_t want = (int32_t)(tak_atan2f((float)dx, -(float)dy) * 65536.0f / 6.2831853f);
+    int32_t hdg = (int32_t)(u->heading * 65536.0f / 6.2831853f);
+    int32_t err = (int16_t)(uint16_t)((hdg - want) & 0xffff);
+    return (err < 0 ? -err : err) <= 0x400;
+}
+
+/* One tick of a holding hover attacker: in and out along the line it
+ * faces, out at its backing rate, leaving what it is off that line by
+ * (D-039). Still turning onto its target `away` px off, it hooks round. */
+static void hover_glide(Unit *u, const UnitDef *def, int turning, float bearing, float away) {
+    float top = def->max_velocity * 0.5f;
+    if (top <= 0.0f) return;
+    int32_t px, py;
+    hover_point(u, &px, &py);
+    float ex = (float)(px - u->world_x) - u->subpixel_x;
+    float ey = (float)(py - u->world_y) - u->subpixel_y;
+    float along = ex * tak_sinf(u->heading) - ey * tak_cosf(u->heading);
+    float dist = fabsf(along);
+    float acc = def->acceleration > 0.0f ? def->acceleration * 0.25f : top;
+    float brk = def->brake_rate > 0.0f ? def->brake_rate * 0.25f : top;
+    float sx, sy;
+    if (turning) {
+        /* Facing away from its target it comes round with the speed it has,
+         * or its least in a turn, no faster than its circle comes round
+         * onto it. Once it faces the target's side it turns where it is. */
+        float ahead = top * FLYER_TURN_SHARE;
+        float turn = def->turn_rate * (6.2831853f / 65536.0f) * 0.5f;
+        float off = bearing - u->heading;
+        while (off >  3.14159265f) off -= 6.2831853f;
+        while (off < -3.14159265f) off += 6.2831853f;
+        float side = fabsf(off) < 1.5707963f ? tak_sinf(fabsf(off)) : 1.0f;
+        float reach = side > 0.0f ? turn * away / (2.0f * side) : top;
+        float cap = u->cur_speed_ppt;
+        if (cap < ahead) cap = ahead;
+        if (cap > reach) cap = reach;
+        if (reach < ahead || fabsf(off) < 1.5707963f)
+            flyer_seek(u, def, u->heading, 0.0f, 0.0f, top, 0.0f, top, acc, brk, &sx, &sy);
+        else
+            flyer_seek(u, def, bearing, 0.0f, -1.0f, cap, ahead, top, acc, brk, &sx, &sy);
+    } else if (dist > 0.5f) {
+        flyer_seek(u, def, along > 0.0f ? u->heading : u->heading + 3.14159265f, dist,
+                   0.0f, top, 0.0f, top, acc, brk, &sx, &sy);
+    } else {
+        flyer_seek(u, def, u->heading, 0.0f, 0.0f, top, 0.0f, top, acc, brk, &sx, &sy);
+    }
+    float fx = u->subpixel_x + sx, fy = u->subpixel_y + sy;
+    int32_t mx = (int32_t)floorf(fx), my = (int32_t)floorf(fy);
+    int32_t nx = u->world_x + mx, ny = u->world_y + my;
+    if (air_step_out(u->world_x, u->world_y, nx, ny)) {
+        /* The map's edge stops it, as its points stay 32 px inside. */
+        u->cur_speed_ppt = 0.0f;
+        mx = my = 0;
+        nx = u->world_x;
+        ny = u->world_y;
+        fx = u->subpixel_x;
+        fy = u->subpixel_y;
+    }
+    /* Its point goes with it as it turns, so it need not fly back to it. */
+    if (turning) {
+        u->hover_x += mx;
+        u->hover_y += my;
+    }
+    u->world_x = nx;
+    u->world_y = ny;
+    u->subpixel_x = fx - (float)mx;
+    u->subpixel_y = fy - (float)my;
+    u->velocity = (int32_t)(u->cur_speed_ppt * 60.0f);
+}
+
 /* The hover attack on unit t, or on the ground at (tx, ty) when t is
  * NULL: where the flyer makes for, and whether it is at its point and
  * its weapons are on a target in reach. */
@@ -17072,26 +17628,29 @@ static void hover_attack_tick(Unit *u, int h, const UnitDef *def,
                     (min_range <= 0 || d2 >= min_range * min_range);
     }
     if (u->hover_state == UNIT_HOVER_CLOSE) {
-        int64_t arrive = hover_attack_dist(u, def) + 144;
+        /* On toward it until stage 3 picks a point, never stopping short. */
         *desired = UNIT_ANIM_MOVING;
-        if (dx * dx + dy * dy > arrive * arrive) {
-            *goal_x = tx;
-            *goal_y = ty;
-        }
+        *goal_x = tx;
+        *goal_y = ty;
         return;
     }
     int32_t px, py;
     hover_point(u, &px, &py);
     int64_t ex = (int64_t)px - u->world_x, ey = (int64_t)py - u->world_y;
-    if (ex * ex + ey * ey >= HOVER_REACH_PX * HOVER_REACH_PX) {
+    if (ex * ex + ey * ey >= HOVER_REACH_PX * HOVER_REACH_PX &&
+        !hover_point_on_line(u, tx, ty, px, py)) {
         *desired = UNIT_ANIM_MOVING;
         *goal_x = px;
         *goal_y = py;
         return;
     }
-    /* At its point it turns onto the target and holds there. */
+    /* Holding: it turns onto the target, then glides in and out along
+     * that line to its point (D-039). */
     *desired = UNIT_ANIM_ATTACKING;
     unit_face_toward(u, def, dx, dy);
+    g_hover_glide[h] = unit_body_on_line(u, tx, ty) ? 1 : 2;
+    g_hover_bearing[h] = dx != 0 || dy != 0 ? tak_atan2f((float)dx, -(float)dy) : u->heading;
+    g_hover_far[h] = sqrtf((float)(dx * dx + dy * dy));
 }
 
 /* ── Attack run ───────────────────────────────────────────────────────
@@ -18105,6 +18664,25 @@ static UnitAnimState unit_board_tick(Unit *u, int idx, const UnitDef *def,
     return UNIT_ANIM_MOVING;
 }
 
+/* A flyer on guard never holds. It flies straight, and once past 544 px
+ * from its charge and heading away turns back to pass it 32 degrees off,
+ * the charge on its right, a triangle round it as the original's flies. */
+static void flyer_guard_leash(Unit *u, const Unit *t, int64_t d2) {
+    float wx = (float)(t->world_x - u->world_x), wy = (float)(t->world_y - u->world_y);
+    float gx = (float)(u->cmd_x - u->world_x), gy = (float)(u->cmd_y - u->world_y);
+    int away = gx * wx + gy * wy < 0.0f;
+    int reached = gx * gx + gy * gy < 32.0f * 32.0f;
+    if (!reached && !(away && d2 > (int64_t)GUARD_LEASH_PX * GUARD_LEASH_PX)) return;
+    float aim = tak_atan2f(wx, -wy) - 0.5585054f;
+    float nx = (float)u->world_x + tak_sinf(aim) * (float)(GUARD_LEASH_PX * 2);
+    float ny = (float)u->world_y - tak_cosf(aim) * (float)(GUARD_LEASH_PX * 2);
+    int32_t x = (int32_t)nx, y = (int32_t)ny;
+    air_rim_clamp(&x, &y);
+    u->cmd_x = x;
+    u->cmd_y = y;
+    unit_clear_path(u);
+}
+
 /* How near a guard keeps to its charge: the longer side of the
  * charge's footprint, five cells and its own footprint
  * (legacy:14011-14022). */
@@ -18253,6 +18831,7 @@ static void Units_TickCombat(void) {
             u->cur_speed_ppt = 0.0f;
             enter_state(u, UNIT_ANIM_IDLE);
             update_move_rate(u, def, 0);
+            bank_tick(u, i, def, 0.0f);
             continue;
         }
 
@@ -18312,13 +18891,14 @@ static void Units_TickCombat(void) {
             }
             /* A fight it took on for itself ends once the unit stands its
              * leash from its post (legacy:11020, legacy:11380), unless the
-             * target is still in its reach. */
+             * target is still in its reach. A flyer's post is its guard's,
+             * and it would keep any target in reach, so its leash is all. */
             if (u->post_set == UNIT_POST_FIGHT && unit_attack_leashed(u) &&
                 (u->cmd_kind == UNIT_CMD_ATTACK ||
                  u->cmd_kind == UNIT_CMD_PATROL) &&
                 u->target < g_unit_count && !friendly_target &&
                 !unit_post_inside(u, u->world_x, u->world_y) &&
-                !unit_post_may_take(u, def, &g_units[u->target]))
+                (def->can_fly || !unit_post_may_take(u, def, &g_units[u->target])))
                 unreachable = 1;
             if (u->target >= g_unit_count || g_units[u->target].alive != 1
                 || bad_relation || !target_allowed || unreachable
@@ -18499,6 +19079,7 @@ static void Units_TickCombat(void) {
         int      hovering = 0;
         int64_t  target_d2 = 0;
         float    heading_at_entry = u->heading;
+        g_hover_glide[i] = 0;
         int      relocating = 0;
         int      passing = 0;
         g_turn_left = 0.0f;
@@ -18509,7 +19090,17 @@ static void Units_TickCombat(void) {
             u->build_held = 0;
         }
 
-        if (u->cmd_kind == UNIT_CMD_GUARD && u->target >= 0) {
+        if (u->cmd_kind == UNIT_CMD_GUARD && u->target >= 0 && u->flying &&
+            unit_def_has_flight(def)) {
+            Unit *t = &g_units[u->target];
+            int64_t dx = (int64_t)(t->world_x - u->world_x);
+            int64_t dy = (int64_t)(t->world_y - u->world_y);
+            target_d2 = dx*dx + dy*dy;
+            flyer_guard_leash(u, t, target_d2);
+            desired = UNIT_ANIM_MOVING;
+            goal_x = u->cmd_x;
+            goal_y = u->cmd_y;
+        } else if (u->cmd_kind == UNIT_CMD_GUARD && u->target >= 0) {
             Unit *t = &g_units[u->target];
             int64_t dx = (int64_t)(t->world_x - u->world_x);
             int64_t dy = (int64_t)(t->world_y - u->world_y);
@@ -18716,7 +19307,7 @@ static void Units_TickCombat(void) {
             desired = UNIT_ANIM_MOVING;
             goal_x = u->cmd_x;
             goal_y = u->cmd_y;
-            if (def->can_fly) flyer_move_band(u, def, &goal_x, &goal_y);
+            if (def->can_fly) flyer_move_goal(u, def, &goal_x, &goal_y);
             int pt = unit_pass_target(u);
             passing = pt >= 0 &&
                       unit_weapon_reaches(u, def, unit_pass_slot(u, def), &g_units[pt]);
@@ -18729,6 +19320,8 @@ static void Units_TickCombat(void) {
             desired = UNIT_ANIM_MOVING;
             goal_x = back ? u->post_x : u->cmd_x;
             goal_y = back ? u->post_y : u->cmd_y;
+            if (!back && u->cmd_kind == UNIT_CMD_PATROL && def->can_fly)
+                flyer_patrol_goal(u, &goal_x, &goal_y);
         } else if (u->cmd_kind == UNIT_CMD_UNLOAD) {
             desired = unit_unload_tick(u, i, def, &goal_x, &goal_y);
         } else if (u->cmd_kind == UNIT_CMD_BUILD && u->build_target < 0 &&
@@ -18851,55 +19444,11 @@ static void Units_TickCombat(void) {
                 /* Keep walk thread alive — many scripts loop once and
                  * RETURN; restart while still moving. */
                 ensure_thread(u, "walk", &u->walk_thread_slot, NULL, 0);
-                /* A hover attacker's weapons stay on its target as it
-                 * flies (legacy:30223-30253). Within 320 px of its point
-                 * it holds itself turned onto a target unit, and further
-                 * out or on an air leg it faces its way
-                 * (legacy:241346-241351). On a point on the ground it turns
-                 * onto the point while in range and flies straight, ours
-                 * (D-039). */
-                int64_t gox = (int64_t)goal_x - u->world_x;
-                int64_t goy = (int64_t)goal_y - u->world_y;
-                int on_unit = u->target >= 0 && u->target < g_unit_count;
-                if (hovering && unit_faces_target(def) &&
-                    (on_unit ? (u->hover_events & UNIT_HOVER_ARMED) && !air_leg_on &&
-                               gox * gox + goy * goy <=
-                                   (int64_t)HOVER_FACE_PX * HOVER_FACE_PX
-                             : target_in_range)) {
-                    int32_t fx = u->cmd_x, fy = u->cmd_y;
-                    if (u->target >= 0 && u->target < g_unit_count) {
-                        fx = g_units[u->target].world_x;
-                        fy = g_units[u->target].world_y;
-                    }
-                    if (fx != u->world_x || fy != u->world_y) {
-                        g_walk_face_on = 1;
-                        g_walk_creep = on_unit;
-                        g_walk_face = tak_atan2f((float)(fx - u->world_x),
-                                                 -(float)(fy - u->world_y));
-                    }
-                }
+                /* Its weapons stay on the target as it flies (legacy:30223-30253).
+                 * It faces its way, seen in the original against the reading of
+                 * legacy:241346-241351 (D-039). */
                 int arrived = walk_tick(u, def, goal_x, goal_y);
-                g_walk_face_on = 0;
-                g_walk_creep = 0;
-                /* A flyer's patrol leg ends within 128 px of its point and
-                 * the next starts at speed, as the original's flyer patrol
-                 * legs end within 128 px (legacy:26275, D-049). */
-                if (!arrived && !air_leg_on && u->flying &&
-                    u->cmd_kind == UNIT_CMD_PATROL && u->target < 0 &&
-                    u->post_set != UNIT_POST_FIGHT) {
-                    int64_t px = (int64_t)u->cmd_x - u->world_x;
-                    int64_t py = (int64_t)u->cmd_y - u->world_y;
-                    int32_t nx = u->patrol_x, ny = u->patrol_y;
-                    if (u->leg_count > 0 && u->legs[0].kind == UNIT_LEG_PATROL) {
-                        nx = u->legs[0].x;
-                        ny = u->legs[0].y;
-                    }
-                    int64_t qx = (int64_t)nx - u->world_x, qy = (int64_t)ny - u->world_y;
-                    /* Not when the next point is as near, or the legs flip
-                     * each tick. */
-                    if (px * px + py * py <= 128 * 128 && qx * qx + qy * qy > 128 * 128)
-                        patrol_next_leg(u);
-                }
+                flyer_keep_height(u, def);
                 /* The weapon stays on its target through the walk, and
                  * fires when the walk happens to face it
                  * (legacy:249255-249310, legacy:249328-249338). */
@@ -18909,11 +19458,21 @@ static void Units_TickCombat(void) {
                     chase_walk_ends(u);
                     unit_clear_path(u);
                 } else if (arrived) {
-                    u->velocity = 0; u->cur_speed_ppt = 0.0f;
+                    /* Over a queued point a flyer goes on at the speed it
+                     * has, through the tick and without its move's hold. */
+                    float corner_next;
+                    int corner_on = !air_leg_on &&
+                                    flyer_corner(u, u->cmd_x, u->cmd_y, &corner_next) >= 0.0f;
+                    if (!corner_on) {
+                        u->velocity = 0; u->cur_speed_ppt = 0.0f;
+                    } else {
+                        flyer_coast(u);
+                        flyer_keep_height(u, def);
+                    }
                     if (air_leg_on) {
                         /* An air leg is no part of the order. */
                     } else if (u->cmd_kind == UNIT_CMD_MOVE && u->air_hold &&
-                               u->air_band) {
+                               u->air_band && !corner_on) {
                         /* A flyer's move waits out its frames there. */
                     } else if (u->cmd_kind == UNIT_CMD_MOVE) {
                         u->cmd_kind = UNIT_CMD_NONE;
@@ -18926,6 +19485,7 @@ static void Units_TickCombat(void) {
                         u->move_paced = 0;
                         if (u->face_mode == UNIT_FACE_ARRIVE)
                             u->face_mode = UNIT_FACE_HOLD;
+                        if (corner_on) unit_next_leg(u, i);
                     } else if (u->cmd_kind == UNIT_CMD_BUILD &&
                                u->build_target < 0 &&
                                (!builder_in_reach(u, def, u->build_def,
@@ -19215,7 +19775,12 @@ static void Units_TickCombat(void) {
             } break;
 
             case UNIT_ANIM_ATTACKING: {
-                u->velocity = 0; u->cur_speed_ppt = 0.0f;
+                if (g_hover_glide[i]) {
+                    hover_glide(u, def, g_hover_glide[i] == 2, g_hover_bearing[i], g_hover_far[i]);
+                    flyer_keep_height(u, def);
+                } else {
+                    u->velocity = 0; u->cur_speed_ppt = 0.0f;
+                }
                 /* The weapon in hand. The others fire after the switch. */
                 if (target_in_range) unit_fire_tick(u, i, def);
             } break;
@@ -19241,6 +19806,7 @@ static void Units_TickCombat(void) {
          * way legacy caches them (legacy:184448, legacy:183171). */
         update_move_rate(u, def, u->heading != heading_at_entry);
         update_turn_direction(u, heading_at_entry);
+        bank_tick(u, i, def, g_turn_left);
         (void)target_d2;
         CMB_MARK(4);
     }
@@ -19635,6 +20201,7 @@ void Units_TickEngines(void) {
     double e0 = eng_now_ms();
     Units_TickCombat();
     if ((g_sim_tick & 1u) == 0) air_traffic_pass();
+    flyers_keep_height();
     double e1 = eng_now_ms();
     tick_projectiles();
     double e2 = eng_now_ms();
@@ -20863,7 +21430,8 @@ static void transform_unit_verts(const UnitMesh *m, const struct GameWorld *worl
     const float ch = tak_cosf(u->heading);
     const float sh = tak_sinf(u->heading);
     const float cp = tak_cosf(u->pitch), sp = tak_sinf(u->pitch);
-    const float cr = tak_cosf(u->roll),  sr = tak_sinf(u->roll);
+    const float roll = Units_DrawRoll(u);
+    const float cr = tak_cosf(roll),  sr = tak_sinf(roll);
     const int   V  = m->vert_count;
 
     /* A body being built draws opaque or not at all (legacy:197474).
@@ -20880,8 +21448,8 @@ static void transform_unit_verts(const UnitMesh *m, const struct GameWorld *worl
      * own piece state, so this is recomputed per unit. */
     compose_node_xforms(m, u->cob ? u->cob->pieces : NULL, g_scratch_node_xform);
     light_mesh_faces(m, g_scratch_node_xform, u->cob ? u->cob->pieces : NULL,
-                     u->cob ? u->cob->piece_count : 0, u->heading, u->pitch, u->roll,
-                     model_def_light(Units_GetDef(u->def_idx)));
+                     u->cob ? u->cob->piece_count : 0, u->heading, u->pitch,
+                     Units_DrawRoll(u), model_def_light(Units_GetDef(u->def_idx)));
 
     for (int v = 0; v < V; v++) {
         const NodeXform *x = &g_scratch_node_xform[m->vert_node_idx[v]];
@@ -21731,7 +22299,8 @@ static int order_unit_front(const struct GameWorld *world, int handle, const Uni
 
 /* Two units of one mesh standing and animated alike draw in one order. */
 static int unit_same_pose(const Unit *a, const Unit *b) {
-    if (a->heading != b->heading || a->pitch != b->pitch || a->roll != b->roll ||
+    if (a->heading != b->heading || a->pitch != b->pitch ||
+        Units_DrawRoll(a) != Units_DrawRoll(b) ||
         a->facing != b->facing || !a->cob != !b->cob)
         return 0;
     if (!a->cob) return 1;
@@ -23971,9 +24540,8 @@ static void render_projectile_effects(const struct GameWorld *world,
     }
 }
 
-/* Draw the projectiles that have no art of their own: beams, and the
- * fallback bright disc for weapons with neither `model` nor
- * `weaponart` (melee-adjacent and Remote Effect entries). */
+/* Draw the beams, and the bright disc that stands in for a shot whose
+ * weapon names a model or a picture that would not load. */
 
 /* A bolt's inner colour laid over, a 1 px core at 0.88 and a soft band to
  * 16 px either side, as captures of the original measure it. */
@@ -24043,6 +24611,18 @@ static void draw_bolt(const struct GameWorld *world, TAK_Platform *plat,
     GPU_SetDrawBlend(plat, was);
 }
 
+/* A weapon that names no art flies unseen, as in the original, which
+ * draws a shot's shadow, model and picture and nothing else
+ * (legacy:246697-246791, legacy:247017-247093). The disc is ours, kept
+ * for art that is named but missing, a mod's lost file say. */
+static int proj_art_missing(TAK_Platform *plat, const Projectile *p) {
+    if (p->art_kind == UNIT_WEAPON_ART_MODEL)
+        return p->art_idx < 0 || !proj_model_mesh(p->art_idx, p->color_idx);
+    if (p->art_kind == UNIT_WEAPON_ART_SPRITE)
+        return p->art_idx < 0 || proj_sprite_ensure(plat, p->art_idx) != 0;
+    return 0;
+}
+
 static void render_projectiles(const struct GameWorld *world,
                                 TAK_Platform *plat) {
     if (!plat || !plat->renderer) return;
@@ -24055,9 +24635,8 @@ static void render_projectiles(const struct GameWorld *world,
         if (!p->alive || p->hidden) continue;
         if (p->is_beam && p->visual_kind == UNIT_PROJECTILE_VIS_FLAME) continue;
         if (!p->is_beam && p->visual_kind == UNIT_PROJECTILE_VIS_REMOTE) continue;
-        /* Model and sprite projectiles are drawn by their own passes. */
-        if (!p->is_beam && (p->art_kind == UNIT_WEAPON_ART_MODEL ||
-                            p->art_kind == UNIT_WEAPON_ART_SPRITE)) continue;
+        /* Art that loads is drawn by its own pass. */
+        if (!p->is_beam && !proj_art_missing(plat, p)) continue;
         if (!projectile_visible_to_local_player(world, p)) continue;
         /* A beam ends where its ray stopped, a shot is where it flies. */
         int sx = p->world_x - world->cam_x;
@@ -24227,13 +24806,13 @@ static void render_construction_effects(const struct GameWorld *world,
  * clock (feature_frame_now).
  *
  * Cache key is (filename, seqname). Same filename, different seqname is
- * a separate entry — we open the GAF once but each sequence is its own
- * frame array. Capacity 256 handles all veruna / aramon / taros / zhon
- * sprites a single map could plausibly hit. */
+ * a separate entry, each sequence its own frame array, and the file is
+ * closed once its frames are decoded. The table grows as it needs and
+ * goes with the battle, so the next map decodes its art against its own
+ * palette. */
 typedef struct FeatureSprite {
     char       filename[40];
     char       seqname[40];
-    GAFFile   *gaf;
     int        num_frames;
     uint32_t **frame_pixels;
     int       *frame_w;
@@ -24243,8 +24822,48 @@ typedef struct FeatureSprite {
     uint16_t  *hold;               /* original frames each picture shows */
     int        loaded_ok;          /* 1 if frames[*] valid; 0 = load failed, don't retry */
 } FeatureSprite;
-static FeatureSprite g_feat_sprites[256];
-static int           g_feat_sprite_count = 0;
+/* Each entry is its own allocation, so a pointer to one holds while the
+ * table grows. */
+static FeatureSprite **g_feat_sprites;
+static int             g_feat_sprite_count, g_feat_sprite_cap;
+
+static FeatureSprite *feature_sprite_new(const char *filename, const char *seqname) {
+    if (g_feat_sprite_count >= g_feat_sprite_cap) {
+        int cap = g_feat_sprite_cap ? g_feat_sprite_cap * 2 : 256;
+        FeatureSprite **grown = (FeatureSprite **)tak_realloc(g_feat_sprites,
+                                                              sizeof(*grown) * (size_t)cap);
+        if (!grown) return NULL;
+        g_feat_sprites = grown;
+        g_feat_sprite_cap = cap;
+    }
+    FeatureSprite *fs = (FeatureSprite *)tak_calloc(1, sizeof(*fs));
+    if (!fs) return NULL;
+    snprintf(fs->filename, sizeof(fs->filename), "%s", filename);
+    snprintf(fs->seqname,  sizeof(fs->seqname),  "%s", seqname);
+    g_feat_sprites[g_feat_sprite_count++] = fs;
+    return fs;
+}
+
+static void tall_tex_forget_sprites(void);
+
+static void feature_sprites_free(void) {
+    tall_tex_forget_sprites();
+    for (int i = 0; i < g_feat_sprite_count; i++) {
+        FeatureSprite *fs = g_feat_sprites[i];
+        if (fs->frame_pixels)
+            for (int f = 0; f < fs->num_frames; f++) tak_free(fs->frame_pixels[f]);
+        tak_free(fs->frame_pixels);
+        tak_free(fs->frame_w);
+        tak_free(fs->frame_h);
+        tak_free(fs->frame_off_x);
+        tak_free(fs->frame_off_y);
+        tak_free(fs->hold);
+        tak_free(fs);
+    }
+    tak_free(g_feat_sprites);
+    g_feat_sprites = NULL;
+    g_feat_sprite_count = g_feat_sprite_cap = 0;
+}
 
 static FeatureSprite *load_feature_sprite(const char *filename,
                                            const char *seqname,
@@ -24252,18 +24871,14 @@ static FeatureSprite *load_feature_sprite(const char *filename,
     if (!filename || !*filename || !seqname || !*seqname) return NULL;
     /* Cache. */
     for (int i = 0; i < g_feat_sprite_count; i++) {
-        if (tak_stricmp(g_feat_sprites[i].filename, filename) == 0 &&
-            tak_stricmp(g_feat_sprites[i].seqname, seqname) == 0) {
-            return g_feat_sprites[i].loaded_ok ? &g_feat_sprites[i] : NULL;
+        FeatureSprite *c = g_feat_sprites[i];
+        if (tak_stricmp(c->filename, filename) == 0 &&
+            tak_stricmp(c->seqname, seqname) == 0) {
+            return c->loaded_ok ? c : NULL;
         }
     }
-    if (g_feat_sprite_count >= (int)(sizeof(g_feat_sprites)/sizeof(g_feat_sprites[0]))) {
-        return NULL;
-    }
-    FeatureSprite *fs = &g_feat_sprites[g_feat_sprite_count++];
-    memset(fs, 0, sizeof(*fs));
-    snprintf(fs->filename, sizeof(fs->filename), "%s", filename);
-    snprintf(fs->seqname,  sizeof(fs->seqname),  "%s", seqname);
+    FeatureSprite *fs = feature_sprite_new(filename, seqname);
+    if (!fs) return NULL;
 
     char gaf_path[128];
     snprintf(gaf_path, sizeof(gaf_path), "data/anims/%s.gaf", filename);
@@ -24282,7 +24897,6 @@ static FeatureSprite *load_feature_sprite(const char *filename,
     uint16_t num_frames = *(const uint16_t *)(gaf->data + seq_off);
     if (num_frames == 0) { GAF_Close(gaf); return NULL; }
 
-    fs->gaf          = gaf;
     fs->num_frames   = num_frames;
     fs->frame_pixels = (uint32_t **)tak_malloc(sizeof(uint32_t *) * num_frames);
     fs->frame_w      = (int *)tak_malloc(sizeof(int) * num_frames);
@@ -24292,6 +24906,7 @@ static FeatureSprite *load_feature_sprite(const char *filename,
     fs->hold         = (uint16_t *)tak_malloc(sizeof(uint16_t) * num_frames);
     if (!fs->frame_pixels || !fs->frame_w || !fs->frame_h ||
         !fs->frame_off_x || !fs->frame_off_y || !fs->hold) {
+        fs->num_frames = 0;
         GAF_Close(gaf);
         return NULL;
     }
@@ -24308,6 +24923,7 @@ static FeatureSprite *load_feature_sprite(const char *filename,
         fs->frame_off_x[f]  = fh->offset_x;
         fs->frame_off_y[f]  = fh->offset_y;
     }
+    GAF_Close(gaf);
     fs->loaded_ok = 1;
     fprintf(stderr, "FeatureSprite: %s/%s loaded (%d frames, frame0 %dx%d off=%d,%d)\n",
             filename, seqname, num_frames,
@@ -24322,15 +24938,11 @@ static FeatureSprite *load_flame_sprite(const char *name) {
     char key[40];
     snprintf(key, sizeof(key), "*%s", name);
     for (int i = 0; i < g_feat_sprite_count; i++) {
-        if (tak_stricmp(g_feat_sprites[i].filename, key) == 0)
-            return g_feat_sprites[i].loaded_ok ? &g_feat_sprites[i] : NULL;
+        FeatureSprite *c = g_feat_sprites[i];
+        if (tak_stricmp(c->filename, key) == 0) return c->loaded_ok ? c : NULL;
     }
-    if (g_feat_sprite_count >= (int)(sizeof(g_feat_sprites)/sizeof(g_feat_sprites[0])))
-        return NULL;
-    FeatureSprite *fs = &g_feat_sprites[g_feat_sprite_count++];
-    memset(fs, 0, sizeof(*fs));
-    snprintf(fs->filename, sizeof(fs->filename), "%s", key);
-    snprintf(fs->seqname, sizeof(fs->seqname), "%s", name);
+    FeatureSprite *fs = feature_sprite_new(key, name);
+    if (!fs) return NULL;
     ProjSpriteArt art;
     memset(&art, 0, sizeof(art));
     snprintf(art.file, sizeof(art.file), "%s", name);
@@ -24341,7 +24953,6 @@ static FeatureSprite *load_flame_sprite(const char *name) {
     if (seq_off < 0) return NULL;
     int n = *(const uint16_t *)(gaf->data + seq_off);
     if (n <= 0) { GAF_Close(gaf); return NULL; }
-    fs->gaf = gaf;
     fs->num_frames = n;
     fs->frame_pixels = (uint32_t **)tak_calloc((size_t)n, sizeof(uint32_t *));
     fs->frame_w = (int *)tak_calloc((size_t)n, sizeof(int));
@@ -24349,7 +24960,10 @@ static FeatureSprite *load_flame_sprite(const char *name) {
     fs->frame_off_x = (int *)tak_calloc((size_t)n, sizeof(int));
     fs->frame_off_y = (int *)tak_calloc((size_t)n, sizeof(int));
     if (!fs->frame_pixels || !fs->frame_w || !fs->frame_h ||
-        !fs->frame_off_x || !fs->frame_off_y) return NULL;
+        !fs->frame_off_x || !fs->frame_off_y) {
+        GAF_Close(gaf);
+        return NULL;
+    }
     const GameWorld *w = World_Get();
     for (int f = 0; f < n; f++) {
         FrameHeader *fh = NULL;
@@ -24361,6 +24975,7 @@ static FeatureSprite *load_flame_sprite(const char *name) {
         fs->frame_off_x[f] = fh->offset_x;
         fs->frame_off_y[f] = fh->offset_y;
     }
+    GAF_Close(gaf);
     fs->loaded_ok = 1;
     return fs;
 }
@@ -24722,6 +25337,11 @@ static SDL_Texture *tall_tex_for(SDL_Renderer *r, const FeatureSprite *fs, int f
     pick->epoch = g_proj_art_epoch;
     pick->used = ++g_tall_tex_clock;
     return tex;
+}
+
+/* The feature art goes: no slot may match a sprite by its old address. */
+static void tall_tex_forget_sprites(void) {
+    for (int i = 0; i < TALL_TEX_SLOTS; i++) g_tall_tex[i].fs = NULL;
 }
 
 /* Runs at world teardown with the renderer still up, just before the

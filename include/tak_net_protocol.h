@@ -230,8 +230,17 @@
  * veteran multiplier. 99: a sweep takes a frame for each energy the
  * feature holds, and the feature whites out on its cells before it goes.
  * 100: every self destruct whites out and runs neither Killed nor Dying,
- * and a mission's d order is a self destruct. */
-#define TAK_ENGINE_BUILD_ID           100
+ * and a mission's d order is a self destruct. 101: a flyer in the air
+ * flies a course of its own and hooks round onto its point, a guard takes
+ * an enemy near it, flyers ordered together take slots, and a flyer
+ * climbs and lands 0.5 px a tick. 102: a blade between two ships reaches
+ * once their hulls come within half a cell, and a walker closing with a
+ * blade does not settle behind a stopped friend. 103: on a mission map a
+ * profile weight multiplies the 100 a type starts at, an order list runs
+ * to 8191 characters, and a wall hits no map script trigger. 104: every
+ * computer weighs by that rule, builds with a builder it captures, and
+ * may upgrade a home lodestone. */
+#define TAK_ENGINE_BUILD_ID           104
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
