@@ -487,7 +487,7 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
             return 0;
         }
         /* Several: walked here without end. The next point is queued behind
-         * each, and a unit that turns for it 128 px short (D-049) goes on. */
+         * each, and a unit that turns for it short of the point (D-051) goes on. */
         int32_t px = s->a * MS_CELL, py = s->b * MS_CELL;
         int next = p->pc >= to ? from : p->pc + 1;
         const MsStep *n = &ms.step[p->first + next];
