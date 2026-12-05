@@ -736,6 +736,10 @@ TEST(every_unit_that_steps_into_a_trigger_on_one_tick_is_heard) {
     ticks(1);
     ASSERT_EQ_INT(1, g_unit_count);
     for (int i = 0; i < 20; i++) Units_Spawn(sword, 1, 0, 15 * 16, 12 * 16);
+    /* A wall is never heard (legacy:226964-226966, legacy:178227-178228). */
+    int wall = mock_def("TARWALL", 0.0f);
+    g_defs[wall].is_feature = 1;
+    Units_Spawn(wall, 1, 0, 15 * 16, 12 * 16);
     ticks(1);
     int zombies = 0;
     for (int i = 0; i < g_unit_count; i++) {

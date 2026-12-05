@@ -601,7 +601,10 @@ pull request, not here.
   with no target waits (legacy:18350). It weighs a type nobody named at
   100 (legacy:19792), and the shipped profile (ai/default.txt in the
   patch and Iron Plague) names no weight for the Centaur the patch added
-  to Veruna's castle, whose other troops weigh 3 to 8. The strength
+  to Veruna's castle, whose other troops weigh 3 to 8. The original makes
+  any named weight of 1 or more 100 as well (legacy:20087-20095), and the
+  engine does so on a mission map, but a skirmish reads the numbers as
+  they stand, which is ours, so there the 100 would swamp them. The strength
   test, the hold, the regroup, the turn back, the answer to a threat,
   the halls at home and the peer weight are ours.
 - Citation: The manual describes no AI rule at this level. Behaviour

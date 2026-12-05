@@ -275,6 +275,7 @@ TEST(campaign_corpus_placements_parse) {
     int commands = 0;
     int bad = 0;
     int expansion_bad = 0;
+    int mage_orders = 0, mage_last = -1, mage_x = 0, mage_z = 0;
     UnitNameSet unit_names;
 
     ensure_vfs();
@@ -318,6 +319,14 @@ TEST(campaign_corpus_placements_parse) {
                 if (p->player < 0 || p->player > 10) c_player++;
                 if (p->x < 0 || p->z < 0 || p->x >= max_x || p->z >= max_z) c_oob++;
                 commands += p->command_count;
+                if (has_prefix_ci(paths[i], "missions/missions/takmission08_dh") &&
+                    tak_stricmp(p->unitname, "ARABUILD") == 0 && p->command_count > 0) {
+                    const MissionCommand *last = &p->commands[p->command_count - 1];
+                    mage_orders = p->command_count;
+                    mage_last = (int)last->type;
+                    mage_x = last->a;
+                    mage_z = last->b;
+                }
                 for (int k = 0; k < p->command_count; k++) {
                     if (p->commands[k].type == MISSION_CMD_UNKNOWN) c_cmd++;
                     if (!command_has_valid_refs(&p->commands[k], &unit_names,
@@ -367,6 +376,12 @@ TEST(campaign_corpus_placements_parse) {
     ASSERT(objectives >= 78);
     ASSERT(commands > 2500);
     ASSERT_EQ_INT(0, bad);
+    /* Without Mercy's mage has 43 orders in 828 characters, its walls and
+     * towers and then a patrol, and the original reads them all. */
+    ASSERT_EQ_INT(43, mage_orders);
+    ASSERT_EQ_INT(MISSION_CMD_PATROL, mage_last);
+    ASSERT_EQ_INT(75, mage_x);
+    ASSERT_EQ_INT(267, mage_z);
 }
 
 /* What each condition makes of a unit aboard a transport: alive to all
