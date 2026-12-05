@@ -230,8 +230,11 @@
  * veteran multiplier. 99: a sweep takes a frame for each energy the
  * feature holds, and the feature whites out on its cells before it goes.
  * 100: every self destruct whites out and runs neither Killed nor Dying,
- * and a mission's d order is a self destruct. */
-#define TAK_ENGINE_BUILD_ID           100
+ * and a mission's d order is a self destruct. 101: a flyer in the air
+ * flies a course of its own and hooks round onto its point, a guard takes
+ * an enemy near it, flyers ordered together take slots, and a flyer
+ * climbs and lands 0.5 px a tick. */
+#define TAK_ENGINE_BUILD_ID           101
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
