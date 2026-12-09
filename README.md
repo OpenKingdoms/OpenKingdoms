@@ -428,7 +428,7 @@ line picks a folder of your own, relative to the game's folder or a full path,
 with `\` or `/` on any system:
 
 ```ini
-data=.\saves
+data=.\profile
 ```
 
 On a Mac that is the folder holding `OpenKingdoms`, or the folder holding the

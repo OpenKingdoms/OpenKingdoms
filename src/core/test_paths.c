@@ -381,11 +381,65 @@ static int test_portable_game_folder_itself(void) {
         ASSERT_STR(native(GAME), Paths_PrefDir());
         ASSERT(Paths_DataFrom() == PATHS_DATA_PORTABLE);
     }
-    /* Quotes and spaces, and a bare line taken as the folder. */
+    /* Quotes, spaces, a comment after the value, a home folder. */
     ASSERT(portable_with("data = \"My Saves\"\n") == 0);
     ASSERT_STR(native(GAME "My Saves/"), Paths_PrefDir());
-    ASSERT(portable_with(".\\bare\n") == 0);
-    ASSERT_STR(native(GAME "bare/"), Paths_PrefDir());
+    ASSERT(portable_with("data=kept ; mine\n") == 0);
+    ASSERT_STR(native(GAME "kept/"), Paths_PrefDir());
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) home = getenv("USERPROFILE");
+    if (home && home[0]) {
+        char want[900];
+        ASSERT(portable_with("data=~/test_paths_scratch_home_check\n") == 0);
+        snprintf(want, sizeof want, "%s/test_paths_scratch_home_check/", home);
+        ASSERT_STR(native(want), Paths_PrefDir());
+        snprintf(want, sizeof want, "%s/test_paths_scratch_home_check", home);
+        remove(native(want));
+#ifdef _WIN32
+        _rmdir(native(want));
+#else
+        rmdir(native(want));
+#endif
+    }
+
+    /* Windows PowerShell 5.1 writes UTF-16 with a byte order mark. */
+    scratch_mkdir("test_paths_scratch");
+    scratch_mkdir("test_paths_scratch/game");
+    static const unsigned char wide[] = { 0xFF, 0xFE, 'd', 0, 'a', 0, 't', 0, 'a', 0, '=', 0,
+                                          'w', 0, 'i', 0, 'd', 0, 'e', 0, '\r', 0, '\n', 0 };
+    FILE *f = fopen(GAME TAK_PORTABLE_FILE, "wb");
+    ASSERT(f != NULL);
+    fwrite(wide, 1, sizeof wide, f);
+    fclose(f);
+    Paths_SetExeDir(GAME);
+    ASSERT_STR(native(GAME "wide/"), Paths_PrefDir());
+    portable_done();
+    return 0;
+}
+
+/* A file someone meant and got wrong is said, never a junk folder. */
+static int test_portable_misread_is_said(void) {
+    save_config_env();
+    set_config_env(NULL);
+    const char *texts[] = {
+        "ECHO is on.\r\n",          /* echo > portable.ini in cmd */
+        ".\\saves\n",               /* no data= */
+        "dir=D:\\Games\n",
+        "{\\rtf1\\ansi data saves}\n",
+    };
+    for (size_t i = 0; i < sizeof texts / sizeof texts[0]; i++) {
+        ASSERT(portable_with(texts[i]) == 0);
+        ASSERT_STR("test_prefs/", Paths_PrefDir());
+        ASSERT(Paths_DataFrom() == PATHS_DATA_PLATFORM);
+        ASSERT(strstr(Paths_DataProblem(), "no data= line") != NULL);
+    }
+    /* Explorer hides the .txt Notepad puts on the end. */
+    ASSERT(portable_with(NULL) == 0);
+    ASSERT(write_text(GAME TAK_PORTABLE_FILE ".txt", "data=.\n") == 0);
+    Paths_SetExeDir(GAME);
+    ASSERT_STR("test_prefs/", Paths_PrefDir());
+    ASSERT(strstr(Paths_DataProblem(), ".txt") != NULL);
+    remove(GAME TAK_PORTABLE_FILE ".txt");
     portable_done();
     return 0;
 }
@@ -452,6 +506,18 @@ static int test_data_dir_argument_wins(void) {
     set_config_env("test_paths_scratch/envwins");
     Paths_SetDataDirArg("test_paths_scratch/cli/sub");
     ASSERT(Paths_DataFrom() == PATHS_DATA_ARG);
+
+    /* TAK_CONFIG_DIR is never traded for the player's own folder, even
+     * when it cannot be written: a scripted run must leave that alone. */
+    Paths_SetDataDirArg(NULL);
+    ASSERT(write_text(GAME "blocker", "not a folder") == 0);
+    set_config_env(GAME "blocker/env");
+    Paths_SetExeDir(GAME);
+    ASSERT_STR(GAME "blocker/env/", Paths_PrefDir());
+    ASSERT(Paths_DataFrom() == PATHS_DATA_ENV);
+    remove(GAME "blocker");
+    set_config_env("test_paths_scratch/envwins");
+    Paths_SetDataDirArg("test_paths_scratch/cli/sub");
     Paths_SetDataDirArg(NULL);
     ASSERT_STR("test_paths_scratch/envwins/", Paths_PrefDir());
     ASSERT(Paths_DataFrom() == PATHS_DATA_ENV);
@@ -525,6 +591,7 @@ int main(void) {
         { "portable_relative_either_sep", test_portable_relative_either_separator },
         { "portable_game_folder_itself",  test_portable_game_folder_itself },
         { "portable_absolute",            test_portable_absolute },
+        { "portable_misread_is_said",     test_portable_misread_is_said },
         { "portable_unwritable_falls_back", test_portable_unwritable_falls_back },
         { "data_dir_argument_wins",       test_data_dir_argument_wins },
         { "bundle_folder",                test_bundle_folder },

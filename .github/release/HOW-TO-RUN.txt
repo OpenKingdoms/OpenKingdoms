@@ -127,7 +127,7 @@ another PC, put an empty text file called portable.ini beside
 OpenKingdoms. A line in it picks a folder of your own, relative to
 this one, for example:
 
-  data=.\saves
+  data=.\profile
 
 Nothing is moved for you. Copy what is in the folder above into the new
 one with the game closed. Options shows which folder is in use.

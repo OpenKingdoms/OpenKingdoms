@@ -25,8 +25,12 @@
 
 #ifdef _WIN32
 #  include <direct.h>
+#  include <process.h>
 #  define tak_mkdir(p) _mkdir(p)
+#  define tak_getpid() _getpid()
 #else
+#  include <unistd.h>
+#  define tak_getpid() getpid()
 #  include <sys/stat.h>
 #  include <sys/types.h>
 #  define tak_mkdir(p) mkdir(p, 0755)
@@ -98,6 +102,26 @@ static void make_dirs(const char *path) {
     tak_mkdir(buf);
 }
 
+#ifdef _WIN32
+/* SDL and a UTF-8 portable.ini speak UTF-8, and the C runtime's narrow
+ * calls speak the ANSI code page, so a name like Jos\xc3\xa9 is made
+ * the latter's. Left alone when it is not UTF-8 or will not fit. */
+static void to_runtime_chars(char *s, size_t cap) {
+    int ascii = 1;
+    for (const char *c = s; *c; c++) if ((unsigned char)*c >= 0x80) ascii = 0;
+    if (ascii || GetACP() == CP_UTF8) return;
+    wchar_t wide[PATHS_DIR_MAX];
+    char narrow[PATHS_DIR_MAX];
+    BOOL lossy = FALSE;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, wide, PATHS_DIR_MAX)) return;
+    int n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide, -1, narrow,
+                                (int)sizeof narrow, NULL, &lossy);
+    if (n > 0 && !lossy && (size_t)n <= cap) memcpy(s, narrow, (size_t)n);
+}
+#else
+static void to_runtime_chars(char *s, size_t cap) { (void)s; (void)cap; }
+#endif
+
 int Paths_BundleFolder(const char *base, char *out, size_t cap) {
     if (!out || cap == 0) return 0;
     out[0] = '\0';
@@ -144,6 +168,7 @@ static void exe_dir(char *out, size_t cap) {
             snprintf(out, cap, "%s", base);
 #  endif
             SDL_free(base);
+            to_runtime_chars(out, cap);
         }
 #endif
     }
@@ -182,12 +207,27 @@ static void tidy_path(char *p) {
     p[w] = '\0';
 }
 
-/* `path` as a folder, relative ones under `base`. -1 when too long. */
+/* `path` as a folder, relative ones under `base` and ~ the home
+ * folder. On Windows \x is on the game's own drive and C:x is C:\x,
+ * never wherever that drive's current folder is. -1 when too long. */
 static int resolve_under(const char *base, const char *path, char *out, size_t cap) {
     char raw[PATHS_DIR_MAX];
     int n;
-    if (path[0] && is_absolute(path)) n = snprintf(raw, sizeof raw, "%s", path);
-    else n = snprintf(raw, sizeof raw, "%s%s", base, path);
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) home = getenv("USERPROFILE");
+    if (path[0] == '~' && (!path[1] || is_sep(path[1])) && home && home[0]) {
+        n = snprintf(raw, sizeof raw, "%s/%s", home, path[1] ? path + 2 : "");
+#ifdef _WIN32
+    } else if (is_sep(path[0]) && !is_sep(path[1]) && base[0] && base[1] == ':') {
+        n = snprintf(raw, sizeof raw, "%c:%s", base[0], path);
+    } else if (isalpha((unsigned char)path[0]) && path[1] == ':' && path[2] && !is_sep(path[2])) {
+        n = snprintf(raw, sizeof raw, "%c:\\%s", path[0], path + 2);
+#endif
+    } else if (path[0] && is_absolute(path)) {
+        n = snprintf(raw, sizeof raw, "%s", path);
+    } else {
+        n = snprintf(raw, sizeof raw, "%s%s", base, path);
+    }
     if (n < 0 || (size_t)n >= sizeof raw) return -1;
     tidy_path(raw);
     if (!raw[0]) snprintf(raw, sizeof raw, ".");
@@ -206,53 +246,85 @@ static char *trim(char *s) {
     return s;
 }
 
-/* portable.ini in `dir`: 0 when there is none, 1 with the folder it
- * names in `value` ("" for the game's own), -1 when it cannot be read.
- * Its one line is data=<folder>; a line with no '=' is taken as the
- * folder too, and blank, [section], # and ; lines are skipped. */
+
+/* UTF-16 as Windows PowerShell writes it, to UTF-8, in place. */
+static size_t from_utf16(unsigned char *b, size_t n, int big) {
+    size_t w = 0;
+    for (size_t i = 2; i + 1 < n; i += 2) {
+        unsigned u = big ? (unsigned)(b[i] << 8 | b[i + 1]) : (unsigned)(b[i] | b[i + 1] << 8);
+        if (u >= 0xD800 && u < 0xE000) u = '?';
+        if (u < 0x80) b[w++] = (unsigned char)u;
+        else if (u < 0x800) { b[w++] = (unsigned char)(0xC0 | u >> 6); b[w++] = (unsigned char)(0x80 | (u & 0x3F)); }
+        else if (w + 3 <= i) {
+            b[w++] = (unsigned char)(0xE0 | u >> 12);
+            b[w++] = (unsigned char)(0x80 | ((u >> 6) & 0x3F));
+            b[w++] = (unsigned char)(0x80 | (u & 0x3F));
+        }
+    }
+    b[w] = '\0';
+    return w;
+}
+
+/* portable.ini in `dir`: 0 when there is none, 1 with the folder its
+ * data= line names in `value` ("" for the game's own), -1 when it
+ * cannot be read and -2 when it holds lines but no data= line, which
+ * is a file someone meant and got wrong. Blank, [section], # and ;
+ * lines are skipped, and so is a " ;" or " #" comment after a value. */
 static int read_portable(const char *dir, char *value, size_t cap) {
     char path[PATHS_SUB_MAX];
     value[0] = '\0';
     if (!dir[0]) return 0;
     snprintf(path, sizeof path, "%s%s", dir, TAK_PORTABLE_FILE);
     struct stat st;
-    if (stat(path, &st) != 0) return 0;
-    FILE *f = ((st.st_mode & S_IFMT) == S_IFREG) ? fopen(path, "rb") : NULL;
+    if (stat(path, &st) != 0) {
+        /* Explorer hides the .txt Notepad adds. */
+        snprintf(path, sizeof path, "%s%s.txt", dir, TAK_PORTABLE_FILE);
+        return stat(path, &st) == 0 ? -3 : 0;
+    }
+    if ((st.st_mode & S_IFMT) != S_IFREG || st.st_size > 16384) return -1;
+    FILE *f = fopen(path, "rb");
     if (!f) return -1;
-    char line[PATHS_DIR_MAX];
-    int lineno = 0, found = 0;
-    while (fgets(line, sizeof line, f)) {
-        char *s = line;
-        if (++lineno == 1 && (unsigned char)s[0] == 0xEF &&
-            (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF) s += 3;
-        s = trim(s);
+    static unsigned char buf[16384 + 4];
+    size_t n = fread(buf, 1, sizeof buf - 4, f);
+    int bad = ferror(f);
+    fclose(f);
+    if (bad) return -1;
+    buf[n] = '\0';
+    char *text = (char *)buf;
+    if (n >= 2 && buf[0] == 0xFF && buf[1] == 0xFE) n = from_utf16(buf, n, 0);
+    else if (n >= 2 && buf[0] == 0xFE && buf[1] == 0xFF) n = from_utf16(buf, n, 1);
+    else if (n >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF) text += 3;
+    int lines = 0, found = 0;
+    for (char *line = text; line; ) {
+        char *next = strpbrk(line, "\r\n");
+        if (next) *next++ = '\0';
+        char *s = trim(line);
+        line = next;
         if (!s[0] || s[0] == '#' || s[0] == ';' || s[0] == '[') continue;
+        lines++;
         char *eq = strchr(s, '=');
-        char *v = s;
-        if (eq) {
-            *eq = '\0';
-            if (tak_stricmp(trim(s), "data") != 0) {
-                fprintf(stderr, "%s: line %d is not data=<folder>, skipped\n",
-                        TAK_PORTABLE_FILE, lineno);
-                continue;
-            }
-            v = trim(eq + 1);
+        if (!eq || found) continue;
+        *eq = '\0';
+        if (tak_stricmp(trim(s), "data") != 0) continue;
+        char *v = trim(eq + 1);
+        for (char *c = v; *c; c++) {
+            if ((*c == ';' || *c == '#') && c > v && (c[-1] == ' ' || c[-1] == '\t')) { *c = '\0'; break; }
         }
-        size_t n = strlen(v);
-        if (n >= 2 && v[0] == '"' && v[n - 1] == '"') { v[n - 1] = '\0'; v++; }
-        if (found) continue;
+        v = trim(v);
+        size_t len = strlen(v);
+        if (len >= 2 && v[0] == '"' && v[len - 1] == '"') { v[len - 1] = '\0'; v++; }
+        if (strlen(v) >= cap) return -1;
         snprintf(value, cap, "%s", v);
         found = 1;
     }
-    int bad = ferror(f);
-    fclose(f);
-    return bad ? -1 : 1;
+    if (!found && lines > 0) return -2;
+    return 1;
 }
 
 /* Can a file be made in `dir`? The folder is made first if missing. */
 static int dir_usable(const char *dir) {
     char probe[PATHS_SUB_MAX];
-    int n = snprintf(probe, sizeof probe, "%s.openkingdoms-write-check", dir);
+    int n = snprintf(probe, sizeof probe, "%s.openkingdoms-write-check-%d", dir, (int)tak_getpid());
     if (n < 0 || (size_t)n >= sizeof probe) return 0;
     make_dirs(dir);
     FILE *f = fopen(probe, "wb");
@@ -274,6 +346,7 @@ static void platform_dir(void) {
     if (pref) {
         snprintf(s_pref, sizeof(s_pref), "%s", pref);
         SDL_free(pref);
+        to_runtime_chars(s_pref, sizeof s_pref);
     } else {
         snprintf(s_pref, sizeof(s_pref), "./");
     }
@@ -292,29 +365,42 @@ static void resolve_pref(void) {
     s_problem[0] = '\0';
     const char *env = getenv("TAK_CONFIG_DIR");
     if (s_arg[0]) {
+        char arg[PATHS_DIR_MAX];
+        snprintf(arg, sizeof arg, "%s", s_arg);
+        to_runtime_chars(arg, sizeof arg);
         who = "--data-dir";
         s_from = PATHS_DATA_ARG;
-        ok = resolve_under("", s_arg, want, sizeof want) == 0;
-        if (!ok) snprintf(want, sizeof want, "%s", s_arg);
+        ok = resolve_under("", arg, want, sizeof want) == 0;
+        if (!ok) snprintf(want, sizeof want, "%s", arg);
     } else if (env && env[0]) {
-        /* Taken as written, as it always was. */
-        who = "TAK_CONFIG_DIR";
+        /* Taken as written, as it always was, and never traded for the
+         * player's own folder: a scripted run must leave that alone. */
         s_from = PATHS_DATA_ENV;
-        snprintf(want, sizeof want, "%s", env);
-        ensure_trailing_sep(want, sizeof want);
-        ok = 1;
+        snprintf(s_pref, sizeof s_pref, "%s", env);
+        ensure_trailing_sep(s_pref, sizeof s_pref);
+        make_dirs(s_pref);
+        return;
     } else {
         char dir[PATHS_DIR_MAX], value[PATHS_DIR_MAX];
         exe_dir(dir, sizeof dir);
         int got = read_portable(dir, value, sizeof value);
-        if (got < 0) {
-            snprintf(s_problem, sizeof s_problem,
-                     "%s is beside the game but could not be read, so your "
-                     "saves and settings are in the usual folder this time.",
+        if (got == -1) {
+            snprintf(s_problem, sizeof s_problem, "%s is beside the game but could "
+                     "not be read, so your saves and settings are in the usual "
+                     "folder this time.", TAK_PORTABLE_FILE);
+        } else if (got == -2) {
+            snprintf(s_problem, sizeof s_problem, "%s is beside the game but has no "
+                     "data= line, so your saves and settings are in the usual "
+                     "folder this time.", TAK_PORTABLE_FILE);
+        } else if (got == -3) {
+            snprintf(s_problem, sizeof s_problem, "%s.txt is beside the game. Name "
+                     "it %s to keep your saves and settings with the game. They "
+                     "are in the usual folder this time.", TAK_PORTABLE_FILE,
                      TAK_PORTABLE_FILE);
         } else if (got > 0) {
             who = TAK_PORTABLE_FILE;
             s_from = PATHS_DATA_PORTABLE;
+            to_runtime_chars(value, sizeof value);
             ok = resolve_under(dir, value, want, sizeof want) == 0;
             if (!ok) snprintf(want, sizeof want, "%s%s", dir, value);
         }
@@ -327,8 +413,13 @@ static void resolve_pref(void) {
         /* Short enough for the game's one button box. */
         char shown[64];
         size_t n = strlen(want);
-        if (n < sizeof shown) snprintf(shown, sizeof shown, "%s", want);
-        else snprintf(shown, sizeof shown, "%.16s...%s", want, want + n - 40);
+        if (n < sizeof shown) {
+            snprintf(shown, sizeof shown, "%s", want);
+        } else {
+            size_t tail = n - 40;
+            while (tail < n && ((unsigned char)want[tail] & 0xC0) == 0x80) tail++;
+            snprintf(shown, sizeof shown, "...%s", want + tail);
+        }
         snprintf(s_problem, sizeof s_problem,
                  "Your saves and settings could not go where %s says:\n%s\n"
                  "They are in the usual folder this time.", who, shown);
@@ -340,8 +431,7 @@ static void resolve_pref(void) {
                 "written to. Saves and settings go to %s instead.\n",
                 who, want, s_pref);
     } else if (s_problem[0]) {
-        fprintf(stderr, "Files: %s could not be read. Saves and settings "
-                "go to %s instead.\n", TAK_PORTABLE_FILE, s_pref);
+        fprintf(stderr, "Files: %s Using %s\n", s_problem, s_pref);
     }
 }
 
