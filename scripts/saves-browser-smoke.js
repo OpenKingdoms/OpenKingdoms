@@ -121,6 +121,13 @@ async function toOptions(page) {
 }
 
 async function profileRoundTrip(browser, page, log) {
+  /* The planted saves are blank bytes no game loads, so they go first,
+   * deleted the way the game deletes one, and the mirror follows. */
+  await page.evaluate(async () => {
+    const FS = Module.FS || window.FS, dir = '/libsdl/OpenKingdoms/OpenKingdoms/saves';
+    for (const n of FS.readdir(dir)) if (/\.oksave$/i.test(n)) FS.unlink(dir + '/' + n);
+    await Module.syncPrefs();
+  });
   console.log('a real save, through the game\'s own dialog');
   await page.goto(withArgs('--skirmish --skip-logo'), { waitUntil: 'load' });
   await startGame(page);
