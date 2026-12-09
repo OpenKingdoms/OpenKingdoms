@@ -107,6 +107,11 @@ jobs:
 
       # A map fingerprint has to come out the same in the browser as it
       # does natively, or matched players would be told their maps differ.
+      # The build minifies the page, and a pattern it rewrites wrongly
+      # stops every script on it. The page as served has to compile.
+      - name: The built page's scripts compile
+        run: node scripts/test_shell_replays.js build-wasm/src/tak-re.html
+
       - name: Map fingerprint check
         run: bash scripts/fingerprint-wasm-check.sh
 

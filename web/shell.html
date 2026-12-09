@@ -2879,7 +2879,7 @@
   /* Settings that belong to this browser and never travel: who the
      server knows it as, a match it was in, and where its files are. */
   var PROFILE_LOCAL = ['DeviceToken', 'RejoinMatch', 'JoinAfterRestart', 'GameDirectory', 'ModSet'];
-  var PROFILE_SAVE = /^saves\/[^\/\\:\x00-\x1f]+\.(oksave|okreplay)$/i;
+  var PROFILE_SAVE = /^saves\/[^\/\\:]+\.(oksave|okreplay)$/i;
   var PROFILE_ENTRY_MAX = 64 * 1024 * 1024;
 
   function crc32(b) {
@@ -2958,6 +2958,13 @@
      Saved games are only ever added: one already here at the same size is
      the same game and skipped, another of the same name gets a (2). Only
      the replays that fit beside the ones here come in, newest first. */
+  /* By code, not in a pattern: the page's build rewrites an escaped
+     control character in a pattern into one that does not parse. */
+  function controlChars(name) {
+    for (var i = 0; i < name.length; i++) if (name.charCodeAt(i) < 32) return true;
+    return false;
+  }
+
   function profilePlan(entries, have, replays, keep, budget) {
     var prefix = '', i, e;
     var marked = entries.filter(function (x) { return x.name.split('/').pop() === PROFILE_MARK; });
@@ -2979,7 +2986,7 @@
       if (e.method !== 0) return { why: 'That file is not a profile as Export Profile writes it, so nothing was changed.' };
       if (rel === 'options.cfg') plan.options = e;
       else if (rel === 'keys.cfg') plan.keys = e;
-      else if (rel !== null && PROFILE_SAVE.test(rel)) incoming.push({ entry: e, name: rel.slice(6) });
+      else if (rel !== null && PROFILE_SAVE.test(rel) && !controlChars(rel)) incoming.push({ entry: e, name: rel.slice(6) });
       /* A save whose name no game could open stays out on its own. */
       else if (rel !== null && /^saves\//.test(rel)) plan.odd++;
       else return { why: 'That file holds things a profile does not, so it was left alone and nothing was changed.' };

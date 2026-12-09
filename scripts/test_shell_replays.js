@@ -79,20 +79,33 @@ check('a replay past the size guard is pruned whatever its age', () => {
 });
 
 /* Every inline script compiles: a brace lost in an edit stops the whole
-   page, and a test that lifts single functions out never sees it. */
-check('the page\'s own scripts compile', () => {
-  const scripts = [...text.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)].map((m) => m[1])
+   page, and a test that lifts single functions out never sees it. Given
+   a built page, which the build minifies, that one is checked too. */
+function compiles(html) {
+  const scripts = [...html.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)].map((m) => m[1])
     .filter((src) => src.trim());
   assert.ok(scripts.length >= 2);
   for (const src of scripts) new Function(src);
-});
+}
+check('the page\'s own scripts compile', () => compiles(text));
+if (process.argv[2]) {
+  check('the built page\'s scripts compile', () => compiles(fs.readFileSync(process.argv[2], 'utf8')));
+  /* The minifier once turned an escaped NUL in a pattern into the byte
+     itself, which the browser reads as a character that breaks the
+     pattern, and the whole script with it. */
+  check('the built page carries no raw control characters', () => {
+    const b = fs.readFileSync(process.argv[2]);
+    const at = b.findIndex((c) => c < 0x20 && c !== 9 && c !== 10 && c !== 13);
+    assert.strictEqual(at, -1, 'a control byte at ' + at + ': ' + JSON.stringify(b.slice(Math.max(0, at - 30), at + 10).toString()));
+  });
+}
 
 /* ── the whole profile, out and in ── */
 
 const M = require(path.join(root, 'web', 'mods.js'));
 let P = null;
 check('the page has the profile functions', () => {
-  const fns = ['crc32', 'zipStore', 'optionLines', 'optionKey', 'isLocal', 'profileOptionsOut',
+  const fns = ['crc32', 'zipStore', 'optionLines', 'optionKey', 'isLocal', 'controlChars', 'profileOptionsOut',
                'profileOptionsIn', 'profilePlan', 'profileQuestion', 'freeName', 'plural'];
   const vars = ['PROFILE_MARK', 'PROFILE_HEAD', 'PROFILE_LOCAL', 'PROFILE_SAVE', 'PROFILE_ENTRY_MAX', 'SAVE_FILE'];
   const src = vars.map((v) => {
@@ -154,9 +167,9 @@ check('a file that is not a profile is refused before anything is written', () =
     {}, NONE, 30, 1e9).why);
   /* A save no game could open stays out and the rest come in. */
   const odd = P.profilePlan(entries([P.PROFILE_MARK, 'options.cfg', 'saves/../x.oksave',
-    'saves/sub/x.oksave', 'saves/ok.oksave']), {}, NONE, 30, 1e9);
+    'saves/sub/x.oksave', 'saves/bell\u0007.oksave', 'saves/ok.oksave']), {}, NONE, 30, 1e9);
   assert.ok(!odd.why);
-  assert.strictEqual(odd.odd, 2);
+  assert.strictEqual(odd.odd, 3);
   assert.deepStrictEqual(odd.saves.map((x) => x.to), ['ok.oksave']);
   /* Re-zipped by hand, in a folder, with a Mac's leftovers. */
   const plan = P.profilePlan(entries(['p/', 'p/' + P.PROFILE_MARK, 'p/options.cfg', 'p/saves/',
