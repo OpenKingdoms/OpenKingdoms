@@ -17,11 +17,51 @@
  * carries and a composed path never mixes the two. */
 
 /* The preference directory, always with a trailing separator. An
- * override wins, then TAK_CONFIG_DIR in the environment, then the
- * platform's directory. A test build (TAK_TEST_BUILD, which CMake gives
- * every test binary) never takes the platform's and uses test_prefs/
- * under the working directory instead. */
+ * override wins, then --data-dir, then TAK_CONFIG_DIR in the
+ * environment, then portable.ini beside the game, then the platform's
+ * directory. A folder one of those names that cannot be made or written
+ * is passed over for the platform's, and Paths_DataProblem says so. A
+ * test build (TAK_TEST_BUILD, which CMake gives every test binary) never
+ * takes the platform's and uses test_prefs/ under the working directory
+ * instead. */
 const char *Paths_PrefDir(void);
+
+/* Portable mode: this file beside the game puts the player's files in
+ * the folder its one line names, data=<folder>, relative to the game's
+ * folder unless absolute, either separator on any system. No line, or
+ * data=., is the game's folder itself. Our own addition: the original
+ * kept everything in its install folder and had no choice to make. */
+#define TAK_PORTABLE_FILE "portable.ini"
+
+typedef enum PathsDataFrom {
+    PATHS_DATA_PLATFORM = 0,   /* the system's per-user folder */
+    PATHS_DATA_PORTABLE,       /* portable.ini */
+    PATHS_DATA_ENV,            /* TAK_CONFIG_DIR */
+    PATHS_DATA_ARG,            /* --data-dir */
+    PATHS_DATA_OVERRIDE        /* Paths_SetOverride */
+} PathsDataFrom;
+
+PathsDataFrom Paths_DataFrom(void);
+
+/* Why the folder asked for was not used, for the log and the screen,
+ * or "" when nothing went wrong. */
+#define TAK_PATHS_PROBLEM_MAX 1400
+const char *Paths_DataProblem(void);
+
+/* --data-dir: the folder for the player's files, relative to the
+ * working directory unless absolute. NULL or "" clears it. */
+void Paths_SetDataDirArg(const char *dir);
+
+/* The folder portable.ini is looked for in, with its trailing
+ * separator. NULL asks the platform again, which a test build never
+ * does: a test names its own or there is none. */
+void Paths_SetExeDir(const char *dir);
+
+/* The folder holding a macOS app bundle when `base` is inside one
+ * ("/Games/OpenKingdoms.app/Contents/Resources/" gives "/Games/"), so
+ * portable.ini sits beside the .app a player sees. Returns 1 when it
+ * cut, 0 with `base` copied unchanged. Pure, so any system tests it. */
+int Paths_BundleFolder(const char *base, char *out, size_t cap);
 
 /* The saved game directory under it, created on first use. */
 const char *Paths_SaveDir(void);

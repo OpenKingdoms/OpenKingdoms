@@ -31,4 +31,8 @@ int  Options_DebugSetVolume(int percent);
 /* The note the Visual page shows in its help strip, "" for none. */
 const char *Options_DebugHelpNote(void);
 
+/* The Interface page's line naming the folder the player's files are
+ * in, whole, or "" where the page shows none. */
+const char *Options_DebugFilesLine(void);
+
 #endif

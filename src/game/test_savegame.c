@@ -25,9 +25,11 @@
 #include "tak_hpi.h"
 #include "tak_map_fingerprint.h"
 #include "tak_memory.h"
+#include "tak_paths.h"
 #include "tak_savefile.h"
 #include "tak_rules.h"
 #include "tak_savegame.h"
+#include "tak_savelist.h"
 #include "tak_sha256.h"
 #include "tak_sim_hash.h"
 #include "tak_sim_rand.h"
@@ -38,6 +40,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#  include <direct.h>
+#else
+#  include <sys/types.h>
+#endif
 
 #ifndef TAK_GAME_DIR
 #define TAK_GAME_DIR "C:/GOG Games/Total Annihilation Kingdoms"
@@ -1961,6 +1969,55 @@ TEST(a_file_that_is_not_there_is_refused) {
     ASSERT(err[0] != 0);
 }
 
+/* A game folder holding portable.ini keeps the save the dialog makes,
+ * by the same slug to path to writer the save dialog uses (#590). */
+TEST(a_save_made_beside_portable_ini_lands_in_its_folder) {
+    char err[TAK_SAVE_ERR_MAX] = { 0 };
+    const char *env = getenv("TAK_CONFIG_DIR");
+    char env_was[1024];
+    snprintf(env_was, sizeof env_was, "%s", env ? env : "");
+#ifdef _WIN32
+    _mkdir("portable_game");
+    _putenv_s("TAK_CONFIG_DIR", "");
+#else
+    mkdir("portable_game", 0755);
+    unsetenv("TAK_CONFIG_DIR");
+#endif
+    FILE *ini = fopen("portable_game/portable.ini", "wb");
+    ASSERT_NOT_NULL(ini);
+    fputs("data=.\\Player Files\n", ini);
+    fclose(ini);
+    Paths_SetExeDir("portable_game/");
+
+    char path[TAK_SAVE_PATH_MAX];
+    ASSERT_EQ_INT(0, Paths_SaveFile("Carried Over", path, sizeof path));
+    ASSERT_EQ_INT(0, setup(NULL));
+    remove(path);
+    ASSERT_EQ_INT(0, Save_Write(path, err, sizeof err));
+
+#ifdef _WIN32
+    const char *want = "portable_game\\Player Files\\saves\\Carried Over.oksave";
+#else
+    const char *want = "portable_game/Player Files/saves/Carried Over.oksave";
+#endif
+    ASSERT_EQ_STR(want, path);
+    struct stat st;
+    ASSERT_EQ_INT(0, stat(want, &st));
+    TAK_SaveGame *sg = Save_Read(want, err, sizeof err);
+    ASSERT_NOT_NULL(sg);
+    ASSERT_EQ_STR(g_world->cfg.map_name, Save_Info(sg)->cfg.map_name);
+    Save_ReadClose(sg);
+
+    remove(want);
+    remove("portable_game/portable.ini");
+    Paths_SetExeDir(NULL);
+#ifdef _WIN32
+    _putenv_s("TAK_CONFIG_DIR", env_was);
+#else
+    if (env) setenv("TAK_CONFIG_DIR", env_was, 1);
+#endif
+}
+
 /* ── the map fingerprint ──────────────────────────────────────────── */
 
 #define FP_MAP "ground war"
@@ -2171,6 +2228,7 @@ int main(int argc, char **argv) {
     RUN(a_file_that_is_not_there_is_refused);
     RUN(a_save_that_carries_no_fingerprint_still_loads);
     RUN(the_mission_kill_counts_come_back);
+    RUN(a_save_made_beside_portable_ini_lands_in_its_folder);
 
     if (!no_data) {
         TEST_SUITE("Map fingerprint");

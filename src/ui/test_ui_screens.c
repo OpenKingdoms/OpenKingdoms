@@ -3686,6 +3686,11 @@ TEST(options_music_level_is_kept_by_ok_and_undone_by_cancel) {
     Settings_SetInt("MusicOn", 1);
     Options_SetReturnState(GAMESTATE_MENU);
 
+    /* The Interface page names the folder the player's files are in. */
+    ASSERT_EQ_INT(0, Options_Init(&platform));
+    ASSERT_NOT_NULL(strstr(Options_DebugFilesLine(), Paths_PrefDir()));
+    Options_Shutdown();
+
     /* Unticked, the slider will not answer and the level stays put.
      * Ticked again, it answers and the level is still there. */
     ASSERT_EQ_INT(0, Options_Init(&platform));

@@ -400,11 +400,6 @@ point the page at the folder instead, and the files never leave your machine.
 A build you compile yourself can also bake a default in with
 `-DTAK_GAME_DIR`, which is what the development setup does.
 
-Options and saved games live in your user folder, under
-`%APPDATA%\OpenKingdoms\OpenKingdoms` on Windows. Set `TAK_CONFIG_DIR` to
-keep them somewhere else, which is handy for a scripted run that should leave
-your own settings alone.
-
 Where to get a copy if you don't have one:
 
 - GOG sells it as part of the *Total Annihilation Commander Pack*.
@@ -412,6 +407,40 @@ Where to get a copy if you don't have one:
 
 Full details are in [docs/ASSETS.md](docs/ASSETS.md), and mods are covered
 in [docs/MODDING.md](docs/MODDING.md).
+
+### Where your saves and settings live
+
+Saved games, replays, options, key binds, campaign progress and maps other
+players sent you live in your user folder:
+
+| | |
+|---|---|
+| Windows | `%APPDATA%\OpenKingdoms\OpenKingdoms` |
+| macOS | `~/Library/Application Support/OpenKingdoms/OpenKingdoms` |
+| Linux | `~/.local/share/OpenKingdoms/OpenKingdoms` |
+
+The Interface page of Options shows the folder in use.
+
+To keep them with the game instead, so the whole folder can be copied to
+another PC or a network drive, put a text file called `portable.ini` beside
+`OpenKingdoms`. Left empty it keeps everything in the game's own folder. One
+line picks a folder of your own, relative to the game's folder or a full path,
+with `\` or `/` on any system:
+
+```ini
+data=.\saves
+```
+
+On a Mac that is the folder holding `OpenKingdoms`, or the folder holding the
+`.app` if you wrapped it in one. For one run, `--data-dir <folder>` on the
+command line wins over `portable.ini`, and a relative folder there is taken
+from where you start the game. If the folder cannot be made or written to,
+the game says so and uses the usual folder for that run, so nothing is lost.
+
+Nothing is moved for you. To bring your existing saves along, quit the game
+and copy everything in the usual folder above into the new one, then start
+the game and check Options shows the new folder. `TAK_CONFIG_DIR` in the
+environment does the same job for scripted runs.
 
 ---
 

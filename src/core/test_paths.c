@@ -284,6 +284,205 @@ static int test_game_dir_search(void) {
     return 0;
 }
 
+/* ── portable.ini and --data-dir (#590) ── */
+
+#ifdef _WIN32
+#  define SEP '\\'
+#  include <direct.h>
+#  define test_getcwd _getcwd
+#else
+#  include <unistd.h>
+#  define SEP '/'
+#  define test_getcwd getcwd
+#endif
+
+/* `s` with either separator turned into this system's. */
+static const char *native(const char *s) {
+    static char buf[4][1024];
+    static int at;
+    char *out = buf[at++ & 3];
+    snprintf(out, 1024, "%s", s);
+    for (char *c = out; *c; c++) if (*c == '/' || *c == '\\') *c = SEP;
+    return out;
+}
+
+static int is_file(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    return (st.st_mode & S_IFMT) == S_IFREG;
+}
+
+#define GAME "test_paths_scratch/game/"
+
+static int write_text(const char *path, const char *text) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    fputs(text, f);
+    return fclose(f);
+}
+
+/* A game folder holding portable.ini with `text`, and the paths module
+ * asked again as if the game had just started there. */
+static int portable_with(const char *text) {
+    scratch_mkdir("test_paths_scratch");
+    scratch_mkdir("test_paths_scratch/game");
+    if (text && write_text(GAME TAK_PORTABLE_FILE, text) != 0) return -1;
+    if (!text) remove(GAME TAK_PORTABLE_FILE);
+    Settings_SetDirectory(NULL);
+    Paths_SetExeDir(GAME);
+    return 0;
+}
+
+static void portable_done(void) {
+    remove(GAME TAK_PORTABLE_FILE);
+    Paths_SetExeDir(NULL);
+    Paths_SetDataDirArg(NULL);
+    restore_config_env();
+}
+
+static int test_portable_relative_either_separator(void) {
+    save_config_env();
+    set_config_env(NULL);
+
+    ASSERT(portable_with("data=.\\saves-here\\inner\n") == 0);
+    ASSERT_STR(native(GAME "saves-here/inner/"), Paths_PrefDir());
+    ASSERT(Paths_DataFrom() == PATHS_DATA_PORTABLE);
+    ASSERT_STR("", Paths_DataProblem());
+    ASSERT(is_dir(GAME "saves-here/inner"));
+    ASSERT_STR(native(GAME "saves-here/inner/saves/"), Paths_SaveDir());
+    ASSERT_STR(native(GAME "saves-here/inner/options.cfg"), Settings_FilePath());
+    ASSERT(!mixed_separators(Paths_SaveDir()));
+
+    ASSERT(portable_with("data=./fwd/inner") == 0);
+    ASSERT_STR(native(GAME "fwd/inner/"), Paths_PrefDir());
+
+    /* What is written there is what the next start reads. */
+    Settings_SetStr("PlayerName", "Portable Pat");
+    ASSERT(Settings_Save() == 0);
+    ASSERT(is_file(GAME "fwd/inner/options.cfg"));
+    Settings_SetStr("PlayerName", "");
+    ASSERT(portable_with("data=./fwd/inner") == 0);
+    ASSERT(Settings_Load() == 0);
+    ASSERT_STR("Portable Pat", Settings_GetStr("PlayerName", ""));
+    Settings_SetStr("PlayerName", "");
+    portable_done();
+    return 0;
+}
+
+static int test_portable_game_folder_itself(void) {
+    save_config_env();
+    set_config_env(NULL);
+    const char *texts[] = {
+        "", "data=.", "data=", "data=.\\", "  DATA = ./  \r\n",
+        "\xEF\xBB\xBF# kept with the game\n[portable]\n; nothing else\ndata=.\n",
+    };
+    for (size_t i = 0; i < sizeof texts / sizeof texts[0]; i++) {
+        ASSERT(portable_with(texts[i]) == 0);
+        ASSERT_STR(native(GAME), Paths_PrefDir());
+        ASSERT(Paths_DataFrom() == PATHS_DATA_PORTABLE);
+    }
+    /* Quotes and spaces, and a bare line taken as the folder. */
+    ASSERT(portable_with("data = \"My Saves\"\n") == 0);
+    ASSERT_STR(native(GAME "My Saves/"), Paths_PrefDir());
+    ASSERT(portable_with(".\\bare\n") == 0);
+    ASSERT_STR(native(GAME "bare/"), Paths_PrefDir());
+    portable_done();
+    return 0;
+}
+
+static int test_portable_absolute(void) {
+    save_config_env();
+    set_config_env(NULL);
+    char cwd[700], abs[800], text[900];
+    ASSERT(test_getcwd(cwd, sizeof cwd) != NULL);
+    snprintf(abs, sizeof abs, "%s/test_paths_scratch/abs place", cwd);
+    snprintf(text, sizeof text, "data=%s\n", abs);
+    ASSERT(portable_with(text) == 0);
+    char want[820];
+    snprintf(want, sizeof want, "%s/", native(abs));
+    ASSERT_STR(native(want), Paths_PrefDir());
+    ASSERT(is_dir(abs));
+    portable_done();
+    return 0;
+}
+
+/* A folder that cannot be made: its parent is a file. The game says so
+ * and keeps the player's files in the usual place rather than nowhere. */
+static int test_portable_unwritable_falls_back(void) {
+    save_config_env();
+    set_config_env(NULL);
+    ASSERT(portable_with("data=blocker/inside\n") == 0);
+    ASSERT(write_text(GAME "blocker", "not a folder") == 0);
+    Paths_SetExeDir(GAME);
+    ASSERT_STR("test_prefs/", Paths_PrefDir());
+    ASSERT(Paths_DataFrom() == PATHS_DATA_PLATFORM);
+    ASSERT(strstr(Paths_DataProblem(), TAK_PORTABLE_FILE) != NULL);
+    ASSERT(strstr(Paths_DataProblem(), "blocker") != NULL);
+    ASSERT(is_file(GAME "blocker"));
+    ASSERT_STR("test_prefs/saves/", Paths_SaveDir());
+
+    /* --data-dir the same way, named as itself. */
+    Paths_SetDataDirArg(GAME "blocker\\inside");
+    ASSERT_STR("test_prefs/", Paths_PrefDir());
+    ASSERT(strstr(Paths_DataProblem(), "--data-dir") != NULL);
+    remove(GAME "blocker");
+    portable_done();
+
+    /* No portable.ini is no problem. */
+    save_config_env();
+    set_config_env(NULL);
+    ASSERT(portable_with(NULL) == 0);
+    ASSERT_STR("test_prefs/", Paths_PrefDir());
+    ASSERT(Paths_DataFrom() == PATHS_DATA_PLATFORM);
+    ASSERT_STR("", Paths_DataProblem());
+    portable_done();
+    return 0;
+}
+
+/* --data-dir over TAK_CONFIG_DIR over portable.ini. */
+static int test_data_dir_argument_wins(void) {
+    save_config_env();
+    set_config_env(NULL);
+    ASSERT(portable_with("data=fromini") == 0);
+    Paths_SetDataDirArg("test_paths_scratch/cli\\sub");
+    ASSERT_STR(native("test_paths_scratch/cli/sub/"), Paths_PrefDir());
+    ASSERT(Paths_DataFrom() == PATHS_DATA_ARG);
+    ASSERT(is_dir("test_paths_scratch/cli/sub"));
+
+    set_config_env("test_paths_scratch/envwins");
+    Paths_SetDataDirArg("test_paths_scratch/cli/sub");
+    ASSERT(Paths_DataFrom() == PATHS_DATA_ARG);
+    Paths_SetDataDirArg(NULL);
+    ASSERT_STR("test_paths_scratch/envwins/", Paths_PrefDir());
+    ASSERT(Paths_DataFrom() == PATHS_DATA_ENV);
+    set_config_env(NULL);
+    Paths_SetExeDir(GAME);
+    ASSERT_STR(native(GAME "fromini/"), Paths_PrefDir());
+    ASSERT(Paths_DataFrom() == PATHS_DATA_PORTABLE);
+    portable_done();
+    return 0;
+}
+
+/* On a Mac the folder beside the .app, never inside the bundle. */
+static int test_bundle_folder(void) {
+    char out[256];
+    ASSERT(Paths_BundleFolder("/Users/p/Games/OpenKingdoms.app/Contents/Resources/", out, sizeof out) == 1);
+    ASSERT_STR("/Users/p/Games/", out);
+    ASSERT(Paths_BundleFolder("/Users/p/Games/OpenKingdoms.app/Contents/MacOS/", out, sizeof out) == 1);
+    ASSERT_STR("/Users/p/Games/", out);
+    ASSERT(Paths_BundleFolder("/Users/p/Games/OpenKingdoms.app/", out, sizeof out) == 1);
+    ASSERT_STR("/Users/p/Games/", out);
+    ASSERT(Paths_BundleFolder("/Users/p/Games/OPENKINGDOMS.APP/Contents/MacOS", out, sizeof out) == 1);
+    ASSERT_STR("/Users/p/Games/", out);
+    ASSERT(Paths_BundleFolder("/Users/p/Games/OpenKingdoms/", out, sizeof out) == 0);
+    ASSERT_STR("/Users/p/Games/OpenKingdoms/", out);
+    ASSERT(Paths_BundleFolder("/Users/p/My.apps/OpenKingdoms/", out, sizeof out) == 0);
+    ASSERT(Paths_BundleFolder("/Users/p/Old.app.bak/OpenKingdoms/", out, sizeof out) == 0);
+    ASSERT(Paths_BundleFolder("/Users/p/Tools.app/Other/", out, sizeof out) == 0);
+    ASSERT_STR("/Users/p/Tools.app/Other/", out);
+    return 0;
+}
+
 /* ── clip names, from the screen suite (#545) ── */
 
 /* The browser mounts each clip under its lower cased name and an
@@ -323,6 +522,12 @@ int main(void) {
         { "config_dir_from_environment",  test_config_dir_from_environment },
         { "test_build_keeps_off_prefs",   test_test_build_never_reaches_player_prefs },
         { "game_dir_search",              test_game_dir_search },
+        { "portable_relative_either_sep", test_portable_relative_either_separator },
+        { "portable_game_folder_itself",  test_portable_game_folder_itself },
+        { "portable_absolute",            test_portable_absolute },
+        { "portable_unwritable_falls_back", test_portable_unwritable_falls_back },
+        { "data_dir_argument_wins",       test_data_dir_argument_wins },
+        { "bundle_folder",                test_bundle_folder },
         { "bink_clip_lookup_forgives_the_names_case",
           test_bink_clip_lookup_forgives_the_names_case },
     };

@@ -37,7 +37,8 @@ void Settings_SetDirectory(const char *dir) {
 }
 
 const char *Settings_FilePath(void) {
-    if (!s_path[0]) snprintf(s_path, sizeof(s_path), "%soptions.cfg", settings_dir());
+    /* Asked afresh each time, so --data-dir set late still moves it. */
+    snprintf(s_path, sizeof(s_path), "%soptions.cfg", settings_dir());
     return s_path;
 }
 

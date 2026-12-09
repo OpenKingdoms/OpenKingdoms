@@ -29,6 +29,7 @@
 #include "tak_util.h"
 #include "tak_hud_layout.h"
 #include "tak_keybinds_screen.h"
+#include "tak_paths.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <string.h>
@@ -713,6 +714,62 @@ static void open_key_binds(void) {
     if (KeyScreen_Open() == 0) opts.keys_open = 1;
 }
 
+/* Where the player's files are, read only, under the Key Binds plate.
+ * Our own addition: the original kept them in its install folder. A
+ * browser keeps them in the page and has no folder to show. */
+#define FILES_LINE_LABEL "Files: "
+#define FILES_LINE_W     312
+#define FILES_X          0
+
+static int files_line_rect(SDL_Rect *out) {
+#ifdef __EMSCRIPTEN__
+    (void)out;
+    return 0;
+#else
+    SDL_Rect keys;
+    if (!key_line_rect(&keys)) return 0;
+    const GUIWidget *slot = GUIDialog_FindByName(&opts.shell,
+                                                 "PlaceHolderForOptionPages");
+    out->x = slot->rect.x + opts.off_x + FILES_X;
+    out->y = keys.y + keys.h + 6;
+    out->w = FILES_LINE_W;
+    out->h = 18;
+    return 1;
+#endif
+}
+
+static const char *files_line_full(void) {
+    static char line[1200];
+    snprintf(line, sizeof line, FILES_LINE_LABEL "%s", Paths_PrefDir());
+    return line;
+}
+
+/* The line as drawn: a path too wide loses its start, not its end,
+ * since the end names the folder. Whole folders go first. */
+static const char *files_line_fitted(int max_w) {
+    static char fit[1200];
+    const char *path = Paths_PrefDir();
+    snprintf(fit, sizeof fit, "%s", files_line_full());
+    for (int whole = 1; whole >= 0; whole--) {
+        for (size_t cut = 0; path[cut] &&
+             Font_MeasureString(opts.line_font, fit) > max_w; cut++) {
+            if (whole && ((path[cut] != '/' && path[cut] != '\\') ||
+                          !path[cut + 1])) continue;
+            snprintf(fit, sizeof fit, FILES_LINE_LABEL "...%s", path + cut);
+        }
+    }
+    return fit;
+}
+
+static const char *files_line_help(void) {
+    switch (Paths_DataFrom()) {
+    case PATHS_DATA_PORTABLE: return "Saves, settings and progress, as portable.ini says";
+    case PATHS_DATA_ARG:      return "Saves, settings and progress, as --data-dir says";
+    default: return "Saves, settings and progress. Put portable.ini\n"
+                    "beside the game to keep them with it (README)";
+    }
+}
+
 int Options_Init(TAK_Platform *platform) {
     int prev_return = opts.return_state;
     memset(&opts, 0, sizeof(opts));
@@ -893,6 +950,12 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
         if (on_key_line && release && !opts.dragging_volume && !opts.dragging_res)
             open_key_binds();
     }
+    SDL_Rect files_line;
+    int on_files_line = 0;
+    if (files_line_rect(&files_line)) {
+        SDL_Point pt = { mx, my };
+        on_files_line = SDL_PointInRect(&pt, &files_line);
+    }
 
     /* The help strip spells the keys out: `#enter#Ok#esc#Cancel`. They
      * answer on the press, and a dialog over this one takes it first. */
@@ -922,6 +985,13 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
         Font_DrawString(opts.line_font, off, key_line.x + 8,
                         Font_CenterY(opts.line_font, key_line.y, key_line.h), KEY_LINE_TEXT);
     }
+    if (files_line_rect(&files_line)) {
+        /* The plate's face without its rim: read, never pressed. */
+        SDL_FillRect(off, &files_line, SDL_MapRGBA(off->format, 33, 28, 18, 255));
+        Font_DrawString(opts.line_font, off, files_line.x + 8,
+                        Font_CenterY(opts.line_font, files_line.y, files_line.h),
+                        files_line_fitted(files_line.w - 16));
+    }
 
     /* Tooltip for hovered widget on whichever layer. It goes in the dialog's
      * own HelpText widget, centred in it, the way the main menu does it — the
@@ -933,6 +1003,7 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
         const char *help = (hw && hw->tooltip[0]) ? hw->tooltip
                          : (opts.active_tab == TAB_VISUAL ? opts.res_note : NULL);
         if (on_key_line) help = "Choose the keys of the battle";
+        if (on_files_line) help = files_line_help();
         if (help && help[0]) {
             const GUIWidget *slot = GUIDialog_FindByName(&opts.shell, "HelpText");
             /* A line at a time, each centred, the block centred too. */
@@ -976,6 +1047,11 @@ int Options_ClickWidget(const char *name) {
     if (tak_stricmp(name, "Ok") == 0)     { options_confirm(); return 1; }
     if (tak_stricmp(name, "Cancel") == 0) { options_cancel();  return 1; }
     return handle_sub_click(name);
+}
+
+const char *Options_DebugFilesLine(void) {
+    SDL_Rect r;
+    return opts.initialized && files_line_rect(&r) ? files_line_full() : "";
 }
 
 const char *Options_DebugHelpNote(void) {
