@@ -28,10 +28,16 @@
 #include "tak_memory.h"
 #include "tak_util.h"
 #include "tak_hud_layout.h"
+#include "tak_keybinds.h"
 #include "tak_keybinds_screen.h"
+#include "tak_message_box.h"
+#include "tak_paths.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef __EMSCRIPTEN__
+#  include <emscripten.h>
+#endif
 
 typedef enum {
     TAB_INTERFACE = 0,
@@ -112,6 +118,11 @@ static struct {
     int          snap_scale_mode, snap_pixel_size, snap_win_w, snap_win_h;
     char         snap_scale_name[16];
     int          snap_pixel_setting, snap_screen_w, snap_screen_h;
+    /* A box the profile's export or import put up: 1 to read, 2 a
+     * question, 3 to read before the page reloads, and 4 for no box while
+     * the page writes an import, when nothing here may write either. */
+    int          profile_box;
+    int          profile_hover;
 } opts;
 
 /* Paint one menu sprite (rest frame) into the backdrop buffer. */
@@ -713,6 +724,169 @@ static void open_key_binds(void) {
     if (KeyScreen_Open() == 0) opts.keys_open = 1;
 }
 
+/* Where the player's files are, read only, under the Key Binds plate.
+ * Our own addition: the original kept them in its install folder. A
+ * browser keeps them in the page and has no folder to show. */
+#define FILES_LINE_LABEL "Files: "
+#define FILES_LINE_W     312
+#define FILES_X          0
+
+static int files_line_rect(SDL_Rect *out) {
+#ifdef __EMSCRIPTEN__
+    (void)out;
+    return 0;
+#else
+    SDL_Rect keys;
+    if (!key_line_rect(&keys)) return 0;
+    const GUIWidget *slot = GUIDialog_FindByName(&opts.shell,
+                                                 "PlaceHolderForOptionPages");
+    out->x = slot->rect.x + opts.off_x + FILES_X;
+    out->y = keys.y + keys.h + 6;
+    out->w = FILES_LINE_W;
+    out->h = 18;
+    return 1;
+#endif
+}
+
+static const char *files_line_full(void) {
+    static char line[1200];
+    snprintf(line, sizeof line, FILES_LINE_LABEL "%s", Paths_PrefDir());
+    return line;
+}
+
+/* The line as drawn: a path too wide loses its start, not its end,
+ * since the end names the folder. Whole folders go first. */
+static const char *files_line_fitted(int max_w) {
+    static char fit[1200];
+    const char *path = Paths_PrefDir();
+    snprintf(fit, sizeof fit, "%s", files_line_full());
+    for (int whole = 1; whole >= 0; whole--) {
+        for (size_t cut = 0; path[cut] &&
+             Font_MeasureString(opts.line_font, fit) > max_w; cut++) {
+            if (whole && ((path[cut] != '/' && path[cut] != '\\') ||
+                          !path[cut + 1])) continue;
+            if (((unsigned char)path[cut] & 0xC0) == 0x80) continue;
+            snprintf(fit, sizeof fit, FILES_LINE_LABEL "...%s", path + cut);
+        }
+    }
+    return fit;
+}
+
+/* The browser's counterpart, two plates where the line would be: the
+ * whole profile out to one file, and one read back in. The page does
+ * the files (web/shell.html), the game's own boxes say what happens. */
+static const char *const k_profile_text[2] = { "Export Profile", "Import Profile" };
+
+static int profile_plate_rect(int which, SDL_Rect *out) {
+#ifdef __EMSCRIPTEN__
+    SDL_Rect keys;
+    if (!key_line_rect(&keys)) return 0;
+    /* An import reloads the page, which a battle or a room would not
+     * survive, so it is offered from the main menu only. */
+    if (which == 1 && opts.return_state != GAMESTATE_MENU) return 0;
+    const GUIWidget *slot = GUIDialog_FindByName(&opts.shell,
+                                                 "PlaceHolderForOptionPages");
+    out->x = slot->rect.x + opts.off_x;
+    out->y = keys.y + keys.h + 6;
+    out->h = 18;
+    for (int i = 0; i <= which; i++) {
+        if (i) out->x += out->w + 8;
+        out->w = Font_MeasureString(opts.line_font, k_profile_text[i]) + 16;
+    }
+    return 1;
+#else
+    (void)which; (void)out;
+    return 0;
+#endif
+}
+
+#ifdef __EMSCRIPTEN__
+EM_JS(void, web_profile_start, (int inward), {
+    if (typeof Module !== 'undefined' && Module.okProfile) Module.okProfile(inward ? 'import' : 'export');
+});
+/* What the page has to say: 0 nothing, 1 a note, 2 a question, 3 a
+ * note before the page reloads into an imported profile. */
+EM_JS(int, web_profile_poll, (char *out, int cap), {
+    var s = (typeof Module !== 'undefined') && Module.okProfileSay;
+    if (!s || !s.text) return 0;
+    Module.okProfileSay = null;
+    stringToUTF8(s.text, out, cap);
+    return s.ask ? 2 : s.reload ? 3 : 1;
+});
+EM_JS(void, web_profile_answer, (int yes), {
+    if (typeof Module !== 'undefined' && Module.okProfileAnswer) Module.okProfileAnswer(!!yes);
+});
+EM_JS(void, web_profile_reload, (void), {
+    if (typeof Module !== 'undefined' && Module.okProfileReload) Module.okProfileReload();
+    else location.reload();
+});
+/* Which plate the pointer is on, so the page can open the file chooser
+ * inside the browser's own release event, which Safari insists on. */
+EM_JS(void, web_profile_hover, (int which), {
+    if (typeof Module !== 'undefined') Module.okProfileHover = which;
+});
+#endif
+
+static void profile_hover(int which) {
+    if (which == opts.profile_hover) return;
+    opts.profile_hover = which;
+#ifdef __EMSCRIPTEN__
+    web_profile_hover(which);
+#endif
+}
+
+/* Put up whatever the page has to say, once nothing else is up. */
+static void profile_take_word(void) {
+#ifdef __EMSCRIPTEN__
+    if ((opts.profile_box && opts.profile_box != 4) || opts.keys_open) return;
+    char say[256];
+    int kind = web_profile_poll(say, (int)sizeof say);
+    if (kind == 0) return;
+    if (kind == 3) {
+        /* The files under the game changed, so nothing older in memory
+         * may be written over them before the reload. */
+        Settings_Load();
+        Keybinds_Init();
+        settings_snapshot();
+    }
+    int rc = kind == 2 ? MessageBox_OpenYesNo(say) : MessageBox_Open(say);
+    if (rc == 0 || MessageBox_IsOpen()) opts.profile_box = kind;
+    else if (opts.profile_box == 4) opts.profile_box = 0;
+#endif
+}
+
+static void profile_answered(int answer) {
+    int box = opts.profile_box;
+    opts.profile_box = 0;
+#ifdef __EMSCRIPTEN__
+    if (box == 2) web_profile_answer(answer == 1);
+    /* Nothing is written until the page says the import is in, and
+     * nothing after: the page reloads. */
+    if ((box == 2 && answer == 1) || box == 3) opts.profile_box = 4;
+    if (box == 3) web_profile_reload();
+#else
+    (void)answer; (void)box;
+#endif
+}
+
+static void profile_press(int which) {
+#ifdef __EMSCRIPTEN__
+    web_profile_start(which);
+#else
+    (void)which;
+#endif
+}
+
+static const char *files_line_help(void) {
+    switch (Paths_DataFrom()) {
+    case PATHS_DATA_PORTABLE: return "Saves, settings and progress, as portable.ini says";
+    case PATHS_DATA_ARG:      return "Saves, settings and progress, as --data-dir says";
+    case PATHS_DATA_PLATFORM: return "Saves, settings and progress. Put portable.ini\n"
+                                     "beside the game to keep them with it (README)";
+    default:                  return "Saves, settings and progress";
+    }
+}
+
 int Options_Init(TAK_Platform *platform) {
     int prev_return = opts.return_state;
     memset(&opts, 0, sizeof(opts));
@@ -720,6 +894,7 @@ int Options_Init(TAK_Platform *platform) {
     opts.return_state = prev_return > 0 ? prev_return : GAMESTATE_MENU;
     opts.pending_nextstate = -1;
     opts.active_tab = -1;
+    opts.profile_hover = -2;
 
     if (GUIDialog_Load(&opts.shell, "data/guis/options.gui") != 0) {
         fprintf(stderr, "Options: failed to parse options.gui\n");
@@ -750,6 +925,13 @@ int Options_Init(TAK_Platform *platform) {
 
 void Options_Shutdown(void) {
     if (!opts.initialized) return;
+    if (opts.profile_box && opts.profile_box != 4) {
+        MessageBox_Close();
+#ifdef __EMSCRIPTEN__
+        if (opts.profile_box == 2) web_profile_answer(0);
+#endif
+    }
+    profile_hover(-1);
     if (opts.keys_open)    KeyScreen_Close();
     if (opts.line_font)    Font_Free(opts.line_font);
     if (opts.sub_rt)       GUIRuntime_Destroy(opts.sub_rt);
@@ -803,6 +985,16 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
     opts.prev_enter = enter;
     opts.prev_esc = esc;
     opts.prev_mouse = mouse_down != 0;
+
+    /* A box over the dialog has the input, and the dialog draws under it. */
+    profile_take_word();
+    int box_mx = mx, box_my = my, box_down = mouse_down;
+    int box_enter = enter_edge, box_esc = esc_edge;
+    if (opts.profile_box) {
+        mx = my = -1;
+        mouse_down = 0;
+        enter_edge = esc_edge = release = 0;
+    }
 
     /* Volume slider: grabbing the track drags the value, and it follows
      * the pointer until the button comes up. The zone is a few pixels
@@ -893,6 +1085,22 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
         if (on_key_line && release && !opts.dragging_volume && !opts.dragging_res)
             open_key_binds();
     }
+    SDL_Rect files_line;
+    int on_files_line = 0;
+    if (files_line_rect(&files_line)) {
+        SDL_Point pt = { mx, my };
+        on_files_line = SDL_PointInRect(&pt, &files_line);
+    }
+    SDL_Rect profile_plate[2];
+    int on_profile = -1;
+    for (int i = 0; i < 2; i++) {
+        if (!profile_plate_rect(i, &profile_plate[i])) break;
+        SDL_Point pt = { mx, my };
+        if (SDL_PointInRect(&pt, &profile_plate[i])) on_profile = i;
+    }
+    profile_hover(on_profile);
+    if (on_profile >= 0 && release && !opts.dragging_volume && !opts.dragging_res)
+        profile_press(on_profile);
 
     /* The help strip spells the keys out: `#enter#Ok#esc#Cancel`. They
      * answer on the press, and a dialog over this one takes it first. */
@@ -922,6 +1130,23 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
         Font_DrawString(opts.line_font, off, key_line.x + 8,
                         Font_CenterY(opts.line_font, key_line.y, key_line.h), KEY_LINE_TEXT);
     }
+    for (int i = 0; i < 2; i++) {
+        SDL_Rect r;
+        if (!profile_plate_rect(i, &r)) break;
+        SDL_Rect face = { r.x + 1, r.y + 1, r.w - 2, r.h - 2 };
+        SDL_FillRect(off, &r, SDL_MapRGBA(off->format, 84, 78, 58, 255));
+        SDL_FillRect(off, &face, on_profile == i ? SDL_MapRGBA(off->format, 74, 62, 40, 255)
+                                                 : SDL_MapRGBA(off->format, 33, 28, 18, 255));
+        Font_DrawString(opts.line_font, off, r.x + 8,
+                        Font_CenterY(opts.line_font, r.y, r.h), k_profile_text[i]);
+    }
+    if (files_line_rect(&files_line)) {
+        /* The plate's face without its rim: read, never pressed. */
+        SDL_FillRect(off, &files_line, SDL_MapRGBA(off->format, 33, 28, 18, 255));
+        Font_DrawString(opts.line_font, off, files_line.x + 8,
+                        Font_CenterY(opts.line_font, files_line.y, files_line.h),
+                        files_line_fitted(files_line.w - 16));
+    }
 
     /* Tooltip for hovered widget on whichever layer. It goes in the dialog's
      * own HelpText widget, centred in it, the way the main menu does it — the
@@ -933,6 +1158,10 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
         const char *help = (hw && hw->tooltip[0]) ? hw->tooltip
                          : (opts.active_tab == TAB_VISUAL ? opts.res_note : NULL);
         if (on_key_line) help = "Choose the keys of the battle";
+        if (on_files_line) help = files_line_help();
+        if (on_profile == 0) help = "Saves, settings and progress to one file,\nto keep or to carry to another browser";
+        if (on_profile == 1) help = "Load a profile file made by Export Profile\nin this or another browser";
+        if (opts.profile_box == 4) help = "Loading the profile";
         if (help && help[0]) {
             const GUIWidget *slot = GUIDialog_FindByName(&opts.shell, "HelpText");
             /* A line at a time, each centred, the block centred too. */
@@ -957,6 +1186,11 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
         }
     }
 
+    if (opts.profile_box && opts.profile_box != 4) {
+        int answer = MessageBox_Tick(box_mx, box_my, box_down != 0, box_enter, box_esc);
+        if (answer) profile_answered(answer);
+    }
+
     UI_Present(platform);
 
     int next = (opts.pending_nextstate >= 0) ? opts.pending_nextstate
@@ -976,6 +1210,11 @@ int Options_ClickWidget(const char *name) {
     if (tak_stricmp(name, "Ok") == 0)     { options_confirm(); return 1; }
     if (tak_stricmp(name, "Cancel") == 0) { options_cancel();  return 1; }
     return handle_sub_click(name);
+}
+
+const char *Options_DebugFilesLine(void) {
+    SDL_Rect r;
+    return opts.initialized && files_line_rect(&r) ? files_line_full() : "";
 }
 
 const char *Options_DebugHelpNote(void) {

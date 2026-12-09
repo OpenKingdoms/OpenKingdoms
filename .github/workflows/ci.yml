@@ -103,7 +103,7 @@ jobs:
       - name: The page tells about the games it should
         run: node scripts/test_shell_rooms.js
 
-      - name: The page prunes replays as the engine does
+      - name: The page prunes replays and carries profiles as the engine does
         run: node scripts/test_shell_replays.js
 
       - name: The page, its script and its wasm come from one build

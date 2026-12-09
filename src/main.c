@@ -209,6 +209,10 @@ static void print_help(const char *prog) {
         "                      to the page own origin and needs none.\n"
         "  --game-dir <path>   the folder holding your copy of the game\n"
         "                      (remembered after the first run)\n"
+        "  --data-dir <path>   keep saves, settings and progress in this\n"
+        "                      folder rather than the usual one, for this\n"
+        "                      run. portable.ini beside the game does the\n"
+        "                      same every run, see the README\n"
         "  --perf-probe <name> run a performance scenario (ffa, crowd,\n"
         "                      build8, build1, big8) and print one line per 600\n"
         "                      sim ticks\n"
@@ -342,6 +346,8 @@ static int parse_cli(int argc, char **argv, TAK_DisplayConfig *cfg) {
             g_relay_address = argv[++i];
         } else if (strcmp(a, "--game-dir") == 0 && i + 1 < argc) {
             g_game_dir_arg = argv[++i];
+        } else if (strcmp(a, "--data-dir") == 0 && i + 1 < argc) {
+            Paths_SetDataDirArg(argv[++i]);
         } else if (strcmp(a, "--multiplayer") == 0) {
             g_start_multiplayer = 1;
         } else if (strcmp(a, "--mods") == 0 && i + 1 < argc) {
@@ -971,6 +977,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     printf("Game directory: %s\n", game_dir);
+    printf("Saves and settings: %s\n", Paths_PrefDir());
     Paths_SetGameDir(game_dir);
     if (strcmp(Settings_GetStr(TAK_SETTING_GAME_DIR, ""), game_dir) != 0) {
         Settings_SetStr(TAK_SETTING_GAME_DIR, game_dir);

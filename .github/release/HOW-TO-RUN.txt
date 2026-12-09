@@ -115,11 +115,22 @@ pull two machines apart over a match.
 Where your files go
 -------------------
 
-Saved games and settings live with your account, not in this folder:
+Saved games, settings and campaign progress live with your account,
+not in this folder:
 
   Windows:  %APPDATA%\OpenKingdoms\OpenKingdoms
   macOS:    ~/Library/Application Support/OpenKingdoms/OpenKingdoms
   Linux:    ~/.local/share/OpenKingdoms/OpenKingdoms
+
+To keep them in this folder instead, so it can be copied whole to
+another PC, put an empty text file called portable.ini beside
+OpenKingdoms. A line in it picks a folder of your own, relative to
+this one, for example:
+
+  data=.\profile
+
+Nothing is moved for you. Copy what is in the folder above into the new
+one with the game closed. Options shows which folder is in use.
 
 
 Reporting a problem

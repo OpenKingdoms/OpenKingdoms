@@ -150,8 +150,8 @@
   function u16(b, o) { return b[o] | (b[o + 1] << 8); }
   function u32(b, o) { return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) + b[o + 3] * 16777216; }
 
-  /* The central directory: [{name, method, csize, size, at}], or null
-     for something that is not a zip this reads. */
+  /* The central directory: [{name, method, csize, size, local, crc}], or
+     null for something that is not a zip this reads. */
   function listZip(b) {
     var eocd = -1;
     for (var i = b.length - 22; i >= 0 && i >= b.length - 65557; i--) {
@@ -169,7 +169,7 @@
       if (csize === 0xffffffff || size === 0xffffffff || local === 0xffffffff) return null;
       var raw = b.subarray(at + 46, at + 46 + nl);
       var name = (flags & 0x800) ? dec.decode(raw) : String.fromCharCode.apply(null, raw);
-      out.push({ name: name, method: method, csize: csize, size: size, local: local });
+      out.push({ name: name, method: method, csize: csize, size: size, local: local, crc: u32(b, at + 16) });
       at += 46 + nl + xl + cl;
     }
     return out;

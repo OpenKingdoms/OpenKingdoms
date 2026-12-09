@@ -15,8 +15,9 @@ cited by ID.
 This section describes OpenKingdoms, not the original.
 
 One resolver answers for everything the game keeps on the player's
-behalf: options.cfg, and saved games in a `saves` subdirectory it
-creates on first use.
+behalf: options.cfg, keys.cfg, saved games and replays in a `saves`
+subdirectory it creates on first use, and received maps in `maps`.
+Campaign progress is a set of lines in options.cfg.
 
 | Platform | Directory |
 |---|---|
@@ -24,6 +25,20 @@ creates on first use.
 | macOS | `~/Library/Application Support/OpenKingdoms/OpenKingdoms/` |
 | Linux | `$XDG_DATA_HOME/OpenKingdoms/OpenKingdoms/`, else `~/.local/share/OpenKingdoms/OpenKingdoms/` |
 | Browser | `/libsdl/OpenKingdoms/OpenKingdoms/` in the in-memory filesystem, mirrored to origin private storage under `prefs/` |
+
+That is the usual folder. `Paths_PrefDir` in src/core/paths.c picks
+another in this order: `--data-dir`, then `TAK_CONFIG_DIR`, then a
+`portable.ini` beside the executable (beside the `.app` on a Mac), whose
+one line `data=<folder>` names a folder relative to the executable's or
+absolute. An empty portable.ini is the executable's own folder. A folder
+that cannot be made or written to, and a portable.ini the game cannot
+make sense of, are said in the log and in a box on the main menu, and the
+usual folder is used for that run. `TAK_CONFIG_DIR` is taken as written
+and never traded for the usual folder, since a scripted run must leave
+the player's own files alone. A folder carried between machines keeps
+one device token a machine. The Interface page of Options shows the
+folder in use. The original kept everything in its install folder, so
+all of this is our own.
 
 The folder name is doubled because SDL builds the path from an
 organisation and an application, and OpenKingdoms is passed as both. It
@@ -75,8 +90,10 @@ moved. A deleted save is removed from storage as well as from memory,
 so it does not come back on the next reload. The page asks for
 persistence with `navigator.storage.persist()`, because until an origin
 is granted it, its storage can be evicted under disk pressure. A
-refusal is shown to the player on a strip over the canvas, and a
-warning stays there until it is dismissed. The page also reads
+refusal is told once, after the first saved game, with Export Profile
+as the remedy. The mirror copies one batch at a time, copies out when
+the tab is hidden, and while a saved game or a setting is still on its
+way to storage the browser asks before the tab closes. The page also reads
 `navigator.storage.estimate()` and warns below 32 MB of headroom. The
 bulk of a save is the fog layers, one byte per 32 px cell for each
 player, which deflate flattens, and the unit records. Saves are small
@@ -84,7 +101,14 @@ next to a browser's quota, so eviction rather than size is the risk.
 
 A save in browser storage is not a file the player owns. The page's
 Saved games panel, beside the forget link, writes one out as an
-`.oksave` file and reads one back, see D-010. An import never
+`.oksave` file and reads one back, see D-010. Export Profile and Import
+Profile on the Interface page of Options do the same for the whole
+profile in one zip: options.cfg without the browser's own device token,
+match and mod set, keys.cfg, and every saved game and replay. An import
+reads and checks the whole file before it writes anything, replaces
+settings, key binds and progress, adds saved games beside those already
+there, takes only the replays that fit beside the ones kept, and then
+reloads the page. An import never
 overwrites: a name already taken gets a `(2)`. An imported file goes to
 storage and to the in-memory filesystem both, so the load dialog finds
 it without a reload.
