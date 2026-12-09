@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(OpenKingdoms
-    VERSION 0.8.0
+    VERSION 0.8.1
     DESCRIPTION "OpenKingdoms, an engine for Total Annihilation: Kingdoms"
     LANGUAGES C
 )
