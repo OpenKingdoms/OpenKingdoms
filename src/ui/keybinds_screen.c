@@ -548,6 +548,7 @@ static void ks_help_line(const char *text) {
 /* Draw it all. `mx`,`my` light what is under the pointer, -1 for none. */
 static void ks_render(int mx, int my, int left, const uint8_t *keys) {
     GUIRuntime_Render(ks.rt);
+    UI_CoverDiplomacyBracket(ks.dialog.root.rect.x + ks.off_x, ks.dialog.root.rect.y + ks.off_y);
     char help[160] = "";
     char buf[64];
 

@@ -10,6 +10,7 @@
 #include "tak_palette.h"
 #include "tak_memory.h"
 #include <stdio.h>
+#include <string.h>
 
 /* Single 640x480 RGBA32 offscreen surface, shared by every screen.
  * Created at program start (UI_Init), destroyed at exit (UI_Shutdown).
@@ -74,6 +75,36 @@ void UI_Present(TAK_Platform *platform) {
 }
 
 uint32_t UI_DebugPresentCount(void) { return g_present_count; }
+
+/* The bracket's two ends off the sheet's corner, a rule and a foot each,
+ * and where the parchment that covers each lies. */
+static const struct { SDL_Rect at; int dx, dy; } k_bracket[] = {
+    { { 300, 44, 23, 3 }, 0, -3 },
+    { { 300, 47, 5, 8 }, 5, 0 },
+    { { 390, 44, 22, 3 }, 0, -3 },
+    { { 407, 47, 5, 8 }, 5, 0 },
+};
+
+void UI_CoverDiplomacyBracket(int x, int y) {
+    SDL_Surface *off = g_offscreen;
+    if (!off || off->format->BytesPerPixel != 4) return;
+    if (SDL_MUSTLOCK(off) && SDL_LockSurface(off) != 0) return;
+    for (size_t k = 0; k < sizeof k_bracket / sizeof k_bracket[0]; k++) {
+        SDL_Rect r = k_bracket[k].at;
+        int dx = k_bracket[k].dx, dy = k_bracket[k].dy;
+        r.x += x;
+        r.y += y;
+        if (r.x + (dx < 0 ? dx : 0) < 0 || r.x + r.w + (dx > 0 ? dx : 0) > off->w ||
+            r.y + (dy < 0 ? dy : 0) < 0 || r.y + r.h + (dy > 0 ? dy : 0) > off->h) continue;
+        for (int row = r.y; row < r.y + r.h; row++) {
+            Uint32 *to = (Uint32 *)((Uint8 *)off->pixels + row * off->pitch) + r.x;
+            const Uint32 *from = (const Uint32 *)((const Uint8 *)off->pixels +
+                                                  (row + dy) * off->pitch) + r.x + dx;
+            memmove(to, from, (size_t)r.w * sizeof(Uint32));
+        }
+    }
+    if (SDL_MUSTLOCK(off)) SDL_UnlockSurface(off);
+}
 
 /* ── GAF + palette helpers ───────────────────────────────────────────── */
 

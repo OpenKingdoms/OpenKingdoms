@@ -33,17 +33,6 @@ enum { RD_ROWS = 7, RD_ITEMS_MAX = 64, RD_DRAWN_MAX = 48 };
 enum { RD_BOX_X = 4, RD_NAME_X = 23, RD_HEAD_X = 6, RD_PAD = 8, RD_BAR_W = 26,
        RD_LIST_FOOT = 14 };
 
-/* The two ends of a bracket the shipped sheet draws over its sharing
- * columns, a rule and a foot each, off the dialog's corner. Each is covered
- * by the parchment a few pixels above or beside it. */
-enum { RD_BRACKET_PARTS = 4 };
-static const struct { SDL_Rect at; int dx, dy; } RD_BRACKET[RD_BRACKET_PARTS] = {
-    { { 300, 44, 23, 3 }, 0, -3 },
-    { { 300, 47, 5, 8 }, 5, 0 },
-    { { 390, 44, 22, 3 }, 0, -3 },
-    { { 407, 47, 5, 8 }, 5, 0 },
-};
-
 typedef struct RdSprite {
     uint32_t *px;
     int w, h;
@@ -391,32 +380,9 @@ static void rd_about(void) {
     }
 }
 
-/* Cover the bracket the shipped sheet draws over its sharing columns
- * with the parchment beside it. */
-static void rd_cover_bracket(void) {
-    SDL_Surface *off = UI_Offscreen();
-    if (!off || off->format->BytesPerPixel != 4) return;
-    if (SDL_MUSTLOCK(off) && SDL_LockSurface(off) != 0) return;
-    for (int k = 0; k < RD_BRACKET_PARTS; k++) {
-        SDL_Rect r = RD_BRACKET[k].at;
-        int dx = RD_BRACKET[k].dx, dy = RD_BRACKET[k].dy;
-        r.x += rd.dialog.root.rect.x + rd.off_x;
-        r.y += rd.dialog.root.rect.y + rd.off_y;
-        if (r.x + (dx < 0 ? dx : 0) < 0 || r.x + r.w + (dx > 0 ? dx : 0) > off->w ||
-            r.y + (dy < 0 ? dy : 0) < 0 || r.y + r.h + (dy > 0 ? dy : 0) > off->h) continue;
-        for (int y = r.y; y < r.y + r.h; y++) {
-            Uint32 *to = (Uint32 *)((Uint8 *)off->pixels + y * off->pitch) + r.x;
-            const Uint32 *from = (const Uint32 *)((const Uint8 *)off->pixels +
-                                                  (y + dy) * off->pitch) + r.x + dx;
-            memmove(to, from, (size_t)r.w * sizeof(Uint32));
-        }
-    }
-    if (SDL_MUSTLOCK(off)) SDL_UnlockSurface(off);
-}
-
 static void rd_render(int mx, int my, int left) {
     GUIRuntime_Render(rd.rt);
-    rd_cover_bracket();
+    UI_CoverDiplomacyBracket(rd.dialog.root.rect.x + rd.off_x, rd.dialog.root.rect.y + rd.off_y);
     rd.drawn_count = 0;
     char help[200] = "";
 
