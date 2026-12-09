@@ -39,10 +39,9 @@ int Font_LineHeight(Font *f);
  * original cuts a static's line at its cell (legacy:335603-335622). */
 int Font_FitCount(Font *f, const char *s, int w);
 
-/* One line of `s` in `box` with its pen at `y`, centred or from the
- * left edge. A line wider than the box starts at the left edge and stops
- * at the last whole glyph inside, as the original's do (legacy:335603-
- * 335631). Returns the bytes drawn. A NULL `dst` only measures. */
+/* One line of `s` in `box`, pen at `y`, centred or from the left. A wider
+ * line starts at the left and stops at the last whole glyph inside, as the
+ * original's do (legacy:335603-335631). Returns the bytes drawn. */
 int Font_DrawLineInBox(Font *f, SDL_Surface *dst, SDL_Rect box, int y, int centre,
                        const char *s);
 

@@ -301,11 +301,9 @@ static int mp_is_host(void) {
     return c && c->room.room_id != 0 && c->room.host_client_id == c->session_id;
 }
 
-/* One line on the help strip, which is where the original puts what a
- * player needs to read. A refusal from the server lands here too, so a
- * Play that the server would not allow says why rather than nothing. A
- * line wider than the strip goes on as many lines as the strip holds,
- * MP_HELP_PAD in from its ends. */
+/* A line on the help strip, where the original puts what a player needs
+ * to read, a server's refusal included. A wider one goes on the lines the
+ * strip holds, MP_HELP_PAD in from its ends. */
 enum { MP_HELP_PAD = 6 };
 
 static void mp_say(const char *text) {

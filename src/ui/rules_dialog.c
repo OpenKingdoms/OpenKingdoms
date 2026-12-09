@@ -6,8 +6,7 @@
  * diplomacy widgets hidden, as the key binds dialog uses it. The dots, the
  * boxes and the scroll nubs are frames of the shipped sheets, and the rows
  * are drawn here from the registry in tak_rules.h. A row shows its name,
- * and the parchment under the list shows the focused row's description
- * in full. Every string is set inside a box and never leaves it.
+ * and the parchment under the list the focused row's description in full.
  */
 
 #include "tak_rules_dialog.h"
@@ -34,10 +33,9 @@ enum { RD_ROWS = 7, RD_ITEMS_MAX = 64, RD_DRAWN_MAX = 48 };
 enum { RD_BOX_X = 4, RD_NAME_X = 23, RD_HEAD_X = 6, RD_PAD = 8, RD_BAR_W = 26,
        RD_LIST_FOOT = 14 };
 
-/* The shipped sheet draws the two ends of a bracket over the diplomacy
- * sharing columns, off the dialog's corner: a rule and a foot each, one
- * under Custom and one past it. Each is covered by the parchment a few
- * pixels above or beside it. */
+/* The two ends of a bracket the shipped sheet draws over its sharing
+ * columns, a rule and a foot each, off the dialog's corner. Each is covered
+ * by the parchment a few pixels above or beside it. */
 enum { RD_BRACKET_PARTS = 4 };
 static const struct { SDL_Rect at; int dx, dy; } RD_BRACKET[RD_BRACKET_PARTS] = {
     { { 300, 44, 23, 3 }, 0, -3 },

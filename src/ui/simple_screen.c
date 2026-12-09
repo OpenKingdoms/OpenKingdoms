@@ -89,26 +89,19 @@ int SimpleScreen_Tick(SimpleScreen *s, TAK_Platform *platform, float dt) {
     SDL_Rect full = { 0, 0, 640, 480 };
     SDL_FillRect(off, &full, SDL_MapRGBA(off->format, 12, 12, 18, 255));
 
-    /* A hovered widget's tooltip takes the HelpText strip, cut at the
-     * strip as the original's statics are. The strip has one line in the
-     * original (legacy:147846), so a message the screen left there gives
-     * way while the tooltip shows. */
-    const GUIWidget *hw = GUIRuntime_HoveredWidget(s->rt);
-    int tip = s->tooltip_font && hw && hw->tooltip[0];
-    char said[256] = "";
-    const GUIWidget *help = GUIDialog_FindByName(&s->dialog, "HelpText");
-    if (tip && help) {
-        snprintf(said, sizeof said, "%s", help->display_text);
-        GUIRuntime_SetWidgetText(s->rt, "HelpText", "");
-    }
     GUIRuntime_Render(s->rt);
-    if (tip && help) GUIRuntime_SetWidgetText(s->rt, "HelpText", said);
     if (s->after_render) s->after_render(s);
 
-    if (tip) {
-        SDL_Rect r = help ? help->rect : (SDL_Rect){ 208, 452, 224, 30 };
-        Font_DrawLineInBox(s->tooltip_font, off, r, Font_CenterY(s->tooltip_font, r.y, r.h),
-                           1, hw->tooltip);
+    /* HelpText strip, the hovered widget's tooltip cut at the strip as
+     * the original's statics are. */
+    if (s->tooltip_font) {
+        const GUIWidget *hw = GUIRuntime_HoveredWidget(s->rt);
+        if (hw && hw->tooltip[0]) {
+            const GUIWidget *help = GUIDialog_FindByName(&s->dialog, "HelpText");
+            SDL_Rect r = help ? help->rect : (SDL_Rect){ 208, 452, 224, 30 };
+            Font_DrawLineInBox(s->tooltip_font, off, r, Font_CenterY(s->tooltip_font, r.y, r.h),
+                               1, hw->tooltip);
+        }
     }
 
     UI_Present(platform);

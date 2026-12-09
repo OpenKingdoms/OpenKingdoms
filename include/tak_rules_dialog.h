@@ -32,10 +32,9 @@ int  RulesDialog_Kept(uint32_t *mask);
 uint32_t RulesDialog_Mask(void);
 void     RulesDialog_Press(const char *name);
 
-/* A string the last frame drew: which part of the dialog, what it
- * showed, where its ink went, the box it was set in, and whether the box
- * cut it. The about part is the focused row's name, then its
- * description a line at a time. */
+/* A string the last frame drew: its part of the dialog, its text, its
+ * ink, its box and whether the box cut it. The about part is the focused
+ * row's name, then its description a line at a time. */
 enum { RULES_TEXT_PRESET, RULES_TEXT_ROW, RULES_TEXT_ABOUT, RULES_TEXT_HELP };
 
 typedef struct RulesDialogText {

@@ -539,10 +539,9 @@ static int aligned_text_y(const GUIWidget *w, Font *f, const char *text,
     return wy + (w->rect.h - block) / 2;
 }
 
-/* One line of a label as it draws: where it starts and how much of it.
- * A line wider than its cell starts at the cell's left edge and stops at
- * the last whole glyph inside, as the original's do (legacy:335603-
- * 335631). `line` is cut to what draws. */
+/* Where a label's line starts, cutting `line` to what draws: a line wider
+ * than its cell starts at the cell's left and stops at the last whole
+ * glyph inside, as the original's do (legacy:335603-335631). */
 static int label_line_x(Font *f, const GUIWidget *w, int wx, char *line) {
     if (w->rect.w > 0) {
         int n = Font_FitCount(f, line, w->rect.w);
@@ -594,10 +593,9 @@ static const char *label_shown(const GUIWidget *w, Font *f, char *buf, size_t ca
     return buf;
 }
 
-/* A label draws its string at the alignment its cell asks for. This is
- * the box that ink covers. Render and GUIRuntime_TextDrawRect share it so
- * the two cannot drift. Returns the font, or NULL when nothing draws, and
- * the text it draws in `shown`. */
+/* A label's font, the text it shows and the box its ink covers, shared
+ * by Render and GUIRuntime_TextDrawRect so the two cannot drift. NULL
+ * when nothing draws. */
 static Font *label_text_box(const GUIRuntime *rt, const GUIWidget *w,
                             int wx, int wy, SDL_Rect *out, int *out_pen_y,
                             const char **shown, char *buf, size_t cap) {
@@ -620,11 +618,13 @@ static Font *label_text_box(const GUIRuntime *rt, const GUIWidget *w,
             line[n] = '\0';
             int x = label_line_x(f, w, wx, line);
             int x2 = x + Font_MeasureString(f, line);
+            p = nl ? nl + 1 : p + n;
+            if (!line[0]) continue;
             if (!any || x < lo) lo = x;
             if (!any || x2 > hi) hi = x2;
             any = 1;
-            p = nl ? nl + 1 : p + n;
         }
+        if (!any) lo = hi = GUI_AlignedTextX(w, f, text, wx);
         out->x = lo;
         out->y = pen_y + top;
         out->w = hi - lo;
