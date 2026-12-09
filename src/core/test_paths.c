@@ -386,21 +386,32 @@ static int test_portable_game_folder_itself(void) {
     ASSERT_STR(native(GAME "My Saves/"), Paths_PrefDir());
     ASSERT(portable_with("data=kept ; mine\n") == 0);
     ASSERT_STR(native(GAME "kept/"), Paths_PrefDir());
-    const char *home = getenv("HOME");
-    if (!home || !home[0]) home = getenv("USERPROFILE");
-    if (home && home[0]) {
-        char want[900];
-        ASSERT(portable_with("data=~/test_paths_scratch_home_check\n") == 0);
-        snprintf(want, sizeof want, "%s/test_paths_scratch_home_check/", home);
-        ASSERT_STR(native(want), Paths_PrefDir());
-        snprintf(want, sizeof want, "%s/test_paths_scratch_home_check", home);
-        remove(native(want));
+    /* ~ is the home folder, here a scratch one so nothing lands in the
+     * real home. */
 #ifdef _WIN32
-        _rmdir(native(want));
+    const char *home_var = "USERPROFILE";
 #else
-        rmdir(native(want));
+    const char *home_var = "HOME";
 #endif
-    }
+    char home_was[1024], fake[900], want[1000];
+    const char *hv = getenv(home_var);
+    int had_home = hv != NULL;
+    snprintf(home_was, sizeof home_was, "%s", hv ? hv : "");
+    ASSERT(test_getcwd(fake, 700) != NULL);
+    strcat(fake, "/test_paths_scratch/fakehome");
+#ifdef _WIN32
+    _putenv_s(home_var, fake);
+#else
+    setenv(home_var, fake, 1);
+#endif
+    ASSERT(portable_with("data=~/Kept Here\n") == 0);
+    snprintf(want, sizeof want, "%s/Kept Here/", fake);
+    ASSERT_STR(native(want), Paths_PrefDir());
+#ifdef _WIN32
+    _putenv_s(home_var, had_home ? home_was : "");
+#else
+    if (had_home) setenv(home_var, home_was, 1); else unsetenv(home_var);
+#endif
 
     /* Windows PowerShell 5.1 writes UTF-16 with a byte order mark. */
     scratch_mkdir("test_paths_scratch");

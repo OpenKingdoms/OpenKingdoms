@@ -213,8 +213,11 @@ static void tidy_path(char *p) {
 static int resolve_under(const char *base, const char *path, char *out, size_t cap) {
     char raw[PATHS_DIR_MAX];
     int n;
+#ifdef _WIN32
+    const char *home = getenv("USERPROFILE");
+#else
     const char *home = getenv("HOME");
-    if (!home || !home[0]) home = getenv("USERPROFILE");
+#endif
     if (path[0] == '~' && (!path[1] || is_sep(path[1])) && home && home[0]) {
         n = snprintf(raw, sizeof raw, "%s/%s", home, path[1] ? path + 2 : "");
 #ifdef _WIN32

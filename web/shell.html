@@ -1794,12 +1794,14 @@
   var syncChain = Promise.resolve();
   var syncsPending = 0;
   var mirrorDead = false;     /* no storage to copy to: a private window */
-  Module.syncPrefs = function (opts) {
+  function serial(fn) {
     syncsPending++;
-    var run = function () { return copyOut(opts || {}); };
-    syncChain = syncChain.then(run, run).then(function () { syncsPending--; },
-                                              function () { syncsPending--; });
+    syncChain = syncChain.then(fn, fn).then(function () { syncsPending--; },
+                                            function () { syncsPending--; });
     return syncChain;
+  }
+  Module.syncPrefs = function (opts) {
+    return serial(function () { return copyOut(opts || {}); });
   };
 
   /* A replay still being recorded is held back when asked, since half
@@ -3157,7 +3159,9 @@
     if (!yes || !plan) return;
     var FS = Module.FS || window.FS;
     var added = 0;
-    prefsDir(true).then(function (dir) {
+    /* In line with the mirror, which would otherwise judge these new
+       files deleted by what it saw before they came. */
+    serial(function () { return prefsDir(true).then(function (dir) {
       var games = plan.saves.concat(plan.replays);
       var i = 0;
       function next() {
@@ -3182,7 +3186,7 @@
       console.warn('[openkingdoms] a profile could not be stored', e);
       profileSay('The browser would not store all of it. ' + plural(added, 'saved game was', 'saved games were')
                  + ' added and your settings were left as they were, unless the last step got through. Free some space and try again.');
-    });
+    }); });
   };
 
   Module.okProfile = function (what) {
