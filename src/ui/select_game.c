@@ -877,12 +877,14 @@ int SelectGame_RowText(int index, char *out, size_t cap) {
     TAK_ModSet_Label(s->mod_name, s->mod_version, mod, sizeof mod);
     const char *name = s->name[0] ? s->name : "(no name)";
     /* A room on the remastered battlefield rules says so (D-036), and one
-     * with other enhancements names their preset. */
+     * with other enhancements names their preset. Enhanced holds the
+     * remastered rules, so it stands alone and is likelier to fit. */
     char rules[48] = "";
     uint32_t enh = TAK_Rules_FromRoomOptions(s->options);
     uint32_t rem = enh & (1u << TAK_ENH_REMASTERED);
-    const char *preset = (enh & ~rem) ? TAK_Rules_PresetName(
-        TAK_Rules_PresetOf(enh, TAK_Rules_ScopeMask(TAK_ENH_SIM))) : "";
+    TAK_PresetId p = TAK_Rules_PresetOf(enh, TAK_Rules_ScopeMask(TAK_ENH_SIM));
+    const char *preset = (enh & ~rem) ? TAK_Rules_PresetName(p) : "";
+    if (p == TAK_PRESET_ENHANCED) rem = 0;
     snprintf(rules, sizeof rules, "%s%s%s", rem ? "Remastered" : "",
              rem && preset[0] ? ", " : "", preset);
     if (mod[0] && rules[0]) snprintf(out, cap, "%s (%s, %s)", name, mod, rules);

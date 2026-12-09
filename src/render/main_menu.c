@@ -619,11 +619,9 @@ int MainMenu_Tick(TAK_Platform *platform, float frame_dt) {
     if (menu.tooltip_font && menu.hovered_button >= 0 &&
         menu.hovered_button < MENUBTN_COUNT) {
         const char *text = button_tooltips[menu.hovered_button];
-        int tw = Font_MeasureString(menu.tooltip_font, text);
-        int tx = helptext_rect.x + (helptext_rect.w - tw) / 2;
         int ty = Font_CenterY(menu.tooltip_font, helptext_rect.y,
                               helptext_rect.h);
-        Font_DrawString(menu.tooltip_font, offscreen, tx, ty, text);
+        Font_DrawLineInBox(menu.tooltip_font, offscreen, helptext_rect, ty, 1, text);
     }
 
     /* The replay list, over the menu it opened from. */

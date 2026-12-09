@@ -92,16 +92,15 @@ int SimpleScreen_Tick(SimpleScreen *s, TAK_Platform *platform, float dt) {
     GUIRuntime_Render(s->rt);
     if (s->after_render) s->after_render(s);
 
-    /* HelpText strip — hovered widget's tooltip. */
+    /* HelpText strip, the hovered widget's tooltip cut at the strip as
+     * the original's statics are. */
     if (s->tooltip_font) {
         const GUIWidget *hw = GUIRuntime_HoveredWidget(s->rt);
         if (hw && hw->tooltip[0]) {
             const GUIWidget *help = GUIDialog_FindByName(&s->dialog, "HelpText");
             SDL_Rect r = help ? help->rect : (SDL_Rect){ 208, 452, 224, 30 };
-            int tw = Font_MeasureString(s->tooltip_font, hw->tooltip);
-            Font_DrawString(s->tooltip_font, off, r.x + (r.w - tw) / 2,
-                            Font_CenterY(s->tooltip_font, r.y, r.h),
-                            hw->tooltip);
+            Font_DrawLineInBox(s->tooltip_font, off, r, Font_CenterY(s->tooltip_font, r.y, r.h),
+                               1, hw->tooltip);
         }
     }
 

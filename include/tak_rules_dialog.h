@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#include <SDL.h>
+
 #include "tak_platform.h"
 
 /*
@@ -30,8 +32,24 @@ int  RulesDialog_Kept(uint32_t *mask);
 uint32_t RulesDialog_Mask(void);
 void     RulesDialog_Press(const char *name);
 
-/* The lobby row's caption for a mask: "Enhancements: Classic". */
+/* A string the last frame drew: its part of the dialog, its text, its
+ * ink, its box and whether the box cut it. The about part is the focused
+ * row's name, then its description a line at a time. */
+enum { RULES_TEXT_PRESET, RULES_TEXT_ROW, RULES_TEXT_ABOUT, RULES_TEXT_HELP };
+
+typedef struct RulesDialogText {
+    int      part;
+    char     text[160];
+    SDL_Rect ink, box;
+    int      cut;
+} RulesDialogText;
+
+/* Copies up to `cap` of the last frame's strings, returns how many it drew. */
+int RulesDialog_DrawnText(RulesDialogText *out, int cap);
+
+/* The lobby row's caption for a mask: "Enhancements: Classic", "All" or
+ * "Custom". */
 void RulesDialog_RowCaption(uint32_t mask, char *out, int cap);
-#define TAK_RULES_ROW_TOOLTIP "Choose the enhancements to the original's rules"
+#define TAK_RULES_ROW_TOOLTIP "Choose Classic or enhanced rules"
 
 #endif /* TAK_RULES_DIALOG_H */

@@ -677,11 +677,8 @@ static void draw_help_strip(void) {
     if (!text[0]) return;
     SDL_Surface *off = UI_Offscreen();
     if (!off) return;
-    int tw = Font_MeasureString(sb.font_help, text);
-    SDL_Rect r = help->rect;
-    Font_DrawString(sb.font_help, off, r.x + sb.off_x + (r.w - tw) / 2,
-                    Font_CenterY(sb.font_help, r.y + sb.off_y, r.h),
-                    text);
+    SDL_Rect r = { help->rect.x + sb.off_x, help->rect.y + sb.off_y, help->rect.w, help->rect.h };
+    Font_DrawLineInBox(sb.font_help, off, r, Font_CenterY(sb.font_help, r.y, r.h), 1, text);
 }
 
 static void render_all(void) {

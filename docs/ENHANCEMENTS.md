@@ -93,7 +93,7 @@ NULL reads as the original's rules. No flag is read through a global or an
 The host picks the rules and everyone plays them. Only the host can change
 them in the room, and a change clears everyone's ready like any other rule.
 The room list names a room's preset when it is not Classic, and the room's
-Enhancements row names it for everyone.
+Enhancements row shows it for everyone, as All for Enhanced.
 
 Rooms hold one engine build, so every machine in a match has the same
 registry. A mask with a bit this build does not have is refused, from a
@@ -158,6 +158,8 @@ Then:
    needs a field of its own on the wire.
 3. Add one row to `src/core/rules.c`: key, name, one line a player reads,
    group, scope, deviation, the one file that reads it, and its presets.
+   The dialog shows the line in full under its list, three lines at most
+   at 640x480, and the lobby test checks that it fits.
 4. Read it in one function in that file, with `TAK_Rules_On`, and pass the
    decision down as a value. No checks scattered across files.
 5. Keep its simulation integer only. Add a pass of the sim probe with it on,

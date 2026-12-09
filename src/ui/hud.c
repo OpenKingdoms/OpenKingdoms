@@ -1640,30 +1640,44 @@ int HUD_BuildPlacementRepeats(void) {
     return g_cmd_mode == HUD_CMD_PLACE_BUILD && g_build_repeat;
 }
 
-/* The keys of a turn action as the hint names them, "R or ]". */
-static void hud_turn_keys(KeyAction a, char *out, size_t cap) {
+/* The keys of a turn action as the hint names them, "R or ]", the first
+ * `most` of them. */
+static void hud_turn_keys(KeyAction a, int most, char *out, size_t cap) {
     out[0] = '\0';
-    for (int s = 0; s < KEYBIND_SLOTS; s++) {
+    for (int s = 0, shown = 0; s < KEYBIND_SLOTS && shown < most; s++) {
         KeyChord c = Keybinds_Get(a, s);
         char text[32];
         if (!c.key) continue;
         Keybinds_ChordText(c, 0, text, (int)sizeof(text));
         size_t n = strlen(out);
         snprintf(out + n, cap - n, "%s%s", n ? " or " : "", text);
+        shown++;
     }
 }
 
+/* The hint in the action cell, which cuts a longer line as the original's
+ * do: every key when that fits, else the first of each, shorter still if
+ * it has to be. */
 const char *HUD_BuildHint(void) {
     if (!g_build_turn_allowed || HUD_GetBuildPlacementDefIdx() < 0 ||
         !Units_DefCanTurn(HUD_GetBuildPlacementDefIdx()))
         return NULL;
     static char hint[96];
-    char cw[40], ccw[40];
-    hud_turn_keys(KA_TURN_BUILDING_CW, cw, sizeof(cw));
-    hud_turn_keys(KA_TURN_BUILDING_CCW, ccw, sizeof(ccw));
-    if (!cw[0] && !ccw[0]) return NULL;
-    snprintf(hint, sizeof(hint), "%s turns it, %s turns it back",
-             cw[0] ? cw : "No key", ccw[0] ? ccw : "no key");
+    const GUIWidget *cell = g_rt ? GUIRuntime_WidgetByName(g_rt, "ActionText") : NULL;
+    Font *f = g_rt ? GUIRuntime_WidgetFont(g_rt, "ActionText") : NULL;
+    static const char *const forms[] = { "%s turns it, %s turns it back",
+                                         "%s turns it, %s turns it back",
+                                         "%s turns, %s back", "%s turns it" };
+    for (int k = 0; k < 4; k++) {
+        char cw[40], ccw[40];
+        int most = k == 0 ? KEYBIND_SLOTS : 1;
+        hud_turn_keys(KA_TURN_BUILDING_CW, most, cw, sizeof(cw));
+        hud_turn_keys(KA_TURN_BUILDING_CCW, most, ccw, sizeof(ccw));
+        if (!cw[0] && !ccw[0]) return NULL;
+        if (k == 3 && !cw[0]) break;
+        snprintf(hint, sizeof(hint), forms[k], cw[0] ? cw : "No key", ccw[0] ? ccw : "no key");
+        if (!cell || !f || Font_MeasureString(f, hint) <= cell->rect.w - 4) break;
+    }
     return hint;
 }
 

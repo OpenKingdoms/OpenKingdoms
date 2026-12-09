@@ -193,6 +193,83 @@ int Font_MeasureString(Font *f, const char *s) {
 
 int Font_LineHeight(Font *f) { return f ? f->max_h : 0; }
 
+int Font_FitCount(Font *f, const char *s, int w) {
+    if (!f || !s) return 0;
+    int run = 0, n = 0;
+    for (const char *p = s; *p && *p != '\n'; p++, n++) {
+        int i = glyph_index((unsigned char)*p);
+        int step = (i < 0 || f->glyph_w[i] <= 0) ? 4 : f->glyph_adv[i];
+        if (run + step > w) break;
+        run += step;
+        if (i >= 0 && f->glyph_w[i] > 0) run += font_kern(f, (unsigned char)p[0], (unsigned char)p[1]);
+    }
+    return n;
+}
+
+int Font_DrawLineInBox(Font *f, SDL_Surface *dst, SDL_Rect box, int y, int centre,
+                       const char *s) {
+    if (!f || !s) return 0;
+    char line[256];
+    int n = Font_FitCount(f, s, box.w);
+    if (n > (int)sizeof(line) - 1) n = (int)sizeof(line) - 1;
+    memcpy(line, s, (size_t)n);
+    line[n] = '\0';
+    size_t whole = strcspn(s, "\n");
+    int tw = Font_MeasureString(f, line);
+    int x = (centre && (size_t)n == whole) ? box.x + (box.w - tw) / 2 : box.x;
+    if (dst) Font_DrawString(f, dst, x, y, line);
+    return n;
+}
+
+int Font_WrapText(Font *f, const char *s, int w, char *out, int cap) {
+    if (!out || cap <= 0) return 0;
+    out[0] = '\0';
+    if (!f || !s || !s[0] || w <= 0) {
+        snprintf(out, (size_t)cap, "%s", s ? s : "");
+        return out[0] ? 1 : 0;
+    }
+    size_t size = (size_t)cap, n = 0;
+    char word[256];
+    int line = 0, lines = 1;
+    int space_w = Font_MeasureString(f, " ");
+    const char *p = s;
+    while (*p && n + 1 < size) {
+        while (*p == ' ') p++;
+        size_t wl = 0;
+        while (*p && *p != ' ' && wl + 1 < sizeof(word)) word[wl++] = *p++;
+        word[wl] = '\0';
+        if (!wl) break;
+        int ww = Font_MeasureString(f, word);
+        if (line > 0 && line + space_w + ww > w) {
+            out[n++] = '\n';
+            lines++;
+            line = 0;
+        } else if (line > 0) {
+            out[n++] = ' ';
+            line += space_w;
+        }
+        if (ww <= w) {
+            for (size_t i = 0; i < wl && n + 1 < size; i++) out[n++] = word[i];
+            line += ww;
+            continue;
+        }
+        for (size_t i = 0; i < wl && n + 1 < size; i++) {
+            char ch[2] = { word[i], '\0' };
+            int cw = Font_MeasureString(f, ch);
+            if (line > 0 && line + cw > w) {
+                if (n + 2 >= size) break;
+                out[n++] = '\n';
+                lines++;
+                line = 0;
+            }
+            out[n++] = word[i];
+            line += cw;
+        }
+    }
+    out[n] = '\0';
+    return lines;
+}
+
 int Font_CenterY(Font *f, int cell_y, int cell_h) {
     if (!f) return cell_y;
     /* One line is one 'I' tall, the height the original measures as it

@@ -5,7 +5,8 @@
  * the help strip are data/guis/diplomacy.gui as shipped, with the
  * diplomacy widgets hidden, as the key binds dialog uses it. The dots, the
  * boxes and the scroll nubs are frames of the shipped sheets, and the rows
- * are drawn here from the registry in tak_rules.h.
+ * are drawn here from the registry in tak_rules.h. A row shows its name,
+ * and the parchment under the list the focused row's description in full.
  */
 
 #include "tak_rules_dialog.h"
@@ -25,8 +26,23 @@
 
 #define RD_GUI "data/guis/diplomacy.gui"
 
-enum { RD_ROWS = 7, RD_ITEMS_MAX = 64 };
-enum { RD_BOX_X = 4, RD_NAME_X = 23, RD_DESC_GAP = 10, RD_BAR_W = 26 };
+enum { RD_ROWS = 7, RD_ITEMS_MAX = 64, RD_DRAWN_MAX = 48 };
+/* RD_PAD is the clear margin text keeps from a box's edge, and
+ * RD_LIST_FOOT how far the list's art and its curls run under the last
+ * row. */
+enum { RD_BOX_X = 4, RD_NAME_X = 23, RD_HEAD_X = 6, RD_PAD = 8, RD_BAR_W = 26,
+       RD_LIST_FOOT = 14 };
+
+/* The two ends of a bracket the shipped sheet draws over its sharing
+ * columns, a rule and a foot each, off the dialog's corner. Each is covered
+ * by the parchment a few pixels above or beside it. */
+enum { RD_BRACKET_PARTS = 4 };
+static const struct { SDL_Rect at; int dx, dy; } RD_BRACKET[RD_BRACKET_PARTS] = {
+    { { 300, 44, 23, 3 }, 0, -3 },
+    { { 300, 47, 5, 8 }, 5, 0 },
+    { { 390, 44, 22, 3 }, 0, -3 },
+    { { 407, 47, 5, 8 }, 5, 0 },
+};
 
 typedef struct RdSprite {
     uint32_t *px;
@@ -52,12 +68,17 @@ static struct {
     int         row_count;
     int         top_y, sub_y;   /* the preset line and the line under it */
     SDL_Rect    help;
+    SDL_Rect    about;          /* the focused row's description, ours */
 
     RdSprite    radio[2], box[2], inc[2], dec[2], bar;
 
     RdItem      item[RD_ITEMS_MAX];
     int         items;
     int         scroll;
+    int         focus;          /* the item whose description shows */
+
+    RulesDialogText drawn[RD_DRAWN_MAX];
+    int         drawn_count;
 
     uint32_t    mask;
     int         editable;
@@ -125,27 +146,33 @@ static void rd_fill(SDL_Rect r, int cr, int cg, int cb) {
     SDL_FillRect(off, &r, SDL_MapRGBA(off->format, (Uint8)cr, (Uint8)cg, (Uint8)cb, 255));
 }
 
-static void rd_text(Font *f, int x, int y, const char *s) {
+/* One line set in `box`, centred or from its left, cut at the box when
+ * it is wider. Kept for RulesDialog_DrawnText. */
+static void rd_put(int part, Font *f, SDL_Rect box, int y, int centre, const char *s) {
     SDL_Surface *off = UI_Offscreen();
-    if (off && f && s && s[0]) Font_DrawString(f, off, x, y, s);
+    if (!off || !f || !s || !s[0]) return;
+    int n = Font_DrawLineInBox(f, off, box, y, centre, s);
+    if (rd.drawn_count >= RD_DRAWN_MAX) return;
+    RulesDialogText *t = &rd.drawn[rd.drawn_count++];
+    t->part = part;
+    snprintf(t->text, sizeof t->text, "%.*s", n, s);
+    int tw = Font_MeasureString(f, t->text);
+    t->ink = (SDL_Rect){ centre && s[n] == '\0' ? box.x + (box.w - tw) / 2 : box.x, y,
+                         tw, Font_LineHeight(f) };
+    t->box = box;
+    t->cut = s[n] != '\0';
+}
+
+/* A box's inside, RD_PAD in from its left and right. */
+static SDL_Rect rd_inset(SDL_Rect r) {
+    r.x += RD_PAD;
+    r.w -= 2 * RD_PAD;
+    return r;
 }
 
 static int rd_in(SDL_Rect r, int x, int y) {
     SDL_Point p = { x, y };
     return SDL_PointInRect(&p, &r);
-}
-
-/* `text` cut to `w` px with an ellipsis. */
-static const char *rd_fit(Font *f, const char *text, int w, char *buf, int cap) {
-    snprintf(buf, (size_t)cap, "%s", text ? text : "");
-    if (!f || Font_MeasureString(f, buf) <= w) return buf;
-    for (int n = (int)strlen(buf) - 1; n > 0; n--) {
-        if (n + 4 > cap) continue;
-        memcpy(buf + n, "...", 4);
-        if (Font_MeasureString(f, buf) <= w) return buf;
-    }
-    buf[0] = '\0';
-    return buf;
 }
 
 /* ── the list ────────────────────────────────────────────────────── */
@@ -167,6 +194,12 @@ static void rd_build_items(void) {
                 rd.item[rd.items++] = (RdItem){ e->group, e };
         }
     }
+}
+
+static int rd_first_enhancement(void) {
+    for (int i = 0; i < rd.items; i++)
+        if (rd.item[i].info) return i;
+    return -1;
 }
 
 static void rd_clamp(void) {
@@ -207,6 +240,18 @@ static void rd_read_dialog(void) {
     const GUIWidget *help = GUIDialog_FindByName(&rd.dialog, "HelpText");
     if (help) rd.help = help->rect;
     else { SDL_Rect r = { rd.dialog.root.rect.x + 125, rd.dialog.root.rect.y + 310, 236, 31 }; rd.help = r; }
+
+    /* The parchment under the list, between Cancel and Ok and over the
+     * help strip. */
+    if (rd.row_count > 0) {
+        SDL_Rect last = rd.row[rd.row_count - 1];
+        const GUIWidget *no = GUIDialog_FindByName(&rd.dialog, "Cancel");
+        const GUIWidget *ok = GUIDialog_FindByName(&rd.dialog, "Ok");
+        int left = no ? no->rect.x + no->rect.w + RD_PAD : last.x + RD_PAD;
+        int right = ok ? ok->rect.x - RD_PAD : last.x + last.w - RD_PAD;
+        int top = last.y + last.h + RD_LIST_FOOT;
+        rd.about = (SDL_Rect){ left, top, right - left, rd.help.y - 6 - top };
+    }
 
     for (int i = 0; i < rd.dialog.num_children; i++) {
         const char *name = rd.dialog.children[i].name;
@@ -292,12 +337,17 @@ static void rd_press(int mx, int my) {
     }
     for (int i = 0; i < rd.row_count && rd.scroll + i < rd.items; i++) {
         const RdItem *it = &rd.item[rd.scroll + i];
-        if (it->info && rd_in(rd_row_rect(i), mx, my)) { rd_toggle(it->info); return; }
+        if (it->info && rd_in(rd_row_rect(i), mx, my)) {
+            rd.focus = rd.scroll + i;
+            rd_toggle(it->info);
+            return;
+        }
     }
 }
 
 /* ── drawing ─────────────────────────────────────────────────────── */
 
+/* The help strip: a line at a time, each centred, the block centred. */
 static void rd_help_line(const char *text) {
     if (!rd.font_bold || !text || !text[0]) return;
     char buf[200];
@@ -305,21 +355,70 @@ static void rd_help_line(const char *text) {
     int lines = 1;
     for (const char *c = buf; *c; c++) lines += *c == '\n';
     int lh = Font_LineHeight(rd.font_bold);
-    int y = Font_CenterY(rd.font_bold, rd.help.y + rd.off_y, rd.help.h) - (lines - 1) * lh / 2;
+    SDL_Rect strip = { rd.help.x + rd.off_x, rd.help.y + rd.off_y, rd.help.w, rd.help.h };
+    int y = Font_CenterY(rd.font_bold, strip.y, strip.h) - (lines - 1) * lh / 2;
     for (char *line = buf; line; ) {
         char *next = strchr(line, '\n');
         if (next) *next++ = '\0';
-        int w = Font_MeasureString(rd.font_bold, line);
-        rd_text(rd.font_bold, rd.help.x + rd.off_x + (rd.help.w - w) / 2, y, line);
+        rd_put(RULES_TEXT_HELP, rd.font_bold, rd_inset(strip), y, 1, line);
         y += lh;
         line = next;
     }
 }
 
+/* The focused row's name, then its description wrapped to the box, each
+ * line centred and the block centred in the box. Ours: the original's
+ * Diplomacy panel leaves this parchment bare. */
+static void rd_about(void) {
+    if (rd.focus < 0 || rd.focus >= rd.items || !rd.item[rd.focus].info) return;
+    const TAK_EnhInfo *e = rd.item[rd.focus].info;
+    SDL_Rect box = { rd.about.x + rd.off_x, rd.about.y + rd.off_y, rd.about.w, rd.about.h };
+    char text[512];
+    int lines = Font_WrapText(rd.font_row, e->description, box.w, text, (int)sizeof text);
+    int lh = Font_LineHeight(rd.font_row);
+    int most = lh > 0 ? box.h / lh : 0;
+    if (most < 1) return;
+    if (lines + 1 > most) lines = most - 1;
+    int y = box.y + (box.h - (lines + 1) * lh) / 2;
+    rd_put(RULES_TEXT_ABOUT, rd.font_bold, box, y, 1, e->name);
+    char *line = text;
+    for (int i = 0; i < lines && line; i++) {
+        char *next = strchr(line, '\n');
+        if (next) *next++ = '\0';
+        y += lh;
+        rd_put(RULES_TEXT_ABOUT, rd.font_row, box, y, 1, line);
+        line = next;
+    }
+}
+
+/* Cover the bracket the shipped sheet draws over its sharing columns
+ * with the parchment beside it. */
+static void rd_cover_bracket(void) {
+    SDL_Surface *off = UI_Offscreen();
+    if (!off || off->format->BytesPerPixel != 4) return;
+    if (SDL_MUSTLOCK(off) && SDL_LockSurface(off) != 0) return;
+    for (int k = 0; k < RD_BRACKET_PARTS; k++) {
+        SDL_Rect r = RD_BRACKET[k].at;
+        int dx = RD_BRACKET[k].dx, dy = RD_BRACKET[k].dy;
+        r.x += rd.dialog.root.rect.x + rd.off_x;
+        r.y += rd.dialog.root.rect.y + rd.off_y;
+        if (r.x + (dx < 0 ? dx : 0) < 0 || r.x + r.w + (dx > 0 ? dx : 0) > off->w ||
+            r.y + (dy < 0 ? dy : 0) < 0 || r.y + r.h + (dy > 0 ? dy : 0) > off->h) continue;
+        for (int y = r.y; y < r.y + r.h; y++) {
+            Uint32 *to = (Uint32 *)((Uint8 *)off->pixels + y * off->pitch) + r.x;
+            const Uint32 *from = (const Uint32 *)((const Uint8 *)off->pixels +
+                                                  (y + dy) * off->pitch) + r.x + dx;
+            memmove(to, from, (size_t)r.w * sizeof(Uint32));
+        }
+    }
+    if (SDL_MUSTLOCK(off)) SDL_UnlockSurface(off);
+}
+
 static void rd_render(int mx, int my, int left) {
     GUIRuntime_Render(rd.rt);
+    rd_cover_bracket();
+    rd.drawn_count = 0;
     char help[200] = "";
-    char buf[160];
 
     /* The presets, Custom lit but not pickable when no preset names
      * the boxes. */
@@ -328,41 +427,47 @@ static void rd_render(int mx, int my, int left) {
     rd_preset_rects(dots);
     for (int p = 0; p <= TAK_PRESET_COUNT; p++) {
         rd_blit(&rd.radio[p == (int)shown], dots[p].x, dots[p].y);
-        rd_text(rd.font_head, dots[p].x + 17, dots[p].y, TAK_Rules_PresetName((TAK_PresetId)p));
+        SDL_Rect cell = { dots[p].x + 17, dots[p].y, dots[p].w - 17, dots[p].h };
+        rd_put(RULES_TEXT_PRESET, rd.font_head, cell, dots[p].y, 0,
+               TAK_Rules_PresetName((TAK_PresetId)p));
         if (rd_in(dots[p], mx, my))
             snprintf(help, sizeof help, "%s", TAK_Rules_PresetDescription((TAK_PresetId)p));
     }
     if (rd.row_count > 0) {
         SDL_Rect first = rd_row_rect(0);
-        rd_text(rd.font_row, first.x + 2, rd.sub_y + rd.off_y,
-                rd_fit(rd.font_row, TAK_Rules_PresetDescription(shown), first.w - 4,
-                       buf, (int)sizeof buf));
+        SDL_Rect line = { first.x + 2, rd.sub_y + rd.off_y, first.w - 2 - RD_PAD, first.h };
+        rd_put(RULES_TEXT_PRESET, rd.font_row, line, line.y, 0,
+               TAK_Rules_PresetDescription(shown));
     }
 
+    /* A row is its box and its name, a heading its group's name, each
+     * kept RD_PAD in from the row's right end. */
     int scrolls = rd_scrolls();
     for (int i = 0; i < rd.row_count && rd.scroll + i < rd.items; i++) {
         const RdItem *it = &rd.item[rd.scroll + i];
         SDL_Rect r = rd_row_rect(i);
         int band = scrolls ? r.w - RD_BAR_W : r.w;
-        int ty = Font_CenterY(rd.font_row, r.y, r.h);
         if (!it->info) {
             rd_fill((SDL_Rect){ r.x, r.y + 1, band, r.h - 2 }, 33, 28, 18);
-            rd_text(rd.font_bold, r.x + 6, Font_CenterY(rd.font_bold, r.y, r.h), it->group);
+            SDL_Rect cell = { r.x + RD_HEAD_X, r.y, band - RD_HEAD_X - RD_PAD, r.h };
+            rd_put(RULES_TEXT_ROW, rd.font_bold, cell, Font_CenterY(rd.font_bold, r.y, r.h), 0,
+                   it->group);
             continue;
         }
         const TAK_EnhInfo *e = it->info;
         int hot = rd_in((SDL_Rect){ r.x, r.y, band, r.h }, mx, my);
-        if (hot) rd_fill((SDL_Rect){ r.x, r.y, band, r.h }, 60, 50, 35);
+        if (hot) {
+            rd_fill((SDL_Rect){ r.x, r.y, band, r.h }, 60, 50, 35);
+            rd.focus = rd.scroll + i;
+        }
         SDL_Rect b = rd_box_rect(i);
         rd_blit(&rd.box[(rd.mask >> (unsigned)e->id) & 1u], b.x, b.y);
-        rd_text(rd.font_bold, r.x + RD_NAME_X, Font_CenterY(rd.font_bold, r.y, r.h), e->name);
-        int dx = r.x + RD_NAME_X + Font_MeasureString(rd.font_bold, e->name) + RD_DESC_GAP;
-        rd_text(rd.font_row, dx, ty,
-                rd_fit(rd.font_row, e->description, r.x + band - 4 - dx, buf, (int)sizeof buf));
-        if (hot)
-            snprintf(help, sizeof help, "%s\nEvery player in the battle plays it",
-                     e->description);
+        SDL_Rect cell = { r.x + RD_NAME_X, r.y, band - RD_NAME_X - RD_PAD, r.h };
+        rd_put(RULES_TEXT_ROW, rd.font_bold, cell, Font_CenterY(rd.font_bold, r.y, r.h), 0,
+               e->name);
+        if (hot) snprintf(help, sizeof help, "Every player in the battle plays it");
     }
+    rd_about();
 
     if (scrolls) {
         SDL_Rect inc, dec;
@@ -454,6 +559,7 @@ int RulesDialog_Open(uint32_t mask, int editable, const char *why_fixed) {
     }
 
     rd_build_items();
+    rd.focus = rd_first_enhancement();
     rd.mask = mask & TAK_Rules_KnownMask();
     rd.editable = editable != 0;
     snprintf(rd.why_fixed, sizeof rd.why_fixed, "%s", why_fixed ? why_fixed : "");
@@ -494,11 +600,24 @@ void RulesDialog_Press(const char *name) {
             return;
         }
     const TAK_EnhInfo *e = TAK_Rules_ByKey(name);
-    if (e) rd_toggle(e);
+    if (!e) return;
+    for (int i = 0; i < rd.items; i++)
+        if (rd.item[i].info == e) rd.focus = i;
+    rd_toggle(e);
 }
 
+int RulesDialog_DrawnText(RulesDialogText *out, int cap) {
+    if (!rd.open) return 0;
+    int n = rd.drawn_count < cap ? rd.drawn_count : cap;
+    if (out && n > 0) memcpy(out, rd.drawn, (size_t)n * sizeof(*out));
+    return rd.drawn_count;
+}
+
+/* The row takes the cell of the caption over it, Crusades Balance's, and
+ * "Enhancements: Enhanced" runs past it, so the Enhanced preset reads All. */
 void RulesDialog_RowCaption(uint32_t mask, char *out, int cap) {
     if (!out || cap <= 0) return;
+    TAK_PresetId p = TAK_Rules_PresetOf(mask, TAK_Rules_KnownMask());
     snprintf(out, (size_t)cap, "Enhancements: %s",
-             TAK_Rules_PresetName(TAK_Rules_PresetOf(mask, TAK_Rules_KnownMask())));
+             p == TAK_PRESET_ENHANCED ? "All" : TAK_Rules_PresetName(p));
 }

@@ -301,11 +301,30 @@ static int mp_is_host(void) {
     return c && c->room.room_id != 0 && c->room.host_client_id == c->session_id;
 }
 
-/* One line on the help strip, which is where the original puts what a
- * player needs to read. A refusal from the server lands here too, so a
- * Play that the server would not allow says why rather than nothing. */
+/* A line on the help strip, where the original puts what a player needs
+ * to read, a server's refusal included. A wider one goes on the lines the
+ * strip holds, MP_HELP_PAD in from its ends. */
+enum { MP_HELP_PAD = 6 };
+
 static void mp_say(const char *text) {
-    if (mp.rt) GUIRuntime_SetWidgetText(mp.rt, "HelpText", text ? text : "");
+    if (!mp.rt) return;
+    const GUIWidget *w = GUIRuntime_WidgetByName(mp.rt, "HelpText");
+    Font *f = GUIRuntime_WidgetFont(mp.rt, "HelpText");
+    char lines[256];
+    if (w && f && text && Font_MeasureString(f, text) > w->rect.w - 2 * MP_HELP_PAD) {
+        int lh = Font_LineHeight(f);
+        int most = lh > 0 && w->rect.h / lh > 1 ? w->rect.h / lh : 1;
+        Font_WrapText(f, text, w->rect.w - 2 * MP_HELP_PAD, lines, (int)sizeof lines);
+        char *p = lines;
+        for (int k = 1; k < most && p; k++) {
+            p = strchr(p, '\n');
+            if (p) p++;
+        }
+        char *nl = p ? strchr(p, '\n') : NULL;
+        if (nl) *nl = '\0';
+        text = lines;
+    }
+    GUIRuntime_SetWidgetText(mp.rt, "HelpText", text ? text : "");
 }
 
 static void mp_rules_to_config(uint32_t options, BattleConfig *cfg);
@@ -621,7 +640,7 @@ static int mp_on_click(SimpleScreen *s, const char *name, int widget_index) {
                   : TAK_EDIT_NONE;
         if (computer && field == TAK_EDIT_NONE) return 0;
         if (computer && !mp_is_host()) {
-            mp_say("Only the host changes a computer player.");
+            mp_say("Only the host sets computer players.");
             return 1;
         }
         uint32_t value = 0;
