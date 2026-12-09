@@ -87,6 +87,15 @@ async function chord(page, mod, key) {
   await page.keyboard.up(mod);
 }
 const title = (page, re) => page.waitForFunction((re) => new RegExp(re).test(document.title), re, { timeout: 180000 });
+/* A boot from storage stops at Start, which the browser wants before it
+ * plays sound. The picker starts hidden, so only the engine naming its
+ * window says it runs. */
+async function startGame(page) {
+  const which = await Promise.race([
+    page.waitForSelector('#btn-start:visible', { timeout: 180000 }).then(() => 'start'),
+    title(page, 'OpenKingdoms \\|').then(() => 'running')]);
+  if (which === 'start') await page.click('#btn-start');
+}
 function stored(page) {
   return page.evaluate(async () => {
     const out = {};
@@ -103,7 +112,7 @@ function stored(page) {
 const OPTIONS = [553, 434], EXPORT = [215, 358], IMPORT = [330, 358];
 async function toOptions(page) {
   await page.goto(withArgs('--skip-logo'), { waitUntil: 'load' });
-  if (await page.evaluate(() => !document.getElementById('picker').hidden)) await page.click('#btn-start');
+  await startGame(page);
   await title(page, 'Main Menu');
   await page.waitForTimeout(1500);
   await menuClick(page, OPTIONS[0], OPTIONS[1]);
@@ -114,7 +123,7 @@ async function toOptions(page) {
 async function profileRoundTrip(browser, page, log) {
   console.log('a real save, through the game\'s own dialog');
   await page.goto(withArgs('--skirmish --skip-logo'), { waitUntil: 'load' });
-  if (await page.evaluate(() => !document.getElementById('picker').hidden)) await page.click('#btn-start');
+  await startGame(page);
   await title(page, 'In Game');
   await page.waitForTimeout(6000);
   await chord(page, 'Control', 's');
@@ -186,7 +195,7 @@ async function profileRoundTrip(browser, page, log) {
 
   console.log('the save loads and plays in the new browser');
   await page2.goto(withArgs('--skirmish --skip-logo'), { waitUntil: 'load' });
-  if (await page2.evaluate(() => !document.getElementById('picker').hidden)) await page2.click('#btn-start');
+  await startGame(page2);
   await title(page2, 'In Game');
   await page2.waitForTimeout(4000);
   await chord(page2, 'Control', 'l');
