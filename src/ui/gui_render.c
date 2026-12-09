@@ -574,11 +574,11 @@ static void draw_label_lines(Font *f, SDL_Surface *dst, const GUIWidget *w,
     }
 }
 
-/* What a label shows. A cell flagged 16 breaks its text at spaces to its
- * width and leaves off the lines that would pass its foot (legacy:335570-
- * 335581, legacy:335641). */
+/* What a label shows. A cell flagged 16 breaks one line of text at spaces
+ * to its width and leaves off the lines that would pass its foot
+ * (legacy:335570-335581, legacy:335641). */
 static const char *label_shown(const GUIWidget *w, Font *f, char *buf, size_t cap) {
-    if (!(w->text_align & 16) || w->rect.w <= 0 ||
+    if (!(w->text_align & 16) || w->rect.w <= 0 || strchr(w->display_text, '\n') ||
         Font_MeasureString(f, w->display_text) <= w->rect.w) return w->display_text;
     Font_WrapText(f, w->display_text, w->rect.w, buf, (int)cap);
     int lh = Font_LineHeight(f);
