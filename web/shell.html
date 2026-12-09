@@ -1792,12 +1792,9 @@
      from what it saw when it began, so one that began before a save
      could take that save back out of storage. */
   var syncChain = Promise.resolve();
-  var syncsPending = 0;
   var mirrorDead = false;     /* no storage to copy to: a private window */
   function serial(fn) {
-    syncsPending++;
-    syncChain = syncChain.then(fn, fn).then(function () { syncsPending--; },
-                                            function () { syncsPending--; });
+    syncChain = syncChain.then(fn, fn).then(null, function () {});
     return syncChain;
   }
   Module.syncPrefs = function (opts) {
@@ -1873,8 +1870,11 @@
     if (document.visibilityState === 'hidden') flushOnHide();
   });
   window.addEventListener('pagehide', flushOnHide);
+  /* Only what has not reached storage holds the tab, never a copy that
+     has landed and is still tidying up, so a reload right after a save
+     goes through. */
   window.addEventListener('beforeunload', function (e) {
-    if (mirrorDead || (!syncsPending && !unsynced())) return;
+    if (mirrorDead || !unsynced()) return;
     flushOnHide();
     e.preventDefault();
     e.returnValue = '';
