@@ -485,14 +485,10 @@ int EndScreen_Tick(TAK_Platform *platform, const GameWorld *world) {
     /* The strip takes a different caption per button, so the line sits by
      * the cell, not by its own ink. */
     SDL_Surface *strip = UI_Offscreen();
-    if (hover && help && hover->tooltip[0] && es.font_bold && strip) {
-        int tw = Font_MeasureString(es.font_bold, hover->tooltip);
-        Font_DrawString(es.font_bold, strip,
-                        help->rect.x + (help->rect.w - tw) / 2,
-                        Font_CenterY(es.font_bold, help->rect.y,
-                                     help->rect.h),
-                        hover->tooltip);
-    }
+    if (hover && help && hover->tooltip[0] && es.font_bold && strip)
+        Font_DrawLineInBox(es.font_bold, strip, help->rect,
+                           Font_CenterY(es.font_bold, help->rect.y, help->rect.h),
+                           1, hover->tooltip);
 
     if (got) es.pending_state = press_named(clicked);
     else if (key_widget) es.pending_state = press_named(key_widget);

@@ -944,13 +944,13 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
             int cy = slot ? slot->rect.y + opts.off_y : 390;
             int ch = slot ? slot->rect.h : 28;
             int ty = Font_CenterY(opts.tooltip_font, cy, ch) - (lines - 1) * lh / 2;
+            SDL_Rect strip = slot ? (SDL_Rect){ slot->rect.x + opts.off_x, cy,
+                                                slot->rect.w, ch }
+                                  : (SDL_Rect){ 0, cy, 640, ch };
             for (char *line = text; line; ) {
                 char *next = strchr(line, '\n');
                 if (next) *next++ = 0;
-                int tw = Font_MeasureString(opts.tooltip_font, line);
-                int tx = slot ? slot->rect.x + opts.off_x + (slot->rect.w - tw) / 2
-                              : 320 - tw / 2;
-                Font_DrawString(opts.tooltip_font, off, tx, ty, line);
+                Font_DrawLineInBox(opts.tooltip_font, off, strip, ty, 1, line);
                 ty += lh;
                 line = next;
             }

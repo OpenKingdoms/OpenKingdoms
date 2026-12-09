@@ -161,12 +161,9 @@ static void draw_help_strip(void) {
     if (!hover || !help || !hover->tooltip[0]) return;
     SDL_Surface *off = UI_Offscreen();
     if (!off) return;
-    int tw = Font_MeasureString(mb.font_help, hover->tooltip);
-    SDL_Rect r = help->rect;
-    Font_DrawString(mb.font_help, off,
-                    r.x + mb.off_x + (r.w - tw) / 2,
-                    Font_CenterY(mb.font_help, r.y + mb.off_y, r.h),
-                    hover->tooltip);
+    SDL_Rect r = { help->rect.x + mb.off_x, help->rect.y + mb.off_y, help->rect.w, help->rect.h };
+    Font_DrawLineInBox(mb.font_help, off, r, Font_CenterY(mb.font_help, r.y, r.h), 1,
+                       hover->tooltip);
 }
 
 void MessageBox_Render(void) {

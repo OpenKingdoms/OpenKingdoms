@@ -2711,7 +2711,7 @@ TEST(mp_room_host_cycles_a_slot_by_its_name) {
     MP_SEAT1(TAK_NSLOT_COMPUTER, 101);
     (void)Multiplayer_HandleClick("PlayerTeam", mp_row_widget("PlayerTeam", 1));
     ASSERT_EQ_INT(-1, mp_take_edit(c, &e));
-    ASSERT_EQ_STR("Only the host changes a computer player.", mp_help_text());
+    ASSERT_EQ_STR("Only the host sets computer players.", mp_help_text());
     MP_SEAT1(TAK_NSLOT_HUMAN, 702);
     (void)Multiplayer_HandleClick("PlayerTeam", mp_row_widget("PlayerTeam", 1));
     ASSERT_EQ_INT(-1, mp_take_edit(c, &e));
@@ -2760,6 +2760,22 @@ static int go_get(const char *section, const char *name) {
     char k[96];
     snprintf(k, sizeof k, "%s.%s", section, name);
     return Settings_GetInt(k, -1);
+}
+
+/* How many of a screen's help lines are wider than its help strip less
+ * 6 px at each end. The original's widest leaves 10. */
+static int help_lines_too_wide(GUIRuntime *rt, char *first, size_t cap) {
+    const GUIWidget *strip = GUIRuntime_WidgetByName(rt, "HelpText");
+    Font *f = GUIRuntime_WidgetFont(rt, "HelpText");
+    if (!strip || !f) return -1;
+    int over = 0;
+    for (int i = 0; i < GUIRuntime_NumWidgets(rt); i++) {
+        const GUIWidget *w = GUIRuntime_WidgetAt(rt, i);
+        if (!w || !w->tooltip[0] || Font_MeasureString(f, w->tooltip) <= strip->rect.w - 12)
+            continue;
+        if (!over++ && first) snprintf(first, cap, "%s", w->tooltip);
+    }
+    return over;
 }
 
 TEST(the_game_options_are_kept_for_the_next_battle) {
@@ -2812,9 +2828,54 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     const GUIWidget *ecw = GUIRuntime_WidgetByName(rt, "EnhancementsText");
     char ecap[64] = "";
     if (ecw) snprintf(ecap, sizeof ecap, "%s", ecw->display_text);
+    /* The row's caption fits its cell for every preset, and every help
+     * line fits the strip. */
+    int captions_over = 0;
+    Font *ecf = GUIRuntime_WidgetFont(rt, "EnhancementsText");
+    uint32_t cap_masks[3] = { 0, TAK_Rules_KnownMask(), 1u << TAK_ENH_REMASTERED };
+    for (int m = 0; m < 3 && ecw; m++) {
+        char c[64];
+        RulesDialog_RowCaption(cap_masks[m], c, (int)sizeof c);
+        if (!ecf || Font_MeasureString(ecf, c) > ecw->rect.w - 4) captions_over++;
+    }
+    char wide_tip[96] = "";
+    int lobby_tips_over = help_lines_too_wide(rt, wide_tip, sizeof wide_tip);
     uint32_t enh_before = BattleSetup_Config()->enhancements;
     BattleSetup_Press("Enhancements");
     int rules_opened = BattleSetup_RulesOpen();
+    /* Every string the dialog draws keeps inside its box at 640x480, and
+     * a pressed row's name and description show in full under the list.
+     * Each row is pressed twice, so the boxes end as they began. */
+    int spans_out = 0, spans_cut = 0, abouts_full = 0;
+    char bad_span[160] = "";
+    for (int k = 0; k < TAK_Rules_Count(); k++) {
+        const TAK_EnhInfo *info = TAK_Rules_At(k);
+        RulesDialog_Press(info->key);
+        (void)BattleSetup_Tick(&platform, 1.0f / 60.0f);
+        RulesDialogText drawn[48];
+        int nd = RulesDialog_DrawnText(drawn, 48);
+        if (nd > 48) nd = 48;
+        char about[512] = "";
+        int lines = 0, name_shown = 0;
+        for (int d = 0; d < nd; d++) {
+            const RulesDialogText *t = &drawn[d];
+            int in = t->ink.x >= t->box.x && t->ink.x + t->ink.w <= t->box.x + t->box.w;
+            if (t->part == RULES_TEXT_ABOUT)
+                in = in && t->ink.y >= t->box.y && t->ink.y + t->ink.h <= t->box.y + t->box.h;
+            spans_out += !in;
+            spans_cut += t->cut != 0;
+            if ((!in || t->cut) && !bad_span[0]) snprintf(bad_span, sizeof bad_span, "%s", t->text);
+            if (t->part != RULES_TEXT_ABOUT) continue;
+            if (lines++ == 0) {
+                name_shown = strcmp(t->text, info->name) == 0;
+                continue;
+            }
+            size_t at = strlen(about);
+            snprintf(about + at, sizeof about - at, "%s%s", at ? " " : "", t->text);
+        }
+        abouts_full += name_shown && strcmp(about, info->description) == 0;
+        RulesDialog_Press(info->key);
+    }
     RulesDialog_Press("battlefield.remastered");
     int remastered_box = (int)RulesDialog_Mask();
     RulesDialog_Press("Enhanced");
@@ -2869,6 +2930,9 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     (void)TAK_NetClient_OnMessage(c, msg, n, 1100);
     (void)Multiplayer_Tick(&platform, 1.0f / 60.0f);
     mp_drain(c);
+    char wide_room_tip[96] = "";
+    int room_tips_over = help_lines_too_wide(Multiplayer_Runtime(), wide_room_tip,
+                                             sizeof wide_room_tip);
     (void)Multiplayer_HandleClick("Crusades", widget_index_named(Multiplayer_Runtime(), "Crusades"));
     TAK_MsgRoomEdit e;
     memset(&e, 0, sizeof e);
@@ -2988,6 +3052,15 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     ASSERT(rb.y > rc.y + 13 && rb.y + 13 < 193);
     /* Enhancements: Classic by default, Enhanced kept as its name. */
     ASSERT_EQ_STR("Enhancements: Classic", ecap);
+    ASSERT_EQ_INT(0, captions_over);
+    if (lobby_tips_over) printf("(\"%s\" is wider than the strip) ", wide_tip);
+    ASSERT_EQ_INT(0, lobby_tips_over);
+    if (room_tips_over) printf("(\"%s\" is wider than the room's strip) ", wide_room_tip);
+    ASSERT_EQ_INT(0, room_tips_over);
+    if (bad_span[0]) printf("(\"%s\" leaves its box) ", bad_span);
+    ASSERT_EQ_INT(0, spans_out);
+    ASSERT_EQ_INT(0, spans_cut);
+    ASSERT_EQ_INT(TAK_Rules_Count(), abouts_full);
     ASSERT_EQ_INT(0, (int)enh_before);
     ASSERT_EQ_INT(1, rules_opened);
     ASSERT_EQ_INT((int)(1u << TAK_ENH_REMASTERED), remastered_box);

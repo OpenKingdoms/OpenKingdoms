@@ -331,11 +331,9 @@ static void draw_help_strip(void) {
     if (!hover || !help || !hover->tooltip[0]) return;
     SDL_Surface *off = UI_Offscreen();
     if (!off) return;
-    int tw = Font_MeasureString(m.font_help, hover->tooltip);
-    SDL_Rect r = help->rect;
-    Font_DrawString(m.font_help, off, r.x + m.off_x + (r.w - tw) / 2,
-                    Font_CenterY(m.font_help, r.y + m.off_y, r.h),
-                    hover->tooltip);
+    SDL_Rect r = { help->rect.x + m.off_x, help->rect.y + m.off_y, help->rect.w, help->rect.h };
+    Font_DrawLineInBox(m.font_help, off, r, Font_CenterY(m.font_help, r.y, r.h), 1,
+                       hover->tooltip);
 }
 
 int InGameMenu_Tick(TAK_Platform *platform) {

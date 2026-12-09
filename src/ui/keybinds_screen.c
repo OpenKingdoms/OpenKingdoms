@@ -534,11 +534,12 @@ static void ks_help_line(const char *text) {
     for (const char *c = buf; *c; c++) lines += *c == '\n';
     int lh = Font_LineHeight(ks.font_bold);
     int y = Font_CenterY(ks.font_bold, ks.help.y + ks.off_y, ks.help.h) - (lines - 1) * lh / 2;
+    SDL_Rect strip = { ks.help.x + ks.off_x, ks.help.y + ks.off_y, ks.help.w, ks.help.h };
+    SDL_Surface *off = UI_Offscreen();
     for (char *line = buf; line; ) {
         char *next = strchr(line, '\n');
         if (next) *next++ = '\0';
-        int w = Font_MeasureString(ks.font_bold, line);
-        ks_text(ks.font_bold, ks.help.x + ks.off_x + (ks.help.w - w) / 2, y, line);
+        if (off) Font_DrawLineInBox(ks.font_bold, off, strip, y, 1, line);
         y += lh;
         line = next;
     }

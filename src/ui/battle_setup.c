@@ -1359,16 +1359,15 @@ static void bs_draw(void) {
     }
 
 
-    /* Hovered-widget tooltip in the HelpText strip. */
+    /* Hovered-widget tooltip in the HelpText strip, cut at the strip
+     * as the original's statics are. */
     if (bs.font_header) {
         const GUIWidget *hw = GUIRuntime_HoveredWidget(bs.rt);
         if (hw && hw->tooltip[0]) {
             const GUIWidget *help = GUIDialog_FindByName(&bs.dialog, "HelpText");
             SDL_Rect r = help ? help->rect : (SDL_Rect){ 208, 452, 224, 30 };
             SDL_FillRect(off, &r, SDL_MapRGBA(off->format, 20, 14, 8, 255));
-            int tw = Font_MeasureString(bs.font_header, hw->tooltip);
-            Font_DrawString(bs.font_header, off,
-                             r.x + (r.w - tw) / 2, r.y + 4, hw->tooltip);
+            Font_DrawLineInBox(bs.font_header, off, r, r.y + 4, 1, hw->tooltip);
         }
     }
 

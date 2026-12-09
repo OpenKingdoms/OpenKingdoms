@@ -876,15 +876,17 @@ int SelectGame_RowText(int index, char *out, size_t cap) {
     char mod[TAK_NET_MOD_NAME_MAX + TAK_NET_MOD_VERSION_MAX + 2];
     TAK_ModSet_Label(s->mod_name, s->mod_version, mod, sizeof mod);
     const char *name = s->name[0] ? s->name : "(no name)";
-    /* A room on the remastered battlefield rules says so (D-036), and one
-     * with other enhancements names their preset. */
+    /* A room on the remastered battlefield rules alone says so (D-036),
+     * and one with other enhancements names their preset, which is the
+     * shorter word and so the likelier one to fit the column. */
     char rules[48] = "";
     uint32_t enh = TAK_Rules_FromRoomOptions(s->options);
     uint32_t rem = enh & (1u << TAK_ENH_REMASTERED);
-    const char *preset = (enh & ~rem) ? TAK_Rules_PresetName(
-        TAK_Rules_PresetOf(enh, TAK_Rules_ScopeMask(TAK_ENH_SIM))) : "";
-    snprintf(rules, sizeof rules, "%s%s%s", rem ? "Remastered" : "",
-             rem && preset[0] ? ", " : "", preset);
+    if (enh & ~rem)
+        snprintf(rules, sizeof rules, "%s", TAK_Rules_PresetName(
+                 TAK_Rules_PresetOf(enh, TAK_Rules_ScopeMask(TAK_ENH_SIM))));
+    else if (rem)
+        snprintf(rules, sizeof rules, "Remastered");
     if (mod[0] && rules[0]) snprintf(out, cap, "%s (%s, %s)", name, mod, rules);
     else if (mod[0]) snprintf(out, cap, "%s (%s)", name, mod);
     else if (rules[0]) snprintf(out, cap, "%s (%s)", name, rules);

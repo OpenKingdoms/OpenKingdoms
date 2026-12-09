@@ -539,6 +539,21 @@ static int aligned_text_y(const GUIWidget *w, Font *f, const char *text,
     return wy + (w->rect.h - block) / 2;
 }
 
+/* One line of a label as it draws: where it starts and how much of it.
+ * A line wider than its cell starts at the cell's left edge and stops at
+ * the last whole glyph inside, as the original's do (legacy:335603-
+ * 335631). `line` is cut to what draws. */
+static int label_line_x(Font *f, const GUIWidget *w, int wx, char *line) {
+    if (w->rect.w > 0) {
+        int n = Font_FitCount(f, line, w->rect.w);
+        if (line[n]) {
+            line[n] = '\0';
+            return wx;
+        }
+    }
+    return GUI_AlignedTextX(w, f, line, wx);
+}
+
 /* Each line of a label takes the cell's own alignment: the sidebar's
  * mana readout is "Mana" over "cur/max", and both sit in the middle of
  * the box (legacy:152100-152110). The pen drops by one line height per
@@ -553,7 +568,8 @@ static void draw_label_lines(Font *f, SDL_Surface *dst, const GUIWidget *w,
         if (n >= sizeof(line)) n = sizeof(line) - 1;
         memcpy(line, p, n);
         line[n] = '\0';
-        Font_DrawString(f, dst, GUI_AlignedTextX(w, f, line, wx), pen_y, line);
+        int x = label_line_x(f, w, wx, line);
+        Font_DrawString(f, dst, x, pen_y, line);
         pen_y += line_h;
         p = nl ? nl + 1 : NULL;
     }
@@ -572,9 +588,23 @@ static Font *label_text_box(const GUIRuntime *rt, const GUIWidget *w,
     if (out) {
         int top = 0, bottom = 0;
         if (Font_InkExtent(f, w->display_text, &top, &bottom) != 0) top = bottom = 0;
-        out->x = GUI_AlignedTextX(w, f, w->display_text, wx);
+        int lo = 0, hi = 0, any = 0;
+        for (const char *p = w->display_text; *p; ) {
+            const char *nl = strchr(p, '\n');
+            size_t n = nl ? (size_t)(nl - p) : strlen(p);
+            char line[sizeof(w->display_text)];
+            memcpy(line, p, n);
+            line[n] = '\0';
+            int x = label_line_x(f, w, wx, line);
+            int x2 = x + Font_MeasureString(f, line);
+            if (!any || x < lo) lo = x;
+            if (!any || x2 > hi) hi = x2;
+            any = 1;
+            p = nl ? nl + 1 : p + n;
+        }
+        out->x = lo;
         out->y = pen_y + top;
-        out->w = Font_MeasureString(f, w->display_text);
+        out->w = hi - lo;
         out->h = bottom - top;
     }
     return f;
@@ -766,44 +796,8 @@ void GUIRuntime_SetWidgetTextWrapped(GUIRuntime *rt, const char *name,
         GUIRuntime_SetWidgetText(rt, name, text);
         return;
     }
-
-    char out[sizeof(w->display_text)], word[sizeof(w->display_text)];
-    size_t n = 0;
-    int line = 0;
-    int space_w = Font_MeasureString(f, " ");
-    const char *p = text;
-    while (*p && n + 1 < sizeof(out)) {
-        while (*p == ' ') p++;
-        size_t wl = 0;
-        while (*p && *p != ' ' && wl + 1 < sizeof(word)) word[wl++] = *p++;
-        word[wl] = '\0';
-        if (!wl) break;
-        int ww = Font_MeasureString(f, word);
-        if (line > 0 && line + space_w + ww > w->rect.w) {
-            out[n++] = '\n';
-            line = 0;
-        } else if (line > 0) {
-            out[n++] = ' ';
-            line += space_w;
-        }
-        if (ww <= w->rect.w) {
-            for (size_t i = 0; i < wl && n + 1 < sizeof(out); i++) out[n++] = word[i];
-            line += ww;
-            continue;
-        }
-        for (size_t i = 0; i < wl && n + 1 < sizeof(out); i++) {
-            char ch[2] = { word[i], '\0' };
-            int cw = Font_MeasureString(f, ch);
-            if (line > 0 && line + cw > w->rect.w) {
-                if (n + 2 >= sizeof(out)) break;
-                out[n++] = '\n';
-                line = 0;
-            }
-            out[n++] = word[i];
-            line += cw;
-        }
-    }
-    out[n] = '\0';
+    char out[sizeof(w->display_text)];
+    Font_WrapText(f, text, w->rect.w, out, (int)sizeof(out));
     GUIRuntime_SetWidgetText(rt, name, out);
 }
 
