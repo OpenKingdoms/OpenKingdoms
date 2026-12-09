@@ -1100,9 +1100,23 @@ TEST(a_host_on_the_remastered_rules_starts_its_skirmishes_on_them) {
     ASSERT_EQ_INT(1, okx_remastered());
     ASSERT_EQ_INT(0, okx_start_skirmish(&cfg));
     uint32_t remastered = okx_sim_hash();
+    ASSERT_EQ_INT(1 << 1, (int)okx_enhancements());
     okx_set_remastered(0);
     ASSERT_EQ_INT(0, okx_start_skirmish(&cfg));
     ASSERT(remastered != original);
+    ASSERT_EQ_INT((int)original, (int)okx_sim_hash());
+    /* Enhanced is every enhancement, the remastered battlefield among them,
+     * and Classic gives the original's battle back. */
+    ASSERT_EQ_INT(-1, okx_set_enhancements("no.such_rule", 1));
+    ASSERT_EQ_INT(0, okx_set_enhancements("Enhanced", 1));
+    ASSERT_EQ_INT(1, okx_remastered());
+    ASSERT_EQ_INT(0, okx_start_skirmish(&cfg));
+    ASSERT_EQ_INT(7, (int)(okx_enhancements() & 7u));
+    ASSERT(okx_sim_hash() != original);
+    ASSERT_EQ_INT(0, okx_set_enhancements("Classic", 0));
+    ASSERT_EQ_INT(0, okx_remastered());
+    ASSERT_EQ_INT(0, okx_start_skirmish(&cfg));
+    ASSERT_EQ_INT(0, (int)okx_enhancements());
     ASSERT_EQ_INT((int)original, (int)okx_sim_hash());
 }
 

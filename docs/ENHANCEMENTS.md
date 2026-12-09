@@ -131,12 +131,12 @@ lobby open. The lobby keeps the player's choice as a spec in the settings
 file, under `Skirmish_GameOptions.Enhancements` and
 `Netgame_GameOptions.Enhancements`.
 
-The embedding API on the `unity-embed` branch is to wrap the call as
-`okx_set_enhancements(spec, lock)` when that branch next takes in main. A
-host uses it from then on: Stars of Darien calls it with "Enhanced" and
-lock 1, which takes in Remastered Battlefield. `okx_set_remastered` stays
-for an older binding and only turns that one enhancement on or off in the
-host's rules, so it and an Enhanced spec can never disagree.
+The embedding API on the `unity-embed` branch wraps the call as
+`okx_set_enhancements(spec, lock)`, and `okx_enhancements` reads the
+running battle's mask. Stars of Darien calls it with "Enhanced" and lock 1,
+which takes in Remastered Battlefield. `okx_set_remastered` stays for an
+older binding and only turns that one enhancement on or off in the host's
+rules, so it and an Enhanced spec can never disagree.
 
 ## Adding an enhancement
 

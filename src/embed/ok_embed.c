@@ -500,8 +500,22 @@ static void map_kingdom(const char *map, char *out, size_t cap) {
 
 static int s_loading;
 
-/* The host's rules live in tak_rules.c, so a room and a skirmish read
- * one mask. The remastered battlefield is one enhancement of it. */
+/* The host's rules live in tak_rules.c, so a room, a skirmish and the
+ * older remastered call all read one mask. */
+int32_t okx_set_enhancements(const char *spec, int32_t lock) {
+    char why[160];
+    if (TAK_Rules_SetHost(spec, lock, why, sizeof why) != 0) {
+        fail("%s", why);
+        return -1;
+    }
+    return 0;
+}
+
+uint32_t okx_enhancements(void) {
+    const GameWorld *w = g.in_game ? World_Get() : NULL;
+    return w ? w->cfg.enhancements : 0u;
+}
+
 void okx_set_remastered(int32_t on) {
     uint32_t bit = 1u << TAK_ENH_REMASTERED, m = TAK_Rules_HostMask();
     TAK_Rules_SetHostMask(on ? m | bit : m & ~bit, on ? 1 : TAK_Rules_HostLocked());

@@ -29,6 +29,7 @@ Sound is off until the host asks for it with `okx_audio`. Then the engine plays 
 | Lifetime | `okx_init`, `okx_shutdown`, `okx_last_error`, `okx_set_override_dir`, `okx_audio` |
 | Catalogue | maps with their info and overview picture, unit types with costs and build menus, feature types |
 | A battle | `okx_start_skirmish`, `okx_tick`, `okx_outcome`, `okx_players`, `okx_economy`, `okx_command` |
+| Rules | `okx_set_enhancements` with a preset or keys and a lock, before the first battle, and `okx_enhancements` for the running battle's (docs/ENHANCEMENTS.md) |
 | Ground | the height grid, the block table and the chunk pictures, `okx_ground_height`, the fog grid |
 | Art | models with their pieces, triangles, texture atlases and vertex colours, sprite pictures, effect strips |
 | Each frame | units, features, projectiles and effects, with a pose for every model piece |

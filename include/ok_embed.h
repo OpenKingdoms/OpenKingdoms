@@ -38,6 +38,9 @@ extern "C" {
 #endif
 
 /* Bumped whenever a function or struct below changes shape.
+ * 24: okx_set_enhancements and okx_enhancements, the engine's
+ * enhancements (docs/ENHANCEMENTS.md), with okx_set_remastered now one
+ * of them.
  * 23: OKX_EFFECT_NIMBUS and an effect's follow, a beam's source at its
  * firing piece with from_piece on OkxProjectile, okx_def_effect_strips.
  * Added since, without a bump: okx_battle_stats, okx_battle_series,
@@ -50,7 +53,7 @@ extern "C" {
  * TAK_EDIT_MOVE_START in a room), okx_sprite_by_name and
  * okx_texture_by_name, a weapon's lightmap on OkxProjectile and
  * OkxEffect, an effect's pace and okx_effect_frames. */
-#define OKX_API_VERSION 23
+#define OKX_API_VERSION 24
 
 OKX_API int32_t okx_api_version(void);
 
@@ -182,11 +185,21 @@ typedef struct OkxSkirmish {
 /* Load a map with its armies and stand ready at tick 0. 0 on success. */
 OKX_API int32_t okx_start_skirmish(const OkxSkirmish *cfg);
 
-/* The remastered battlefield rules (D-036). With them on, every
- * skirmish this host starts plays them, every room it hosts has them,
- * and it joins only rooms that have them: okx_net_rooms marks the rest
- * not joinable and okx_net_join_room refuses them, saying why through
- * okx_net_why. 0, the default, leaves battles to the original's rules. */
+/* The enhancements to the original's rules (docs/ENHANCEMENTS.md): a
+ * preset's name ("Classic", "Enhanced") or keys separated by commas.
+ * "Enhanced" takes in every enhancement this engine has, the remastered
+ * battlefield among them. With lock 1 every skirmish this host starts
+ * and every room it hosts plays them, okx_net_rooms marks rooms on other
+ * rules not joinable, and joining or readying in one is refused with
+ * okx_net_why saying why. Watching is not refused. Saves and replays
+ * keep their own rules. 0, or -1 with okx_last_error. Call before the
+ * first battle. Until then battles play the original's rules. */
+OKX_API int32_t  okx_set_enhancements(const char *spec, int32_t lock);
+/* The running battle's enhancements, bit n for id n, 0 for none. */
+OKX_API uint32_t okx_enhancements(void);
+
+/* For an older binding: turns only the remastered battlefield (D-036)
+ * on or off in the host's rules, locked when on, and reads it back. */
 OKX_API void    okx_set_remastered(int32_t on);
 OKX_API int32_t okx_remastered(void);
 
