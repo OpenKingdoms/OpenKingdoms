@@ -105,7 +105,7 @@ check('the page has the profile functions', () => {
 
 function u8(t) { return new Uint8Array(Buffer.from(t)); }
 function entries(names, sizes) {
-  return names.map((name, i) => ({ name, size: sizes ? sizes[i] : 10 }));
+  return names.map((name, i) => ({ name, size: sizes ? sizes[i] : 10, method: 0 }));
 }
 const NONE = { count: 0, bytes: 0 };
 
@@ -147,8 +147,11 @@ check('a file that is not a profile is refused before anything is written', () =
   assert.ok(why([P.PROFILE_MARK, 'saves/a.oksave']));                      /* no settings */
   assert.ok(why([P.PROFILE_MARK, 'options.cfg', 'Mods/evil.hpi']));        /* foreign */
   assert.ok(why([P.PROFILE_MARK, P.PROFILE_MARK, 'options.cfg']));
-  assert.ok(P.profilePlan([{ name: P.PROFILE_MARK, size: 9 }, { name: 'options.cfg', size: 9 },
-    { name: 'saves/huge.oksave', size: P.PROFILE_ENTRY_MAX + 1 }], {}, NONE, 30, 1e9).why);
+  assert.ok(P.profilePlan([{ name: P.PROFILE_MARK, size: 9, method: 0 }, { name: 'options.cfg', size: 9, method: 0 },
+    { name: 'saves/huge.oksave', size: P.PROFILE_ENTRY_MAX + 1, method: 0 }], {}, NONE, 30, 1e9).why);
+  /* Export stores, so a packed entry is someone else's zip. */
+  assert.ok(P.profilePlan([{ name: P.PROFILE_MARK, size: 9, method: 0 }, { name: 'options.cfg', size: 9, method: 8 }],
+    {}, NONE, 30, 1e9).why);
   /* A save no game could open stays out and the rest come in. */
   const odd = P.profilePlan(entries([P.PROFILE_MARK, 'options.cfg', 'saves/../x.oksave',
     'saves/sub/x.oksave', 'saves/ok.oksave']), {}, NONE, 30, 1e9);
@@ -182,6 +185,7 @@ check('only the replays that fit beside the ones here come in, newest first', ()
   assert.deepStrictEqual(plan.replays.map((x) => x.to.slice(0, 8)), ['20261214', '20261213', '20261212']);
   assert.strictEqual(plan.leftOut, 2);
   assert.ok(/2 files stay out/.test(P.profileQuestion(plan)));
+  assert.ok(/1 saved game joins yours/.test(P.profileQuestion({ saves: [1], replays: [], leftOut: 0 })));
   const most = P.profileQuestion({ saves: new Array(999), replays: new Array(30), leftOut: 999, odd: 9 });
   assert.ok(most.length < 190, 'the game\'s box holds four lines: ' + most.length);
   const byBytes = P.profilePlan(entries(names, [1, 1, 400, 400, 400, 400, 400]), {}, NONE, 30, 900);

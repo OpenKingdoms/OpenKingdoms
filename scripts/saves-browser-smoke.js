@@ -76,7 +76,7 @@ async function menuClick(page, mx, my) {
 }
 async function press(page, key) {
   await page.keyboard.down(key);
-  await page.waitForTimeout(150);
+  await page.waitForTimeout(200);
   await page.keyboard.up(key);
 }
 async function chord(page, mod, key) {
@@ -128,7 +128,8 @@ async function profileRoundTrip(browser, page, log) {
   await page.waitForTimeout(6000);
   await chord(page, 'Control', 's');
   await page.waitForTimeout(2000);
-  await page.keyboard.type('Round Trip');
+  /* At a typist's pace: a burst inside one frame loses letters. */
+  await page.keyboard.type('Round Trip', { delay: 120 });
   await press(page, 'Enter');
   await page.waitForTimeout(3000);
   const mine = await stored(page);

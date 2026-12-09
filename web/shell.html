@@ -2879,7 +2879,7 @@
   /* Settings that belong to this browser and never travel: who the
      server knows it as, a match it was in, and where its files are. */
   var PROFILE_LOCAL = ['DeviceToken', 'RejoinMatch', 'JoinAfterRestart', 'GameDirectory', 'ModSet'];
-  var PROFILE_SAVE = /^saves\/[^\/\\:]+\.(oksave|okreplay)$/i;
+  var PROFILE_SAVE = /^saves\/[^\/\\:\x00-\x1f]+\.(oksave|okreplay)$/i;
   var PROFILE_ENTRY_MAX = 64 * 1024 * 1024;
 
   function crc32(b) {
@@ -2974,6 +2974,9 @@
       var base = e.name.split('/').pop();
       if (/^__MACOSX\//.test(e.name) || base.charAt(0) === '.') continue;
       if (e.size > PROFILE_ENTRY_MAX) return { why: 'That file is too big to be a profile, so nothing was changed.' };
+      /* Export stores every file as it is, so a packed entry is not ours,
+         and unpacking one is how a small file fills the memory. */
+      if (e.method !== 0) return { why: 'That file is not a profile as Export Profile writes it, so nothing was changed.' };
       if (rel === 'options.cfg') plan.options = e;
       else if (rel === 'keys.cfg') plan.keys = e;
       else if (rel !== null && PROFILE_SAVE.test(rel)) incoming.push({ entry: e, name: rel.slice(6) });
@@ -3005,7 +3008,8 @@
     if (plan.saves.length) adds.push(plural(plan.saves.length, 'saved game', 'saved games'));
     if (plan.replays.length) adds.push(plural(plan.replays.length, 'replay', 'replays'));
     var text = 'Load this profile? Settings, keys and campaign progress become the file\'s.';
-    text += adds.length ? ' ' + adds.join(' and ') + ' join yours, none removed.' : ' No saved games come in.';
+    var verb = plan.saves.length + plan.replays.length === 1 ? ' joins' : ' join';
+    text += adds.length ? ' ' + adds.join(' and ') + verb + ' yours, none removed.' : ' No saved games come in.';
     var out = plan.leftOut + (plan.odd || 0);
     if (out) text += ' ' + plural(out, 'file stays', 'files stay') + ' out.';
     return text + ' Then the page reloads.';
@@ -3125,7 +3129,11 @@
     });
   }
 
+  /* One import at a time, from the file chosen to the answer, so an
+     answer always belongs to the question it was asked. */
+  var profileBusy = false;
   function importProfile() {
+    if (profileBusy) return;
     profileInput.value = '';
     profileInput.click();
   }
@@ -3133,12 +3141,14 @@
   profileInput.onchange = function () {
     var file = profileInput.files && profileInput.files[0];
     profileInput.value = '';
-    if (!file) return;
+    if (!file || profileBusy) return;
+    profileBusy = true;
     file.arrayBuffer().then(function (buf) { return readProfile(new Uint8Array(buf)); }).then(function (plan) {
-      if (plan.why) { profileSay(plan.why); return; }
+      if (plan.why) { profileBusy = false; profileSay(plan.why); return; }
       profileWaiting = plan;
       profileSay(profileQuestion(plan), 'ask');
     }).catch(function (e) {
+      profileBusy = false;
       console.warn('[openkingdoms] a profile could not be read', e);
       profileSay('That file could not be read, so nothing was changed.');
     });
@@ -3146,13 +3156,16 @@
 
   /* Into storage and the running game's filesystem both, as the mirror
      would have put it. */
-  function putPref(dir, FS, rel, bytes) {
+  /* A write that fails leaves the file it replaced as it was, since a
+     writable lands whole on close or not at all. A new save it made
+     empty is taken away again, so the list never shows it. */
+  function putPref(dir, FS, rel, bytes, fresh) {
     var write = dir ? handleFor(dir, rel).then(function (t) {
       return t.dir.getFileHandle(t.name, { create: true })
         .then(function (h) { return h.createWritable(); })
         .then(function (w) { return w.write(bytes).then(function () { return w.close(); }); })
         .catch(function (e) {
-          /* No empty save is left behind for the list to show. */
+          if (!fresh) throw e;
           return t.dir.removeEntry(t.name).catch(function () {}).then(function () { throw e; });
         });
     }) : Promise.resolve();
@@ -3172,7 +3185,10 @@
   Module.okProfileAnswer = function (yes) {
     var plan = profileWaiting;
     profileWaiting = null;
-    if (!yes || !plan) return;
+    profileBusy = false;
+    if (!yes) return;
+    /* The game waits for word after a Yes, so it always gets some. */
+    if (!plan) { profileSay('Nothing was changed.'); return; }
     var FS = Module.FS || window.FS;
     var added = 0;
     /* In line with the mirror, which would otherwise judge these new
@@ -3192,7 +3208,7 @@
       function next() {
         if (i >= games.length) return;
         var x = games[i++];
-        return putPref(dir, FS, SAVES + '/' + x.to, plan.data.get(x.entry)).then(function () {
+        return putPref(dir, FS, SAVES + '/' + x.to, plan.data.get(x.entry), true).then(function () {
           delete restoredSaves[x.to];
           added++;
           return next();
@@ -3217,9 +3233,14 @@
   /* Safari opens a file chooser only inside the browser's own event for
      the press, so the release over the game's Import plate, which the
      game reports as it is hovered, opens it here. */
-  var importOpenedAt = 0;
-  canvas.addEventListener('pointerup', function () {
-    if (Module.okProfileHover !== 1) return;
+  var importOpenedAt = 0, importPressed = false;
+  canvas.addEventListener('pointerdown', function (e) {
+    importPressed = e.button === 0 && Module.okProfileHover === 1;
+  }, true);
+  canvas.addEventListener('pointerup', function (e) {
+    var press = importPressed;
+    importPressed = false;
+    if (!press || e.button !== 0 || Module.okProfileHover !== 1) return;
     importOpenedAt = Date.now();
     importProfile();
   }, true);
@@ -3229,6 +3250,10 @@
   };
   Module.okProfileReload = function () {
     location.replace(reloadTarget(location.pathname, location.search, true));
+    /* Still here when the browser kept the page, so the game is told. */
+    setTimeout(function () {
+      profileSay('The page did not reload. Reload it to play with the profile you loaded.');
+    }, 4000);
   };
 })();
 
