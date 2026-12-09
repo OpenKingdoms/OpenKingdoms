@@ -119,8 +119,10 @@ static struct {
     char         snap_scale_name[16];
     int          snap_pixel_setting, snap_screen_w, snap_screen_h;
     /* A box the profile's export or import put up: 1 to read, 2 a
-     * question, 3 to read before the page reloads. */
+     * question, 3 to read before the page reloads, and 4 for no box while
+     * the page writes an import, when nothing here may write either. */
     int          profile_box;
+    int          profile_hover;
 } opts;
 
 /* Paint one menu sprite (rest frame) into the backdrop buffer. */
@@ -779,6 +781,9 @@ static int profile_plate_rect(int which, SDL_Rect *out) {
 #ifdef __EMSCRIPTEN__
     SDL_Rect keys;
     if (!key_line_rect(&keys)) return 0;
+    /* An import reloads the page, which a battle or a room would not
+     * survive, so it is offered from the main menu only. */
+    if (which == 1 && opts.return_state != GAMESTATE_MENU) return 0;
     const GUIWidget *slot = GUIDialog_FindByName(&opts.shell,
                                                  "PlaceHolderForOptionPages");
     out->x = slot->rect.x + opts.off_x;
@@ -811,13 +816,29 @@ EM_JS(int, web_profile_poll, (char *out, int cap), {
 EM_JS(void, web_profile_answer, (int yes), {
     if (typeof Module !== 'undefined' && Module.okProfileAnswer) Module.okProfileAnswer(!!yes);
 });
-EM_JS(void, web_profile_reload, (void), { location.reload(); });
+EM_JS(void, web_profile_reload, (void), {
+    if (typeof Module !== 'undefined' && Module.okProfileReload) Module.okProfileReload();
+    else location.reload();
+});
+/* Which plate the pointer is on, so the page can open the file chooser
+ * inside the browser's own release event, which Safari insists on. */
+EM_JS(void, web_profile_hover, (int which), {
+    if (typeof Module !== 'undefined') Module.okProfileHover = which;
+});
 #endif
+
+static void profile_hover(int which) {
+    if (which == opts.profile_hover) return;
+    opts.profile_hover = which;
+#ifdef __EMSCRIPTEN__
+    web_profile_hover(which);
+#endif
+}
 
 /* Put up whatever the page has to say, once nothing else is up. */
 static void profile_take_word(void) {
 #ifdef __EMSCRIPTEN__
-    if (opts.profile_box || opts.keys_open) return;
+    if ((opts.profile_box && opts.profile_box != 4) || opts.keys_open) return;
     char say[256];
     int kind = web_profile_poll(say, (int)sizeof say);
     if (kind == 0) return;
@@ -830,17 +851,22 @@ static void profile_take_word(void) {
     }
     int rc = kind == 2 ? MessageBox_OpenYesNo(say) : MessageBox_Open(say);
     if (rc == 0 || MessageBox_IsOpen()) opts.profile_box = kind;
+    else if (opts.profile_box == 4) opts.profile_box = 0;
 #endif
 }
 
 static void profile_answered(int answer) {
-#ifdef __EMSCRIPTEN__
-    if (opts.profile_box == 2) web_profile_answer(answer == 1);
-    if (opts.profile_box == 3) web_profile_reload();
-#else
-    (void)answer;
-#endif
+    int box = opts.profile_box;
     opts.profile_box = 0;
+#ifdef __EMSCRIPTEN__
+    if (box == 2) web_profile_answer(answer == 1);
+    /* Nothing is written until the page says the import is in, and
+     * nothing after: the page reloads. */
+    if ((box == 2 && answer == 1) || box == 3) opts.profile_box = 4;
+    if (box == 3) web_profile_reload();
+#else
+    (void)answer; (void)box;
+#endif
 }
 
 static void profile_press(int which) {
@@ -868,6 +894,7 @@ int Options_Init(TAK_Platform *platform) {
     opts.return_state = prev_return > 0 ? prev_return : GAMESTATE_MENU;
     opts.pending_nextstate = -1;
     opts.active_tab = -1;
+    opts.profile_hover = -2;
 
     if (GUIDialog_Load(&opts.shell, "data/guis/options.gui") != 0) {
         fprintf(stderr, "Options: failed to parse options.gui\n");
@@ -898,12 +925,13 @@ int Options_Init(TAK_Platform *platform) {
 
 void Options_Shutdown(void) {
     if (!opts.initialized) return;
-    if (opts.profile_box) {
+    if (opts.profile_box && opts.profile_box != 4) {
         MessageBox_Close();
 #ifdef __EMSCRIPTEN__
         if (opts.profile_box == 2) web_profile_answer(0);
 #endif
     }
+    profile_hover(-1);
     if (opts.keys_open)    KeyScreen_Close();
     if (opts.line_font)    Font_Free(opts.line_font);
     if (opts.sub_rt)       GUIRuntime_Destroy(opts.sub_rt);
@@ -1070,6 +1098,7 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
         SDL_Point pt = { mx, my };
         if (SDL_PointInRect(&pt, &profile_plate[i])) on_profile = i;
     }
+    profile_hover(on_profile);
     if (on_profile >= 0 && release && !opts.dragging_volume && !opts.dragging_res)
         profile_press(on_profile);
 
@@ -1132,6 +1161,7 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
         if (on_files_line) help = files_line_help();
         if (on_profile == 0) help = "Saves, settings and progress to one file,\nto keep or to carry to another browser";
         if (on_profile == 1) help = "Load a profile file made by Export Profile\nin this or another browser";
+        if (opts.profile_box == 4) help = "Loading the profile";
         if (help && help[0]) {
             const GUIWidget *slot = GUIDialog_FindByName(&opts.shell, "HelpText");
             /* A line at a time, each centred, the block centred too. */
@@ -1156,7 +1186,7 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
         }
     }
 
-    if (opts.profile_box) {
+    if (opts.profile_box && opts.profile_box != 4) {
         int answer = MessageBox_Tick(box_mx, box_my, box_down != 0, box_enter, box_esc);
         if (answer) profile_answered(answer);
     }

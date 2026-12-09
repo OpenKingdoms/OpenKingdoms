@@ -2880,6 +2880,7 @@
      server knows it as, a match it was in, and where its files are. */
   var PROFILE_LOCAL = ['DeviceToken', 'RejoinMatch', 'JoinAfterRestart', 'GameDirectory', 'ModSet'];
   var PROFILE_SAVE = /^saves\/[^\/\\:]+\.(oksave|okreplay)$/i;
+  var PROFILE_ENTRY_MAX = 64 * 1024 * 1024;
 
   function crc32(b) {
     var c, crc = 0xffffffff;
@@ -2925,10 +2926,14 @@
     return join(parts.concat([dir, end]));
   }
 
+  /* As the game reads them: a key is trimmed, and a line past 255
+     bytes is not one line to it. */
   function optionLines(text) {
-    return String(text || '').split(/\r?\n/).filter(function (l) { return l.indexOf('=') > 0; });
+    return String(text || '').split(/\r?\n/).filter(function (l) {
+      return l.indexOf('=') > 0 && l.length <= 255;
+    });
   }
-  function optionKey(line) { return line.slice(0, line.indexOf('=')).toLowerCase(); }
+  function optionKey(line) { return line.slice(0, line.indexOf('=')).trim().toLowerCase(); }
   function isLocal(line) {
     var k = optionKey(line);
     return PROFILE_LOCAL.some(function (l) { return l.toLowerCase() === k; });
@@ -2959,7 +2964,7 @@
     if (marked.length !== 1) return { why: 'That file is not an OpenKingdoms profile, so nothing was changed.' };
     prefix = marked[0].name.slice(0, marked[0].name.length - PROFILE_MARK.length);
     if (prefix.split('/').length > 2) return { why: 'That file is not an OpenKingdoms profile, so nothing was changed.' };
-    var plan = { mark: marked[0], options: null, keys: null, saves: [], replays: [], same: 0, leftOut: 0 };
+    var plan = { mark: marked[0], options: null, keys: null, saves: [], replays: [], same: 0, leftOut: 0, odd: 0 };
     var taken = {}, incoming = [];
     for (var n in have) if (Object.prototype.hasOwnProperty.call(have, n)) taken[n] = 1;
     for (i = 0; i < entries.length; i++) {
@@ -2968,9 +2973,12 @@
       var rel = e.name.slice(0, prefix.length) === prefix ? e.name.slice(prefix.length) : null;
       var base = e.name.split('/').pop();
       if (/^__MACOSX\//.test(e.name) || base.charAt(0) === '.') continue;
+      if (e.size > PROFILE_ENTRY_MAX) return { why: 'That file is too big to be a profile, so nothing was changed.' };
       if (rel === 'options.cfg') plan.options = e;
       else if (rel === 'keys.cfg') plan.keys = e;
-      else if (rel !== null && PROFILE_SAVE.test(rel) && rel.indexOf('..') < 0) incoming.push({ entry: e, name: rel.slice(6) });
+      else if (rel !== null && PROFILE_SAVE.test(rel)) incoming.push({ entry: e, name: rel.slice(6) });
+      /* A save whose name no game could open stays out on its own. */
+      else if (rel !== null && /^saves\//.test(rel)) plan.odd++;
       else return { why: 'That file holds things a profile does not, so it was left alone and nothing was changed.' };
     }
     if (!plan.options) return { why: 'That profile has no settings in it, so it was left alone and nothing was changed.' };
@@ -2990,16 +2998,17 @@
     return plan;
   }
 
-  /* The question the game asks before an import, short enough for its box. */
+  /* The question the game asks before an import, short enough for the
+     four lines its box holds. */
   function profileQuestion(plan) {
     var adds = [];
     if (plan.saves.length) adds.push(plural(plan.saves.length, 'saved game', 'saved games'));
     if (plan.replays.length) adds.push(plural(plan.replays.length, 'replay', 'replays'));
-    var text = 'Load this profile? Your settings, key binds and campaign progress become the file\'s.';
-    text += adds.length ? ' ' + adds.join(' and ') + ' are added beside yours, and none of yours are removed.'
-                        : ' No saved games are added, and none of yours are removed.';
-    if (plan.leftOut) text += ' ' + plural(plan.leftOut, 'older replay does', 'older replays do') + ' not fit and stay out.';
-    return text + ' The page reloads after.';
+    var text = 'Load this profile? Settings, keys and campaign progress become the file\'s.';
+    text += adds.length ? ' ' + adds.join(' and ') + ' join yours, none removed.' : ' No saved games come in.';
+    var out = plan.leftOut + (plan.odd || 0);
+    if (out) text += ' ' + plural(out, 'file stays', 'files stay') + ' out.';
+    return text + ' Then the page reloads.';
   }
 
   function profileSay(text, kind) {
@@ -3101,7 +3110,10 @@
         plan.saves.map(function (x) { return x.entry; }), plan.replays.map(function (x) { return x.entry; }));
       var data = new Map();
       return Promise.all(want.map(function (e) {
-        return M.readEntry(bytes, e).then(function (d) { data.set(e, d); });
+        return M.readEntry(bytes, e).then(function (d) {
+          if (e.crc !== undefined && crc32(d) !== e.crc) throw new Error('damaged');
+          data.set(e, d);
+        });
       })).then(function () {
         var head = new TextDecoder().decode(data.get(plan.mark)).split(/\r?\n/)[0];
         if (head !== PROFILE_HEAD) return { why: 'That profile was made by a newer game. Update this one and try again. Nothing was changed.' };
@@ -3135,11 +3147,15 @@
   /* Into storage and the running game's filesystem both, as the mirror
      would have put it. */
   function putPref(dir, FS, rel, bytes) {
-    var write = dir ? handleFor(dir, rel)
-      .then(function (t) { return t.dir.getFileHandle(t.name, { create: true }); })
-      .then(function (h) { return h.createWritable(); })
-      .then(function (w) { return w.write(bytes).then(function () { return w.close(); }); })
-      : Promise.resolve();
+    var write = dir ? handleFor(dir, rel).then(function (t) {
+      return t.dir.getFileHandle(t.name, { create: true })
+        .then(function (h) { return h.createWritable(); })
+        .then(function (w) { return w.write(bytes).then(function () { return w.close(); }); })
+        .catch(function (e) {
+          /* No empty save is left behind for the list to show. */
+          return t.dir.removeEntry(t.name).catch(function () {}).then(function () { throw e; });
+        });
+    }) : Promise.resolve();
     return write.then(function () {
       mkdirp(FS, PREFDIR + '/' + SAVES);
       FS.writeFile(PREFDIR + '/' + rel, bytes);
@@ -3161,7 +3177,16 @@
     var added = 0;
     /* In line with the mirror, which would otherwise judge these new
        files deleted by what it saw before they came. */
-    serial(function () { return prefsDir(true).then(function (dir) {
+    serial(function () { return savesHere(FS).then(function (here) {
+      /* A game saved since the question was asked keeps its name. */
+      var taken = {};
+      for (var n in here.have) if (Object.prototype.hasOwnProperty.call(here.have, n)) taken[n] = 1;
+      plan.saves.concat(plan.replays).forEach(function (x) {
+        if (taken[x.to.toLowerCase()]) x.to = freeName(taken, x.name);
+        else taken[x.to.toLowerCase()] = 1;
+      });
+      return prefsDir(true);
+    }).then(function (dir) {
       var games = plan.saves.concat(plan.replays);
       var i = 0;
       function next() {
@@ -3189,9 +3214,21 @@
     }); });
   };
 
+  /* Safari opens a file chooser only inside the browser's own event for
+     the press, so the release over the game's Import plate, which the
+     game reports as it is hovered, opens it here. */
+  var importOpenedAt = 0;
+  canvas.addEventListener('pointerup', function () {
+    if (Module.okProfileHover !== 1) return;
+    importOpenedAt = Date.now();
+    importProfile();
+  }, true);
   Module.okProfile = function (what) {
     if (what === 'export') exportProfile();
-    else if (what === 'import') importProfile();
+    else if (what === 'import' && Date.now() - importOpenedAt > 1500) importProfile();
+  };
+  Module.okProfileReload = function () {
+    location.replace(reloadTarget(location.pathname, location.search, true));
   };
 })();
 

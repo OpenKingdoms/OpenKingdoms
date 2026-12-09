@@ -94,7 +94,7 @@ let P = null;
 check('the page has the profile functions', () => {
   const fns = ['crc32', 'zipStore', 'optionLines', 'optionKey', 'isLocal', 'profileOptionsOut',
                'profileOptionsIn', 'profilePlan', 'profileQuestion', 'freeName', 'plural'];
-  const vars = ['PROFILE_MARK', 'PROFILE_HEAD', 'PROFILE_LOCAL', 'PROFILE_SAVE', 'SAVE_FILE'];
+  const vars = ['PROFILE_MARK', 'PROFILE_HEAD', 'PROFILE_LOCAL', 'PROFILE_SAVE', 'PROFILE_ENTRY_MAX', 'SAVE_FILE'];
   const src = vars.map((v) => {
     const m = text.match(new RegExp('var\\s+' + v + '\\s*=\\s*([^;]+);'));
     if (!m) throw new Error('no ' + v + ' in the page');
@@ -135,6 +135,10 @@ check('what belongs to this browser never leaves it and is kept on import', () =
   assert.ok(/^MusicOn=1$/m.test(merged) && /^HighWater\.Pat\.aramon=4$/m.test(merged));
   assert.ok(/^DeviceToken=abc$/m.test(merged) && /^RejoinMatch=XYZ$/m.test(merged));
   assert.ok(!/sneaked|MusicOn=0/.test(merged));
+  /* Read as the game reads it: a padded key is the same key, and a line
+     past 255 bytes is not one line. */
+  const sly = P.profileOptionsIn(' DeviceToken =padded\nX=' + 'y'.repeat(300) + 'DeviceToken=long\n', '');
+  assert.ok(!/padded|long/.test(sly), sly);
 });
 
 check('a file that is not a profile is refused before anything is written', () => {
@@ -142,9 +146,15 @@ check('a file that is not a profile is refused before anything is written', () =
   assert.ok(why(['options.cfg', 'saves/a.oksave']));                       /* no mark */
   assert.ok(why([P.PROFILE_MARK, 'saves/a.oksave']));                      /* no settings */
   assert.ok(why([P.PROFILE_MARK, 'options.cfg', 'Mods/evil.hpi']));        /* foreign */
-  assert.ok(why([P.PROFILE_MARK, 'options.cfg', 'saves/../x.oksave']));
-  assert.ok(why([P.PROFILE_MARK, 'options.cfg', 'saves/sub/x.oksave']));
   assert.ok(why([P.PROFILE_MARK, P.PROFILE_MARK, 'options.cfg']));
+  assert.ok(P.profilePlan([{ name: P.PROFILE_MARK, size: 9 }, { name: 'options.cfg', size: 9 },
+    { name: 'saves/huge.oksave', size: P.PROFILE_ENTRY_MAX + 1 }], {}, NONE, 30, 1e9).why);
+  /* A save no game could open stays out and the rest come in. */
+  const odd = P.profilePlan(entries([P.PROFILE_MARK, 'options.cfg', 'saves/../x.oksave',
+    'saves/sub/x.oksave', 'saves/ok.oksave']), {}, NONE, 30, 1e9);
+  assert.ok(!odd.why);
+  assert.strictEqual(odd.odd, 2);
+  assert.deepStrictEqual(odd.saves.map((x) => x.to), ['ok.oksave']);
   /* Re-zipped by hand, in a folder, with a Mac's leftovers. */
   const plan = P.profilePlan(entries(['p/', 'p/' + P.PROFILE_MARK, 'p/options.cfg', 'p/saves/',
     'p/saves/a.oksave', '__MACOSX/p/._a', 'p/.DS_Store']), {}, NONE, 30, 1e9);
@@ -160,9 +170,9 @@ check('an import only adds saved games, and says so', () => {
   assert.deepStrictEqual(plan.saves.map((x) => x.to).sort(), ['clash (2).oksave', 'new.oksave']);
   assert.ok(plan.keys);
   const q = P.profileQuestion(plan);
-  assert.ok(/settings, key binds and campaign progress/.test(q) && /2 saved games are added/.test(q), q);
-  assert.ok(/none of yours are removed/.test(q));
-  assert.ok(q.length < 250, 'the game\'s box holds 255 characters: ' + q.length);
+  assert.ok(/Settings, keys and campaign progress/.test(q) && /2 saved games join yours/.test(q), q);
+  assert.ok(/none removed/.test(q) && /reloads/.test(q));
+  assert.ok(q.length < 170, 'the game\'s box holds four lines: ' + q.length);
 });
 
 check('only the replays that fit beside the ones here come in, newest first', () => {
@@ -171,9 +181,9 @@ check('only the replays that fit beside the ones here come in, newest first', ()
   const plan = P.profilePlan(entries(names), {}, { count: 27, bytes: 0 }, 30, 1e9);
   assert.deepStrictEqual(plan.replays.map((x) => x.to.slice(0, 8)), ['20261214', '20261213', '20261212']);
   assert.strictEqual(plan.leftOut, 2);
-  assert.ok(/2 older replays do not fit/.test(P.profileQuestion(plan)));
-  const most = P.profileQuestion({ saves: new Array(999), replays: new Array(30), leftOut: 999 });
-  assert.ok(most.length < 256, 'the game\'s box holds 255 characters: ' + most.length);
+  assert.ok(/2 files stay out/.test(P.profileQuestion(plan)));
+  const most = P.profileQuestion({ saves: new Array(999), replays: new Array(30), leftOut: 999, odd: 9 });
+  assert.ok(most.length < 190, 'the game\'s box holds four lines: ' + most.length);
   const byBytes = P.profilePlan(entries(names, [1, 1, 400, 400, 400, 400, 400]), {}, NONE, 30, 900);
   assert.strictEqual(byBytes.replays.length, 2);
 });
