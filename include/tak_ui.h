@@ -49,6 +49,11 @@ void UI_Present(TAK_Platform *platform);
 /* Frames handed to the window so far, for tests. */
 uint32_t UI_DebugPresentCount(void);
 
+/* Cover the bracket the shipped Diplomacy sheet draws over its sharing
+ * columns with the parchment beside it, for the dialogs drawn on that
+ * sheet. `x`,`y` is where the sheet's corner was drawn. */
+void UI_CoverDiplomacyBracket(int x, int y);
+
 /* ── GAF + palette helpers ───────────────────────────────────────────── */
 
 /* Load a GAF and its matching PCX palette, build an RGBA lookup table
