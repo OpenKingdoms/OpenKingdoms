@@ -78,6 +78,15 @@ check('a replay past the size guard is pruned whatever its age', () => {
   assert.deepStrictEqual(prune(items, 30, 64 * 1024 * 1024, pageVar('REPLAY_MAX_BYTES')), ['huge.okreplay']);
 });
 
+/* Every inline script compiles: a brace lost in an edit stops the whole
+   page, and a test that lifts single functions out never sees it. */
+check('the page\'s own scripts compile', () => {
+  const scripts = [...text.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)].map((m) => m[1])
+    .filter((src) => src.trim());
+  assert.ok(scripts.length >= 2);
+  for (const src of scripts) new Function(src);
+});
+
 /* ── the whole profile, out and in ── */
 
 const M = require(path.join(root, 'web', 'mods.js'));
