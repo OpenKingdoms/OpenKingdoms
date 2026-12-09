@@ -19,7 +19,9 @@
 #include "tak_fog.h"
 #include "tak_hud.h"
 #include "tak_cob.h"
+#include "tak_cob_vm.h"
 #include "tak_ingame.h"
+#include "tak_ingame_keys.h"
 #include "tak_memory.h"
 #include "tak_moveinfo.h"
 #include "tak_net_protocol.h"
@@ -37,12 +39,14 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
+#include <math.h>
 
 #define OQ_TILES  128
 #define OQ_GROUND 64
 
 enum { OQ_BUILDER = 0, OQ_SOLDIER, OQ_ARCHER, OQ_BARRACKS, OQ_HELPER, OQ_GATE,
-       OQ_HALL, OQ_BOW, OQ_CANNON, OQ_FLYER, OQ_LIMITED, OQ_SPY, OQ_DEF_COUNT };
+       OQ_HALL, OQ_BOW, OQ_CANNON, OQ_FLYER, OQ_LIMITED, OQ_SPY, OQ_KING,
+       OQ_DEF_COUNT };
 
 static void oq_fill(UnitDef *d, const char *name, float velocity, int fx, int fz) {
     memset(d, 0, sizeof(*d));
@@ -150,12 +154,14 @@ static GameWorld *oq_world(void) {
     defs[OQ_SPY].cloak_cost_moving_per_sec = 21.0f;
     defs[OQ_SPY].min_cloak_distance = 80;
     defs[OQ_SPY].cap_flags |= UNIT_CAP_CLOAK;
+    oq_fill(&defs[OQ_KING], "TESTKING", 1.4f, 1, 1);
     /* FBI category lines, for the select keys. */
     strcpy(defs[OQ_BUILDER].category, "TEST BUILDER");
     strcpy(defs[OQ_HELPER].category, "TEST BUILDER");
     strcpy(defs[OQ_SOLDIER].category, "TEST MELEE ATTACK");
     strcpy(defs[OQ_BOW].category, "TEST ATTACK BALLISTIC");
     strcpy(defs[OQ_BARRACKS].category, "TEST FACTORY");
+    strcpy(defs[OQ_KING].category, "TEST Monarch");
     if (Units_DebugSetDefs(defs, OQ_DEF_COUNT) != OQ_DEF_COUNT) return NULL;
     if (Units_DebugSetYardmap(OQ_BARRACKS, "oooooooooooooooo") != 0) return NULL;
     /* The shipped gates' yard: walls at each end, the doorway between. */
@@ -217,6 +223,21 @@ static int oq_command(int type, int unit, int32_t x, int32_t y, int target,
     cmd.arg = (uint16_t)arg;
     cmd.unit_ids[cmd.unit_count++] = Units_GetStableId(unit);
     return TAK_CommandExec_Apply(&cmd);
+}
+
+static int oq_dist(int a, int32_t x, int32_t y) {
+    int64_t dx = (int64_t)oq_unit(a)->world_x - x;
+    int64_t dy = (int64_t)oq_unit(a)->world_y - y;
+    return (int)SDL_sqrt((double)(dx * dx + dy * dy));
+}
+
+/* Ticks until the builder's frame is up, which it is once the builder
+ * reaches the site. */
+static int oq_frame_up(int builder) {
+    for (int t = 0; t < 900 && oq_unit(builder)->build_target < 0 &&
+                    oq_unit(builder)->cmd_kind == UNIT_CMD_BUILD; t++)
+        oq_ticks(1);
+    return oq_unit(builder)->build_target;
 }
 
 #define OQ_CX (60 * 16)
@@ -286,6 +307,46 @@ TEST(a_barracks_at_the_unit_limit_waits_and_goes_on) {
     oq_ticks(400);
     ASSERT_EQ_INT(2, oq_count(OQ_SOLDIER));
     ASSERT_EQ_INT(0, Units_FactoryQueueCount(b));
+    /* A mission's maxunits takes the lobby's place, and its own
+     * placements are made past it. */
+    w->cfg.units_per_side = 2000;
+    w->mission.max_units = 3;
+    ASSERT_EQ_INT(2000, Units_SeatUnitCap());
+    strcpy(w->mission.path, "missions/test.ota");
+    ASSERT_EQ_INT(3, Units_SeatUnitCap());
+    ASSERT_EQ_INT(-1, Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 160, OQ_CY));
+    ASSERT(Units_SpawnUncapped(OQ_SOLDIER, 1, 0, OQ_CX + 200, OQ_CY) >= 0);
+    w->mission.path[0] = 0;
+    w->mission.max_units = 0;
+    oq_end();
+}
+
+/* totalallowed caps a type per seat, the frame on the pad and a mission's
+ * placements counted. A run queued below the cap is dropped once it is
+ * met, so the queue behind it goes on. */
+TEST(a_type_at_its_total_allowed_is_not_made) {
+    ASSERT_NOT_NULL(oq_world());
+    int b = oq_barracks();
+    UnitDef *sd = (UnitDef *)Units_GetDef(OQ_SOLDIER);
+    sd->total_allowed = 1;   /* test-only */
+    ASSERT_EQ_INT(0, Units_TypeCapReached(1, OQ_SOLDIER));
+    ASSERT_EQ_INT(0, Units_FactoryAdd(b, OQ_SOLDIER, 3, 0));
+    ASSERT_EQ_INT(0, Units_FactoryEnqueue(b, OQ_ARCHER));
+    ASSERT(oq_unit(b)->build_target >= 0);
+    ASSERT_EQ_INT(1, Units_TypeCapReached(1, OQ_SOLDIER));
+    oq_ticks(3000);
+    ASSERT_EQ_INT(1, oq_count(OQ_SOLDIER));
+    ASSERT_EQ_INT(1, oq_count(OQ_ARCHER));
+    ASSERT_EQ_INT(0, Units_FactoryQueueCount(b));
+    ASSERT_EQ_INT(1, Units_TypeCapReached(1, OQ_SOLDIER));
+    ASSERT_EQ_INT(-1, Units_FactoryEnqueue(b, OQ_SOLDIER));
+    ASSERT_EQ_INT(-1, Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 200, OQ_CY));
+    ASSERT(Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX + 200, OQ_CY + 200) >= 0);
+    ASSERT_EQ_INT(-1, Units_SpawnUncapped(OQ_SOLDIER, 1, 0, OQ_CX + 260, OQ_CY));
+    /* A cap of 0 or below allows none. */
+    sd->total_allowed = -1;
+    ASSERT_EQ_INT(1, Units_TypeCapReached(2, OQ_SOLDIER));
+    sd->total_allowed = 0;
     oq_end();
 }
 
@@ -395,14 +456,17 @@ TEST(ctrl_trains_without_end_until_a_click_cancels_it) {
 
 /* The held keys pick the count a build button sends. */
 TEST(the_held_keys_choose_how_many_a_build_button_sends) {
-    SDL_SetModState(KMOD_NONE);
-    ASSERT_EQ_INT(1, (int)HUD_BuildCountArg());
+    uint8_t keys[SDL_NUM_SCANCODES] = { 0 };
+    ASSERT_EQ_INT(1, (int)HUD_BuildCountFor(HUD_HeldKeys(keys)));
+    keys[SDL_SCANCODE_RSHIFT] = 1;
+    ASSERT_EQ_INT(5, (int)HUD_BuildCountFor(HUD_HeldKeys(keys)));
+    keys[SDL_SCANCODE_LCTRL] = 1;
+    ASSERT_EQ_INT((int)TAK_FACTORY_ALL, (int)HUD_BuildCountFor(HUD_HeldKeys(keys)));
+    keys[SDL_SCANCODE_RSHIFT] = 0;
+    ASSERT_EQ_INT((int)TAK_FACTORY_ALL, (int)HUD_BuildCountFor(HUD_HeldKeys(keys)));
+    /* A modifier state still holding a Shift no key holds sends one. */
     SDL_SetModState(KMOD_LSHIFT);
-    ASSERT_EQ_INT(5, (int)HUD_BuildCountArg());
-    SDL_SetModState(KMOD_LCTRL);
-    ASSERT_EQ_INT((int)TAK_FACTORY_ALL, (int)HUD_BuildCountArg());
-    SDL_SetModState((SDL_Keymod)(KMOD_LCTRL | KMOD_LSHIFT));
-    ASSERT_EQ_INT((int)TAK_FACTORY_ALL, (int)HUD_BuildCountArg());
+    ASSERT_EQ_INT(1, (int)HUD_BuildCountArg());
     SDL_SetModState(KMOD_NONE);
 }
 
@@ -473,6 +537,7 @@ TEST(a_shift_build_starts_when_the_one_before_is_done) {
     ASSERT_EQ_INT(OQ_HALL, v[1].def);
     ASSERT_EQ_INT(1, v[1].facing);
     ASSERT_EQ_INT(0, oq_count(OQ_HALL));
+    ASSERT(oq_frame_up(bd) >= 0);
     int count = 0, frames = 0;
     const Unit *units = Units_GetActive(&count);
     for (int i = 0; i < count; i++) frames += units[i].def_idx == OQ_HALL;
@@ -482,10 +547,24 @@ TEST(a_shift_build_starts_when_the_one_before_is_done) {
     oq_end();
 }
 
+static int32_t oq_drawn_y(GameWorld *w, int32_t x, int32_t y, float up);
+
+/* Ticks until the walker is within 12 px of a point, or 0. */
+static int oq_reach(int h, int32_t x, int32_t y, int max) {
+    for (int t = 1; t <= max; t++) {
+        oq_ticks(1);
+        if (oq_unit(h)->cmd_kind != UNIT_CMD_PATROL) return 0;
+        if (oq_dist(h, x, y) <= 12) return t;
+    }
+    return 0;
+}
+
 /* Patrol points given with Shift make one route, walked round and round
- * through the point it started from. */
+ * through its start. A plain patrol click loops from the unit's spot, even
+ * to a point it cannot stand on (#34, legacy:11565, legacy:9664-9682). */
 TEST(shift_patrol_points_make_one_route) {
-    ASSERT_NOT_NULL(oq_world());
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
     int s = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX, OQ_CY);
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_PATROL, s, OQ_CX + 160, OQ_CY, -1, -1, 0));
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_PATROL, s, OQ_CX + 160, OQ_CY + 160, -1, -1,
@@ -506,6 +585,87 @@ TEST(shift_patrol_points_make_one_route) {
     ASSERT_EQ_INT(1, seen_home);
     ASSERT_EQ_INT(UNIT_CMD_PATROL, (int)oq_unit(s)->cmd_kind);
     ASSERT_EQ_INT(3, Units_OrdersOf(s, NULL, 0));
+    /* A long route keeps every point the queue has room for. */
+    for (int i = 0; i < UNIT_MOVE_LEGS_MAX - 1; i++)
+        ASSERT_EQ_INT(1, oq_command(TAK_CMD_PATROL, s, OQ_CX + 8 * i, OQ_CY - 200,
+                                    -1, -1, TAK_CMD_ARG_QUEUE));
+    ASSERT_EQ_INT(0, oq_command(TAK_CMD_PATROL, s, OQ_CX, OQ_CY - 300, -1, -1,
+                                TAK_CMD_ARG_QUEUE));
+    ASSERT_EQ_INT(UNIT_MOVE_LEGS_MAX + 2, Units_OrdersOf(s, NULL, 0));
+    ASSERT(UNIT_MOVE_LEGS_MAX >= 32);
+    Units_DebugRemove(s);
+
+    /* Selected by a click where it is drawn, then Patrol armed and the
+     * ground clicked where it is drawn. The order carries the ground. */
+    const int32_t ax = OQ_CX - 400, ay = OQ_CY + 300, bx = ax + 192, by = ay;
+    int p = Units_Spawn(OQ_SOLDIER, 1, 0, ax, ay);
+    ASSERT(p >= 0);
+    Units_SelectSingle(-1);
+    InGame_WorldClick(ax, oq_drawn_y(w, ax, ay, 0.0f), 0);
+    int n_sel = 0;
+    const int *sel = Units_GetSelection(&n_sel);
+    ASSERT_EQ_INT(1, n_sel);
+    ASSERT_EQ_INT(p, sel[0]);
+    HUD_SetCommandMode(HUD_CMD_PATROL);
+    InGame_WorldClick(bx, oq_drawn_y(w, bx, by, 0.0f), 0);
+    ASSERT_EQ_INT(HUD_CMD_NONE, HUD_GetCommandMode());
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_CMD_PATROL, (int)oq_unit(p)->cmd_kind);
+    ASSERT_EQ_INT(bx, oq_unit(p)->cmd_x);
+    ASSERT_EQ_INT(by, oq_unit(p)->cmd_y);
+    ASSERT_EQ_INT(ax, oq_unit(p)->patrol_x);
+    ASSERT_EQ_INT(ay, oq_unit(p)->patrol_y);
+    /* Out, back and out again, the order standing the whole way. */
+    int to_b = oq_reach(p, bx, by, 2000);
+    int to_a = to_b ? oq_reach(p, ax, ay, 2000) : 0;
+    int again = to_a ? oq_reach(p, bx, by, 2000) : 0;
+    printf("(patrol legs %d %d %d) ", to_b, to_a, again);
+    ASSERT(to_b > 0 && to_a > 0 && again > 0);
+    ASSERT_EQ_INT(UNIT_CMD_PATROL, (int)oq_unit(p)->cmd_kind);
+
+    /* To a rock it cannot stand on, the leg ends at the nearest cell the
+     * route allows and the loop runs on from there. */
+    FeatureDef rock;
+    memset(&rock, 0, sizeof rock);
+    strncpy(rock.name, "TESTROCK", sizeof(rock.name) - 1);
+    rock.footprint_x = 4;
+    rock.footprint_z = 4;
+    rock.blocking = 1;
+    ASSERT_EQ_INT(1, Features_DebugSetDefs(&rock, 1));
+    const int32_t a2x = oq_unit(p)->world_x, a2y = oq_unit(p)->world_y;
+    const int rx = a2x / 16 + 8, rz = a2y / 16 - 2;
+    const int32_t cx = rx * 16 + 32, cy = rz * 16 + 32;
+    ASSERT(Features_AddInstance(w, 0, rx, rz, cx, cy, 0, -1) >= 0);
+    ASSERT_EQ_INT(0, Units_CanStandAt(p, cx, cy));
+    Units_SelectSingle(p);
+    HUD_SetCommandMode(HUD_CMD_PATROL);
+    InGame_WorldClick(cx, oq_drawn_y(w, cx, cy, 0.0f), 0);
+    ASSERT_EQ_INT(HUD_CMD_NONE, HUD_GetCommandMode());
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_CMD_PATROL, (int)oq_unit(p)->cmd_kind);
+    ASSERT_EQ_INT(cx, oq_unit(p)->cmd_x);
+    ASSERT_EQ_INT(cy, oq_unit(p)->cmd_y);
+    ASSERT_EQ_INT(a2x, oq_unit(p)->patrol_x);
+    ASSERT_EQ_INT(a2y, oq_unit(p)->patrol_y);
+    int best = 1 << 30, leg_done = 0, home = 0, out_again = 0;
+    for (int t = 1; t <= 4000 && !out_again; t++) {
+        oq_ticks(1);
+        const Unit *u = oq_unit(p);
+        if (u->cmd_kind != UNIT_CMD_PATROL) break;
+        int d = oq_dist(p, cx, cy);
+        if (d < best) best = d;
+        int heading_home = u->cmd_x == a2x && u->cmd_y == a2y;
+        if (!leg_done && heading_home) leg_done = t;
+        else if (leg_done && !home && oq_dist(p, a2x, a2y) <= 12) home = t;
+        else if (home && !heading_home) out_again = t;
+    }
+    printf("(rock leg done %d at best %d px, home %d, out again %d) ",
+           leg_done, best, home, out_again);
+    ASSERT(leg_done > 0);
+    ASSERT(best <= 64);
+    ASSERT(home > leg_done);
+    ASSERT(out_again > home);
+    ASSERT_EQ_INT(UNIT_CMD_PATROL, (int)oq_unit(p)->cmd_kind);
     oq_end();
 }
 
@@ -698,8 +858,6 @@ TEST(soldiers_with_no_orders_step_off_to_spots_of_their_own) {
     ASSERT_EQ_INT(0, on_pad);
 }
 
-static int32_t oq_drawn_y(GameWorld *w, int32_t x, int32_t y, float up);
-
 /* A drag with the broom clears every tree in the box, one after the
  * other, and leaves the one outside it (legacy:238755-238767,
  * legacy:12880-12927). */
@@ -781,6 +939,7 @@ TEST(a_cancelled_frame_frees_its_site) {
     ASSERT_NOT_NULL(oq_world());
     int bd = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 64, OQ_CY);
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, OQ_CX + 8, OQ_CY + 8, -1, OQ_HALL, 0));
+    ASSERT(oq_frame_up(bd) >= 0);
     int tx = (OQ_CX + 8) / 16, ty = (OQ_CY + 8) / 16;
     ASSERT(Occ_QueryTileStatic(World_Get(), tx, ty, 2) != 0);
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_FACTORY_CANCEL, bd, 0, 0, -1, -1, 0));
@@ -956,8 +1115,35 @@ TEST(the_hammer_shows_only_for_a_helper_that_could_build_it) {
     oq_end();
 }
 
-/* A frame is never selected, so with nobody to help it the pointer is
- * the ground's and not the select hand (legacy:186553, 186603). */
+/* The heal cursor shows over a damaged unit at peace with us that a
+ * selected walker could mend, an ally's too, and never for a building
+ * that builds (legacy:186541-186545, legacy:233526-233553). */
+TEST(the_heal_cursor_shows_over_a_damaged_unit_a_walker_could_mend) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    w->allied[1][2] = w->allied[2][1] = 1;
+    int b = Units_Spawn(OQ_BARRACKS, 1, 0, OQ_CX - 300, OQ_CY);
+    int king = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX + 300, OQ_CY);
+    int mine = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX, OQ_CY);
+    int ally = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX + 60, OQ_CY);
+    int foe = Units_Spawn(OQ_SOLDIER, 3, 2, OQ_CX + 120, OQ_CY);
+    ASSERT(b >= 0 && king >= 0 && mine >= 0 && ally >= 0 && foe >= 0);
+    Units_SelectSingle(king);
+    ASSERT(InGame_HoverCursorOn(mine, OQ_CX, OQ_CY) != HUD_CMD_HEAL);
+    Units_SetHealthPercent(mine, 50);
+    Units_SetHealthPercent(ally, 50);
+    Units_SetHealthPercent(foe, 50);
+    ASSERT_EQ_INT(HUD_CMD_HEAL, InGame_HoverCursorOn(mine, OQ_CX, OQ_CY));
+    ASSERT_EQ_INT(HUD_CMD_HEAL, InGame_HoverCursorOn(ally, OQ_CX + 60, OQ_CY));
+    ASSERT(InGame_HoverCursorOn(foe, OQ_CX + 120, OQ_CY) != HUD_CMD_HEAL);
+    Units_SelectSingle(b);
+    ASSERT(InGame_HoverCursorOn(mine, OQ_CX, OQ_CY) != HUD_CMD_HEAL);
+    oq_end();
+}
+
+/* A frame is never selected, so with nobody to help it the cursor is
+ * the ground's, a move for a walker, and not the select hand
+ * (legacy:186553, 186603). */
 TEST(a_frame_nobody_selected_can_help_shows_no_select_hand) {
     ASSERT_NOT_NULL(oq_world());
     int bd = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 50, OQ_CY);
@@ -965,7 +1151,7 @@ TEST(a_frame_nobody_selected_can_help_shows_no_select_hand) {
     ASSERT(frame >= 0);
     int s = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 300, OQ_CY);
     Units_SelectSingle(s);
-    ASSERT_EQ_INT(HUD_CUR_NORMAL, InGame_HoverCursorOn(frame, OQ_CX, OQ_CY));
+    ASSERT_EQ_INT(HUD_CMD_MOVE, InGame_HoverCursorOn(frame, OQ_CX, OQ_CY));
     Units_SelectSingle(-1);
     ASSERT_EQ_INT(HUD_CUR_NORMAL, InGame_HoverCursorOn(frame, OQ_CX, OQ_CY));
     oq_end();
@@ -1066,13 +1252,29 @@ TEST(a_guard_keeps_its_distance_from_a_building) {
 
 static void oq_chord(int mods, int key);
 
+/* A Killed, and a Dying that holds for a moment. */
+static const uint32_t OQ_KILLED_DYING[] = {
+    0x10022000u, 0x10022000u, 0x10022000u,         /* Killed's arguments */
+    0x10021001u, 0u, 0x10065000u,                  /* return 0 */
+    /* Dying at 6 */
+    0x10022000u, 0x10021001u, 100u, 0x10013000u,   /* sleep 100 */
+    0x10021001u, 0u, 0x10065000u
+};
+
 /* Ctrl+D ends any unit of yours, a building too, two seconds and up to
  * fourteen frames on, counted as your loss, and Ctrl+D again before
- * then calls it off (legacy:122248-122294, legacy:9056-9088). A start
+ * then calls it off (legacy:122248-122294, legacy:9056-9088). It whites
+ * out and runs neither Killed nor Dying (legacy:233787-233792). A start
  * asks first, Escape says no and Enter yes, which is our own addition. */
 TEST(ctrl_d_self_destructs_a_building_and_again_calls_it_off) {
     GameWorld *w = oq_world();
     ASSERT_NOT_NULL(w);
+    static const char *const names[] = { "Killed", "Dying" };
+    static const uint32_t offsets[] = { 0, 6 };
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(OQ_HALL, OQ_KILLED_DYING,
+                                             (int)(sizeof OQ_KILLED_DYING / 4),
+                                             names, offsets, 2));
+    int features = w->feature_count;
     int hall = Units_Spawn(OQ_HALL, 1, 0, OQ_CX, OQ_CY);
     int kept = Units_Spawn(OQ_HALL, 1, 0, OQ_CX + 200, OQ_CY);
     ASSERT(hall >= 0 && kept >= 0);
@@ -1087,9 +1289,18 @@ TEST(ctrl_d_self_destructs_a_building_and_again_calls_it_off) {
     oq_chord(0, SDL_SCANCODE_RETURN);
     oq_ticks(119);
     ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)oq_unit(hall)->alive);
-    oq_ticks(30);
-    ASSERT(oq_unit(hall)->alive != UNIT_ALIVE_ACTIVE);
+    int t = 0;
+    while (t < 30 && oq_unit(hall)->alive == UNIT_ALIVE_ACTIVE) { oq_ticks(1); t++; }
+    ASSERT_EQ_INT(UNIT_ALIVE_DYING, (int)oq_unit(hall)->alive);
+    ASSERT_EQ_INT(1, (int)oq_unit(hall)->magic_death);
+    ASSERT_EQ_INT(0, Cob_AliveThreadCount(oq_unit(hall)->cob));
     ASSERT_EQ_INT(1, (int)w->stats[1].losses);
+    /* The fade took its first step on the tick the unit went. */
+    oq_ticks(UNIT_MAGIC_DEATH_TICKS - 2);
+    ASSERT_EQ_INT(UNIT_ALIVE_DYING, (int)oq_unit(hall)->alive);
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_ALIVE_DEAD, (int)oq_unit(hall)->alive);
+    ASSERT_EQ_INT(features, w->feature_count);
     Units_SelectSingle(kept);
     oq_chord(IG_CLICK_CTRL | IG_CLICK_SHIFT, SDL_SCANCODE_D);
     oq_chord(0, SDL_SCANCODE_RETURN);
@@ -1360,7 +1571,7 @@ static int oq_legs_of(int unit, int kind, int def) {
 static int oq_busy_builder(int *frame) {
     int bd = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 64, OQ_CY);
     oq_command(TAK_CMD_BUILD, bd, OQ_CX + 8, OQ_CY + 8, -1, OQ_HALL, 0);
-    *frame = oq_unit(bd)->build_target;
+    *frame = oq_frame_up(bd);
     const int q = TAK_CMD_ARG_QUEUE;
     oq_command(TAK_CMD_BUILD, bd, OQ_CX + 8, OQ_CY + 72, -1, OQ_HALL, q);
     oq_command(TAK_CMD_BUILD, bd, OQ_CX + 300, OQ_CY + 8, -1, OQ_BARRACKS, q);
@@ -1429,6 +1640,18 @@ TEST(a_right_click_on_a_builders_button_drops_that_kind) {
     oq_ticks(1);
     ASSERT_EQ_INT(0, Units_BuildOrderCountForDef(bd, OQ_BARRACKS));
     ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)oq_unit(frame)->alive);
+    /* A group sent with one click drops the kind with one click. */
+    int other = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 64, OQ_CY + 64);
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, other, OQ_CX + 8, OQ_CY + 200, -1,
+                                OQ_HALL, TAK_CMD_ARG_QUEUE));
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, OQ_CX + 8, OQ_CY + 200, -1,
+                                OQ_HALL, TAK_CMD_ARG_QUEUE));
+    Units_SelectSingle(bd);
+    Units_SelectAdd(other);
+    ASSERT_EQ_INT(1, HUD_BuildButtonRightClick(OQ_HALL));
+    oq_ticks(1);
+    ASSERT_EQ_INT(0, Units_BuildOrderCountForDef(bd, OQ_HALL));
+    ASSERT_EQ_INT(0, Units_BuildOrderCountForDef(other, OQ_HALL));
     oq_end();
 }
 
@@ -1440,7 +1663,7 @@ TEST(a_right_click_drops_the_hall_in_hand_and_leaves_its_frame) {
     int bd = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 64, OQ_CY);
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, OQ_CX + 8, OQ_CY + 8, -1,
                                 OQ_HALL, 0));
-    int frame = oq_unit(bd)->build_target;
+    int frame = oq_frame_up(bd);
     ASSERT(frame >= 0);
     ASSERT_EQ_INT(0, (int)oq_unit(bd)->leg_count);
     oq_ticks(30);
@@ -1461,6 +1684,35 @@ TEST(a_right_click_drops_the_hall_in_hand_and_leaves_its_frame) {
     ASSERT_EQ_INT(fy, oq_unit(frame)->world_y);
     ASSERT(oq_unit(frame)->health <= hp);
     ASSERT_EQ_INT(0, HUD_BuildButtonRightClick(OQ_HALL));
+    oq_end();
+}
+
+/* A frame is one before its Create runs, as in the original, so a Create
+ * that waits on BUILD_PERCENT_LEFT holds its pose until it is finished. */
+TEST(a_frames_create_waits_until_it_is_finished) {
+    ASSERT_NOT_NULL(oq_world());
+    static const uint32_t code[] = {
+        0x10021001u, 17u, 0x10042000u,                 /* BUILD_PERCENT_LEFT */
+        0x10066000u, 10u,                              /* while it is not 0 */
+        0x10021001u, 100u, 0x10013000u,                /* sleep 100 */
+        0x10064000u, 0u,
+        0x10021001u, 0u, 0x10065000u,                  /* return 0 */
+    };
+    static const char *const names[] = { "Create" };
+    static const uint32_t offsets[] = { 0 };
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(OQ_HALL, code, 13, names,
+                                             offsets, 1));
+    int bd = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 64, OQ_CY);
+    int f = Units_BeginBuildingForUnit(bd, OQ_HALL, OQ_CX + 8, OQ_CY + 8);
+    ASSERT(f >= 0);
+    ASSERT_EQ_INT(1, Cob_AliveThreadCount(oq_unit(f)->cob));
+    oq_ticks(60);
+    ASSERT_EQ_INT(1, (int)oq_unit(f)->under_construction);
+    ASSERT_EQ_INT(1, Cob_AliveThreadCount(oq_unit(f)->cob));
+    for (int t = 0; t < 3000 && oq_unit(f)->under_construction; t++) oq_ticks(1);
+    ASSERT_EQ_INT(0, (int)oq_unit(f)->under_construction);
+    oq_ticks(60);
+    ASSERT_EQ_INT(0, Cob_AliveThreadCount(oq_unit(f)->cob));
     oq_end();
 }
 
@@ -1744,6 +1996,33 @@ TEST(the_shift_overlay_draws_only_while_shift_is_held) {
     SDL_RenderFlush(r);
     ASSERT_EQ_INT(0, oq_lit_pixels(surf));
 
+    /* A builder in focus, the one selected or the one under the pointer,
+     * shows every builder of yours' buildings (legacy:238278-238350). */
+    const int hall = OQ_HALL;
+    Units_DebugSetBuildables(OQ_BUILDER, &hall, 1);
+    int b[3];
+    for (int k = 0; k < 3; k++) {
+        b[k] = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 120 + 120 * k, OQ_CY + 60);
+        ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, b[k], OQ_CX - 120 + 120 * k,
+                                    OQ_CY + 150, -1, OQ_HALL, 0));
+    }
+    int theirs = Units_Spawn(OQ_BUILDER, 2, 1, OQ_CX, OQ_CY - 60);
+    ASSERT_EQ_INT(1, Units_OrderBuild(theirs, OQ_HALL, OQ_CX, OQ_CY - 150, 0, 0));
+    Units_SelectSingle(b[0]);
+    OrderOverlay_Draw(w, &plat);
+    ASSERT_EQ_INT(3, OrderOverlay_DebugGhosts());
+    Units_SelectSingle(s);
+    OrderOverlay_Draw(w, &plat);
+    ASSERT_EQ_INT(0, OrderOverlay_DebugGhosts());
+    OrderOverlay_SetHover(b[2]);
+    OrderOverlay_Draw(w, &plat);
+    ASSERT_EQ_INT(3, OrderOverlay_DebugGhosts());
+    OrderOverlay_SetHover(-1);
+    Units_SelectSingle(b[0]);
+    Units_SelectAdd(b[1]);
+    OrderOverlay_Draw(w, &plat);
+    ASSERT_EQ_INT(2, OrderOverlay_DebugGhosts());
+
     OrderOverlay_SetShift(0);
     SDL_DestroyRenderer(r);
     SDL_FreeSurface(surf);
@@ -1865,6 +2144,24 @@ TEST(only_a_weapon_that_can_take_a_flyer_attacks_it) {
     sel = Units_GetSelection(&n);
     ASSERT_EQ_INT(1, n);
     ASSERT_EQ_INT(mine, sel[0]);
+
+    /* A flyer at rest is a surface target, as the original tests the
+     * target's movement mode and not its type (#35). The cannon's shots
+     * land on one set down and holding its fire. */
+    int rest = Units_Spawn(OQ_FLYER, 2, 1, OQ_CX - 160, OQ_CY + 400);
+    ASSERT(rest >= 0);
+    Units_DebugSetAggro(rest, UNIT_AGGRO_PASSIVE);
+    Units_DebugSetAggro(bow, UNIT_AGGRO_PASSIVE);   /* only the cannon shoots */
+    ASSERT_EQ_INT(0, (int)oq_unit(rest)->flying);
+    ASSERT_EQ_INT(1, Units_OrderAttack(can, rest));
+    int hp0 = oq_unit(rest)->health, hurt = 0;
+    for (int t = 0; t < 600 && !hurt; t++) {
+        oq_ticks(1);
+        ASSERT_EQ_INT(0, (int)oq_unit(rest)->flying);
+        hurt = oq_unit(rest)->health < hp0 || oq_unit(rest)->alive != UNIT_ALIVE_ACTIVE;
+    }
+    printf("(resting flyer hit %d, cannon cmd %d) ", hurt, (int)oq_unit(can)->cmd_kind);
+    ASSERT(hurt);
     oq_end();
 }
 
@@ -1960,6 +2257,54 @@ TEST(ctrl_letters_select_by_category_and_ctrl_a_takes_all) {
     oq_end();
 }
 
+/* M held on a box drag takes everything in it but your monarch, with
+ * Shift too. Ctrl+M still takes the monarch and a plain M arms Move. */
+TEST(m_on_a_box_drag_leaves_the_monarch_out) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    int32_t cam_x = w->cam_x, cam_y = w->cam_y;
+    int king = Units_Spawn(OQ_KING, 1, 0, OQ_CX, OQ_CY);
+    int sword = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 40, OQ_CY);
+    int bow = Units_Spawn(OQ_BOW, 1, 0, OQ_CX - 40, OQ_CY);
+    int away = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX + 600, OQ_CY);
+    ASSERT(king >= 0 && sword >= 0 && bow >= 0 && away >= 0);
+    int32_t y0 = oq_drawn_y(w, OQ_CX, OQ_CY - 60, 0.0f);
+    int32_t y1 = oq_drawn_y(w, OQ_CX, OQ_CY + 60, 0.0f);
+    InGame_WorldDrag(OQ_CX - 100, y0, OQ_CX + 100, y1, IG_DRAG_NO_MONARCH);
+    ASSERT_EQ_INT(2, oq_selection_count());
+    ASSERT(oq_selected(sword) && oq_selected(bow) && !oq_selected(king));
+    /* Shift adds the box and keeps what was held before. */
+    Units_SelectSingle(away);
+    InGame_WorldDrag(OQ_CX - 100, y0, OQ_CX + 100, y1,
+                     IG_CLICK_SHIFT | IG_DRAG_NO_MONARCH);
+    ASSERT_EQ_INT(3, oq_selection_count());
+    ASSERT(oq_selected(away) && !oq_selected(king));
+    InGame_WorldDrag(OQ_CX - 100, y0, OQ_CX + 100, y1, 0);
+    ASSERT_EQ_INT(3, oq_selection_count());
+    ASSERT(oq_selected(king));
+    /* M with Shift is the box key, with Ctrl or Alt it is not. */
+    uint8_t keys[SDL_NUM_SCANCODES];
+    memset(keys, 0, sizeof keys);
+    keys[SDL_SCANCODE_M] = 1;
+    ASSERT_EQ_INT(1, InGame_BoxSkipsMonarchKey(keys));
+    keys[SDL_SCANCODE_LSHIFT] = 1;
+    ASSERT_EQ_INT(1, InGame_BoxSkipsMonarchKey(keys));
+    keys[SDL_SCANCODE_LCTRL] = 1;
+    ASSERT_EQ_INT(0, InGame_BoxSkipsMonarchKey(keys));
+    keys[SDL_SCANCODE_LCTRL] = 0;
+    keys[SDL_SCANCODE_RALT] = 1;
+    ASSERT_EQ_INT(0, InGame_BoxSkipsMonarchKey(keys));
+    oq_chord(IG_CLICK_CTRL, SDL_SCANCODE_M);
+    ASSERT_EQ_INT(1, oq_selection_count());
+    ASSERT(oq_selected(king));
+    oq_chord(0, SDL_SCANCODE_M);
+    ASSERT_EQ_INT(1, oq_selection_count());
+    ASSERT_EQ_INT(HUD_CMD_MOVE, HUD_GetCommandMode());
+    ASSERT_EQ_INT(cam_x, w->cam_x);
+    ASSERT_EQ_INT(cam_y, w->cam_y);
+    oq_end();
+}
+
 /* Ctrl+Shift with a digit adds the group to the selection, where Ctrl
  * alone files a new one (Keys.TDF CTRLSHIFT_1, RetrieveSquadAdd). */
 TEST(ctrl_shift_digit_adds_a_group_to_the_selection) {
@@ -2028,7 +2373,7 @@ TEST(ctrl_on_a_builders_unit_button_summons_without_end) {
     InGame_WorldClickOn(OQ_CX + 8, OQ_CY + 8, -1, 0);
     ASSERT_EQ_INT(HUD_CMD_NONE, HUD_GetCommandMode());
     oq_ticks(1);
-    int first = oq_unit(bd)->build_target;
+    int first = oq_frame_up(bd);
     ASSERT(first >= 0);
     int32_t sx = oq_unit(first)->world_x, sy = oq_unit(first)->world_y;
     char label[8];
@@ -2079,8 +2424,8 @@ TEST(ctrl_through_both_clicks_summons_without_end) {
 }
 
 /* With Shift the summons queues and the placement still ends after the
- * one click (legacy:242531-242540). Nothing Shift places goes behind it
- * (legacy:39208-39219). */
+ * one click (legacy:242531-242540). Nothing Shift places goes behind it,
+ * a building (legacy:39208-39219) or a move (legacy:238562-238574). */
 TEST(a_shift_click_queues_a_summons_and_nothing_goes_behind_it) {
     ASSERT_NOT_NULL(oq_world());
     int bd = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 64, OQ_CY);
@@ -2096,8 +2441,9 @@ TEST(a_shift_click_queues_a_summons_and_nothing_goes_behind_it) {
     ASSERT_EQ_INT(OQ_SOLDIER, Units_FactoryRepeatOf(bd));
     ASSERT_EQ_INT(0, oq_command(TAK_CMD_BUILD, bd, OQ_CX + 200, OQ_CY + 8, -1,
                                 OQ_HALL, TAK_CMD_ARG_QUEUE));
-    ASSERT_EQ_INT(1, oq_command(TAK_CMD_MOVE, bd, OQ_CX, OQ_CY + 300, -1, -1,
+    ASSERT_EQ_INT(0, oq_command(TAK_CMD_MOVE, bd, OQ_CX, OQ_CY + 300, -1, -1,
                                 TAK_CMD_ARG_QUEUE));
+    ASSERT_EQ_INT(1, (int)oq_unit(bd)->leg_count);
     oq_ticks(1500);
     ASSERT_EQ_INT(1, oq_count(OQ_HALL));
     ASSERT(oq_count(OQ_SOLDIER) >= 2);
@@ -2113,7 +2459,7 @@ TEST(a_right_click_ends_a_summons_without_end) {
     int bd = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 64, OQ_CY);
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, OQ_CX + 8, OQ_CY + 8, -1,
                                 OQ_SOLDIER, TAK_CMD_ARG_ENDLESS));
-    oq_until_done(oq_unit(bd)->build_target, 300);
+    oq_until_done(oq_frame_up(bd), 300);
     for (int t = 0; t < 600 && oq_unit(bd)->build_target < 0; t++) oq_ticks(1);
     int frame = oq_unit(bd)->build_target;
     ASSERT(frame >= 0);
@@ -2139,7 +2485,7 @@ TEST(a_summons_waits_for_a_unit_on_its_spot_and_ends_on_a_building) {
     int bd = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 64, OQ_CY);
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, OQ_CX + 8, OQ_CY + 8, -1,
                                 OQ_SOLDIER, TAK_CMD_ARG_ENDLESS));
-    int first = oq_unit(bd)->build_target;
+    int first = oq_frame_up(bd);
     int32_t sx = oq_unit(first)->world_x, sy = oq_unit(first)->world_y;
     oq_until_done(first, 300);
     int blocker = Units_Spawn(OQ_ARCHER, 1, 0, sx, sy);
@@ -2167,7 +2513,7 @@ TEST(a_summons_gives_up_on_a_spot_a_unit_keeps) {
     int bd = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 64, OQ_CY);
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, OQ_CX + 8, OQ_CY + 8, -1,
                                 OQ_SOLDIER, TAK_CMD_ARG_ENDLESS));
-    int first = oq_unit(bd)->build_target;
+    int first = oq_frame_up(bd);
     int32_t sx = oq_unit(first)->world_x, sy = oq_unit(first)->world_y;
     oq_until_done(first, 300);
     ASSERT(Units_Spawn(OQ_ARCHER, 1, 0, sx, sy) >= 0);
@@ -2200,11 +2546,10 @@ static int oq_add_harpy(void) {
     return OQ_DEF_COUNT;
 }
 
-/* Harpies summoned without end. A short step off the spot ends inside
- * a flyer's ring and leaves it hovering there, but it holds no ground
- * cell, so the next frame goes up under it at once, it lands somewhere
- * else and the order goes on (legacy:12088-12124, 12272-12315,
- * 25066-25110, 219134-219147). */
+/* Harpies summoned without end. One done flies off the spot to its
+ * short step's point. In the air it holds no ground cell, so the next
+ * frame goes up under it at once and the order goes on
+ * (legacy:12088-12124, 12272-12315, 25066-25110, 219134-219147). */
 TEST(a_summons_of_flyers_goes_on_without_end) {
     ASSERT_NOT_NULL(oq_world());
     int harpy = oq_add_harpy();
@@ -2305,7 +2650,7 @@ TEST(a_shift_summons_on_the_frame_in_hand_waits_for_it) {
     HUD_BeginBuildPlacement(OQ_SOLDIER);
     InGame_WorldClickOn(sx, py, -1, 0);
     oq_ticks(1);
-    int first = oq_unit(bd)->build_target;
+    int first = oq_frame_up(bd);
     ASSERT(first >= 0);
     ASSERT_EQ_INT(1, oq_frames_of_at(OQ_SOLDIER, sx, sy));
     HUD_BeginBuildPlacement(OQ_SOLDIER);
@@ -2341,7 +2686,7 @@ TEST(a_summons_on_a_spot_its_last_one_keeps_gives_up) {
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, sx, sy, -1, OQ_SOLDIER, 0));
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, sx, sy, -1, OQ_SOLDIER,
                                 TAK_CMD_ARG_QUEUE));
-    int first = oq_unit(bd)->build_target;
+    int first = oq_frame_up(bd);
     ASSERT(first >= 0);
     oq_until_done(first, 300);
     oq_ticks(2);
@@ -2402,7 +2747,7 @@ TEST(a_summons_from_far_off_counts_its_looks_from_reach) {
     ASSERT_EQ_INT(0, oq_frames_of_at(OQ_SOLDIER, sx, sy));
     ASSERT_EQ_INT(1, Units_OrderMove(s, sx + 200, sy));
     int framed = 0;
-    for (int t = 0; t < 200 && !framed; t++) {
+    for (int t = 0; t < 2000 && !framed; t++) {
         oq_ticks(1);
         framed = oq_frames_of_at(OQ_SOLDIER, sx, sy);
     }
@@ -2493,6 +2838,19 @@ TEST(a_summons_snaps_to_its_move_class_footprint) {
     /* The 3x3 cell block from 59 to 61, centred at 59 * 16 + 24. */
     ASSERT_EQ_INT(59 * 16 + 24, x);
     ASSERT_EQ_INT(59 * 16 + 24, y);
+    /* A mission places a walker at its point and a building on the
+     * cells, and a script's square is the top-left cell
+     * (legacy:169600-169615, legacy:178380-178385, legacy:219464-219481). */
+    x = y = 60 * 16;
+    Units_MissionPlacePoint(OQ_ARCHER, 0, &x, &y);
+    ASSERT_EQ_INT(60 * 16, x);
+    Units_MissionPlacePoint(OQ_ARCHER, 1, &x, &y);
+    ASSERT_EQ_INT(60 * 16 + 24, x);
+    ASSERT_EQ_INT(60 * 16 + 24, y);
+    x = y = 60 * 16;
+    Units_MissionPlacePoint(OQ_HALL, 0, &x, &y);
+    ASSERT_EQ_INT(59 * 16 + 24, x);
+    ASSERT_EQ_INT(60 * 16 + 8, y);
     oq_end();
 }
 
@@ -2537,8 +2895,1096 @@ TEST(a_summons_under_a_flyer_in_the_air_goes_up_at_once) {
     ASSERT(f >= 0 && bd >= 0);
     oq_lift(f, 1);
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, sx, sy, -1, OQ_SOLDIER, 0));
+    ASSERT(oq_frame_up(bd) >= 0);
     ASSERT_EQ_INT(1, oq_frames_of_at(OQ_SOLDIER, sx, sy));
     ASSERT_EQ_INT(0, (int)oq_unit(bd)->build_held);
+    oq_end();
+}
+
+/* ── a frame waits for its builder ────────────────────────────────── */
+
+/* Frames of def on the map, whoever's they are. */
+static int oq_frames_of(int def) {
+    int count = 0, n = 0;
+    const Unit *units = Units_GetActive(&count);
+    for (int i = 0; i < count; i++)
+        if (units[i].alive == UNIT_ALIVE_ACTIVE && units[i].def_idx == def &&
+            units[i].under_construction) n++;
+    return n;
+}
+
+/* The original has no frame on the ground until the builder stands at
+ * the site (legacy:12063-12147), so another builder has nothing to help
+ * and the order leaves nothing behind when it is cancelled. */
+TEST(a_build_order_puts_up_no_frame_until_its_builder_arrives) {
+    ASSERT_NOT_NULL(oq_world());
+    int32_t sx = OQ_CX + 8, sy = OQ_CY + 8;
+    int bd = Units_Spawn(OQ_BUILDER, 1, 0, sx - 800, sy);
+    int near = Units_Spawn(OQ_HELPER, 1, 0, sx, sy + 60);
+    ASSERT(bd >= 0 && near >= 0);
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, sx, sy, -1, OQ_HALL, 0));
+    ASSERT_EQ_INT(0, oq_frames_of(OQ_HALL));
+    oq_ticks(60);
+    ASSERT_EQ_INT(UNIT_CMD_BUILD, (int)oq_unit(bd)->cmd_kind);
+    ASSERT_EQ_INT(0, oq_frames_of(OQ_HALL));
+    ASSERT_EQ_INT(1, Units_IsBuildSiteFree(OQ_HALL, sx, sy));
+    /* Called off on the way, the site is as it was. */
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_STOP, bd, 0, 0, -1, -1, 0));
+    oq_ticks(5);
+    ASSERT_EQ_INT(0, oq_frames_of(OQ_HALL));
+    /* Sent again, the frame goes up only once it is in reach: stand back
+     * of a 3 by 1 footprint and 32 of its own builddistance. */
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, sx, sy, -1, OQ_HALL, 0));
+    int t = 0;
+    while (t < 2000 && oq_frames_of(OQ_HALL) == 0) { oq_ticks(1); t++; }
+    ASSERT_EQ_INT(1, oq_frames_of(OQ_HALL));
+    ASSERT(oq_dist(bd, sx, sy) <= 25 + 12 + 32 + 3);
+    /* From here anyone may help it, as the original lets them. */
+    ASSERT_EQ_INT(bd, Units_FindByStableId(Units_GetStableId(bd)));
+    ASSERT(oq_unit(bd)->build_target >= 0);
+    ASSERT_EQ_INT(1, Units_OrderRepair(near, oq_unit(bd)->build_target));
+    oq_end();
+}
+
+/* A site nobody has begun holds nothing. Whoever gets there first raises
+ * it, and the other's order ends on the taken site when it arrives. */
+TEST(a_site_nobody_has_begun_blocks_nobody) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    Economy_AdjustCaps(&w->economy, 2, 1000000, 0.0f);
+    Economy_Earn(&w->economy, 2, 1000000);
+    int32_t sx = OQ_CX + 8, sy = OQ_CY + 8;
+    int theirs = Units_Spawn(OQ_BUILDER, 2, 1, sx - 500, sy);
+    int mine = Units_Spawn(OQ_BUILDER, 1, 0, sx + 90, sy);
+    ASSERT(theirs >= 0 && mine >= 0);
+    ASSERT_EQ_INT(1, Units_OrderBuild(theirs, OQ_HALL, sx, sy, 0, 0));
+    oq_ticks(10);
+    ASSERT_EQ_INT(1, Units_IsBuildSiteFree(OQ_HALL, sx, sy));
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, mine, sx, sy, -1, OQ_HALL, 0));
+    int t = 0;
+    while (t < 200 && oq_frames_of(OQ_HALL) == 0) { oq_ticks(1); t++; }
+    ASSERT_EQ_INT(1, oq_frames_of(OQ_HALL));
+    int frame = oq_unit(mine)->build_target;
+    ASSERT(frame >= 0);
+    ASSERT_EQ_INT(1, (int)oq_unit(frame)->player_id);
+    for (t = 0; t < 2000 && oq_unit(theirs)->cmd_kind == UNIT_CMD_BUILD; t++)
+        oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_CMD_NONE, (int)oq_unit(theirs)->cmd_kind);
+    ASSERT_EQ_INT(1, (int)oq_unit(frame)->player_id);
+    oq_end();
+}
+
+/* Builders of one player sent to one site raise one frame between them,
+ * the others joining it, which is ours. One click orders each builder it
+ * names whose own list holds the type (legacy:39198-39256). */
+TEST(a_second_builder_sent_to_a_site_joins_the_first) {
+    ASSERT_NOT_NULL(oq_world());
+    int32_t sx = OQ_CX + 8, sy = OQ_CY + 8;
+    int first = Units_Spawn(OQ_BUILDER, 1, 0, sx - 90, sy);
+    int second = Units_Spawn(OQ_BUILDER, 1, 0, sx + 130, sy);
+    ASSERT(first >= 0 && second >= 0);
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, first, sx, sy, -1, OQ_HALL, 0));
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, second, sx, sy, -1, OQ_HALL, 0));
+    int t = 0;
+    while (t < 2000 && oq_unit(second)->build_target < 0 &&
+           oq_unit(second)->cmd_kind == UNIT_CMD_BUILD) { oq_ticks(1); t++; }
+    ASSERT_EQ_INT(UNIT_CMD_BUILD, (int)oq_unit(second)->cmd_kind);
+    ASSERT_EQ_INT(oq_unit(first)->build_target, oq_unit(second)->build_target);
+    ASSERT_EQ_INT(1, oq_frames_of(OQ_HALL));
+    int joined = oq_unit(first)->build_target;
+
+    const int soldier = OQ_SOLDIER, hall = OQ_HALL;
+    Units_DebugSetBuildables(OQ_BUILDER, &hall, 1);
+    Units_DebugSetBuildables(OQ_HELPER, &soldier, 1);
+    Units_DebugSetBuildables(OQ_LIMITED, &soldier, 1);
+    int32_t tx = OQ_CX + 8, ty = OQ_CY + 400;
+    int b[3];
+    TAK_GameCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.type = TAK_CMD_BUILD;
+    cmd.seat = 1;
+    cmd.target_x = tx;
+    cmd.target_y = ty;
+    cmd.build_type_id = OQ_HALL;
+    for (int k = 0; k < 3; k++) {
+        b[k] = Units_Spawn(OQ_BUILDER, 1, 0, tx - 120 + 120 * k, ty + 150);
+        ASSERT(b[k] >= 0);
+        cmd.unit_ids[cmd.unit_count++] = Units_GetStableId(b[k]);
+    }
+    int mage = Units_Spawn(OQ_LIMITED, 1, 0, tx + 200, ty + 150);
+    int sword = Units_Spawn(OQ_SOLDIER, 1, 0, tx - 200, ty + 150);
+    int king = Units_Spawn(OQ_HELPER, 1, 0, tx + 260, ty + 150);
+    ASSERT(mage >= 0 && sword >= 0 && king >= 0);
+    cmd.unit_ids[cmd.unit_count++] = Units_GetStableId(mage);
+    cmd.unit_ids[cmd.unit_count++] = Units_GetStableId(sword);
+    cmd.unit_ids[cmd.unit_count++] = Units_GetStableId(king);
+    ASSERT_EQ_INT(3, TAK_CommandExec_Apply(&cmd));
+    cmd.target_x = tx + 200;
+    cmd.arg = TAK_CMD_ARG_QUEUE;
+    ASSERT_EQ_INT(3, TAK_CommandExec_Apply(&cmd));
+    for (int k = 0; k < 3; k++) {
+        ASSERT_EQ_INT(UNIT_CMD_BUILD, (int)oq_unit(b[k])->cmd_kind);
+        ASSERT_EQ_INT(1, (int)oq_unit(b[k])->leg_count);
+        ASSERT_EQ_INT(UNIT_LEG_BUILD, (int)oq_unit(b[k])->legs[0].kind);
+    }
+    ASSERT(oq_unit(mage)->cmd_kind != UNIT_CMD_BUILD);
+    ASSERT(oq_unit(sword)->cmd_kind != UNIT_CMD_BUILD);
+    ASSERT(oq_unit(king)->cmd_kind != UNIT_CMD_BUILD);
+    /* The nearest raises it and the two still walking join it at once. */
+    for (t = 0; t < 2000 && oq_unit(b[1])->build_target < 0; t++) oq_ticks(1);
+    ASSERT(oq_unit(b[1])->build_target >= 0);
+    ASSERT(oq_dist(b[0], tx, ty) > 100 && oq_dist(b[2], tx, ty) > 100);
+    ASSERT_EQ_INT(oq_unit(b[1])->build_target, oq_unit(b[0])->build_target);
+    ASSERT_EQ_INT(oq_unit(b[1])->build_target, oq_unit(b[2])->build_target);
+    ASSERT(oq_unit(b[1])->build_target != joined);
+    oq_end();
+}
+
+/* A builder told to build on its own feet steps off first, since the
+ * frame goes up only where no unit stands (legacy:12088). */
+TEST(a_builder_standing_on_its_site_steps_off_to_raise_it) {
+    ASSERT_NOT_NULL(oq_world());
+    int32_t sx = OQ_CX + 8, sy = OQ_CY + 8;
+    int bd = Units_Spawn(OQ_BUILDER, 1, 0, sx, sy);
+    ASSERT(bd >= 0);
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, sx, sy, -1, OQ_HALL, 0));
+    int t = 0;
+    while (t < 600 && oq_frames_of(OQ_HALL) == 0) { oq_ticks(1); t++; }
+    ASSERT_EQ_INT(1, oq_frames_of(OQ_HALL));
+    ASSERT_EQ_INT(UNIT_CMD_BUILD, (int)oq_unit(bd)->cmd_kind);
+    oq_end();
+}
+
+/* A builder wider than the site steps clear of it too. */
+TEST(a_wide_builder_standing_on_a_small_site_steps_off_to_raise_it) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    w->moveinfo.count = 2;
+    strncpy(w->moveinfo.classes[1].name, "TESTBIG", TAK_MOVEINFO_NAME_MAX - 1);
+    w->moveinfo.classes[1].footprint_x = 3;
+    w->moveinfo.classes[1].footprint_z = 3;
+    w->moveinfo.classes[1].max_slope = 30;
+    UnitDef *d = (UnitDef *)Units_GetDef(OQ_BUILDER);
+    ASSERT_NOT_NULL(d);
+    strncpy(d->movement_class, "TESTBIG", sizeof(d->movement_class) - 1);
+    int32_t sx = OQ_CX + 8, sy = OQ_CY + 8;
+    int bd = Units_Spawn(OQ_BUILDER, 1, 0, sx + 4, sy);
+    ASSERT(bd >= 0);
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, sx, sy, -1, OQ_SOLDIER, 0));
+    int t = 0;
+    while (t < 600 && oq_frames_of(OQ_SOLDIER) == 0) { oq_ticks(1); t++; }
+    ASSERT_EQ_INT(1, oq_frames_of(OQ_SOLDIER));
+    ASSERT_EQ_INT(UNIT_CMD_BUILD, (int)oq_unit(bd)->cmd_kind);
+    oq_end();
+}
+
+/* A soldier on the site is waited for from reach, and the frame goes up
+ * when it leaves. One that never leaves ends the order after 30 looks
+ * (legacy:12097-12124). */
+TEST(a_building_waits_for_a_soldier_on_its_site) {
+    ASSERT_NOT_NULL(oq_world());
+    int32_t sx = OQ_CX + 8, sy = OQ_CY + 8;
+    int s = Units_Spawn(OQ_ARCHER, 1, 0, sx, sy);
+    int bd = Units_Spawn(OQ_BUILDER, 1, 0, sx - 100, sy);
+    ASSERT(s >= 0 && bd >= 0);
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, sx, sy, -1, OQ_HALL, 0));
+    oq_ticks(120);
+    ASSERT_EQ_INT(UNIT_CMD_BUILD, (int)oq_unit(bd)->cmd_kind);
+    ASSERT_EQ_INT(0, oq_frames_of(OQ_HALL));
+    ASSERT_EQ_INT(1, Units_OrderMove(s, sx + 200, sy));
+    int t = 0;
+    while (t < 200 && oq_frames_of(OQ_HALL) == 0) { oq_ticks(1); t++; }
+    ASSERT_EQ_INT(1, oq_frames_of(OQ_HALL));
+    oq_end();
+
+    ASSERT_NOT_NULL(oq_world());
+    s = Units_Spawn(OQ_ARCHER, 1, 0, sx, sy);
+    bd = Units_Spawn(OQ_BUILDER, 1, 0, sx - 100, sy);
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, sx, sy, -1, OQ_HALL, 0));
+    oq_ticks(33 * 20 + 60);
+    ASSERT_EQ_INT(UNIT_CMD_NONE, (int)oq_unit(bd)->cmd_kind);
+    ASSERT_EQ_INT(0, oq_frames_of(OQ_HALL));
+    oq_end();
+}
+
+/* A walk that ends out of reach of the site drops the order rather than
+ * holding it for ever (legacy:12063-12070). */
+TEST(a_builder_whose_walk_ends_out_of_reach_drops_the_order) {
+    ASSERT_NOT_NULL(oq_world());
+    int32_t sx = OQ_CX + 8, sy = OQ_CY + 8;
+    int bd = Units_Spawn(OQ_BUILDER, 1, 0, sx - 300, sy);
+    ASSERT(bd >= 0);
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, sx, sy, -1, OQ_HALL, 0));
+    Unit *u = (Unit *)oq_unit(bd);
+    u->build_gx = sx - 200;
+    u->build_gy = sy;
+    int t = 0;
+    while (t < 900 && oq_unit(bd)->cmd_kind == UNIT_CMD_BUILD) { oq_ticks(1); t++; }
+    ASSERT_EQ_INT(UNIT_CMD_NONE, (int)oq_unit(bd)->cmd_kind);
+    ASSERT_EQ_INT(0, oq_frames_of(OQ_HALL));
+    oq_end();
+}
+
+/* A summons whose spot clears while its builder walks waits for the
+ * builder too (legacy:12063-12088). */
+TEST(a_summons_is_not_started_from_afar_when_its_spot_clears) {
+    ASSERT_NOT_NULL(oq_world());
+    int32_t sx = OQ_CX + 8, sy = OQ_CY + 8;
+    int s = Units_Spawn(OQ_ARCHER, 1, 0, sx, sy);
+    int bd = Units_Spawn(OQ_BUILDER, 1, 0, sx + 1000, sy + 900);
+    ASSERT(s >= 0 && bd >= 0);
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_BUILD, bd, sx, sy, -1, OQ_SOLDIER, 0));
+    ASSERT_EQ_INT(1, Units_OrderMove(s, sx + 200, sy));
+    oq_ticks(120);
+    ASSERT_EQ_INT(UNIT_CMD_BUILD, (int)oq_unit(bd)->cmd_kind);
+    ASSERT_EQ_INT(0, oq_frames_of_at(OQ_SOLDIER, sx, sy));
+    int t = 0;
+    while (t < 3000 && !oq_frames_of_at(OQ_SOLDIER, sx, sy)) { oq_ticks(1); t++; }
+    ASSERT_EQ_INT(1, oq_frames_of_at(OQ_SOLDIER, sx, sy));
+    ASSERT(oq_dist(bd, sx, sy) <= 200);
+    oq_end();
+}
+
+/* ── the pool and paid work, from the screen suite (#545) ─────────── */
+
+/* One tick the way a battle runs it: the pool summed from the units
+ * first (legacy:235842), the units, then the purse. */
+static void oq_pool_ticks(GameWorld *w, int n) {
+    for (int t = 0; t < n; t++) {
+        Units_RecomputeEconomy(w);
+        TAK_CmdQueue_Run();
+        Units_TickEngines();
+        Economy_Tick(&w->economy);
+    }
+}
+
+/* The death a lethal hit gives, for a unit with no script. */
+static void oq_kill(int h) {
+    Units_ScriptKill(h);
+    for (int t = 0; t < 900 && oq_unit(h)->alive != UNIT_ALIVE_DEAD; t++) oq_ticks(1);
+}
+
+/* The pool is the units that hold it. The original sums storage and
+ * income over a player's finished units every frame
+ * (legacy:235842-235982), so a building given away takes its share with
+ * it and one that dies takes it away. */
+TEST(the_mana_pool_follows_the_units_that_hold_it) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    /* The pool from units alone: each seat holds a barracks of store. */
+    Economy_AdjustCaps(&w->economy, 1, -1000000, 0.0f);
+    UnitDef *bd = (UnitDef *)Units_GetDef(OQ_BARRACKS);
+    bd->mogrium_storage = 500;
+    ASSERT(Units_Spawn(OQ_BARRACKS, 1, 0, OQ_CX - 300, OQ_CY) >= 0);
+    ASSERT(Units_Spawn(OQ_BARRACKS, 2, 1, OQ_CX + 300, OQ_CY) >= 0);
+    UnitDef *hd = (UnitDef *)Units_GetDef(OQ_HALL);
+    hd->mogrium_storage = 100;
+    hd->mogrium_income_per_sec = 1.0f;
+    oq_pool_ticks(w, 1);
+    int32_t cap1 = Economy_GetMaxMana(&w->economy, 1), cap2 = Economy_GetMaxMana(&w->economy, 2);
+    int32_t in1 = Economy_GetRegenRate(&w->economy, 1), in2 = Economy_GetRegenRate(&w->economy, 2);
+    int h = Units_Spawn(OQ_HALL, 1, 0, OQ_CX, OQ_CY);
+    ASSERT(h >= 0);
+    oq_pool_ticks(w, 1);
+    ASSERT_EQ_INT(cap1 + 100, Economy_GetMaxMana(&w->economy, 1));
+    ASSERT_EQ_INT(in1 + 1, Economy_GetRegenRate(&w->economy, 1));
+    Units_SetOwner(h, 2, 1);
+    oq_pool_ticks(w, 1);
+    ASSERT_EQ_INT(cap1, Economy_GetMaxMana(&w->economy, 1));
+    ASSERT_EQ_INT(cap2 + 100, Economy_GetMaxMana(&w->economy, 2));
+    ASSERT_EQ_INT(in2 + 1, Economy_GetRegenRate(&w->economy, 2));
+    oq_kill(h);
+    oq_pool_ticks(w, 2);
+    ASSERT_EQ_INT(cap1, Economy_GetMaxMana(&w->economy, 1));
+    ASSERT_EQ_INT(cap2, Economy_GetMaxMana(&w->economy, 2));
+    ASSERT_EQ_INT(in2, Economy_GetRegenRate(&w->economy, 2));
+    oq_end();
+}
+
+/* A monarch adds to its player's pool only what its death takes back:
+ * mogrium storage and income (legacy:226990-226996). Its maxmana is its
+ * own reserve, so an expendable monarch that dies leaves no cap behind,
+ * and a cap of nothing is 1, as the original floors it (legacy:235969). */
+TEST(a_dead_monarch_leaves_no_mana_in_the_pool) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    w->cfg.monarch_expendable = 1;
+    Economy_AdjustCaps(&w->economy, 1, -1000000, 0.0f);
+    UnitDef *kd = (UnitDef *)Units_GetDef(OQ_KING);
+    kd->commander = 1;
+    kd->max_mana = 400;
+    kd->mana_recharge_per_sec = 10.0f;
+    kd->mogrium_storage = 50;
+    int king = Units_Spawn(OQ_KING, 1, 0, OQ_CX, OQ_CY);
+    ASSERT(king >= 0);
+    oq_pool_ticks(w, 1);
+    ASSERT_EQ_INT(50, (int)Economy_GetMaxMana(&w->economy, 1));
+    Economy_EarnF(&w->economy, 1, 50.0f);
+    ASSERT_EQ_INT(50, (int)Economy_GetMana(&w->economy, 1));
+    oq_kill(king);
+    ASSERT_EQ_INT(UNIT_ALIVE_DEAD, oq_unit(king)->alive);
+    Units_RecomputeEconomy(w);
+    Economy_Tick(&w->economy);
+    ASSERT_EQ_INT(1, (int)Economy_GetMaxMana(&w->economy, 1));
+    ASSERT((int)Economy_GetMana(&w->economy, 1) <= 1);
+    oq_end();
+}
+
+/* A lodestone earns its income times the site's value only when it
+ * covers the whole site, and nothing when it does not
+ * (legacy:235900-235945). */
+TEST(a_lodestone_earns_from_the_whole_site_or_not_at_all) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    FeatureDef fd;
+    memset(&fd, 0, sizeof(fd));
+    strcpy(fd.name, "TestPad");
+    fd.footprint_x = 2;
+    fd.footprint_z = 2;
+    fd.sacred_site = 2.0f;
+    ASSERT_EQ_INT(1, Features_DebugSetDefs(&fd, 1));
+    const int tx = 60, tz = 60;
+    ASSERT(Features_AddInstance(w, 0, tx, tz, tx * 16 + 16, tz * 16 + 16, 0, -1) >= 0);
+    UnitDef *ld = (UnitDef *)Units_GetDef(OQ_HALL);
+    ld->footprint_x = 2;
+    ld->footprint_z = 2;
+    ld->mogrium_income_per_sec = 5.0f;
+    ASSERT_EQ_INT(0, Units_DebugSetYardmap(OQ_HALL, "SSSS"));
+    ASSERT_EQ_INT(1, ld->yardmap_sacred);
+    oq_pool_ticks(w, 1);
+    int32_t in1 = Economy_GetRegenRate(&w->economy, 1);
+    int32_t px = tx * 16 + 16, py = tz * 16 + 16;
+    int on = Units_Spawn(OQ_HALL, 1, 0, px, py);
+    ASSERT(on >= 0);
+    oq_pool_ticks(w, 1);
+    ASSERT_EQ_INT(in1 + 10, Economy_GetRegenRate(&w->economy, 1));
+    oq_kill(on);
+    oq_pool_ticks(w, 2);
+    ASSERT_EQ_INT(in1, Economy_GetRegenRate(&w->economy, 1));
+    /* Half off the site: no income at all. */
+    int half = Units_Spawn(OQ_HALL, 1, 0, px + 16, py);
+    ASSERT(half >= 0);
+    oq_pool_ticks(w, 1);
+    ASSERT_EQ_INT(in1, Economy_GetRegenRate(&w->economy, 1));
+    oq_end();
+}
+
+/* A caster's own mana starts empty and fills at its recharge rate: the
+ * original sets it to nothing when the unit is made (legacy:226669,
+ * Resource_Init at legacy:8602). */
+TEST(a_caster_starts_with_no_mana_of_its_own) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    UnitDef *kd = (UnitDef *)Units_GetDef(OQ_KING);
+    kd->max_mana = 400;
+    kd->mana_recharge_per_sec = 10.0f;
+    int king = Units_Spawn(OQ_KING, 1, 0, OQ_CX, OQ_CY);
+    ASSERT(king >= 0);
+    oq_ticks(1);
+    float cur = -1.0f, max = 0.0f;
+    ASSERT_EQ_INT(1, Units_GetMana(king, &cur, &max));
+    ASSERT(cur < 2.0f);
+    float start = cur;
+    oq_ticks(60);
+    ASSERT_EQ_INT(1, Units_GetMana(king, &cur, &max));
+    printf("(%.2f after a second, from %.2f) ", (double)cur, (double)start);
+    ASSERT(fabsf(cur - start - 10.0f) < 0.5f);
+    oq_end();
+}
+
+/* Finishing a building grows the cap and pays no mana: the original's
+ * construction step sets the health and stops (legacy:39499-39503),
+ * where ours also added the storage to what the player held. */
+TEST(finishing_a_building_raises_the_cap_and_not_the_mana) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    UnitDef *hd = (UnitDef *)Units_GetDef(OQ_HALL);
+    hd->mogrium_storage = 100;
+    /* A store to pay from while the hall goes up. */
+    UnitDef *bd = (UnitDef *)Units_GetDef(OQ_BARRACKS);
+    bd->mogrium_storage = 5000;
+    ASSERT(Units_Spawn(OQ_BARRACKS, 1, 0, OQ_CX - 300, OQ_CY) >= 0);
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 50, OQ_CY);
+    oq_pool_ticks(w, 1);
+    Economy_EarnF(&w->economy, 1, 5000.0f);
+    int frame = Units_BeginBuildingForUnit(b, OQ_HALL, OQ_CX, OQ_CY);
+    ASSERT(frame >= 0);
+    int32_t cap0 = Economy_GetMaxMana(&w->economy, 1);
+    float worst_jump = 0.0f;
+    int done = 0;
+    for (int i = 0; i < 20000 && !done; i++) {
+        float before = (float)Economy_GetMana(&w->economy, 1);
+        oq_pool_ticks(w, 1);
+        float jump = (float)Economy_GetMana(&w->economy, 1) - before;
+        if (jump > worst_jump) worst_jump = jump;
+        done = !oq_unit(frame)->under_construction;
+    }
+    ASSERT(done);
+    oq_pool_ticks(w, 1);
+    printf("(cap %d to %d, worst jump %.1f) ", cap0,
+           Economy_GetMaxMana(&w->economy, 1), (double)worst_jump);
+    ASSERT(worst_jump < 2.0f);
+    ASSERT_EQ_INT(cap0 + 100, Economy_GetMaxMana(&w->economy, 1));
+    oq_end();
+}
+
+/* Ticks until the frame's health rises above where it stood, which is
+ * the builder at work on it. */
+static int oq_work_starts(int frame) {
+    int hp0 = oq_unit(frame)->health;
+    for (int t = 0; t < 900; t++) {
+        oq_ticks(1);
+        if (oq_unit(frame)->health > hp0) return 1;
+    }
+    return 0;
+}
+
+/* A frame left alone holds for a ten second grace (legacy:9634), then
+ * loses half a build unit a frame at thirty frames a second
+ * (legacy:39534) and pays the mana back, and decays to nothing and
+ * leaves the field (legacy:9657). */
+TEST(a_frame_left_alone_waits_then_decays_and_pays_back) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    /* A long build, so five seconds of decay is a small part of it. */
+    ((UnitDef *)Units_GetDef(OQ_HALL))->buildtime = 1000.0f;
+    Economy_SpendAvailable(&w->economy, 1, 500000.0f);
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 50, OQ_CY);
+    int frame = Units_BeginBuildingForUnit(b, OQ_HALL, OQ_CX, OQ_CY);
+    ASSERT(frame >= 0);
+    ASSERT_EQ_INT(1, oq_work_starts(frame));
+    Units_SelectSingle(b);
+    Units_CommandStopSelected();
+    Units_SelectSingle(-1);
+    oq_ticks(1);
+    Units_SetHealthPercent(frame, 90);
+    int hp_before = oq_unit(frame)->health;
+    int32_t mana_before = Economy_GetMana(&w->economy, 1);
+    oq_ticks(589);
+    ASSERT_EQ_INT(hp_before, oq_unit(frame)->health);
+    oq_ticks(310);
+    /* Five seconds cost 75 build units of the whole. */
+    const Unit *u = oq_unit(frame);
+    float expect = (float)u->max_health * 75.0f / Units_GetDef(OQ_HALL)->buildtime;
+    if (expect > (float)hp_before) expect = (float)hp_before;
+    float lost = u->alive == UNIT_ALIVE_ACTIVE ? (float)(hp_before - u->health)
+                                               : (float)hp_before;
+    printf("(lost %.0f of %.0f expected) ", (double)lost, (double)expect);
+    ASSERT(lost > expect * 0.7f);
+    ASSERT(lost < expect * 1.3f);
+    ASSERT(Economy_GetMana(&w->economy, 1) > mana_before);
+    for (int i = 0; i < 40000 && oq_unit(frame)->alive == UNIT_ALIVE_ACTIVE; i++) oq_ticks(1);
+    ASSERT(oq_unit(frame)->alive != UNIT_ALIVE_ACTIVE);
+    oq_end();
+}
+
+/* An empty treasury slows a build, it never cancels one (#24). The
+ * original pays what it holds, scales that tick's progress by the share
+ * it could pay, and leaves the frame standing (legacy:39483-39496). A
+ * frame only rots once nobody is working on it. */
+TEST(a_starved_build_slows_but_never_rots) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 50, OQ_CY);
+    int frame = Units_BeginBuildingForUnit(b, OQ_HALL, OQ_CX, OQ_CY);
+    ASSERT(frame >= 0);
+    ASSERT_EQ_INT(1, oq_work_starts(frame));
+    Economy_SpendAvailable(&w->economy, 1, 1.0e9f);
+    int hp0 = oq_unit(frame)->health;
+    for (int i = 0; i < 1200 && oq_unit(frame)->alive == UNIT_ALIVE_ACTIVE; i++) oq_pool_ticks(w, 1);
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)oq_unit(frame)->alive);
+    ASSERT_EQ_INT(1, (int)oq_unit(frame)->under_construction);
+    ASSERT(oq_unit(frame)->health >= hp0);
+    /* Pay up and the same frame carries on. */
+    Economy_EarnF(&w->economy, 1, 100000.0f);
+    for (int i = 0; i < 900 && oq_unit(frame)->health <= hp0; i++) oq_pool_ticks(w, 1);
+    ASSERT(oq_unit(frame)->health > hp0);
+    oq_end();
+}
+
+/* Healing is paid for, over time, like anything else (#44). The original
+ * charges the target's cost spread over its build time, and the purse
+ * gates the worker's share: empty, the paid repair stops until it can
+ * pay again (legacy:39546-39562, legacy:236281-236286). */
+TEST(healing_spends_mana_over_time) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    Economy_SpendAvailable(&w->economy, 1, 500000.0f);
+    int s = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX, OQ_CY);
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX + 24, OQ_CY);
+    ASSERT(s >= 0 && b >= 0);
+    Units_SetHealthPercent(s, 40);
+    int hp0 = oq_unit(s)->health;
+    int32_t mana0 = Economy_GetMana(&w->economy, 1);
+    ASSERT_EQ_INT(1, Units_OrderRepair(b, s));
+    for (int i = 0; i < 1800 && Economy_GetMana(&w->economy, 1) >= mana0; i++) oq_pool_ticks(w, 1);
+    ASSERT(oq_unit(s)->health > hp0);
+    ASSERT(Economy_GetMana(&w->economy, 1) < mana0);
+    Economy_SpendAvailable(&w->economy, 1, 1.0e9f);
+    int hp_dry = oq_unit(s)->health;
+    oq_pool_ticks(w, 600);
+    /* What may carry on is the unit mending itself, which is free. */
+    const UnitDef *sd = Units_GetDef(OQ_SOLDIER);
+    float self_per_call = (sd->heal_time * 8.0f / 30.0f) / sd->buildtime *
+                          (float)oq_unit(s)->max_health;
+    int self_only = (int)(self_per_call * (600.0f / 16.0f)) + 2;
+    ASSERT(oq_unit(s)->health >= hp_dry);
+    ASSERT(oq_unit(s)->health <= hp_dry + self_only);
+    oq_end();
+}
+
+/* A repair is workertime over the target's buildtime, the build's own
+ * divisor (legacy:32674), not healtime. Standing in reach, the work
+ * starts at once and keeps that pace to full health. */
+TEST(a_builder_repairs_a_swordsman_in_its_build_time) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    UnitDef *sd = (UnitDef *)Units_GetDef(OQ_SOLDIER);
+    sd->buildtime = 1000.0f;
+    sd->heal_time = 5.0f;
+    const UnitDef *pd = Units_GetDef(OQ_BUILDER);
+    ASSERT_EQ_INT(0, pd->auras[UNIT_AURA_JOY].radius);
+    int s = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX, OQ_CY);
+    int p = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX + 24, OQ_CY);
+    ASSERT(s >= 0 && p >= 0);
+    int max_hp = oq_unit(s)->max_health;
+    Units_SetHealthPercent(s, 0);
+    ((Unit *)oq_unit(s))->health = 1;   /* test-only mutation */
+    /* The repair share, plus the free self repair the unit does itself. */
+    float repair_per_tick = (float)max_hp * pd->worker_time / (sd->buildtime * 60.0f);
+    float self_per_call = (sd->heal_time * 8.0f / 30.0f) / sd->buildtime * (float)max_hp;
+    float per_tick = repair_per_tick + self_per_call / 16.0f;
+    int expect_ticks = (int)((float)(max_hp - 1) / per_tick);
+    ASSERT(expect_ticks > 60 && expect_ticks < 60 * 20);
+    ASSERT_EQ_INT(1, Units_OrderRepair(p, s));
+    ASSERT_EQ_INT(UNIT_CMD_REPAIR, oq_unit(p)->cmd_kind);
+    ASSERT_EQ_INT(s, oq_unit(p)->target);
+    int ticks = 0;
+    while (ticks < 300 && oq_unit(s)->health < 6) { oq_ticks(1); ticks++; }
+    ASSERT(ticks > 0 && ticks <= 30);
+    /* The pace over a window where nothing clamps. */
+    int h0 = oq_unit(s)->health;
+    oq_ticks(160);
+    ticks += 160;
+    ASSERT(oq_unit(s)->health < max_hp);
+    ASSERT(fabsf((float)(oq_unit(s)->health - h0) -
+                 (160.0f * repair_per_tick + 10.0f * self_per_call)) <= 8.0f);
+    while (ticks < expect_ticks * 2 && oq_unit(s)->health < max_hp) { oq_ticks(1); ticks++; }
+    ASSERT_EQ_INT(max_hp, oq_unit(s)->health);
+    ASSERT(ticks > expect_ticks - expect_ticks / 8);
+    ASSERT(ticks < expect_ticks + expect_ticks / 8);
+    oq_end();
+}
+
+/* A barracks short of mana still trains, only slower: a trickle of a
+ * mana a second finishes the soldier, later than a full purse does. */
+TEST(a_starved_factory_still_builds_only_slower) {
+    int ticks[2] = { -1, -1 };
+    for (int pass = 0; pass < 2; pass++) {
+        GameWorld *w = oq_world();
+        ASSERT_NOT_NULL(w);
+        if (pass) Economy_SpendAvailable(&w->economy, 1, 1.0e9f);
+        int b = oq_barracks();
+        ASSERT(b >= 0);
+        ASSERT_EQ_INT(0, Units_FactoryEnqueue(b, OQ_SOLDIER));
+        for (int i = 0; i < 90000 && ticks[pass] < 0; i++) {
+            if (pass) Economy_EarnF(&w->economy, 1, 1.0f / 60.0f);
+            oq_ticks(1);
+            if (oq_count(OQ_SOLDIER) > 0) ticks[pass] = i + 1;
+        }
+        oq_end();
+    }
+    printf("(rich %d ticks, starved %d) ", ticks[0], ticks[1]);
+    ASSERT(ticks[0] > 0);
+    ASSERT(ticks[1] > 0);
+    ASSERT(ticks[1] > ticks[0] * 2);
+}
+
+/* A builder whose frame dies drops the order, walking to it or at work,
+ * as the original's build order does on a target it cannot resolve
+ * (legacy:12970-12974). A barracks whose product dies starts the next
+ * one in its queue, and at the unit limit the next one waits. */
+TEST(a_builder_whose_frame_dies_drops_the_order) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    int king = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 400, OQ_CY);
+    ASSERT(king >= 0);
+    /* Killed while the builder walks to it. */
+    int frame = Units_BeginBuildingForUnit(king, OQ_HALL, OQ_CX, OQ_CY);
+    ASSERT(frame >= 0);
+    oq_ticks(2);
+    ASSERT(oq_unit(king)->anim_state != UNIT_ANIM_BUILDING);
+    ASSERT_EQ_INT(1, Units_ScriptKill(frame));
+    oq_ticks(30);
+    ASSERT_EQ_INT(UNIT_CMD_NONE, oq_unit(king)->cmd_kind);
+    ASSERT_EQ_INT(-1, oq_unit(king)->build_target);
+    /* Killed while the builder works on it. */
+    frame = Units_BeginBuildingForUnit(king, OQ_HALL, OQ_CX, OQ_CY + 200);
+    ASSERT(frame >= 0);
+    int at_work = 0;
+    for (int t = 0; t < 60 * 30 && !at_work; t += 10) {
+        oq_ticks(10);
+        at_work = oq_unit(king)->anim_state == UNIT_ANIM_BUILDING;
+    }
+    ASSERT(at_work);
+    ASSERT_EQ_INT(1, Units_ScriptKill(frame));
+    oq_ticks(30);
+    ASSERT_EQ_INT(UNIT_CMD_NONE, oq_unit(king)->cmd_kind);
+    ASSERT_EQ_INT(-1, oq_unit(king)->build_target);
+    /* The barracks' first product dies, the second takes its place. */
+    int b = oq_barracks();
+    ASSERT(b >= 0);
+    ASSERT_EQ_INT(0, Units_FactoryEnqueue(b, OQ_SOLDIER));
+    ASSERT_EQ_INT(0, Units_FactoryEnqueue(b, OQ_SOLDIER));
+    ASSERT_EQ_INT(1, Units_FactoryQueueCount(b));
+    oq_ticks(2);
+    int product = oq_unit(b)->build_target;
+    ASSERT(product >= 0);
+    ASSERT_EQ_INT(1, Units_ScriptKill(product));
+    oq_ticks(30);
+    ASSERT_EQ_INT(0, Units_FactoryQueueCount(b));
+    ASSERT_EQ_INT(UNIT_CMD_BUILD, oq_unit(b)->cmd_kind);
+    int second = oq_unit(b)->build_target;
+    ASSERT(second >= 0);
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, oq_unit(second)->alive);
+    ASSERT_EQ_INT(1, oq_unit(second)->under_construction);
+    /* A product with no room keeps its place in the queue. */
+    w->cfg.units_per_side = 1;
+    ASSERT_EQ_INT(0, Units_FactoryEnqueue(b, OQ_SOLDIER));
+    ASSERT_EQ_INT(1, Units_FactoryQueueCount(b));
+    ASSERT_EQ_INT(1, Units_ScriptKill(second));
+    oq_ticks(30);
+    ASSERT_EQ_INT(1, Units_FactoryQueueCount(b));
+    ASSERT_EQ_INT(UNIT_CMD_NONE, oq_unit(b)->cmd_kind);
+    oq_end();
+}
+
+/* An ally's unit is not something to attack. The cursor over one is the
+ * select hand, not the sword, and a click on one sends no attack. */
+TEST(an_allied_unit_is_not_an_attack_target) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    /* Two seats on one team, and a third on its own. */
+    w->cfg.players[0].team = 1;
+    w->cfg.players[1].team = 1;
+    w->cfg.players[2].team = 2;
+    int mine = Units_Spawn(OQ_BOW, 1, 0, OQ_CX, OQ_CY);
+    int ally = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX + 60, OQ_CY);
+    int foe = Units_Spawn(OQ_SOLDIER, 3, 2, OQ_CX + 120, OQ_CY);
+    ASSERT(mine >= 0 && ally >= 0 && foe >= 0);
+    /* Holding fire, so only a click can send it at anyone. */
+    Units_DebugSetAggro(mine, UNIT_AGGRO_PASSIVE);
+    ASSERT_EQ_INT(0, Units_PlayersAreEnemies(1, 2));
+    ASSERT_EQ_INT(1, Units_PlayersAreEnemies(1, 3));
+    Units_SelectSingle(mine);
+    ASSERT_EQ_INT(HUD_CMD_ATTACK, InGame_HoverCursorOn(foe, OQ_CX + 120, OQ_CY));
+    ASSERT_EQ_INT(HUD_CUR_SELECT, InGame_HoverCursorOn(ally, OQ_CX + 60, OQ_CY));
+    InGame_WorldClickOn(OQ_CX + 60, OQ_CY, ally, 0);
+    oq_ticks(1);
+    printf("(after click cmd=%d target=%d) ", (int)oq_unit(mine)->cmd_kind,
+           (int)oq_unit(mine)->target);
+    ASSERT(oq_unit(mine)->cmd_kind != UNIT_CMD_ATTACK);
+    /* The ally is inspected instead, and the same click on the foe,
+     * with our archer selected again, is an attack. */
+    int n_sel = 0;
+    const int *sel = Units_GetSelection(&n_sel);
+    ASSERT_EQ_INT(1, n_sel);
+    ASSERT_EQ_INT(ally, sel[0]);
+    Units_SelectSingle(mine);
+    InGame_WorldClickOn(OQ_CX + 120, OQ_CY, foe, 0);
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_CMD_ATTACK, oq_unit(mine)->cmd_kind);
+    ASSERT_EQ_INT(foe, oq_unit(mine)->target);
+    oq_end();
+}
+
+/* The broom reaches a building of ours and nothing else. An ally's
+ * building, an enemy's building and a unit that walks, our own monarch
+ * here, are all refused, so the sweep cannot be used as a weapon that pays
+ * you the target's build cost. */
+TEST(the_sweep_takes_only_a_building_we_own) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    w->allied[1][2] = w->allied[2][1] = 1;
+    UnitDef *bd = (UnitDef *)Units_GetDef(OQ_BUILDER);
+    bd->cap_flags |= UNIT_CAP_RECLAIM;
+    ASSERT(Units_GetDef(OQ_KING)->max_velocity > 0.0f);
+    int bh = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX, OQ_CY);
+    ASSERT(bh >= 0);
+    static const int ring[4][2] = { {128, 0}, {-128, 0}, {0, 128}, {0, -128} };
+    static const int seats[4] = { 1, 2, 3, 1 };
+    static const int allowed[4] = { 1, 0, 0, 0 };
+    int probe[4], took[4] = { 0, 0, 0, 0 };
+    for (int k = 0; k < 4; k++) {
+        probe[k] = Units_Spawn(k == 3 ? OQ_KING : OQ_HALL, seats[k], seats[k] - 1,
+                               OQ_CX + ring[k][0], OQ_CY + ring[k][1]);
+        ASSERT(probe[k] >= 0);
+    }
+    for (int k = 0; k < 4; k++) {
+        Units_SelectSingle(bh);
+        Units_CommandStopSelected();
+        TAK_CmdQueue_Run();
+        HUD_SetCommandMode(HUD_CMD_CLEAR);
+        InGame_WorldClickOn(OQ_CX + ring[k][0], OQ_CY + ring[k][1], probe[k], 0);
+        TAK_CmdQueue_Run();
+        took[k] = oq_unit(bh)->cmd_kind == UNIT_CMD_RECLAIM && oq_unit(bh)->target == probe[k];
+        printf("(%d: cmd %d target %d) ", k, (int)oq_unit(bh)->cmd_kind,
+               (int)oq_unit(bh)->target);
+    }
+    for (int k = 0; k < 4; k++) ASSERT_EQ_INT(allowed[k], took[k]);
+    oq_end();
+}
+
+/* ── sweeps, bodies and script edges, from the screen suite (#545) ── */
+
+enum { OQ_TREE = 0, OQ_BODY };
+
+/* A tree that blocks and holds mana, and the soldier's body, which
+ * blocks, can be swept or raised and rots in rot frames (0 never). */
+static void oq_sweep_defs(int rot) {
+    FeatureDef fd[2];
+    memset(fd, 0, sizeof fd);
+    strncpy(fd[OQ_TREE].name, "TESTTREE", sizeof(fd[0].name) - 1);
+    strncpy(fd[OQ_BODY].name, "TESTSWORD_dead", sizeof(fd[0].name) - 1);
+    for (int k = 0; k < 2; k++) {
+        fd[k].footprint_x = 1;
+        fd[k].footprint_z = 1;
+        fd[k].blocking = 1;
+        fd[k].reclaimable = 1;
+    }
+    fd[OQ_TREE].damage = 6000;
+    fd[OQ_TREE].energy = 250.0f;
+    fd[OQ_BODY].damage = 12000;
+    fd[OQ_BODY].resurrectable = 1;
+    fd[OQ_BODY].decompose_time = rot;
+    Features_DebugSetDefs(fd, 2);
+    UnitDef *sd = (UnitDef *)Units_GetDef(OQ_SOLDIER);
+    strncpy(sd->corpse, "TESTSWORD_dead", sizeof(sd->corpse) - 1);
+    ((UnitDef *)Units_GetDef(OQ_BUILDER))->cap_flags |= UNIT_CAP_RECLAIM;
+}
+
+/* Whatever feature stands on a cell, or -1. */
+static int oq_feature_on(const GameWorld *w, int cell_x, int cell_z) {
+    for (int i = 0; i < w->feature_count; i++)
+        if ((int)w->features[i].tile_x == cell_x && (int)w->features[i].tile_z == cell_z)
+            return i;
+    return -1;
+}
+
+/* A soldier of the player's killed where it stands, its body left. */
+static int oq_body(int player, int32_t x, int32_t y) {
+    int h = Units_Spawn(OQ_SOLDIER, player, player - 1, x, y);
+    return h >= 0 ? Units_DebugLeaveCorpse(h) : -1;
+}
+
+/* A sweep takes a frame for each energy the feature holds, paying it
+ * back as it goes, then whites it out and opens the cell when the fade ends
+ * (legacy:32288-32320, legacy:32366-32396, legacy:127332). Our own
+ * building pays its cost (D-015). */
+TEST(reclaim_clears_feature_and_pays_mana) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    oq_sweep_defs(0);
+    const int tx = 60, tz = 60;
+    const int32_t fx = tx * 16 + 8, fy = tz * 16 + 8;
+    ASSERT(Features_AddInstance(w, OQ_TREE, tx, tz, fx, fy, 0, -1) >= 0);
+    ASSERT_EQ_INT(0, Terrain_IsWalkable(w, fx, fy, 255));
+    /* An empty purse, so it holds only what the sweep pays. */
+    Economy_SpendAvailable(&w->economy, 1, 1.0e9f);
+    ASSERT_EQ_INT(0, Economy_GetMana(&w->economy, 1));
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, fx + 192, fy);
+    ASSERT(b >= 0);
+    Units_SelectSingle(b);
+    ASSERT_EQ_INT(1, Units_CommandReclaimFeatureSelected(fx, fy));
+    ASSERT_EQ_INT(UNIT_CMD_RECLAIM, oq_unit(b)->cmd_kind);
+    ASSERT_EQ_INT(-1, oq_unit(b)->target);
+    ASSERT_EQ_INT(tx, oq_unit(b)->reclaim_tile_x);
+    /* A frame of the original's for each of its 250 energy, whatever the
+     * builder, once it stands at the tree. */
+    const FeatureDef *fd = Features_GetByIndex(OQ_TREE);
+    const int work = (int)(fd->energy * FEATURE_SWEEP_TICKS_PER_ENERGY);
+    int before = w->feature_count, at = 0, gone = 0;
+    for (int t = 1; t <= 3000 && !gone; t++) {
+        oq_ticks(1);
+        if (!at && oq_unit(b)->anim_state == UNIT_ANIM_BUILDING) at = t;
+        if (Features_FindReclaimableAt(w, fx, fy) < 0) gone = t;
+    }
+    int32_t mana = Economy_GetMana(&w->economy, 1);
+    printf("(at work %d, gone %d, work %d ticks, paid %d) ", at, gone, work, mana);
+    ASSERT(at > 0);
+    ASSERT(gone - at >= work - 1);
+    ASSERT(gone - at <= work + 1);
+    /* Done, it whites out and keeps its cell through the fade, then goes
+     * and opens it. */
+    ASSERT_EQ_INT(before, w->feature_count);
+    ASSERT_EQ_INT(FEATURE_SWEPT_TICKS - 1, Features_InstanceSwept(w, oq_feature_on(w, tx, tz)));
+    ASSERT_EQ_INT(0, Terrain_IsWalkable(w, fx, fy, 255));
+    oq_ticks(FEATURE_SWEPT_TICKS - 2);
+    ASSERT_EQ_INT(before, w->feature_count);
+    oq_ticks(1);
+    ASSERT_EQ_INT(before - 1, w->feature_count);
+    ASSERT_EQ_INT(-1, oq_feature_on(w, tx, tz));
+    ASSERT_EQ_INT(1, Terrain_IsWalkable(w, fx, fy, 255));
+    ASSERT_EQ_INT(UNIT_CMD_NONE, oq_unit(b)->cmd_kind);
+    ASSERT_EQ_INT(-1, oq_unit(b)->reclaim_tile_x);
+    ASSERT(mana >= (int32_t)(fd->energy * 0.9f));
+    ASSERT(mana <= (int32_t)(fd->energy * 1.1f) + 1);
+
+    /* A hall of ours, swept, gives its build cost back. */
+    ((UnitDef *)Units_GetDef(OQ_HALL))->build_cost = 400;
+    int hall = Units_Spawn(OQ_HALL, 1, 0, fx + 8, fy + 96);
+    ASSERT(hall >= 0);
+    Economy_SpendAvailable(&w->economy, 1, 1.0e9f);
+    Units_SelectSingle(b);
+    Units_CommandReclaimSelected(hall);
+    ASSERT_EQ_INT(UNIT_CMD_RECLAIM, oq_unit(b)->cmd_kind);
+    ASSERT_EQ_INT(hall, oq_unit(b)->target);
+    for (int t = 0; t < 6000 && oq_unit(hall)->alive == UNIT_ALIVE_ACTIVE; t++) oq_ticks(1);
+    ASSERT(oq_unit(hall)->alive != UNIT_ALIVE_ACTIVE);
+    int32_t back = Economy_GetMana(&w->economy, 1);
+    printf("(hall gave %d of 400) ", back);
+    ASSERT(back >= 340);
+    ASSERT(back <= 401);
+    oq_end();
+}
+
+/* A live unit none of the three named, or -1: the one a raise made. */
+static int oq_other_unit(int a, int b, int c) {
+    int count = 0;
+    const Unit *units = Units_GetActive(&count);
+    for (int i = 0; i < count; i++)
+        if (units[i].alive == UNIT_ALIVE_ACTIVE && i != a && i != b && i != c) return i;
+    return -1;
+}
+
+/* Each step a sweeper works on a body restarts its rot countdown
+ * (legacy:32394), so a body that would rot before the work is done is
+ * fresh when the sweep takes it. The shipped bodies hold no energy and
+ * go at once, so this one is given some to make the work last. */
+TEST(the_sweep_clears_a_corpse_and_keeps_it_from_rotting) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    /* 320 ticks to rot: longer than the walk, shorter than walk and work. */
+    const int rot = 160;
+    oq_sweep_defs(rot);
+    FeatureDef *bd = (FeatureDef *)Features_GetByIndex(OQ_BODY);
+    bd->energy = 200.0f;
+    /* Room in the purse, so a payment would show. */
+    Economy_SpendAvailable(&w->economy, 1, 500000.0f);
+    const int tx = 60, tz = 60;
+    const int32_t cx = tx * 16 + 8, cy = tz * 16 + 8;
+    ASSERT(oq_body(1, cx, cy) >= 0);
+    /* A second body nobody touches, the clock the sweep has to beat. */
+    ASSERT(oq_body(1, cx, cy + 400) >= 0);
+    int ci = oq_feature_on(w, tx, tz);
+    ASSERT(ci >= 0);
+    ASSERT_EQ_INT(OQ_BODY, (int)w->features[ci].global_idx);
+    int32_t fx = 0, fy = 0;
+    ASSERT_EQ_INT(0, Features_InstanceCentre(w, ci, &fx, &fy));
+    ASSERT_EQ_INT(0, Terrain_IsWalkable(w, cx, cy, 255));
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, cx + 192, cy);
+    ASSERT(b >= 0);
+    Units_SelectSingle(b);
+    ASSERT_EQ_INT(1, Units_CommandReclaimFeatureSelected(fx, fy));
+    ASSERT_EQ_INT(UNIT_CMD_RECLAIM, oq_unit(b)->cmd_kind);
+    ASSERT_EQ_INT(tx, oq_unit(b)->reclaim_tile_x);
+    const int work = (int)(bd->energy * FEATURE_SWEEP_TICKS_PER_ENERGY);
+    int32_t mana0 = Economy_GetMana(&w->economy, 1);
+    int at = 0, swept = 0, gone = 0, left = -1, lone_rots = 0;
+    for (int t = 1; t <= 3000 && !gone; t++) {
+        oq_ticks(1);
+        if (!at && oq_unit(b)->anim_state == UNIT_ANIM_BUILDING) at = t;
+        int now = oq_feature_on(w, tx, tz);
+        if (now < 0) gone = t;
+        else left = Features_InstanceDecomposeTicks(w, now);
+        /* The work ends where the fade starts, not where the body goes. */
+        if (!swept && now >= 0 && Features_InstanceSwept(w, now)) swept = t;
+        int lone = oq_feature_on(w, tx, tz + 25);
+        if (!lone_rots && (lone < 0 || Features_InstanceSinkTicks(w, lone) > 0))
+            lone_rots = t;
+    }
+    printf("(at work %d, swept %d, gone %d, work %d, the other rots at %d, %d left) ",
+           at, swept, gone, work, lone_rots, left);
+    /* Swept, not raised: nobody stands up from the body. */
+    ASSERT_EQ_INT(-1, oq_other_unit(b, -1, -1));
+    ASSERT(at > 0);
+    ASSERT(swept > 0 && gone > swept);
+    ASSERT(swept - at >= work - 1);
+    ASSERT(lone_rots > at && lone_rots < swept);
+    ASSERT(left >= rot * 2 - 2);
+    ASSERT_EQ_INT(1, Terrain_IsWalkable(w, cx, cy, 255));
+    ASSERT_EQ_INT(UNIT_CMD_NONE, oq_unit(b)->cmd_kind);
+    ASSERT_EQ_INT(-1, oq_unit(b)->reclaim_tile_x);
+    ASSERT(Economy_GetMana(&w->economy, 1) - mana0 >= 199);
+
+    /* A body with no energy, as every shipped one, is swept the tick the
+     * work starts and pays nothing. */
+    bd->energy = 0.0f;
+    ASSERT(oq_body(1, cx, cy) >= 0);
+    ASSERT_EQ_INT(1, Units_CommandReclaimFeatureSelected(fx, fy));
+    mana0 = Economy_GetMana(&w->economy, 1);
+    at = 0;
+    swept = 0;
+    for (int t = 1; t <= 600 && !swept; t++) {
+        oq_ticks(1);
+        if (!at && oq_unit(b)->anim_state == UNIT_ANIM_BUILDING) at = t;
+        int now = oq_feature_on(w, tx, tz);
+        if (now >= 0 && Features_InstanceSwept(w, now)) swept = t;
+    }
+    printf("(no energy: at work %d, swept %d) ", at, swept);
+    ASSERT(at > 0);
+    ASSERT(swept > 0);
+    ASSERT(swept - at <= 1);
+    ASSERT_EQ_INT(mana0, Economy_GetMana(&w->economy, 1));
+    oq_end();
+}
+
+/* A body the selection can raise shows the revive cursor, the sweep armed
+ * or not, and a plain click raises it (legacy:186695-186735). A unit that
+ * cannot raise, no selection or unexplored ground shows none. */
+TEST(the_revive_cursor_shows_over_a_body_the_selection_can_raise) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    oq_sweep_defs(0);
+    UnitDef *kd = (UnitDef *)Units_GetDef(OQ_KING);
+    kd->cap_flags |= UNIT_CAP_RESURRECT;
+    kd->worker_time = 60.0f;
+    kd->build_distance = 32;
+    const int32_t cx = 60 * 16 + 8, cy = 60 * 16 + 8;
+    int raiser = Units_Spawn(OQ_KING, 1, 0, cx + 110, cy);
+    int ci = oq_body(2, cx, cy);
+    int builder = Units_Spawn(OQ_BUILDER, 1, 0, cx + 110, cy + 60);
+    int sword = Units_Spawn(OQ_SOLDIER, 1, 0, cx + 140, cy + 60);
+    ASSERT(raiser >= 0 && ci >= 0 && builder >= 0 && sword >= 0);
+    int32_t fx = 0, fy = 0;
+    ASSERT_EQ_INT(0, Features_InstanceCentre(w, ci, &fx, &fy));
+    /* The body is pointed at where it is drawn, lifted by the ground (#106). */
+    const int32_t sy = oq_drawn_y(w, fx, fy, 0.0f);
+    Units_SelectSingle(-1);
+    ASSERT(InGame_HoverCursorAt(fx, sy) != HUD_CUR_REVIVE);
+    Units_SelectSingle(raiser);
+    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_HoverCursorAt(fx, sy));
+    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_CommandCursorAt(HUD_CMD_CLEAR, fx, sy));
+    ASSERT_EQ_INT(HUD_CMD_MOVE, InGame_CommandCursorAt(HUD_CMD_MOVE, fx, sy));
+
+    /* A builder sweeps bodies but cannot raise them, and a soldier
+     * clicked there with it walks there. */
+    Units_SelectSingle(builder);
+    ASSERT_EQ_INT(HUD_CMD_CLEAR, InGame_HoverCursorAt(fx, sy));
+    ASSERT_EQ_INT(HUD_CMD_CLEAR, InGame_CommandCursorAt(HUD_CMD_CLEAR, fx, sy));
+    Units_SelectAdd(sword);
+    InGame_WorldClick(fx, sy, 0);
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_CMD_RECLAIM, oq_unit(builder)->cmd_kind);
+    ASSERT_EQ_INT(UNIT_CMD_MOVE, oq_unit(sword)->cmd_kind);
+    Units_CommandStopSelected();
+    oq_ticks(1);
+    Units_SelectAdd(raiser);
+    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_HoverCursorAt(fx, sy));
+
+    /* A raiser of the body's own side sees it the same way. */
+    Units_SetOwner(raiser, 2, 1);
+    Units_SetLocalPlayer(2);
+    Units_SelectSingle(raiser);
+    Fog_Update(w, 2);
+    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_HoverCursorAt(fx, sy));
+    Units_SetOwner(raiser, 1, 0);
+    Units_SetLocalPlayer(1);
+
+    /* Ground player 1 has not explored hides what lies there. */
+    Units_SelectSingle(raiser);
+    w->cfg.line_of_sight = 1;
+    ASSERT_EQ_INT(0, Fog_Init(w));
+    Fog_Update(w, 1);
+    ASSERT_NOT_NULL(w->fog_layers[1]);
+    ASSERT(w->fog_cell_px > 0);
+    /* The body's ground falls on its picture row. */
+    int32_t row = fy - Terrain_SampleHeight(w, fx, fy) / 2;
+    uint8_t *cell = &w->fog_layers[1][(row / w->fog_cell_px) * w->fog_w + fx / w->fog_cell_px];
+    *cell = TAK_FOG_UNEXPLORED;
+    ASSERT_EQ_INT(TAK_FOG_UNEXPLORED, Fog_GroundStateAt(w, 1, fx, fy));
+    ASSERT(InGame_HoverCursorAt(fx, sy) != HUD_CUR_REVIVE);
+    *cell = TAK_FOG_VISIBLE;
+
+    /* A plain click on the body raises it. */
+    ASSERT_EQ_INT(HUD_CUR_REVIVE, InGame_HoverCursorAt(fx, sy));
+    InGame_WorldClick(fx, sy, 0);
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_CMD_RESURRECT, oq_unit(raiser)->cmd_kind);
+    int raised = -1;
+    for (int t = 0; t < 6000 && raised < 0; t++) {
+        oq_ticks(1);
+        raised = oq_other_unit(raiser, builder, sword);
+    }
+    printf("(raised by click as %d) ", raised);
+    ASSERT(raised >= 0);
+    ASSERT_EQ_INT(OQ_SOLDIER, (int)oq_unit(raised)->def_idx);
+    ASSERT_EQ_INT(1, (int)oq_unit(raised)->player_id);
+    oq_end();
+}
+
+/* Edge entry points run once per edge on a script that has them
+ * (docs/notes/2026-09-09-cob-entry-points.md): StartBuilding (legacy:9435),
+ * StopBuilding (legacy:236408, legacy:9290), StartMoving and StopMoving. */
+TEST(cob_entry_points_fire_once) {
+    ASSERT_NOT_NULL(oq_world());
+    /* Each entry point returns at once, so its thread ends before the next tick. */
+    static const uint32_t ret[] = { 0x10065000u };
+    static const char *const edges[] = { "StartBuilding", "StopBuilding",
+                                          "StartMoving", "StopMoving" };
+    static const uint32_t at[] = { 0, 0, 0, 0 };
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(OQ_BUILDER, ret, 1, edges, at, 4));
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(OQ_SOLDIER, ret, 1, edges, at, 4));
+    /* A long build, so a second StartBuilding would have room to fire. */
+    ((UnitDef *)Units_GetDef(OQ_HALL))->buildtime = 1000.0f;
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 200, OQ_CY);
+    ASSERT(b >= 0);
+    ASSERT_NOT_NULL(oq_unit(b)->cob);
+    int frame = Units_BeginBuildingForUnit(b, OQ_HALL, OQ_CX, OQ_CY);
+    ASSERT(frame >= 0);
+    /* Nothing while it walks to the site. */
+    int building = 0, walk = 0;
+    for (int t = 0; t < 2400 && !building; t++) {
+        oq_ticks(1);
+        building = oq_unit(b)->anim_state == UNIT_ANIM_BUILDING;
+        if (!building) {
+            walk = t + 1;
+            ASSERT_EQ_INT(0, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_START_BUILDING));
+        }
+    }
+    ASSERT(building);
+    ASSERT(walk > 60);
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_START_BUILDING));
+    ASSERT_EQ_INT(0, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_STOP_BUILDING));
+    oq_ticks(320);
+    ASSERT_EQ_INT(UNIT_ANIM_BUILDING, (int)oq_unit(b)->anim_state);
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_START_BUILDING));
+    ASSERT_EQ_INT(0, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_STOP_BUILDING));
+    /* Run it out: leaving the state fires one StopBuilding. */
+    for (int t = 0; t < 7200 && oq_unit(b)->anim_state == UNIT_ANIM_BUILDING; t++)
+        oq_ticks(1);
+    ASSERT(oq_unit(b)->anim_state != UNIT_ANIM_BUILDING);
+    ASSERT_EQ_INT(0, (int)oq_unit(frame)->under_construction);
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_START_BUILDING));
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(b, UNIT_SCRIPT_EV_STOP_BUILDING));
+
+    /* A fresh walker, so the walk to the site does not count. */
+    int m = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 240, OQ_CY + 240);
+    ASSERT(m >= 0);
+    ASSERT_NOT_NULL(oq_unit(m)->cob);
+    oq_ticks(30);
+    ASSERT_EQ_INT(0, Units_DebugScriptEventCount(m, UNIT_SCRIPT_EV_START_MOVING));
+    Units_CommandMoveUnit(m, OQ_CX + 400, OQ_CY + 240);
+    int moved = 0, stopped = 0;
+    for (int t = 0; t < 3600 && !stopped; t++) {
+        oq_ticks(1);
+        if (oq_unit(m)->anim_state == UNIT_ANIM_MOVING) moved = 1;
+        else if (moved) stopped = 1;
+    }
+    ASSERT(moved);
+    ASSERT(stopped);
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(m, UNIT_SCRIPT_EV_START_MOVING));
+    ASSERT_EQ_INT(1, Units_DebugScriptEventCount(m, UNIT_SCRIPT_EV_STOP_MOVING));
     oq_end();
 }
 
@@ -2550,6 +3996,7 @@ int main(int argc, char **argv) {
     RUN(a_barracks_trains_on_after_stop);
     RUN(a_barracks_trains_on_after_a_guard_order);
     RUN(a_barracks_at_the_unit_limit_waits_and_goes_on);
+    RUN(a_type_at_its_total_allowed_is_not_made);
     RUN(a_soldier_another_builder_finished_goes_to_the_rally_point);
     RUN(a_soldier_carries_the_barracks_standing_orders);
     RUN(shift_adds_five_and_a_right_click_takes_the_last_first);
@@ -2580,6 +4027,7 @@ int main(int argc, char **argv) {
     RUN(a_limited_builder_helps_a_frame_on_its_list);
     RUN(a_builder_does_not_help_an_allys_frame);
     RUN(the_hammer_shows_only_for_a_helper_that_could_build_it);
+    RUN(the_heal_cursor_shows_over_a_damaged_unit_a_walker_could_mend);
     RUN(a_frame_nobody_selected_can_help_shows_no_select_hand);
     RUN(a_click_on_a_frame_sends_the_helpers_and_walks_the_rest);
     RUN(a_guard_helps_its_builder_build_and_guards_again);
@@ -2595,6 +4043,7 @@ int main(int argc, char **argv) {
     RUN(a_dequeue_takes_a_builders_build_orders_of_the_def);
     RUN(a_right_click_on_a_builders_button_drops_that_kind);
     RUN(a_right_click_drops_the_hall_in_hand_and_leaves_its_frame);
+    RUN(a_frames_create_waits_until_it_is_finished);
     RUN(the_shift_overlay_plans_a_mixed_queue);
     RUN(a_patrol_in_hand_closes_through_its_start);
     RUN(the_shift_overlay_shows_a_barracks_rally);
@@ -2606,6 +4055,7 @@ int main(int argc, char **argv) {
     RUN(only_a_weapon_that_can_take_a_flyer_attacks_it);
     RUN(ctrl_z_selects_every_unit_of_a_type_the_selection_holds);
     RUN(ctrl_letters_select_by_category_and_ctrl_a_takes_all);
+    RUN(m_on_a_box_drag_leaves_the_monarch_out);
     RUN(ctrl_shift_digit_adds_a_group_to_the_selection);
     RUN(ctrl_u_selects_your_units_in_the_view);
     RUN(ctrl_on_a_builders_unit_button_summons_without_end);
@@ -2629,5 +4079,30 @@ int main(int argc, char **argv) {
     RUN(the_computers_summons_site_is_one_no_unit_stands_on);
     RUN(a_flyer_in_the_air_stands_on_no_site);
     RUN(a_summons_under_a_flyer_in_the_air_goes_up_at_once);
+    RUN(a_build_order_puts_up_no_frame_until_its_builder_arrives);
+    RUN(a_site_nobody_has_begun_blocks_nobody);
+    RUN(a_second_builder_sent_to_a_site_joins_the_first);
+    RUN(a_builder_standing_on_its_site_steps_off_to_raise_it);
+    RUN(a_wide_builder_standing_on_a_small_site_steps_off_to_raise_it);
+    RUN(a_building_waits_for_a_soldier_on_its_site);
+    RUN(a_builder_whose_walk_ends_out_of_reach_drops_the_order);
+    RUN(a_summons_is_not_started_from_afar_when_its_spot_clears);
+    RUN(the_mana_pool_follows_the_units_that_hold_it);
+    RUN(a_dead_monarch_leaves_no_mana_in_the_pool);
+    RUN(a_lodestone_earns_from_the_whole_site_or_not_at_all);
+    RUN(a_caster_starts_with_no_mana_of_its_own);
+    RUN(finishing_a_building_raises_the_cap_and_not_the_mana);
+    RUN(a_frame_left_alone_waits_then_decays_and_pays_back);
+    RUN(a_starved_build_slows_but_never_rots);
+    RUN(healing_spends_mana_over_time);
+    RUN(a_builder_repairs_a_swordsman_in_its_build_time);
+    RUN(a_starved_factory_still_builds_only_slower);
+    RUN(a_builder_whose_frame_dies_drops_the_order);
+    RUN(an_allied_unit_is_not_an_attack_target);
+    RUN(the_sweep_takes_only_a_building_we_own);
+    RUN(reclaim_clears_feature_and_pays_mana);
+    RUN(the_sweep_clears_a_corpse_and_keeps_it_from_rotting);
+    RUN(the_revive_cursor_shows_over_a_body_the_selection_can_raise);
+    RUN(cob_entry_points_fire_once);
     TEST_REPORT();
 }

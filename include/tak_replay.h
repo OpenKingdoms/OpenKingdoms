@@ -33,8 +33,12 @@
  */
 
 #define TAK_REPLAY_EXT          ".okreplay"
-#define TAK_REPLAY_VERSION      1
-#define TAK_REPLAY_HEADER_BYTES 576
+/* 2: the battle's sim enhancements before the checksum. A format 1
+ * header, four bytes shorter, still reads and plays the original's
+ * rules. */
+#define TAK_REPLAY_VERSION      2
+#define TAK_REPLAY_HEADER_BYTES 580
+#define TAK_REPLAY_HEADER_V1_BYTES 576
 /* A recording stops taking commands here. Hours of a busy match fit in
  * a few megabytes, so this is a guard, not a limit anyone meets. */
 #define TAK_REPLAY_MAX_BYTES    (16u * 1024u * 1024u)
@@ -58,13 +62,21 @@
 enum {
     TAK_REPLAYF_MATCH    = 0x01,   /* recorded in a multiplayer match */
     TAK_REPLAYF_MAP_FP   = 0x02,   /* map_fp holds the map's fingerprint */
-    TAK_REPLAYF_FINISHED = 0x04    /* the recording closed; set on close */
+    TAK_REPLAYF_FINISHED = 0x04,   /* the recording closed; set on close */
+    /* The battle read its models from the archives alone, as a match
+     * does and as any battle does with none in the game folder's
+     * objects3d. */
+    TAK_REPLAYF_ARCHIVE_MODELS = 0x08,
+    /* The match's Use Map Script, which is cfg.map_script. */
+    TAK_REPLAYF_MAP_SCRIPT = 0x10
 };
 
 typedef struct TAK_ReplayHeader {
     uint16_t version;
     uint32_t engine_build_id;
     uint64_t data_schema;
+    /* The content hash, with the game folder models' hash folded in by
+     * XOR for a battle that read them. */
     uint64_t data_content;
     uint64_t data_group[TAK_DATA_GROUP_COUNT];
     uint8_t  map_fp[32];

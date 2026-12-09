@@ -38,9 +38,9 @@
 /* One more for the listener, which sits at index 0 of the wait set. */
 #define WAIT_SLOTS  (MAX_CONNS + 1)
 
-/* Each room keeps a turn log for reconnect and replay, and a rejoin
- * replays it from the first turn, so it has to hold a whole game: about
- * an hour of an eight seat match at 20 turns a second. */
+/* Each room keeps a window of its turn log for catch ups. A client that
+ * takes snapshots rejoins from one, so the window need not hold the
+ * whole game: this is about an hour of a busy eight seat match. */
 #define LOG_ARENA_PER_ROOM   (4u << 20)
 #define LOG_ENTRIES_PER_ROOM 131072u
 
@@ -113,6 +113,12 @@ static int tx_send(void *ctx, TAK_ConnId id, const uint8_t *frame, size_t len) {
         return -1;
     }
     return 0;
+}
+
+static size_t tx_queued(void *ctx, TAK_ConnId id) {
+    (void)ctx;
+    Conn *c = conn_by_id(id);
+    return c ? c->ws.out_len : 0;
 }
 
 static void tx_close(void *ctx, TAK_ConnId id) {
@@ -453,9 +459,11 @@ int main(int argc, char **argv) {
     for (int i = 0; i < MAX_CONNS; i++) g_server.conn[i].sock = TAK_INVALID_SOCKET;
 
     TAK_NetTransport tx;
+    memset(&tx, 0, sizeof tx);
     tx.ctx = NULL;
     tx.send = tx_send;
     tx.close = tx_close;
+    tx.queued = tx_queued;
     TAK_Relay_Init(&g_server.relay, &cfg, tx,
                    g_log_arena, sizeof g_log_arena,
                    g_log_entries,

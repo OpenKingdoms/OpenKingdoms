@@ -437,21 +437,98 @@ check('the page chooses the mod set a room needs, and says why it stays', async 
   assert.deepStrictEqual([got.then, got.told], [null, []]);
 });
 
+check('a stored file read in slices comes back whole, its bytes counted as they come', async () => {
+  function fakeFile(bytes) {
+    return { size: bytes.length,
+             arrayBuffer: () => Promise.resolve(bytes.slice().buffer),
+             slice: (a, b) => fakeFile(bytes.subarray(a, b)) };
+  }
+  const readWhole = new Function('READ_SLICE', 'storedStop', functionSource('readWhole') + 'return readWhole;')(1000, false);
+  const src = new Uint8Array(4500);
+  for (let i = 0; i < src.length; i++) src[i] = (i * 7) & 255;
+  const steps = [];
+  const got = await readWhole(fakeFile(src), (n) => steps.push(n));
+  assert.deepStrictEqual(Array.from(got), Array.from(src));
+  assert.deepStrictEqual(steps, [1000, 1000, 1000, 1000, 500]);
+  const small = await readWhole(fakeFile(src.subarray(0, 10)), (n) => steps.push(n));
+  assert.strictEqual(small.length, 10);
+});
+
 check('mods kept in storage without the game files do not pass for them', async () => {
   async function kept(entries) {
     const isArchive = new Function(functionSource('isArchive') + 'return isArchive;')();
-    const tryCache = new Function('opfsDir', 'cacheEntries', 'picker', 'say', 'lazyFile', 'writeGame',
-      'MODELS', 'DATA', 'console', 'isArchive', functionSource('tryCache') + 'return tryCache;')(
-      () => Promise.resolve({}), () => Promise.resolve(entries), {}, () => {}, () => {}, () => {},
-      'models3d', '/data', { log() {}, warn() {} }, isArchive);
-    return tryCache({});
+    const readWhole = new Function('READ_SLICE', 'storedStop', functionSource('readWhole') + 'return readWhole;')(4194304, false);
+    const readStored = new Function('opfsDir', 'cacheEntries', 'bootSay', 'megabytes', 'handStored', 'readWhole',
+      'storedStop', 'storedFS', 'storedHeld', 'console', 'isArchive', functionSource('readStored') + 'return readStored;')(
+      () => Promise.resolve({}), () => Promise.resolve(entries), () => {}, (n) => n, () => {}, readWhole,
+      false, null, [], { log() {}, warn() {} }, isArchive);
+    return readStored();
   }
-  const file = { getFile: () => Promise.resolve({ arrayBuffer: () => Promise.resolve(new ArrayBuffer(1)) }) };
+  const file = { getFile: () => Promise.resolve({ size: 1, arrayBuffer: () => Promise.resolve(new ArrayBuffer(1)) }) };
   assert.strictEqual(await kept([{ rel: 'Mods/TAK Enhanced.hpi', handle: file },
                                  { rel: 'TAKEnhanced/Presets/te.preset.json', handle: file }]), 0);
   assert.strictEqual(await kept([{ rel: 'data.hpi', handle: file }, { rel: 'Mods/x.hpi', handle: file }]), 2);
   const isPreset = new Function(functionSource('isPreset') + 'return isPreset;')();
   assert.ok(isPreset('tak-enhanced.preset.json') && isPreset('tak-enhanced.mod.tdf') && !isPreset('readme.txt'));
+});
+
+check('a map another player sent is kept with the game files and read back after a reload', async () => {
+  /* Origin private storage, as far as the page uses it. */
+  function dirHandle() {
+    const kids = new Map();
+    return {
+      kind: 'directory', kids,
+      entries() {
+        const list = Array.from(kids.entries());
+        let i = 0;
+        return { next: () => Promise.resolve(i < list.length ? { done: false, value: list[i++] } : { done: true }) };
+      },
+      getDirectoryHandle(name, opt) {
+        if (!kids.has(name)) { if (!(opt && opt.create)) return Promise.reject(new Error('NotFound')); kids.set(name, dirHandle()); }
+        return Promise.resolve(kids.get(name));
+      },
+      getFileHandle(name, opt) {
+        if (!kids.has(name)) {
+          if (!(opt && opt.create)) return Promise.reject(new Error('NotFound'));
+          const fh = { kind: 'file', bytes: null,
+                       createWritable: () => Promise.resolve({ write: (b) => { fh.bytes = b; return Promise.resolve(); },
+                                                               close: () => Promise.resolve() }) };
+          kids.set(name, fh);
+        }
+        return Promise.resolve(kids.get(name));
+      }
+    };
+  }
+  const store = dirHandle();
+  const memfs = { '/game/Received/Shared Isle.kmp': new Uint8Array([1, 2, 3]) };
+  const FS = { readFile: (p) => { if (!memfs[p]) throw new Error('ENOENT'); return memfs[p]; } };
+  const warned = [];
+  const keepReceived = new Function('Module', 'window', 'opfsDir', 'RECEIVED', 'console',
+    functionSource('keepReceived') + 'return keepReceived;')(
+    { FS }, {}, () => Promise.resolve(store), 'Received', { warn: (m) => warned.push(m) });
+  keepReceived('Received/Shared Isle.kmp');
+  keepReceived('Received/../data.hpi');
+  keepReceived('data.hpi');
+  await new Promise((r) => setTimeout(r, 10));
+  const kept = store.kids.get('Received');
+  assert.ok(kept, 'nothing kept');
+  assert.deepStrictEqual(Array.from(kept.kids.keys()), ['Shared Isle.kmp']);
+  assert.deepStrictEqual(Array.from(kept.kids.get('Shared Isle.kmp').bytes), [1, 2, 3]);
+  assert.deepStrictEqual(warned, []);
+
+  /* The next load lists it among the game's files, to go back where it was. */
+  store.kids.set('data.hpi', { kind: 'file' });
+  const isKmp = (n) => /\.kmp$/i.test(n);
+  const no = () => false;
+  const cacheEntries = new Function('collect', 'isArchive', 'isWav', 'isKmp', 'isModel', 'isObject',
+    'isBik', 'isPreset', 'MUSIC', 'MAPS', 'RECEIVED', 'MODELS', 'OBJECTS', 'MOVIES', 'GUI', 'MODS',
+    functionSource('cacheEntries') + 'return cacheEntries;')(
+    new Function(functionSource('collect') + 'return collect;')(),
+    (n) => /\.hpi$/i.test(n), no, isKmp, no, no, no, no,
+    'Music', 'Maps', 'Received', 'models3d', 'objects3d', 'Movies', 'Gui', 'Mods');
+  const rels = (await cacheEntries(store)).map((e) => e.rel);
+  assert.ok(rels.includes('data.hpi'));
+  assert.ok(rels.includes('Received/Shared Isle.kmp'), 'listed: ' + rels.join(', '));
 });
 
 (async () => {

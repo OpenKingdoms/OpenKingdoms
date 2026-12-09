@@ -677,9 +677,10 @@ TEST(a_formation_walks_turns_and_queues) {
 }
 
 /* The pointer is the one the classic view shows: the select hand over
- * a friend, the sword over an enemy once something is selected, an
- * armed command's own cursor, and a placement's ghost with the plain
- * pointer. Every cursor has the game's art, and the revive one moves. */
+ * a friend, the sword over an enemy and the move over open ground once
+ * something that walks is selected, an armed command's own cursor, and
+ * a placement's ghost with the plain pointer. Every cursor has the
+ * game's art, and the revive one moves. */
 TEST(the_cursor_is_the_one_the_classic_view_shows) {
     int rc = boot();
     if (rc == 1) return;
@@ -709,7 +710,7 @@ TEST(the_cursor_is_the_one_the_classic_view_shows) {
     ASSERT_EQ_INT(OKX_CURSOR_SELECT, okx_cursor_at(e->x, e->z, e->handle, NULL));
     okx_select(&u->handle, 1, 0);
     ASSERT_EQ_INT(OKX_CURSOR_ATTACK, okx_cursor_at(e->x, e->z, e->handle, NULL));
-    ASSERT_EQ_INT(OKX_CURSOR_NORMAL, okx_cursor_at(gx, gz, -1, NULL));
+    ASSERT_EQ_INT(OKX_CURSOR_MOVE, okx_cursor_at(gx, gz, -1, NULL));
     okx_arm(OKX_ARM_PATROL, -1);
     ASSERT_EQ_INT(OKX_CURSOR_PATROL, okx_cursor_at(gx, gz, -1, NULL));
     /* An armed attack over a friend, or a guard over an enemy, cannot
@@ -1592,8 +1593,9 @@ TEST(a_decided_battle_hands_out_its_record) {
     g_booted = 0;
 }
 
-/* Beaten with two computers at war, the player watches them fight on: the
- * ticks run, they keep building, and the defeat stands. */
+/* Beaten with two computers at war, the player watches them fight on: once
+ * the banner has shown the ticks run by themselves (D-034), they keep
+ * building, and the defeat stands. */
 TEST(a_lost_battle_plays_on_between_the_computers) {
     if (okx_init(TAK_GAME_DIR, TAK_DATA_DIR) != 0) { SKIP("no game data"); }
     okx_end_game();
@@ -1627,7 +1629,9 @@ TEST(a_lost_battle_plays_on_between_the_computers) {
     ASSERT_EQ_INT(-1, okx_outcome());
     uint32_t ended = okx_tick_count();
     okx_tick(600);
-    ASSERT(okx_tick_count() - ended < 600);
+    ASSERT_EQ_INT(600, (int)(okx_tick_count() - ended));
+    ASSERT_EQ_INT(1, okx_playing_on());
+    ASSERT_EQ_INT(-1, okx_outcome());
 
     int had2 = okx_unit_count(2), had3 = okx_unit_count(3);
     ASSERT_EQ_INT(1, okx_play_on());
@@ -2325,6 +2329,18 @@ TEST(a_beam_from_a_save_leaves_12_px_over_the_ground) {
     stop_all(&h, 1);
 }
 
+/* The frame a builder sent to a site raises once it stands there, as
+ * the original makes none before (legacy:12063-12147). -1 when none
+ * comes within twenty seconds. */
+static int32_t frame_once_there(int builder) {
+    OkxOrder o;
+    for (int t = 0; t < 60 * 20; t += 5) {
+        okx_tick(5);
+        if (okx_unit_order(builder, &o) == 0 && o.building >= 0) return o.building;
+    }
+    return -1;
+}
+
 /* A builder over its own frame shows the hammer, and the game's click on
  * the frame sets it to work there, as the manual's left click does. Only
  * the frame's own player can help it (legacy:233556-233574). */
@@ -2361,10 +2377,8 @@ TEST(the_hammer_over_a_frame_sends_the_builder_to_help) {
         }
     ASSERT(found);
     ASSERT_EQ_INT(0, okx_command(3, b->handle, sx, sy, -1, product, 0));
-    okx_tick(5);
     OkxOrder o;
-    ASSERT_EQ_INT(0, okx_unit_order(b->handle, &o));
-    int32_t frame = o.building;
+    int32_t frame = frame_once_there(b->handle);
     ASSERT(frame >= 0);
     /* Stopped, the builder leaves its frame standing. */
     ASSERT_EQ_INT(0, okx_command(TAK_CMD_STOP_ORDER, b->handle, 0, 0, -1, -1, 0));
@@ -2422,10 +2436,7 @@ TEST(a_frame_is_listed_from_the_start_of_its_build) {
         }
     ASSERT(found);
     ASSERT_EQ_INT(0, okx_command(3, b->handle, sx, sy, -1, product, 0));
-    okx_tick(5);
-    OkxOrder o;
-    ASSERT_EQ_INT(0, okx_unit_order(b->handle, &o));
-    int32_t frame = o.building;
+    int32_t frame = frame_once_there(b->handle);
     ASSERT(frame >= 0);
     OkxUnit fr;
     ASSERT_EQ_INT(0, okx_unit(frame, &fr));

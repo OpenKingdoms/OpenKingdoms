@@ -29,14 +29,19 @@ int  InGameMenu_TakeRestart(BattleConfig *out_cfg,
                             char *out_map, size_t map_cap,
                             char *out_kingdom, size_t kingdom_cap);
 
-/* Load the dialog for the battle's mode. 0 on success. */
-int  InGameMenu_Open(void);
+/* Load the dialog for the battle's mode. 0 on success. The platform is
+ * what its Options page sizes. */
+int  InGameMenu_Open(TAK_Platform *platform);
 
 /* Handle input and paint over the battle. Returns GAMESTATE_IN_GAME
  * while the menu stays up, else the state a button chose. */
 int  InGameMenu_Tick(TAK_Platform *platform);
 
 void InGameMenu_Close(void);
+
+/* Ctrl+S and Ctrl+L: the menu with its save or load dialog up. -1 and
+ * nothing opened in a match, or for a save in a replay. */
+int  InGameMenu_OpenBrowser(int load);
 
 /* What the save or load dialog just did. GAMESTATE_GAME_LOADING when
  * a save was chosen and the battle it names is being brought up,

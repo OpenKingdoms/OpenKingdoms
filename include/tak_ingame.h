@@ -1,6 +1,8 @@
 #ifndef TAK_INGAME_H
 #define TAK_INGAME_H
 
+#include <stdint.h>
+
 #include "tak_platform.h"
 #include "tak_gameloop.h"
 
@@ -32,6 +34,21 @@ void InGame_Shutdown(void);
  * end-state rules). Integration tests use this to fast-forward a
  * skirmish without paying software-render cost per frame. */
 void InGame_DebugRunSimTicks(int ticks);
+
+/* 1 once when InGame_Tick left the battle because the server restarted
+ * this world from its turn log. The caller ends the match world without
+ * leaving the match and builds it again with MP_RebuildMatchWorld. */
+int InGame_TakeResync(void);
+/* 1 once when InGame_Tick left the battle because the link to the relay
+ * went. The caller ends the world without leaving the match, and Select
+ * Game connects again to be handed it back. */
+int InGame_TakeReconnect(void);
+/* 1 while the browser runs a frame its animation frames did not, which
+ * spends the frame catching the match up. */
+void InGame_SetFramesStalled(int on);
+/* The battle just built is a resync: it replays to the present behind a
+ * "Rejoining the battle" plate rather than on screen. */
+void InGame_SetRejoining(uint32_t until_tick);
 
 /* "Zach takes over from the computer." for five seconds of battle after
  * a seat changes hands, else NULL. */
@@ -68,12 +85,17 @@ int  InGame_CommandCursorAt(int mode, int32_t world_x, int32_t world_y);
  * as a view or an embedding host picks it. */
 int  InGame_HoverCursorOn(int hit, int32_t world_x, int32_t world_y);
 int  InGame_CommandCursorOn(int mode, int hit, int32_t world_x, int32_t world_y);
+/* The cursor over a minimap or Tab map point: what a press there gives
+ * with mode armed (0 for none) on hit, the unit that press takes. */
+int  InGame_MapCursorOn(int mode, int hit, int32_t map_x, int32_t map_y);
 
 /* One left-button drag box on the game world, corners in world
  * coordinates. The tick calls this on release and tests call it
- * directly. */
+ * directly. mods holds IG_CLICK_SHIFT to add to the selection and
+ * IG_DRAG_NO_MONARCH for M held during the drag. */
+#define IG_DRAG_NO_MONARCH 4
 void InGame_WorldDrag(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
-                      int shift_held);
+                      int mods);
 
 /* Test seam: a control group key, assign = ctrl held. Runs the same
  * dispatch the keyboard reaches. */

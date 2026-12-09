@@ -26,6 +26,7 @@
 #include "tak_battle_config.h"
 #include "tak_fog.h"
 #include "tak_unit.h"
+#include "tak_keybinds.h"
 #include "tak_command_emit.h"
 #include "tak_game_sound.h"
 #include "tak_font.h"
@@ -37,6 +38,8 @@
 #include "tak_sides.h"
 #include "tak_translate.h"
 #include "tak_hud_layout.h"
+#include "tak_hud_info.h"
+#include "tak_features.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <string.h>
@@ -55,6 +58,7 @@ static HUDText    *g_text        = NULL;
  * key, as the original's lookup does (legacy:267931). */
 static char g_msg_carrying[48] = "TRANSPORT_CARRYING_HELPTEXT";
 static char g_msg_mana[48]     = "CRYSTALBALL_MOGRIUM_MESSAGE";
+static char g_msg_cost[48]     = "UNIT_COST_HELPTEXT";
 
 /* Command-mode (legacy click-button-then-click-world flow). */
 static int g_cmd_mode = HUD_CMD_NONE;
@@ -98,6 +102,36 @@ static int hud_selection_is_own(void) {
     return 1;
 }
 
+/* Whether the selection shows a button for an order. The sidebar and
+ * the order keys both ask, so a key gives only what a button would. */
+static int hud_mode_shown(int mode) {
+    const UnitDef *d = Units_GetSelectedDef();
+    int own = hud_selection_is_own();
+    uint32_t caps = (d && own) ? d->cap_flags : 0;
+    int n_weapons = (d && own) ? d->num_weapons : 0;
+    switch (mode) {
+        case HUD_CMD_MOVE:    return (caps & UNIT_CAP_MOVE) != 0;
+        case HUD_CMD_ATTACK:  return own && Units_DefTakesAttack(d);
+        case HUD_CMD_GUARD:   return (caps & UNIT_CAP_GUARD) != 0;
+        case HUD_CMD_PATROL:  return (caps & UNIT_CAP_PATROL) != 0;
+        case HUD_CMD_STOP:    return (caps & UNIT_CAP_STOP) != 0;
+        case HUD_CMD_HEAL:    return (caps & UNIT_CAP_REPAIR) != 0;
+        case HUD_CMD_LOAD:    return (caps & (UNIT_CAP_LOAD | UNIT_CAP_TRANSPORT)) != 0;
+        case HUD_CMD_UNLOAD:  return (caps & UNIT_CAP_TRANSPORT) != 0;
+        case HUD_CMD_CLEAR:   return (caps & UNIT_CAP_RECLAIM) != 0;
+        case HUD_CMD_RESURRECT:
+            return (caps & (UNIT_CAP_RESURRECT | UNIT_CAP_ANIMATE)) != 0;
+        case HUD_CMD_ACTIVATE:
+        case HUD_CMD_DEACTIVATE:
+            /* The onoffable pair (legacy:150430-150436, 150930-150950). */
+            return own && Units_SelectedOnOffState() >= 0;
+        case HUD_CMD_W_PRIMARY:   return (caps & UNIT_CAP_W_SWITCH) && n_weapons >= 1;
+        case HUD_CMD_W_SECONDARY: return (caps & UNIT_CAP_W_SWITCH) && n_weapons >= 2;
+        case HUD_CMD_W_SET_SPEC:  return (caps & UNIT_CAP_W_SWITCH) && n_weapons >= 3;
+        default: return 0;
+    }
+}
+
 /* Play-area and minimap slot in dialog (640x480 canvas) space, read
  * from the dialog at init. Legacy bounds the play area the same way:
  * left of UnitMenu.x and above BottomBar.y (legacy:150187-150214). */
@@ -107,18 +141,22 @@ static int      g_strip_top    = 431;
 static SDL_Rect g_minimap_dlg  = { 512,   0, 128, 128 };
 
 /* araingame.gui carries TWO unit-info panels sharing widget names:
- * UnitInfo1 describes the selected unit and UnitInfo2 its target
+ * UnitInfo1 describes what HUD_PickInfo picks and UnitInfo2 the target
  * (legacy:152113-152143 refreshes each through the same routine). We
  * resolve the child indices once so each panel can be driven alone. */
-/* own_only: shown for the local player's units only. A foreign unit's
- * panel keeps its name and health (reported from play, like the
- * original). */
-typedef struct { int index; int is_xp; int own_only; int is_kills; } HUDPanelWidget;
+/* is_bar: a gauge or its backing, kept up. The original hides backings by
+ * the names HealthBack and ManaBack (legacy:152277-152296), which no side's
+ * .gui uses (they are Static0), and an empty gauge draws nothing. */
+typedef struct { int index; int is_xp; int is_bar; int is_kills; } HUDPanelWidget;
 #define HUD_MAX_PANEL_WIDGETS 16
 static HUDPanelWidget g_panel1[HUD_MAX_PANEL_WIDGETS];
 static int            g_panel1_n = 0;
 static HUDPanelWidget g_panel2[HUD_MAX_PANEL_WIDGETS];
 static int            g_panel2_n = 0;
+static int g_target_health_bar = -1, g_target_mana_bar = -1, g_target_text = -1;
+static int g_target_kills = -1;
+/* The unit and feature under the pointer, set each frame by ingame.c. */
+static int g_ptr_unit = -1, g_ptr_feature = -1;
 
 /* Decoded RGBA art, wrapped in a surface only while it is blitted: SDL 3,
  * under the SDL 2 that Arch ships, invalidates every surface at SDL_Quit. */
@@ -131,6 +169,9 @@ typedef struct HudPixels {
  * empty UnitPic frame does not draw over it. */
 static HudPixels g_portrait_px[64];
 static int       g_portraits_def[64];
+/* Defs with no portrait, so a hovered one is not looked up every frame. */
+static int       g_portrait_missing[32];
+static int       g_portrait_missing_n;
 
 /* Per-weapon icon cache, keyed by JPEG basename (e.g. "LightningSB").
  * Loaded lazily from `data/anims/weaponpic/<basename>.jpg`. Mirrors
@@ -155,14 +196,7 @@ typedef struct {
 static HUDActionSlot g_action_slots[32];
 static int           g_action_slot_count = 0;
 
-/* Cursor sprite cache, indexed by HUD_CMD_*. NULL = no cursor for
- * that mode (immediate-action button — no cursor swap). */
-static GPU_Texture *g_cursors[128];
-static uint32_t     g_cursor_gen;     /* renderer_gen the cursors were made for */
-static int          g_cursors_w[128];
-static int          g_cursors_h[128];
-static int          g_cursors_off_x[128];
-static int          g_cursors_off_y[128];
+static uint32_t g_cursor_gen; /* renderer owning the cursor textures */
 
 /* An animated cursor keeps every frame, each with its own hotspot and
  * delay. The original moves to the next frame when a countdown loaded
@@ -177,7 +211,8 @@ typedef struct HUDCursorAnim {
     int          off_y[HUD_CURSOR_MAX_FRAMES];
     int          delay[HUD_CURSOR_MAX_FRAMES];
 } HUDCursorAnim;
-static HUDCursorAnim g_cursor_revive;
+/* Indexed by targeting command or context cursor id. */
+static HUDCursorAnim g_cursors[128];
 
 /* Mapping from .gui widget name to HUD_CMD_* code. The legacy
  * araingame.gui authors these widget names; we use them as the
@@ -266,6 +301,22 @@ static void hud_blit_pixels(const HudPixels *p, SDL_Surface *dst, SDL_Rect *dst_
     SDL_FreeSurface(s);
 }
 
+static const HudPixels *portrait_missing(int def_idx) {
+    g_portrait_missing[g_portrait_missing_n++ % 32] = def_idx;
+    return NULL;
+}
+
+/* Dims a card the seat may not build, as a locked option greys. */
+static void hud_grey_rect(SDL_Surface *dst, SDL_Rect r) {
+    SDL_Surface *veil = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 32,
+                                                       SDL_PIXELFORMAT_RGBA32);
+    if (!veil) return;
+    SDL_FillRect(veil, NULL, SDL_MapRGBA(veil->format, 30, 24, 16, 176));
+    SDL_SetSurfaceBlendMode(veil, SDL_BLENDMODE_BLEND);
+    SDL_BlitScaled(veil, NULL, dst, &r);
+    SDL_FreeSurface(veil);
+}
+
 /* Decode + cache the buildpic JPG for a unit def. A full cache gives up
  * its oldest portrait. */
 static const HudPixels *portrait_pixels_for_def(int def_idx) {
@@ -274,8 +325,10 @@ static const HudPixels *portrait_pixels_for_def(int def_idx) {
     for (int i = 0; i < 64; i++) {
         if (g_portraits_def[i] == def_idx) return &g_portrait_px[i];
     }
+    for (int i = 0; i < g_portrait_missing_n && i < 32; i++)
+        if (g_portrait_missing[i] == def_idx) return NULL;
     const UnitDef *d = Units_GetDef(def_idx);
-    if (!d || !d->unitname[0]) return NULL;
+    if (!d || !d->unitname[0]) return portrait_missing(def_idx);
 
     char path[128], lower[40];
     int n = 0;
@@ -289,13 +342,14 @@ static const HudPixels *portrait_pixels_for_def(int def_idx) {
 
     void *jpg_bytes = NULL;
     uint32_t jpg_size = 0;
-    if (VFS_ReadFile(path, &jpg_bytes, &jpg_size) != 0 || !jpg_bytes) return NULL;
+    if (VFS_ReadFile(path, &jpg_bytes, &jpg_size) != 0 || !jpg_bytes)
+        return portrait_missing(def_idx);
     uint32_t *rgba = NULL;
     int w = 0, h = 0;
     int ok = (JPG_DecodeRGBA((const uint8_t *)jpg_bytes, jpg_size,
                               &rgba, &w, &h) == 0) && rgba;
     VFS_FreeBuffer(jpg_bytes);
-    if (!ok) return NULL;
+    if (!ok) return portrait_missing(def_idx);
 
     int slot = -1;
     for (int i = 0; i < 64 && slot < 0; i++) {
@@ -406,18 +460,18 @@ static int widget_index_in(const char *name, SDL_Rect bounds) {
 }
 
 /* Collect every copy of the per-unit info widgets that lives inside
- * `bounds` into `out`. Legacy's null-unit refresh hides exactly this
- * set: the name label, both bars with their backings, the rank pip and
- * the kill tally (legacy:152277-152296, legacy:152496-152506). */
+ * `bounds` into `out`: the name label, both bars with their backings,
+ * the rank pip and the kill tally (legacy:152277-152296,
+ * legacy:152496-152506). */
 static int collect_panel_widgets(SDL_Rect bounds,
                                  HUDPanelWidget *out, int cap) {
-    static const struct { const char *name; int is_xp; int own_only; int is_kills; } kNames[] = {
-        { "UnitText",   0, 0 },
-        { "HealthBar",  0, 0 },
-        { "ManaBar",    0, 1 },
-        { "Static0",    0, 0 },   /* araingame.gui's HealthBack/ManaBack */
-        { "KillCount",  0, 1, 1 },
-        { "Experience", 1, 1 },
+    static const struct { const char *name; int is_xp; int is_bar; int is_kills; } kNames[] = {
+        { "UnitText",   0, 0, 0 },
+        { "HealthBar",  0, 1, 0 },
+        { "ManaBar",    0, 1, 0 },
+        { "Static0",    0, 1, 0 },   /* araingame.gui's HealthBack/ManaBack */
+        { "KillCount",  0, 0, 1 },
+        { "Experience", 1, 0, 0 },
     };
     int n = 0;
     if (!g_rt) return 0;
@@ -429,7 +483,7 @@ static int collect_panel_widgets(SDL_Rect bounds,
             if (tak_stricmp(w->name, kNames[k].name) != 0) continue;
             out[n].index = i;
             out[n].is_xp = kNames[k].is_xp;
-            out[n].own_only = kNames[k].own_only;
+            out[n].is_bar = kNames[k].is_bar;
             out[n].is_kills = kNames[k].is_kills;
             n++;
             break;
@@ -536,6 +590,8 @@ static void hud_load_messages(void) {
                          g_msg_carrying, sizeof(g_msg_carrying));
         hud_read_message(tdf, "CRYSTALBALL_MOGRIUM_MESSAGE",
                          g_msg_mana, sizeof(g_msg_mana));
+        hud_read_message(tdf, "UNIT_COST_HELPTEXT",
+                         g_msg_cost, sizeof(g_msg_cost));
     }
     TDF_Close(tdf);
 }
@@ -548,162 +604,95 @@ const char *HUD_MissionWords(const char *key) {
 
 /* ── Public API ────────────────────────────────────────────────────── */
 
-/* Cursor sprites for every targeting mode in the binding table, the
- * context cursors, and every frame of the animated revive cursor. */
-/* The renderer generation the cursor sheet was last loaded for, or -1.
- * HUD_Init runs every tick, and the sheet and its palette are opened
- * only when this renderer's cursors have not been loaded yet. */
+/* The cursor sheet is loaded once per renderer generation. */
 static int g_cursors_loaded_gen = -1;
 
-/* Textures belong to the renderer that made them. Another renderer
- * means the old set is gone and a fresh load. */
 static void hud_forget_cursors_of_other_renderers(const TAK_Platform *plat) {
     if (!plat || g_cursor_gen == plat->renderer_gen) return;
-    for (int i = 0; i < 128; i++) {
-        if (g_cursors[i] && g_cursors[i] != g_cursor_revive.tex[0])
-            GPU_AbandonTexture(g_cursors[i]);
-        g_cursors[i] = NULL;
-    }
-    for (int k = 0; k < g_cursor_revive.count; k++)
-        GPU_AbandonTexture(g_cursor_revive.tex[k]);
-    memset(&g_cursor_revive, 0, sizeof g_cursor_revive);
+    for (int i = 0; i < 128; i++)
+        for (int k = 0; k < g_cursors[i].count; k++)
+            GPU_AbandonTexture(g_cursors[i].tex[k]);
+    memset(g_cursors, 0, sizeof g_cursors);
     g_cursor_gen = plat->renderer_gen;
     g_cursors_loaded_gen = -1;
+}
+
+static void hud_load_cursor(TAK_Platform *plat, GAFFile *gaf,
+                            const uint32_t *table, uint32_t entry_off, int id) {
+    if (id < 0 || id >= 128 || g_cursors[id].count) return;
+    if ((uint64_t)entry_off + 40u > gaf->data_size) return;
+    HUDCursorAnim *anim = &g_cursors[id];
+    int nf = *(const uint16_t *)(gaf->data + entry_off);
+    if (nf > HUD_CURSOR_MAX_FRAMES) nf = HUD_CURSOR_MAX_FRAMES;
+    for (int f = 0; f < nf; f++) {
+        /* Each frame record contains its header offset and delay. */
+        uint64_t rec = (uint64_t)entry_off + 40u + 8u * (uint32_t)f;
+        if (rec + 8u > gaf->data_size) break;
+        FrameHeader *fh = NULL;
+        if (GAF_GetFrameInfo(gaf, entry_off, f, &fh) != 0 || !fh) break;
+        uint32_t *pix = GAF_DecodeFrameRGBA(gaf, fh, table);
+        if (!pix) break;
+        GPU_Texture *t = GPU_UploadRGBA(plat, pix, fh->width, fh->height);
+        tak_free(pix);
+        if (!t) break;
+        GPU_SetTextureFilter(t, 0);
+        GPU_SetTextureBlend(t, GPU_BLEND_ALPHA);
+        uint32_t delay = *(const uint32_t *)(gaf->data + rec + 4);
+        int k = anim->count++;
+        anim->tex[k] = t;
+        anim->w[k] = fh->width;
+        anim->h[k] = fh->height;
+        anim->off_x[k] = fh->offset_x;
+        anim->off_y[k] = fh->offset_y;
+        anim->delay[k] = (int)(delay > 1000u ? 1000u : delay);
+    }
 }
 
 static void hud_load_cursors(TAK_Platform *plat) {
     hud_forget_cursors_of_other_renderers(plat);
     if (!plat || g_cursors_loaded_gen == (int)plat->renderer_gen) return;
-    /* Load cursor sprites for every targeting mode in the binding
-     * table. Hotspots come from the GAF frame headers (off=(x,y)
-     * fields), which we read via FrameHeader after decoding. */
-    const char *cur_gaf = "data/anims/cursors.gaf";
     Palette pal;
     int pal_ok = (Palette_LoadPCX(&pal, "data/anims/cursors.pcx") == 0);
     SDL_PixelFormat *cf = SDL_AllocFormat(SDL_PIXELFORMAT_RGBA32);
     uint32_t cur_table[256];
-    if (pal_ok) Palette_BuildRGBATable(&pal, cf, cur_table, 9);
+    if (pal_ok && cf) Palette_BuildRGBATable(&pal, cf, cur_table, 9);
+    else pal_ok = 0;
     SDL_FreeFormat(cf);
     GAFFile *cgaf = NULL;
-    int gaf_ok = pal_ok && (GAF_Open(&cgaf, cur_gaf) == 0) && cgaf;
+    int gaf_ok = pal_ok && (GAF_Open(&cgaf, "data/anims/cursors.gaf") == 0) && cgaf;
     for (size_t b = 0; b < HUD_NUM_BUTTON_BINDINGS && gaf_ok; b++) {
         int e = g_button_bindings[b].cursor_entry;
-        int m = g_button_bindings[b].mode;
-        if (e < 0 || m < 0 || m >= 128) continue;
-        if (g_cursors[m]) continue;  /* already loaded for this mode */
-        if ((uint32_t)e >= cgaf->num_entries) continue;
-        uint32_t entry_off = *(const uint32_t *)(cgaf->data + 12 + e * 4);
-        FrameHeader *fh = NULL;
-        if (GAF_GetFrameInfo(cgaf, entry_off, 0, &fh) != 0 || !fh) continue;
-        uint32_t *pix = GAF_DecodeFrameRGBA(cgaf, fh, cur_table);
-        if (!pix) continue;
-        GPU_Texture *t = GPU_UploadRGBA(plat, pix, fh->width, fh->height);
-        tak_free(pix);
-        if (t) {
-            GPU_SetTextureFilter(t, 0);
-            GPU_SetTextureBlend(t, 1);
-            g_cursors[m]       = t;
-            g_cursor_gen       = plat->renderer_gen;
-            g_cursors_w[m]     = fh->width;
-            g_cursors_h[m]     = fh->height;
-            g_cursors_off_x[m] = fh->offset_x;
-            g_cursors_off_y[m] = fh->offset_y;
-        }
+        if (e < 0 || (uint32_t)e >= cgaf->num_entries) continue;
+        uint32_t rec = 12u + (uint32_t)e * 4u;
+        if (rec + 4u > cgaf->data_size) continue;
+        uint32_t entry_off = *(const uint32_t *)(cgaf->data + rec);
+        hud_load_cursor(plat, cgaf, cur_table, entry_off, g_button_bindings[b].mode);
     }
-    /* Context cursors, located by GAF sequence name (the legacy
-     * cursors.gaf carries select/normal/red among its entries —
-     * digs:render asset table :161475-161505). Each id tries a
-     * couple of historical spellings. */
     if (gaf_ok) {
         static const struct { int id; const char *names[3]; } ctx[] = {
             { HUD_CUR_SELECT, { "cursorselect", "select",  NULL } },
             { HUD_CUR_NORMAL, { "cursornormal", "normal",  NULL } },
             { HUD_CUR_RED,    { "cursorred",    "red",     NULL } },
             { HUD_CUR_TOOFAR, { "cursortoofar", "toofar",  NULL } },
+            { HUD_CUR_REVIVE, { "cursorrevive", NULL,      NULL } },
+            { HUD_CMD_RESURRECT, { "cursorrevive", NULL,   NULL } },
         };
-        for (size_t c = 0; c < sizeof(ctx) / sizeof(ctx[0]); c++) {
-            int m = ctx[c].id;
-            if (m < 0 || m >= 128 || g_cursors[m]) continue;
+        for (size_t c = 0; c < sizeof ctx / sizeof ctx[0]; c++) {
             int e = -1;
             for (int nn = 0; nn < 3 && e < 0 && ctx[c].names[nn]; nn++)
                 e = GAF_FindSequence(cgaf, ctx[c].names[nn]);
-            /* GAF_FindSequence hands back the entry's offset in the file,
-             * not its index. */
-            if (e < 0 || (uint32_t)e + 40u > cgaf->data_size) continue;
-            uint32_t entry_off = (uint32_t)e;
-            FrameHeader *fh = NULL;
-            if (GAF_GetFrameInfo(cgaf, entry_off, 0, &fh) != 0 || !fh)
-                continue;
-            uint32_t *pix = GAF_DecodeFrameRGBA(cgaf, fh, cur_table);
-            if (!pix) continue;
-            GPU_Texture *t = GPU_UploadRGBA(plat, pix,
-                                            fh->width, fh->height);
-            tak_free(pix);
-            if (t) {
-                GPU_SetTextureFilter(t, 0);
-                GPU_SetTextureBlend(t, 1);
-                g_cursors[m]       = t;
-                g_cursors_w[m]     = fh->width;
-                g_cursors_h[m]     = fh->height;
-                g_cursors_off_x[m] = fh->offset_x;
-                g_cursors_off_y[m] = fh->offset_y;
-            }
-        }
-    }
-    /* The revive cursor animates, so all its frames are kept. */
-    if (gaf_ok && g_cursor_revive.count == 0) {
-        int e = GAF_FindSequence(cgaf, "cursorrevive");
-        if (e >= 0 && (uint32_t)e + 40u <= cgaf->data_size) {
-            uint32_t entry_off = (uint32_t)e;   /* an offset, as above */
-            int nf = (entry_off + 2 <= cgaf->data_size)
-                   ? *(const uint16_t *)(cgaf->data + entry_off) : 0;
-            if (nf > HUD_CURSOR_MAX_FRAMES) nf = HUD_CURSOR_MAX_FRAMES;
-            for (int f = 0; f < nf; f++) {
-                /* Frame table after the 40-byte entry header:
-                 * header offset, then delay. */
-                uint32_t rec = entry_off + 40u + 8u * (uint32_t)f;
-                if (rec + 8u > cgaf->data_size) break;
-                FrameHeader *fh = NULL;
-                if (GAF_GetFrameInfo(cgaf, entry_off, f, &fh) != 0 || !fh)
-                    break;
-                uint32_t *pix = GAF_DecodeFrameRGBA(cgaf, fh, cur_table);
-                if (!pix) break;
-                GPU_Texture *t = GPU_UploadRGBA(plat, pix,
-                                                fh->width, fh->height);
-                tak_free(pix);
-                if (!t) break;
-                GPU_SetTextureFilter(t, 0);
-                GPU_SetTextureBlend(t, 1);
-                uint32_t dl = *(const uint32_t *)(cgaf->data + rec + 4);
-                int k = g_cursor_revive.count++;
-                g_cursor_revive.tex[k]   = t;
-                g_cursor_revive.w[k]     = fh->width;
-                g_cursor_revive.h[k]     = fh->height;
-                g_cursor_revive.off_x[k] = fh->offset_x;
-                g_cursor_revive.off_y[k] = fh->offset_y;
-                g_cursor_revive.delay[k] = (int)(dl > 1000u ? 1000u : dl);
-            }
-            if (g_cursor_revive.count > 0) {
-                g_cursors[HUD_CUR_REVIVE]       = g_cursor_revive.tex[0];
-                g_cursors_w[HUD_CUR_REVIVE]     = g_cursor_revive.w[0];
-                g_cursors_h[HUD_CUR_REVIVE]     = g_cursor_revive.h[0];
-                g_cursors_off_x[HUD_CUR_REVIVE] = g_cursor_revive.off_x[0];
-                g_cursors_off_y[HUD_CUR_REVIVE] = g_cursor_revive.off_y[0];
-            }
+            /* FindSequence returns a file offset, not an entry index. */
+            if (e >= 0) hud_load_cursor(plat, cgaf, cur_table, (uint32_t)e, ctx[c].id);
         }
     }
     if (cgaf) GAF_Close(cgaf);
-    /* Loaded, or tried and the data has no sheet: either way not again
-     * for this renderer. */
+    /* Missing art is also cached, so HUD_Init does not retry every tick. */
     g_cursors_loaded_gen = (int)plat->renderer_gen;
 }
 
 uint32_t HUD_DebugCursorGen(void) { return g_cursor_gen; }
 
 void HUD_LoadCursors(TAK_Platform *plat) {
-    /* A fresh load: textures from an earlier renderer are dropped. */
-    for (int i = 0; i < 128; i++) g_cursors[i] = NULL;
-    memset(&g_cursor_revive, 0, sizeof(g_cursor_revive));
     hud_load_cursors(plat);
 }
 /* Rects and panel widgets read off the sidebar dialog, again whenever
@@ -736,6 +725,11 @@ static void hud_cache_dialog_rects(void) {
     if (!g_rect_have_unit_text)
         g_rect_have_unit_text = find_widget_rect(&g_rect_unit_text, "UnitText");
 
+    g_target_health_bar = have_info2 ? widget_index_in("HealthBar", r_info2) : -1;
+    g_target_mana_bar = have_info2 ? widget_index_in("ManaBar", r_info2) : -1;
+    g_target_text = have_info2 ? widget_index_in("UnitText", r_info2) : -1;
+    g_target_kills = have_info2 ? widget_index_in("KillCount", r_info2) : -1;
+
     g_panel1_n = have_info1 ? collect_panel_widgets(r_info1, g_panel1,
                                    HUD_MAX_PANEL_WIDGETS) : 0;
     g_panel2_n = have_info2 ? collect_panel_widgets(r_info2, g_panel2,
@@ -754,6 +748,10 @@ const char *HUD_DialogPath(void) {
 void HUD_Init(TAK_Platform *plat, GameWorld *world) {
     if (!plat || !world) return;
     hud_load_messages();
+    HUD_SetPointerInfo(-1, -1);
+    /* A battle's build lists are its own: another mission bars other types. */
+    g_build_list_for_def = -1;
+    g_build_list_n = 0;
 
     /* The legacy araingame.gui was authored for 640x480. Under the Fit
      * scale the canvas stays that size and the platform stretches it
@@ -858,7 +856,7 @@ void HUD_Init(TAK_Platform *plat, GameWorld *world) {
             g_portrait_px[i] = (HudPixels){ NULL, 0, 0 };
             g_portraits_def[i] = -1;
         }
-        for (int i = 0; i < 128; i++) g_cursors[i] = NULL;
+        g_portrait_missing_n = 0;
         g_assets_loaded = 1;
 
 
@@ -968,7 +966,7 @@ static int hud_weapon_button_state(int slot) {
     if (!sel || n <= 0) return -1;
     float mana = 0.0f, mana_max = 0.0f;
     Units_GetMana(sel[0], &mana, &mana_max);
-    if (mana < (float)def->weapons[slot].mana_per_shot) return 0;
+    if (mana < Units_ShotManaCost(sel[0], slot)) return 0;
     return Units_GetSelectedWeaponSlot() == slot ? 1 : 2;
 }
 
@@ -982,9 +980,10 @@ int HUD_SelectionCommands(HUDCommandInfo *out, int cap) {
     int own = hud_selection_is_own();
     uint32_t caps = (d && own) ? d->cap_flags : 0;
     int n_weapons = (d && own) ? d->num_weapons : 0;
-    int gate = Units_SelectedGateState();
-    /* Active/Inactive are the onoffable pair (legacy:150430-150436). */
-    int onoff = own && ((d && d->onoffable) || gate >= 0);
+    /* Active/Inactive are the onoffable pair, up when any selected unit
+     * has the switch (legacy:150430-150436, 150930-150950). */
+    int gate = Units_SelectedOnOffState();
+    int onoff = own && gate >= 0;
     int aggro = Units_GetSelectedAggroMode();
     int wswitch = (caps & UNIT_CAP_W_SWITCH) != 0;
     int attack = own && Units_DefTakesAttack(d);
@@ -1045,12 +1044,118 @@ static void fill_rect_canvas(SDL_Rect rc, SDL_Color c) {
     SDL_FillRect(off, &rc, SDL_MapRGBA(off->format, c.r, c.g, c.b, c.a));
 }
 
+/* The second info panel describes what one selected unit of ours is
+ * working on (legacy:152124-152143): a conjurer's product, an attack
+ * target, a guard charge or a repair patient. The original fills it for
+ * the local player's own unit only, so another player's never shows. */
+static const Unit *hud_selection_target(const int *sel, int count, int *handle) {
+    *handle = -1;
+    if (!sel || count != 1) return NULL;
+    int n = 0;
+    const Unit *units = Units_GetActive(&n);
+    if (sel[0] < 0 || sel[0] >= n) return NULL;
+    const Unit *u = &units[sel[0]];
+    if (u->alive != UNIT_ALIVE_ACTIVE || u->player_id != Units_LocalPlayer()) return NULL;
+    /* A conjurer's product uses build_target. */
+    if (u->cmd_kind == UNIT_CMD_BUILD && u->build_target >= 0 &&
+        u->build_target < n) {
+        const Unit *t = &units[u->build_target];
+        if (t->alive == UNIT_ALIVE_ACTIVE && t->under_construction &&
+            t->player_id == Units_LocalPlayer()) {
+            *handle = u->build_target;
+            return t;
+        }
+    }
+    /* Every other command that names a unit: attack, guard, repair,
+     * reclaim, load. The target field holds the handle. */
+    int h = u->target;
+    if (h < 0 || h >= n) return NULL;
+    const Unit *t = &units[h];
+    /* A target found by return fire may be one the player cannot see. */
+    if (t->alive != UNIT_ALIVE_ACTIVE || !Units_IsVisibleToLocalPlayer(t)) return NULL;
+    *handle = h;
+    return t;
+}
+
+void HUD_SetPointerInfo(int unit, int feature) {
+    g_ptr_unit = unit;
+    g_ptr_feature = feature;
+}
+
+/* The FBI `name` is a character's own, such as a monarch's, then the
+ * description, then the unit name. */
+static const char *hud_unit_name(const UnitDef *d) {
+    if (!d) return "";
+    return d->display_name[0] ? d->display_name :
+           d->description[0]  ? d->description  : d->unitname;
+}
+
+/* What the selected-unit panel shows: a name or none, the bar fills (0
+ * draws an empty bar), the rank shield frame or -1, the kill tally and
+ * the def whose portrait it may carry, -1 for none. */
+typedef struct HUDInfoShown {
+    const char *name;
+    float       hp, mana;
+    int         rank, kills, def_idx;
+} HUDInfoShown;
+
+static HUDInfoShown hud_info_shown(const GameWorld *world, HUDInfoPick pick) {
+    HUDInfoShown o = { NULL, 0.0f, 0.0f, -1, 0, -1 };
+    if (pick.kind == HUD_INFO_UNIT) {
+        int n = 0;
+        const Unit *units = Units_GetActive(&n);
+        if (pick.index >= n || units[pick.index].alive != UNIT_ALIVE_ACTIVE) return o;
+        const Unit *u = &units[pick.index];
+        o.name = hud_unit_name(Units_GetDef(u->def_idx));
+        o.def_idx = u->def_idx;
+        if (u->max_health > 0) o.hp = (float)u->health / (float)u->max_health;
+        /* Another side's unit shows no mana or kills (reported from play). */
+        if (u->player_id == Units_LocalPlayer()) {
+            float cur = 0.0f, max = 0.0f;
+            if (Units_GetMana(pick.index, &cur, &max) && max > 0.0f) o.mana = cur / max;
+            o.kills = u->kills;
+        }
+        o.rank = HUD_RankShieldFrame(Units_GetVeteranLevel(pick.index));
+    } else if (pick.kind == HUD_INFO_FEATURE) {
+        if (!world || pick.index >= world->feature_count) return o;
+        const FeatureDef *fd = Features_GetByIndex(world->features[pick.index].global_idx);
+        if (!fd) return o;
+        o.name = fd->description[0] ? fd->description : fd->name;
+        int hp = 0, max = 0;
+        if (Features_InstanceHealth(world, pick.index, &hp, &max)) o.hp = (float)hp / (float)max;
+    }
+    return o;
+}
+
+/* The build button under the pointer, by the rects the last frame laid
+ * out, or -1. */
+static int hud_build_def_under_pointer(const TAK_Platform *plat) {
+    if (!plat || !plat->has_focus) return -1;
+    int mx = 0, my = 0;
+    SDL_GetMouseState(&mx, &my);
+    for (int i = 0; i < g_build_slots_count; i++) {
+        const SDL_Rect *r = &g_build_slots_live[i].rect;
+        if (mx >= r->x && mx < r->x + r->w && my >= r->y && my < r->y + r->h)
+            return g_build_slots_live[i].def_idx;
+    }
+    return -1;
+}
+
 void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
     if (!plat || !plat->renderer) return;
 
     int sel_count = 0;
     const int *sel = Units_GetSelection(&sel_count);
     int have_sel = (sel && sel_count > 0);
+    int tgt_handle = -1;
+    const Unit *tgt = hud_selection_target(sel, sel_count, &tgt_handle);
+    /* The selected-unit panel describes the pick, the rest the selection. */
+    HUDInfoShown info = hud_info_shown(world, HUD_PickInfo(g_ptr_unit, g_ptr_feature,
+                                                          sel, sel_count));
+    /* No portrait of its own leaves the panel without one, never an
+     * empty frame (reported from play). */
+    const HudPixels *portrait = info.def_idx >= 0 ? portrait_pixels_for_def(info.def_idx)
+                                                  : NULL;
 
     /* Forward mouse state to the runtime so hover frames update and
      * widget hit-testing works. The actual click dispatch happens in
@@ -1076,11 +1181,12 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
     if (g_rt) {
         static const char *kAlwaysVisible[] = {
             "UnitMenu", "BottomBar", "BottomEnd", "UnitInfoGroup",
-            "UnitInfo1", "UnitInfo2", "UnitImage", "CrystalBall",
+            "UnitInfo1", "UnitInfo2", "CrystalBall",
             "HelpText", "PositiveM", "NegativeM", NULL
         };
         for (int i = 0; kAlwaysVisible[i]; i++)
             GUIRuntime_SetWidgetVisible(g_rt, kAlwaysVisible[i], 1);
+        GUIRuntime_SetWidgetVisible(g_rt, "UnitImage", portrait != NULL);
     }
 
     /* Per-unit button visibility — hide widgets the selected unit
@@ -1092,54 +1198,55 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
         /* A unit inspected from another side offers no orders. */
         int own = hud_selection_is_own();
         uint32_t caps = (seldef_cap && own) ? seldef_cap->cap_flags : 0;
-        int n_weapons = (seldef_cap && own) ? seldef_cap->num_weapons : 0;
-        /* Active/Inactive are the onoffable pair (legacy:150430-150436):
-         * for a gate they open and close it. */
-        int onoff = own && ((seldef_cap && seldef_cap->onoffable) ||
-                            Units_SelectedGateState() >= 0);
+        /* The order buttons, as HUD_SelectionCommands lists them for a host too. */
         HUDCommandInfo cmds[HUD_COMMANDS_MAX];
         int n_cmds = HUD_SelectionCommands(cmds, HUD_COMMANDS_MAX);
         for (int i = 0; i < n_cmds; i++)
             GUIRuntime_SetWidgetVisible(g_rt, cmds[i].widget, cmds[i].shown);
         GUIRuntime_SetWidgetVisible(g_rt, "BuildMenu", (caps & UNIT_CAP_BUILDER) != 0);
-        (void)onoff;
-        (void)n_weapons;
 
-        /* Unit-info panels. With no unit the legacy refresh hides the
-         * name label, both gauges with their backings, the rank pip and
-         * the kill tally, leaving the strip art up
-         * (legacy:152277-152296, legacy:152496-152506). The second panel
-         * describes the selection's TARGET (legacy:152140-152143). We
-         * do not populate a target panel yet, so it stays down and its
-         * copies of those widgets never show empty gauges. */
-        int sel_rank = have_sel ? Units_GetSelectedVeteranLevel() : 0;
-        int show_xp = sel_rank > 0;
-        int sel_own = hud_selection_is_own();
-        /* The kill tally shows at one kill and up (legacy:152496-152506). */
-        int sel_kills = have_sel ? Units_GetSelectedKills() : 0;
+        /* Unit-info panels. With nothing to describe the name, the rank
+         * pip and the kill tally go (legacy:152277-152296, 152496-152506).
+         * The second describes the selection's TARGET (legacy:152140-152143). */
+        int show_xp = info.rank >= 0;
+        int tgt_rank = (tgt && tgt_handle >= 0)
+                     ? HUD_RankShieldFrame(Units_GetVeteranLevel(tgt_handle)) : -1;
         if (g_panel1_n > 0) {
             for (int i = 0; i < g_panel1_n; i++) {
-                int show = g_panel1[i].is_xp ? show_xp : have_sel;
-                if (g_panel1[i].own_only && !sel_own) show = 0;
-                if (g_panel1[i].is_kills && sel_kills <= 0) show = 0;
+                int show = info.name != NULL;
+                if (g_panel1[i].is_bar)   show = 1;
+                if (g_panel1[i].is_xp)    show = show_xp;
+                /* The kill tally shows at one kill and up (legacy:152496-152506). */
+                if (g_panel1[i].is_kills) show = info.kills > 0;
                 GUIRuntime_SetWidgetVisibleAt(g_rt, g_panel1[i].index, show);
             }
-            for (int i = 0; i < g_panel2_n; i++)
-                GUIRuntime_SetWidgetVisibleAt(g_rt, g_panel2[i].index, 0);
+            /* The same routine refreshes both panels
+             * (legacy:152113-152143). Panel 2 shows the target's
+             * rank and kills the same way panel 1 does for the
+             * selected unit. */
+            int tgt_own = tgt && tgt->player_id == Units_LocalPlayer();
+            int tgt_kills = tgt ? tgt->kills : 0;
+            for (int i = 0; i < g_panel2_n; i++) {
+                int show = tgt != NULL;
+                if (g_panel2[i].is_bar)           show = 1;
+                if (show && g_panel2[i].is_xp)    show = tgt_rank >= 0;
+                if (show && g_panel2[i].is_kills) show = tgt_own && tgt_kills > 0;
+                GUIRuntime_SetWidgetVisibleAt(g_rt, g_panel2[i].index, show);
+            }
         } else {
             /* No panel groups in this dialog, drive the set by name. */
-            GUIRuntime_SetWidgetVisible(g_rt, "UnitText", have_sel);
-            GUIRuntime_SetWidgetVisible(g_rt, "HealthBar", have_sel);
-            GUIRuntime_SetWidgetVisible(g_rt, "ManaBar", have_sel && sel_own);
-            GUIRuntime_SetWidgetVisible(g_rt, "KillCount",
-                                        have_sel && sel_own && sel_kills > 0);
-            GUIRuntime_SetWidgetVisible(g_rt, "Experience", show_xp && sel_own);
+            GUIRuntime_SetWidgetVisible(g_rt, "UnitText", info.name != NULL);
+            GUIRuntime_SetWidgetVisible(g_rt, "HealthBar", 1);
+            GUIRuntime_SetWidgetVisible(g_rt, "ManaBar", 1);
+            GUIRuntime_SetWidgetVisible(g_rt, "KillCount", info.kills > 0);
+            GUIRuntime_SetWidgetVisible(g_rt, "Experience", show_xp);
         }
-        /* The shield shows frame rank minus one, and ranks past the
-         * three authored frames keep the last (legacy:152439-152449). */
         if (show_xp)
-            GUIRuntime_SetFrameOverride(g_rt, "Experience",
-                                        (sel_rank < 3 ? sel_rank : 3) - 1);
+            GUIRuntime_SetFrameOverride(g_rt, "Experience", info.rank);
+        /* The target's shield after, since the override above names both. */
+        for (int i = 0; tgt_rank >= 0 && i < g_panel2_n; i++)
+            if (g_panel2[i].is_xp)
+                GUIRuntime_SetFrameOverrideAt(g_rt, g_panel2[i].index, tgt_rank);
     }
 
     /* Per-frame: keep the aggression + active-weapon buttons visually
@@ -1162,13 +1269,13 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
          * unit is in, 2 for the others (legacy:150868, legacy:150925).
          * Frame 0 is the disabled slot. Leaving the others with no
          * override showed that dark slot until the mouse arrived. */
-        int gate_state = Units_SelectedGateState();
+        int gate_state = Units_SelectedOnOffState();
         int cloak_state = Units_SelectedCloakState();
         struct { const char *name; int active; } toggles[] = {
             { "Offensive",       aggro == UNIT_AGGRO_OFFENSIVE },
             { "Defensive",       aggro == UNIT_AGGRO_DEFENSIVE },
             { "Passive",         aggro == UNIT_AGGRO_PASSIVE   },
-            /* The current gate state is the lit one (legacy:150430). */
+            /* The switch's state is the lit one (legacy:150430). */
             { "Active",          gate_state == 1 },
             { "Inactive",        gate_state == 0 },
             /* And the cloak order the selection holds (legacy:150974-151000). */
@@ -1195,15 +1302,16 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
          * the unit, the engine refreshes label text every
          * frame from selection state (legacy:152219+). With no unit the
          * labels go empty so the authored placeholder never shows. */
-        const char *unit_name   = have_sel ? Units_GetSelectedName()   : NULL;
         const char *unit_status = NULL;
         if (have_sel) {
             const char *key = Units_GetSelectedMission();
             unit_status = key ? Translate_Find(&g_missions, key) : NULL;
             if (!unit_status) unit_status = Units_GetSelectedStatus();
         }
-        GUIRuntime_SetWidgetText(g_rt, "UnitText",
-                                  unit_name   ? unit_name   : "");
+        GUIRuntime_SetWidgetText(g_rt, "UnitText", info.name ? info.name : "");
+        if (g_target_text >= 0)
+            GUIRuntime_SetWidgetTextAt(g_rt, g_target_text,
+                                       tgt ? hud_unit_name(Units_GetDef(tgt->def_idx)) : "");
         /* A building that can turn says how while it is armed. */
         if (HUD_BuildHint()) unit_status = HUD_BuildHint();
         GUIRuntime_SetWidgetText(g_rt, "ActionText",
@@ -1212,23 +1320,29 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
             /* The unit's own kills, for your units only and hidden at
              * zero (legacy:152496-152506). */
             char kbuf[8] = "";
-            int nk = (have_sel && hud_selection_is_own())
-                   ? Units_GetSelectedKills() : 0;
-            if (nk > 0) snprintf(kbuf, sizeof(kbuf), "%d", nk);
+            if (info.kills > 0) snprintf(kbuf, sizeof(kbuf), "%d", info.kills);
             GUIRuntime_SetWidgetText(g_rt, "KillCount", kbuf);
         }
+        if (g_target_kills >= 0) {
+            char tbuf[8] = "";
+            if (tgt && tgt->player_id == Units_LocalPlayer() && tgt->kills > 0)
+                snprintf(tbuf, sizeof(tbuf), "%d", tgt->kills);
+            GUIRuntime_SetWidgetTextAt(g_rt, g_target_kills, tbuf);
+        }
 
-        /* HelpText is the desktop's own help line. A transport with
-         * passengers reads "Carrying N", TRANSPORT_CARRYING_HELPTEXT
-         * through "%s %d" (legacy:152081-152089). Otherwise it is the
-         * mana readout, "Mana" over "cur/max" with cur clamped to max
-         * (legacy:152100-152110). */
+        /* HelpText shows the help of the widget under the cursor
+         * (legacy:148835-148893): a build button's name and price, else
+         * "Carrying N" for a loaded transport (legacy:152081-152089),
+         * else "Mana" over "cur/max", cur clamped (legacy:152100-152110). */
         {
-            char help[64] = "";
+            char help[96] = "";
             const UnitDef *sd = Units_GetSelectedDef();
             int cargo = (sd && (sd->cap_flags & UNIT_CAP_TRANSPORT))
                       ? Units_GetSelectedCargoCount() : 0;
-            if (cargo > 0) {
+            int hover_def = hud_build_def_under_pointer(plat);
+            if (hover_def >= 0) {
+                (void)HUD_BuildButtonHelp(hover_def, help, sizeof(help));
+            } else if (cargo > 0) {
                 snprintf(help, sizeof(help), "%s %d", g_msg_carrying, cargo);
             } else if (world) {
                 int me = Units_LocalPlayer();
@@ -1260,17 +1374,7 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
      * (legacy:152266, the ManaBar and HealthBar are AnimProgressBars).
      * Health from the unit, mana from the unit's own reserve. */
     {
-        int n_sel = 0;
-        const int *sel = Units_GetSelection(&n_sel);
-        float hp_frac = 1.0f, mana_frac = 0.0f;
-        if (n_sel > 0) {
-            int hp = 0, hp_max = 1;
-            Units_GetSelectedHealth(&hp, &hp_max);
-            hp_frac = (hp_max > 0) ? (float)hp / (float)hp_max : 0.0f;
-            float cur = 0.0f, max = 0.0f;
-            if (Units_GetMana(sel[0], &cur, &max) && max > 0.0f)
-                mana_frac = cur / max;
-        }
+        float hp_frac = info.hp, mana_frac = info.mana;
         g_gauge_health = hp_frac;
         g_gauge_mana   = mana_frac;
         /* The crystal ball is the player's pool: its frame is the pool
@@ -1293,6 +1397,20 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
             GUIRuntime_SetFillFractionAt(g_rt, g_idx_health_bar, hp_frac);
         if (g_rt && g_idx_mana_bar >= 0)
             GUIRuntime_SetFillFractionAt(g_rt, g_idx_mana_bar, mana_frac);
+    }
+    {
+        float hp = 0.0f, mana = 0.0f, cur = 0.0f, max = 0.0f;
+        if (tgt) {
+            if (tgt->max_health > 0)
+                hp = (float)tgt->health / (float)tgt->max_health;
+            if (tgt->player_id == Units_LocalPlayer() &&
+                Units_GetMana(tgt_handle, &cur, &max) && max > 0.0f)
+                mana = cur / max;
+        }
+        if (g_rt) {
+            GUIRuntime_SetFillFractionAt(g_rt, g_target_health_bar, hp);
+            GUIRuntime_SetFillFractionAt(g_rt, g_target_mana_bar, mana);
+        }
     }
     if (g_rt) GUIRuntime_Render(g_rt);
 
@@ -1378,14 +1496,9 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
         }
     }
 
-    /* Selected unit overlays (portrait JPG, bars). The name and status
-     * strings ride the authored label widgets above, so nothing is
-     * drawn twice. */
-    if (have_sel) {
-        int handle = sel[0];
-        extern int g_units_get_def_idx(int handle);
-        int def_idx = g_units_get_def_idx(handle);
-
+    /* The described unit's portrait JPG. The name and status strings
+     * ride the authored label widgets above, so nothing is drawn twice. */
+    if (portrait) {
         /* Portrait into the UnitImage widget rect. We blit into the
          * UI canvas (UI_Offscreen) rather than direct-to-renderer so
          * the portrait sits in the SAME compositing layer as the
@@ -1395,16 +1508,23 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
          * the platform-present scales the entire canvas to the window. */
         if (g_rect_have_unit_image) {
             SDL_Surface *off = UI_Offscreen();
-            const HudPixels *port = portrait_pixels_for_def(def_idx);
-            if (off && port) {
+            if (off) {
                 SDL_Rect dst = g_rect_unit_image;
-                hud_blit_pixels(port, off, &dst);
+                hud_blit_pixels(portrait, off, &dst);
             }
         }
 
         /* The portrait frame is authored after the unit name and its art
          * reaches into the name's cell, so the name goes back on top. */
         if (g_rt && g_idx_unit_text >= 0) GUIRuntime_DrawTextAt(g_rt, g_idx_unit_text);
+        /* The rank shield is authored after the portrait and sits on its
+         * corner, so it goes back on top too. */
+        for (int i = 0; g_rt && g_rect_have_unit_image && i < GUIRuntime_NumWidgets(g_rt); i++) {
+            const GUIWidget *w = GUIRuntime_WidgetAt(g_rt, i);
+            if (w && tak_stricmp(w->name, "Experience") == 0 &&
+                SDL_HasIntersection(&w->rect, &g_rect_unit_image))
+                GUIRuntime_DrawWidgetAt(g_rt, i);
+        }
     }
 
     /* ── Build menu (visible when a builder is selected) ──────────
@@ -1474,6 +1594,8 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
                             SDL_Rect dst = dlg_rect;
                             hud_blit_pixels(port, off, &dst);
                         }
+                        if (Units_TypeCapReached(Units_LocalPlayer(), g_build_list[b]))
+                            hud_grey_rect(off, dlg_rect);
                     }
                     HUDBuildSlot *bs = &g_build_slots_live[g_build_slots_count++];
                     bs->dlg     = dlg_rect;
@@ -1560,11 +1682,31 @@ int HUD_BuildPlacementRepeats(void) {
     return g_cmd_mode == HUD_CMD_PLACE_BUILD && g_build_repeat;
 }
 
+/* The keys of a turn action as the hint names them, "R or ]". */
+static void hud_turn_keys(KeyAction a, char *out, size_t cap) {
+    out[0] = '\0';
+    for (int s = 0; s < KEYBIND_SLOTS; s++) {
+        KeyChord c = Keybinds_Get(a, s);
+        char text[32];
+        if (!c.key) continue;
+        Keybinds_ChordText(c, 0, text, (int)sizeof(text));
+        size_t n = strlen(out);
+        snprintf(out + n, cap - n, "%s%s", n ? " or " : "", text);
+    }
+}
+
 const char *HUD_BuildHint(void) {
     if (!g_build_turn_allowed || HUD_GetBuildPlacementDefIdx() < 0 ||
         !Units_DefCanTurn(HUD_GetBuildPlacementDefIdx()))
         return NULL;
-    return "R or ] turns it, Shift+R or [ turns it back";
+    static char hint[96];
+    char cw[40], ccw[40];
+    hud_turn_keys(KA_TURN_BUILDING_CW, cw, sizeof(cw));
+    hud_turn_keys(KA_TURN_BUILDING_CCW, ccw, sizeof(ccw));
+    if (!cw[0] && !ccw[0]) return NULL;
+    snprintf(hint, sizeof(hint), "%s turns it, %s turns it back",
+             cw[0] ? cw : "No key", ccw[0] ? ccw : "no key");
+    return hint;
 }
 
 void HUD_SetBuildTurning(int allowed) {
@@ -1604,6 +1746,7 @@ int HUD_IsTargetingMode(int mode) {
         case HUD_CMD_UNLOAD:
         case HUD_CMD_HEAL:
         case HUD_CMD_CLEAR:
+        case HUD_CMD_RESURRECT:
         case HUD_CMD_PLACE_BUILD:
             return 1;
         default:
@@ -1674,11 +1817,42 @@ int HUD_GetQueueBadgeDialogRect(int slot, SDL_Rect *out) {
     return 1;
 }
 
-uint16_t HUD_BuildCountArg(void) {
-    SDL_Keymod mod = SDL_GetModState();
-    if (mod & KMOD_CTRL) return (uint16_t)TAK_FACTORY_ALL;
-    if (mod & KMOD_SHIFT) return 5;
+int HUD_HeldKeys(const uint8_t *keys) {
+    if (!keys) return 0;
+    int held = 0;
+    if (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) held |= HUD_HELD_SHIFT;
+    if (keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL])   held |= HUD_HELD_CTRL;
+    return held;
+}
+
+uint16_t HUD_BuildCountFor(int held) {
+    if (held & HUD_HELD_CTRL) return (uint16_t)TAK_FACTORY_ALL;
+    if (held & HUD_HELD_SHIFT) return 5;
     return 1;
+}
+
+int HUD_BuildButtonHelp(int def_idx, char *out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    out[0] = 0;
+    const UnitDef *d = Units_GetDef(def_idx);
+    if (!d) return 0;
+    hud_load_messages();
+    const char *name = d->display_name[0] ? d->display_name
+                     : d->description[0] ? d->description : d->unitname;
+    snprintf(out, cap, "%s\n%s %d", name, g_msg_cost, d->build_cost);
+    return 1;
+}
+
+int HUD_RankShieldFrame(int level) {
+    /* Level over the cap of 10, times the three shields, truncated
+     * (legacy:152441-152450). Rank 0 shows none. */
+    int rank = level * 3 / 10;
+    if (rank > 3) rank = 3;
+    return rank > 0 ? rank - 1 : -1;
+}
+
+uint16_t HUD_BuildCountArg(void) {
+    return HUD_BuildCountFor(HUD_HeldKeys(SDL_GetKeyboardState(NULL)));
 }
 
 int HUD_QueueBadgeText(int factory, int def_idx, char *out, size_t cap) {
@@ -1696,23 +1870,38 @@ int HUD_QueueBadgeText(int factory, int def_idx, char *out, size_t cap) {
     return 1;
 }
 
+/* The kind a right click on a walking builder's button drops. */
+static int g_drop_def = -1;
+
+static int hud_holds_build_of(int handle, int target_handle) {
+    (void)target_handle;
+    return Units_BuildOrderCountForDef(handle, g_drop_def) > 0;
+}
+
 int HUD_BuildButtonRightClick(int def_idx) {
     int n_sel = 0;
     const int *sel = Units_GetSelection(&n_sel);
     if (!sel || n_sel <= 0 || !hud_selection_is_own()) return 0;
     const UnitDef *sd = Units_GetSelectedDef();
     /* A builder that walks drops every build order of the kind, the one
-     * in hand too (legacy:150067-150093), a factory as many as the keys
-     * say. */
+     * in hand too (legacy:150067-150093), and each selected one does, as
+     * one click sends them all. A factory drops as many as the keys say. */
     int walks = sd && sd->max_velocity > 0.0f;
-    int queued = walks ? Units_BuildOrderCountForDef(sel[0], def_idx)
-                       : Units_FactoryQueuedCountForDef(sel[0], def_idx);
+    int queued = 0;
+    if (walks)
+        for (int s = 0; s < n_sel; s++) queued += Units_BuildOrderCountForDef(sel[s], def_idx);
+    else
+        queued = Units_FactoryQueuedCountForDef(sel[0], def_idx);
     uint16_t count = walks ? (uint16_t)TAK_FACTORY_ALL : HUD_BuildCountArg();
+    g_drop_def = def_idx;
     /* The click is heard now and the queue changes on the tick. */
-    if (queued <= 0 ||
-        TAK_Cmd_EmitUnit(TAK_CMD_FACTORY_DEQUEUE, sel[0], 0, 0, -1,
-                         (uint16_t)def_idx, count) != 0)
-        return 0;
+    int sent = queued <= 0 ? -1
+             : walks ? TAK_Cmd_EmitSelectionWhere(TAK_CMD_FACTORY_DEQUEUE, 0, 0, -1,
+                                                  (uint16_t)def_idx, count,
+                                                  hud_holds_build_of)
+                     : TAK_Cmd_EmitUnit(TAK_CMD_FACTORY_DEQUEUE, sel[0], 0, 0, -1,
+                                        (uint16_t)def_idx, count);
+    if (sent != 0) return 0;
     GameSound_PlayUI("subbuild");   /* queue shrank (legacy:39328) */
     return 1;
 }
@@ -1755,7 +1944,59 @@ int HUD_ActionSlotCenter(int mode, int *out_x, int *out_y) {
     return 0;
 }
 
+/* One press of an action button, from a click or from its key. A
+ * disabled button takes no input (legacy:329637-329640). */
+static void hud_press_button(int mode, const char *widget_name) {
+    if ((mode == HUD_CMD_W_PRIMARY || mode == HUD_CMD_W_SECONDARY ||
+         mode == HUD_CMD_W_SET_SPEC) &&
+        hud_weapon_button_state(mode - HUD_CMD_W_PRIMARY) == 0)
+        return;
+
+    hud_play_widget_sound(widget_name);
+
+    /* Targeting modes set g_cmd_mode and wait for a world click.
+     * Pressing the same button again toggles off. */
+    if (HUD_IsTargetingMode(mode)) {
+        g_cmd_mode = (g_cmd_mode == mode) ? HUD_CMD_NONE : mode;
+        return;
+    }
+
+    /* A standing fire order also confirms itself (legacy:151700). */
+    if (mode == HUD_CMD_AGGRO_OFF || mode == HUD_CMD_AGGRO_DEF ||
+        mode == HUD_CMD_AGGRO_PAS) {
+        GameSound_PlayUI("setfireorders");
+    }
+
+    /* Immediate-action modes dispatch through the unit selection
+     * commands directly. Mirrors legacy NetPacket_Method03 which
+     * fires the order without a pending-cursor state. */
+    HUD_TriggerCommand(mode);
+}
+
+int HUD_OrderShown(int mode) { return hud_mode_shown(mode); }
+
+int HUD_PressOrder(int mode) {
+    if (!hud_mode_shown(mode)) return 0;
+    /* No button to press: the key arms it and a second press disarms. */
+    if (mode == HUD_CMD_RESURRECT) {
+        g_cmd_mode = (g_cmd_mode == mode) ? HUD_CMD_NONE : mode;
+        return 1;
+    }
+    for (size_t i = 0; i < HUD_NUM_BUTTON_BINDINGS; i++) {
+        if (g_button_bindings[i].mode != mode) continue;
+        hud_press_button(mode, g_button_bindings[i].widget_name);
+        return 1;
+    }
+    return 0;
+}
+
 int HUD_HandleSidebarClick(int win_x, int win_y, TAK_Platform *plat) {
+    return HUD_HandleSidebarClickHeld(win_x, win_y, plat,
+                                      HUD_HeldKeys(SDL_GetKeyboardState(NULL)));
+}
+
+int HUD_HandleSidebarClickHeld(int win_x, int win_y, TAK_Platform *plat,
+                               int held) {
     (void)plat;
     /* Build-menu icons take precedence — they sit in the lower
      * sidebar region and would otherwise miss the action-slot table. */
@@ -1763,6 +2004,8 @@ int HUD_HandleSidebarClick(int win_x, int win_y, TAK_Platform *plat) {
         const HUDBuildSlot *bs = &g_build_slots_live[i];
         if (win_x < bs->rect.x || win_x >= bs->rect.x + bs->rect.w) continue;
         if (win_y < bs->rect.y || win_y >= bs->rect.y + bs->rect.h) continue;
+        /* A greyed card takes no press. */
+        if (Units_TypeCapReached(Units_LocalPlayer(), bs->def_idx)) return 1;
         /* Factory (immobile builder) producing a mobile unit: enqueue
          * in-yard, no placement ghost — legacy queue counts. */
         {
@@ -1773,14 +2016,13 @@ int HUD_HandleSidebarClick(int win_x, int win_y, TAK_Platform *plat) {
             if (n_sel > 0 && bd && sd && hud_selection_is_own() &&
                 sd->max_velocity <= 0.0f && bd->max_velocity > 0.0f) {
                 TAK_Cmd_EmitUnit(TAK_CMD_FACTORY_ENQUEUE, sel[0], 0, 0, -1,
-                                 (uint16_t)bs->def_idx, HUD_BuildCountArg());
+                                 (uint16_t)bs->def_idx, HUD_BuildCountFor(held));
                 GameSound_PlayUI("addbuild");
                 return 1;
             }
         }
         /* Ctrl on a unit summons it without end (legacy:150077-150084). */
-        HUD_BeginBuildPlacementRepeat(bs->def_idx,
-                                      (SDL_GetModState() & KMOD_CTRL) != 0);
+        HUD_BeginBuildPlacementRepeat(bs->def_idx, (held & HUD_HELD_CTRL) != 0);
         GameSound_PlayUI("addbuild");   /* legacy queue-add cue (:150087) */
         return 1;
     }
@@ -1788,39 +2030,14 @@ int HUD_HandleSidebarClick(int win_x, int win_y, TAK_Platform *plat) {
         const HUDActionSlot *s = &g_action_slots[i];
         if (win_x < s->rect.x || win_x >= s->rect.x + s->rect.w) continue;
         if (win_y < s->rect.y || win_y >= s->rect.y + s->rect.h) continue;
-
-        /* A disabled button takes no input (legacy:329637-329640). */
-        if ((s->mode == HUD_CMD_W_PRIMARY || s->mode == HUD_CMD_W_SECONDARY ||
-             s->mode == HUD_CMD_W_SET_SPEC) &&
-            hud_weapon_button_state(s->mode - HUD_CMD_W_PRIMARY) == 0)
-            return 1;
-
-        hud_play_widget_sound(s->widget_name);
-
-        /* Targeting modes set g_cmd_mode and wait for a world-click;
-         * clicking the same button again toggles off. */
-        if (HUD_IsTargetingMode(s->mode)) {
-            g_cmd_mode = (g_cmd_mode == s->mode) ? HUD_CMD_NONE : s->mode;
-            return 1;
-        }
-
-        /* A standing fire order also confirms itself (legacy:151700). */
-        if (s->mode == HUD_CMD_AGGRO_OFF || s->mode == HUD_CMD_AGGRO_DEF ||
-            s->mode == HUD_CMD_AGGRO_PAS) {
-            GameSound_PlayUI("setfireorders");
-        }
-
-        /* Immediate-action modes dispatch through the unit selection
-         * commands directly. Mirrors legacy NetPacket_Method03 which
-         * fires the order without a pending-cursor state. */
-        HUD_TriggerCommand(s->mode);
+        hud_press_button(s->mode, s->widget_name);
         return 1;
     }
     return 0;
 }
 
-/* ACTIVATE/DEACTIVATE reach every selected gate (legacy:151449-151470).
- * The executor skips the units that are not gates. */
+/* ACTIVATE/DEACTIVATE reach every selected unit (legacy:151449-151470).
+ * The executor skips the units without the switch. */
 static void hud_set_selected_gates(int open) {
     TAK_Cmd_EmitSelection(TAK_CMD_GATE, 0, 0, -1, 0, open ? 1u : 0u);
 }
@@ -1895,8 +2112,8 @@ void HUD_DrawCommandCursor(TAK_Platform *plat, int win_x, int win_y,
         const GameWorld *wd = World_Get();
         if (wd) {
             /* The view already mapped the pointer to the world, in
-             * whichever projection it draws, so the ghost stands where
-             * the placing click will land. */
+             * whichever projection it draws. The ghost follows it freely
+             * and is judged at the snapped site the click takes. */
             Units_GroundUnderPoint(world_x, world_y, &world_x, &world_y);
             int facing = HUD_GetBuildFacing();
             /* Judged by what the player sees, as the original's cursor
@@ -1920,9 +2137,9 @@ void HUD_DrawCommandCursor(TAK_Platform *plat, int win_x, int win_y,
                 g_ghost_hook(g_build_def_idx, color_idx, world_x, world_y, valid,
                              facing);
             } else {
-                Units_RenderBuildGhostFacing(plat, wd, g_build_def_idx, color_idx,
-                                             world_x, world_y,
-                                             /*alpha255=*/140, valid, facing);
+                Units_RenderBuildGhostFree(plat, wd, g_build_def_idx, color_idx,
+                                           world_x, world_y,
+                                           /*alpha255=*/140, valid, facing);
             }
         }
         return;
@@ -1943,19 +2160,19 @@ void HUD_DrawCommandCursor(TAK_Platform *plat, int win_x, int win_y,
 #define HUD_CURSOR_STEP_MS 33u
 
 int HUD_CursorFrameCount(int cursor_id) {
-    if (cursor_id == HUD_CUR_REVIVE) return g_cursor_revive.count;
     if (cursor_id < 0 || cursor_id >= 128) return 0;
-    return g_cursors[cursor_id] ? 1 : 0;
+    return g_cursors[cursor_id].count;
 }
 
 int HUD_CursorFrameAt(int cursor_id, uint32_t ms) {
-    if (cursor_id != HUD_CUR_REVIVE || g_cursor_revive.count <= 0) return 0;
+    if (HUD_CursorFrameCount(cursor_id) <= 1) return 0;
+    const HUDCursorAnim *anim = &g_cursors[cursor_id];
     uint32_t loop = 0;
-    for (int k = 0; k < g_cursor_revive.count; k++)
-        loop += (uint32_t)g_cursor_revive.delay[k] + 1u;
+    for (int k = 0; k < anim->count; k++)
+        loop += (uint32_t)anim->delay[k] + 1u;
     uint32_t step = (ms / HUD_CURSOR_STEP_MS) % loop;
-    for (int k = 0; k < g_cursor_revive.count; k++) {
-        uint32_t span = (uint32_t)g_cursor_revive.delay[k] + 1u;
+    for (int k = 0; k < anim->count; k++) {
+        uint32_t span = (uint32_t)anim->delay[k] + 1u;
         if (step < span) return k;
         step -= span;
     }
@@ -1964,22 +2181,11 @@ int HUD_CursorFrameAt(int cursor_id, uint32_t ms) {
 
 int HUD_DrawCursorById(TAK_Platform *plat, int cursor_id,
                        int win_x, int win_y) {
-    if (!plat || !plat->renderer) return 0;
-    if (cursor_id < 0 || cursor_id >= 128) return 0;
-    GPU_Texture *t = g_cursors[cursor_id];
-    if (!t) return 0;
-    if (cursor_id == HUD_CUR_REVIVE && g_cursor_revive.count > 0) {
-        int k = HUD_CursorFrameAt(cursor_id, SDL_GetTicks());
-        SDL_Rect fd = { win_x - g_cursor_revive.off_x[k],
-                        win_y - g_cursor_revive.off_y[k],
-                        g_cursor_revive.w[k], g_cursor_revive.h[k] };
-        GPU_DrawToWindow(plat, g_cursor_revive.tex[k], NULL, &fd);
-        return 1;
-    }
-    SDL_Rect dst = { win_x - g_cursors_off_x[cursor_id],
-                     win_y - g_cursors_off_y[cursor_id],
-                     g_cursors_w[cursor_id],
-                     g_cursors_h[cursor_id] };
-    GPU_DrawToWindow(plat, t, NULL, &dst);
+    if (!plat || !plat->renderer || HUD_CursorFrameCount(cursor_id) <= 0) return 0;
+    const HUDCursorAnim *anim = &g_cursors[cursor_id];
+    int k = HUD_CursorFrameAt(cursor_id, SDL_GetTicks());
+    SDL_Rect dst = { win_x - anim->off_x[k], win_y - anim->off_y[k],
+                     anim->w[k], anim->h[k] };
+    GPU_DrawToWindow(plat, anim->tex[k], NULL, &dst);
     return 1;
 }

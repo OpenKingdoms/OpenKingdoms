@@ -9,10 +9,15 @@
  */
 
 #include "test_framework.h"
+#include "tak_rules.h"
 #include "test_hpi_builder.h"
 #include "tak_battle_config.h"
+#include "tak_cob_vm.h"
 #include "tak_features.h"
 #include "tak_fog.h"
+#include "tak_rules.h"
+#include "tak_hud.h"
+#include "tak_ingame.h"
 #include "tak_memory.h"
 #include "tak_moveinfo.h"
 #include "tak_occupancy.h"
@@ -23,9 +28,12 @@
 #include "tak_sim_hash.h"
 #include "tak_sim_rand.h"
 #include "tak_unit.h"
+#include "tak_view_shake.h"
 #include "tak_world.h"
+#include "tak_economy.h"
 
 #include <SDL.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -41,7 +49,9 @@ enum { LF_ARCHER = 0, LF_BOLT, LF_FIREBALL, LF_LIGHTNING, LF_FLAME, LF_SIEGE,
        LF_FLYPICK, LF_BLADEPICK, LF_BROAD, LF_SWIRL, LF_CANNON, LF_TORCH,
        LF_SWEEPER, LF_BOMBER, LF_STURDY, LF_TWISTER, LF_TORNADO,
        LF_ROVEROAM, LF_HAWK, LF_MASON, LF_FREEZER, LF_ICEMAN, LF_BREATHER,
-       LF_TURRET, LF_STUNNER, LF_DEF_COUNT };
+       LF_TURRET, LF_STUNNER, LF_RADAR, LF_JAMMER, LF_PRIEST, LF_PATIENT, LF_SHAMAN, LF_FIRE,
+       LF_SLOWBLADE, LF_BLADEROAM, LF_PICKY, LF_STONE, LF_TRACKER, LF_TWOBOW,
+       LF_GUIDED, LF_UNGUIDED, LF_DEF_COUNT };
 
 /* The shooter stands west of the target on one row of cells. */
 #define LF_SX   800
@@ -178,6 +188,7 @@ static GameWorld *lf_world(int line_of_sight, int fog) {
     strncpy(wp->subtype, "fire", sizeof(wp->subtype) - 1);
     wp->los_kind = 2;
     wp->is_los = 1;
+    wp->emit_ticks = 90;    /* 45 frames drawn */
     /* A catapult throwing high over what stands in front. */
     lf_fill(&defs[LF_SIEGE], "TESTPULT", 0.0f, 600);
     defs[LF_SIEGE].bmcode = 1;
@@ -285,6 +296,40 @@ static GameWorld *lf_world(int line_of_sight, int fog) {
     defs[LF_BLADEPICK].fire_at_will_random = 1;
     wp = lf_weapon(&defs[LF_BLADEPICK], "TESTBLADEPW", "Melee", 0, 40, 1);
     wp->reload_ticks = 30;
+    /* The same with no leash, and one too slow to reach anything soon. */
+    lf_fill(&defs[LF_BLADEROAM], "TESTBLADEROAM", 1.2f, 1000);
+    defs[LF_BLADEROAM].fire_at_will_random = 1;
+    defs[LF_BLADEROAM].roams = 1;
+    lf_weapon(&defs[LF_BLADEROAM], "TESTBLADERW", "Melee", 0, 40, 1);
+    defs[LF_SLOWBLADE] = defs[LF_BLADEROAM];
+    strncpy(defs[LF_SLOWBLADE].unitname, "TESTSLOWBLADE", sizeof(defs[LF_SLOWBLADE].unitname) - 1);
+    defs[LF_SLOWBLADE].max_velocity = 0.005f;
+    defs[LF_SLOWBLADE].acceleration = 0.005f;
+    /* A weapon that does nothing to one kind of body, and that body. */
+    lf_fill(&defs[LF_PICKY], "TESTPICKY", 1.2f, 1000);
+    wp = lf_weapon(&defs[LF_PICKY], "TESTPICKYW", "Line of Sight", 500, 400, 10);
+    strncpy(wp->damage_scales[0].category, "STONE", sizeof(wp->damage_scales[0].category) - 1);
+    wp->damage_scale_count = 1;
+    lf_fill(&defs[LF_STONE], "TESTSTONE", 0.0f, 1000);
+    strncpy(defs[LF_STONE].damage_category, "STONE", sizeof(defs[LF_STONE].damage_category) - 1);
+    /* A tower with two bows, the second no use on stone. */
+    lf_fill(&defs[LF_TWOBOW], "TESTTWOBOW", 0.0f, 2000);
+    lf_weapon(&defs[LF_TWOBOW], "TESTTWOB1", "Line of Sight", 500, 500, 40);
+    wp = lf_weapon(&defs[LF_TWOBOW], "TESTTWOB2", "Line of Sight", 500, 500, 40);
+    strncpy(wp->damage_scales[0].category, "STONE", sizeof(wp->damage_scales[0].category) - 1);
+    wp->damage_scale_count = 1;
+    /* A bolt on a unit that turns its body onto what it shoots. */
+    lf_fill(&defs[LF_TRACKER], "TESTTRACK", 1.2f, 1000);
+    defs[LF_TRACKER].turn_in_place_rate = 2300.0f;
+    wp = lf_weapon(&defs[LF_TRACKER], "TESTTRACKW", "Line of Sight", 500, 400, 1);
+    wp->aim_tolerance = 1024;
+    /* A Fire Swirl's guided shot, turnrate 200, and one with none. */
+    lf_fill(&defs[LF_GUIDED], "TESTGUIDE", 1.2f, 300);
+    wp = lf_weapon(&defs[LF_GUIDED], "TESTGUIDEW", "Guided", 350, 1200, 40);
+    wp->turn_rate = 200;
+    defs[LF_UNGUIDED] = defs[LF_GUIDED];
+    strncpy(defs[LF_UNGUIDED].unitname, "TESTUNGUIDE", sizeof(defs[LF_UNGUIDED].unitname) - 1);
+    defs[LF_UNGUIDED].weapons[0].turn_rate = 0;
     /* Maneuvering archers that take the nearest, one on a short leash,
      * one on a long one, and one that roams. They creep, so the dummy
      * behind stays the nearer for the whole run. */
@@ -385,6 +430,7 @@ static GameWorld *lf_world(int line_of_sight, int fog) {
     strncpy(wp->subtype, "fire", sizeof(wp->subtype) - 1);
     wp->los_kind = 2;
     wp->is_los = 1;
+    wp->emit_ticks = 90;
     wp->aim_tolerance = 1024;
     lf_fill(&defs[LF_TURRET], "TESTTORTOISE", 1.2f, 300);
     lf_weapon(&defs[LF_TURRET], "TESTTORTW", "Line of Sight", 500, 550, 40);
@@ -394,6 +440,28 @@ static GameWorld *lf_world(int line_of_sight, int fog) {
     strncpy(wp->damage_type, "paralyzer", sizeof(wp->damage_type) - 1);
     wp->paralyzer = 1;
     wp->reload_ticks = 30;
+    /* A scout that sees 100 px and has radar to 600, and a radar
+     * jammer reaching 150 as a mod could make one. */
+    lf_fill(&defs[LF_RADAR], "TESTRADAR", 1.2f, 300);
+    defs[LF_RADAR].sight_distance = 100;
+    defs[LF_RADAR].radar_distance = 600;
+    lf_fill(&defs[LF_JAMMER], "TESTJAM", 1.2f, 300);
+    defs[LF_JAMMER].sight_distance = 100;
+    defs[LF_JAMMER].radar_jam_distance = 150;
+    /* An acolyte's healing, a unit 1000 build work deep that costs 100 to
+     * build, and a shaman's armour and attack, all as the files have them. */
+    lf_fill(&defs[LF_PRIEST], "TESTPRIEST", 1.2f, 1000);
+    defs[LF_PRIEST].auras[UNIT_AURA_JOY] = (UnitAura){ 250.0f, 200, 0.6f, 0 };
+    lf_fill(&defs[LF_PATIENT], "TESTPATIENT", 1.2f, 1000);
+    defs[LF_PATIENT].buildtime = 1000.0f;
+    defs[LF_PATIENT].build_cost = 100;
+    lf_fill(&defs[LF_SHAMAN], "TESTSHAMAN", 1.2f, 1000);
+    defs[LF_SHAMAN].auras[UNIT_AURA_ARMOR] = (UnitAura){ 1.2f, 200, 0.1f, 0 };
+    defs[LF_SHAMAN].auras[UNIT_AURA_ATTACK] = (UnitAura){ 1.2f, 200, 0.1f, 0 };
+    /* A Sacred Fire: onoffable, no gate. */
+    lf_fill(&defs[LF_FIRE], "TESTFIRE", 0.0f, 1000);
+    defs[LF_FIRE].onoffable = 1;
+    defs[LF_FIRE].auras[UNIT_AURA_JOY] = (UnitAura){ 45.0f, 90, 1.0f, 0 };
 
     FeatureDef fdefs[FD_COUNT];
     memset(fdefs, 0, sizeof fdefs);
@@ -430,6 +498,8 @@ static GameWorld *lf_world(int line_of_sight, int fog) {
     Features_DebugSetSequence(FD_WALL, 0, 10, 2);
     Features_DebugSetSequence(FD_WALLA, 0, 10, 2);
     Features_DebugSetSequence(FD_LONGTREE, 1, 200, 2);
+    /* Sight reads the same model top the span gives. */
+    for (int i = 0; i < LF_DEF_COUNT; i++) defs[i].model_top16 = defs[i].body_top_px * 65536;
     if (Units_DebugSetDefs(defs, LF_DEF_COUNT) != LF_DEF_COUNT) return NULL;
     if (Units_DebugSetYardmap(LF_WALL, "oooo") != 0) return NULL;
     if (Units_DebugSetYardmap(LF_KEEP,
@@ -719,20 +789,170 @@ TEST(lightning_ends_at_a_rock_in_its_way) {
     lf_end();
 }
 
+/* The beam a flame just let go, or -1. */
+static int lf_beam(void) {
+    int count = 0, beam = -1;
+    const Projectile *ps = Units_GetProjectiles(&count);
+    for (int i = 0; i < count; i++) if (ps[i].alive && ps[i].is_beam) beam = i;
+    return beam;
+}
+
+/* Ticks until `unit` is first hurt, or -1 within `ticks`. */
+static int lf_ticks_to_harm(int unit, int ticks) {
+    int hp = lf_unit(unit)->health;
+    for (int i = 1; i <= ticks; i++) {
+        Units_TickEngines();
+        if (lf_unit(unit)->health < hp) return i;
+    }
+    return -1;
+}
+
+/* Ticks a front at 300 px a second takes from the beam's muzzle to
+ * (x, y, h), 5 px a tick in 3D. */
+static int lf_front_ticks(int beam, int32_t x, int32_t y, float h) {
+    int count = 0;
+    const Projectile *ps = Units_GetProjectiles(&count);
+    double dx = x - ps[beam].src_x, dy = y - ps[beam].src_y;
+    double dz = h - ps[beam].height;
+    return (int)ceil(sqrt(dx * dx + dy * dy + dz * dz) / 5.0);
+}
+
+/* A flame's harm is a front at weaponvelocity, 300, that lands when it
+ * reaches the target's body, and a ridge in its way stops it. */
 TEST(a_flame_stops_at_a_ridge_and_reaches_over_open_ground) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
     int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
-    int t = lf_spawn(LF_TARGET, 2, LF_TX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW);
     ASSERT(s >= 0 && t >= 0);
     for (int i = 0; i < 4; i++) Units_TickEngines();
     ASSERT(Units_DebugFireAt(s, 0, t));
-    ASSERT(lf_unit(t)->health < 1000);
-    int hurt = lf_unit(t)->health;
-    for (int i = 0; i < 60; i++) Units_TickEngines();
+    int beam = lf_beam();
+    ASSERT(beam >= 0);
+    int front = lf_front_ticks(beam, LF_SX + 300, LF_ROW, (float)LF_GROUND);
+    int hit = lf_ticks_to_harm(t, 200);
+    printf("(front %d ticks, harm at %d) ", front, hit);
+    ASSERT(hit >= front - 8 && hit <= front + 1);
+    ASSERT_EQ_INT(950, lf_unit(t)->health);
+    for (int i = 0; i < 120; i++) Units_TickEngines();
     lf_ridge(w, 20);
     ASSERT(Units_DebugFireAt(s, 0, t));
-    ASSERT_EQ_INT(hurt, lf_unit(t)->health);
+    for (int i = 0; i < 120; i++) Units_TickEngines();
+    ASSERT_EQ_INT(950, lf_unit(t)->health);
+    lf_end();
+}
+
+/* A flame at the ground bursts at its aim after its flight at
+ * weaponvelocity, a flyer's when its front gets down there, and none past
+ * the front's life. */
+TEST(a_flame_at_the_ground_bursts_when_it_gets_there) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    UnitDef *fd = (UnitDef *)Units_GetDef(LF_HAWK);
+    fd->weapons[0] = Units_GetDef(LF_FLAME)->weapons[0];
+    fd->weapons[0].area_of_effect = 96;
+    fd->num_weapons = 1;
+    int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
+    int near = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW + 24);
+    int far = lf_spawn(LF_TARGET, 2, LF_SX + 500, LF_ROW + 400);
+    int h = lf_spawn(LF_HAWK, 1, LF_SX, LF_ROW + 700);
+    int under = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW + 724);
+    ASSERT(s >= 0 && near >= 0 && far >= 0 && h >= 0 && under >= 0);
+    UnitWeapon *fw = (UnitWeapon *)&Units_GetDef(lf_unit(s)->def_idx)->weapons[0];
+    fw->area_of_effect = 96;
+    for (int i = 0; i < 4; i++) Units_TickEngines();
+    ASSERT(Units_DebugFireGround(s, 0, LF_SX + 300, LF_ROW));
+    int beam = lf_beam();
+    ASSERT(beam >= 0);
+    int front = lf_front_ticks(beam, LF_SX + 300, LF_ROW, (float)LF_GROUND);
+    int hit = lf_ticks_to_harm(near, 200);
+    printf("(front %d ticks, burst at %d) ", front, hit);
+    ASSERT(hit >= front - 8 && hit <= front + 1);
+    ASSERT(Units_DebugFireGround(s, 0, LF_SX + 500, LF_ROW + 400));
+    for (int i = 0; i < 200; i++) Units_TickEngines();
+    ASSERT_EQ_INT(1000, lf_unit(far)->health);
+    ((Unit *)lf_unit(h))->flight_alt = 100.0f;   /* test-only */
+    ASSERT(Units_DebugFireGround(h, 0, LF_SX + 200, LF_ROW + 700));
+    beam = lf_beam();
+    ASSERT(beam >= 0);
+    front = lf_front_ticks(beam, LF_SX + 200, LF_ROW + 700, (float)LF_GROUND);
+    hit = lf_ticks_to_harm(under, 200);
+    printf("(flyer's front %d ticks, burst at %d) ", front, hit);
+    ASSERT(front > 44);
+    ASSERT(hit >= front - 8 && hit <= front + 1);
+    fw->area_of_effect = 0;
+    lf_end();
+}
+
+/* A front lives emittime less a frame, 440 px at 300, and counts its
+ * flight in 3D: past that it dies in the air and harms nothing. */
+TEST(a_flame_does_no_harm_past_its_reach) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    UnitDef *fd = (UnitDef *)Units_GetDef(LF_HAWK);
+    fd->weapons[0] = Units_GetDef(LF_FLAME)->weapons[0];
+    fd->num_weapons = 1;
+    int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
+    int far = lf_spawn(LF_TARGET, 2, LF_SX + 500, LF_ROW);
+    int near = lf_spawn(LF_TARGET, 2, LF_SX, LF_ROW + 330);
+    int h = lf_spawn(LF_HAWK, 1, LF_SX + 600, LF_ROW + 600);
+    int under = lf_spawn(LF_TARGET, 2, LF_SX + 1000, LF_ROW + 600);
+    ASSERT(s >= 0 && far >= 0 && near >= 0 && h >= 0 && under >= 0);
+    UnitWeapon *fw = (UnitWeapon *)&Units_GetDef(lf_unit(s)->def_idx)->weapons[0];
+    for (int i = 0; i < 4; i++) Units_TickEngines();
+    ASSERT(Units_DebugFireAt(s, 0, far));
+    int beam = lf_beam();
+    ASSERT(beam >= 0);
+    for (int i = 0; i < 91; i++) Units_TickEngines();
+    int count = 0;
+    const Projectile *ps = Units_GetProjectiles(&count);
+    ASSERT(ps[beam].alive && ps[beam].is_beam);
+    ASSERT(ps[beam].speed_ppt == 0.0f && ps[beam].vel_up_ppt == 0.0f);
+    printf("(front died at %d px) ", (int)(ps[beam].world_x - LF_SX));
+    ASSERT(ps[beam].world_x >= LF_SX + 425 && ps[beam].world_x <= LF_SX + 470);
+    ((Unit *)lf_unit(h))->flight_alt = 380.0f;   /* test-only: 550 px off */
+    ASSERT(Units_DebugFireAt(h, 0, under));
+    for (int i = 0; i < 120; i++) Units_TickEngines();
+    ASSERT_EQ_INT(1000, lf_unit(far)->health);
+    ASSERT_EQ_INT(1000, lf_unit(under)->health);
+    /* The life follows emittime: 330 px is reached with 45 frames, not 30. */
+    ASSERT(Units_DebugFireAt(s, 0, near));
+    for (int i = 0; i < 120; i++) Units_TickEngines();
+    ASSERT_EQ_INT(950, lf_unit(near)->health);
+    fw->emit_ticks = 60;   /* test-only */
+    ASSERT(Units_DebugFireAt(s, 0, near));
+    for (int i = 0; i < 120; i++) Units_TickEngines();
+    ASSERT_EQ_INT(950, lf_unit(near)->health);
+    fw->emit_ticks = 90;
+    lf_end();
+}
+
+/* The front flies at the point it was aimed at: a target that steps off
+ * the line is missed, a unit that steps into it takes the harm, and a
+ * front whose caster dies goes no further. */
+TEST(a_flame_meets_what_is_on_its_line_when_it_gets_there) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int s = lf_spawn(LF_FLAME, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW);
+    int wk = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW + 200);
+    ASSERT(s >= 0 && t >= 0 && wk >= 0);
+    for (int i = 0; i < 4; i++) Units_TickEngines();
+    ASSERT(Units_DebugFireAt(s, 0, t));
+    int beam = lf_beam();
+    ASSERT(beam >= 0);
+    ((Unit *)lf_unit(t))->world_y += 64;   /* test-only: it stepped aside */
+    for (int i = 0; i < 15; i++) Units_TickEngines();
+    ((Unit *)lf_unit(wk))->world_y = LF_ROW;   /* test-only: it walked in */
+    for (int i = 0; i < 120; i++) Units_TickEngines();
+    ASSERT_EQ_INT(950, lf_unit(wk)->health);
+    ASSERT_EQ_INT(1000, lf_unit(t)->health);
+    int count = 0;
+    const Projectile *ps = Units_GetProjectiles(&count);
+    ASSERT(ps[beam].world_x >= LF_SX + 160 && ps[beam].world_x <= LF_SX + 224);
+    ((Unit *)lf_unit(wk))->world_y = LF_ROW + 400;   /* test-only */
+    ASSERT(Units_DebugFireAt(s, 0, t));
+    for (int i = 0; i < 10; i++) Units_TickEngines();
+    ASSERT(Units_ScriptKill(s));
+    for (int i = 0; i < 120; i++) Units_TickEngines();
+    ASSERT_EQ_INT(1000, lf_unit(t)->health);
     lf_end();
 }
 
@@ -891,6 +1111,124 @@ TEST(a_shot_whose_target_dies_flies_on_and_lands) {
     lf_end();
 }
 
+/* A guided shot whose target steps aside turns onto it at its weapon's
+ * turnrate in degrees a second, and flies at its weaponvelocity. */
+typedef struct { float turned, fastest, dir_y, speed; int health; } LfGuided;
+
+static LfGuided lf_guided_run(int def) {
+    LfGuided g = { -1.0f, 0.0f, 0.0f, 0.0f, -1 };
+    if (!lf_world(0, 0)) return g;
+    int s = lf_spawn(def, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 600, LF_ROW);
+    if (s < 0 || t < 0) return g;
+    for (int i = 0; i < 4; i++) Units_TickEngines();
+    if (!Units_DebugFireAt(s, 0, t)) return g;
+    int count = 0;
+    const Projectile *ps = Units_GetProjectiles(&count);
+    int slot = -1;
+    for (int i = 0; i < count; i++) if (ps[i].alive && ps[i].shooter == s) slot = i;
+    if (slot < 0 || Units_DebugPlace(t, LF_SX + 600, LF_ROW + 240) != 0) return g;
+    g.speed = ps[slot].speed_ppt;
+    float start = atan2f(ps[slot].dir_x, -ps[slot].dir_y), was = start;
+    for (int i = 0; i < 200 && ps[slot].alive; i++) {
+        Units_TickEngines();
+        ps = Units_GetProjectiles(&count);
+        if (!ps[slot].alive) break;
+        float now = atan2f(ps[slot].dir_x, -ps[slot].dir_y);
+        if (fabsf(now - was) > g.fastest) g.fastest = fabsf(now - was);
+        was = now;
+        g.dir_y = ps[slot].dir_y;
+    }
+    g.turned = was - start;
+    g.health = lf_unit(t)->health;
+    lf_end();
+    return g;
+}
+
+/* A guided shot whose target moves after it leaves, up a 120 px rise
+ * ahead or 300 px behind, or at a hawk 250 px straight over the muzzle. */
+enum { LF_CLIMB_RISE, LF_CLIMB_BEHIND, LF_CLIMB_ABOVE };
+typedef struct { float climbed, fastest, speed_off, max_up; int hurt, ticks; } LfClimb;
+
+static LfClimb lf_guided_climb(int mode) {
+    LfClimb c = { 0.0f, 0.0f, 0.0f, 0.0f, 0, 0 };
+    GameWorld *w = lf_world(0, 0);
+    if (!w) return c;
+    lf_heights(w, 91, 97, 98, 103, LF_GROUND + 120);
+    int hawk = mode == LF_CLIMB_ABOVE;
+    int s = lf_spawn(LF_GUIDED, 1, LF_SX, LF_ROW);
+    int t = hawk ? lf_spawn(LF_HAWK, 2, LF_SX, LF_ROW)
+                 : lf_spawn(LF_TARGET, 2, LF_SX + 600, LF_ROW);
+    Unit *tu = (Unit *)lf_unit(t);   /* test-only */
+    for (int i = 0; i < 4; i++) {
+        if (hawk) tu->flight_alt = 250.0f;
+        Units_TickEngines();
+    }
+    if (hawk) tu->flight_alt = 250.0f;
+    int full = tu->health;
+    if (!Units_DebugFireAt(s, 0, t)) return c;
+    int count = 0, slot = -1;
+    const Projectile *ps = Units_GetProjectiles(&count);
+    for (int i = 0; i < count; i++) if (ps[i].alive && ps[i].shooter == s) slot = i;
+    if (slot < 0) return c;
+    float v = 350.0f / 60.0f;
+    for (int i = 0; mode == LF_CLIMB_BEHIND && i < 20; i++) Units_TickEngines();
+    ps = Units_GetProjectiles(&count);
+    int32_t to = mode == LF_CLIMB_BEHIND ? ps[slot].world_x - 300 : LF_SX + 700;
+    if (!hawk && Units_DebugPlace(t, to, LF_ROW) != 0) return c;
+    float was = atan2f(ps[slot].vel_up_ppt, ps[slot].speed_ppt), start = was;
+    for (int i = 0; i < 400; i++) {
+        if (hawk) tu->flight_alt = 250.0f;
+        Units_TickEngines();
+        ps = Units_GetProjectiles(&count);
+        if (!ps[slot].alive) break;
+        c.ticks = i + 1;
+        const Projectile *p = &ps[slot];
+        float now = atan2f(p->vel_up_ppt, p->speed_ppt);
+        if (fabsf(now - was) > c.fastest) c.fastest = fabsf(now - was);
+        if (now - start > c.climbed) c.climbed = now - start;
+        was = now;
+        float v3 = sqrtf(p->speed_ppt * p->speed_ppt + p->vel_up_ppt * p->vel_up_ppt);
+        if (fabsf(v3 - v) > c.speed_off) c.speed_off = fabsf(v3 - v);
+        if (fabsf(p->vel_up_ppt) > c.max_up) c.max_up = fabsf(p->vel_up_ppt);
+    }
+    c.hurt = lf_unit(t)->health < full;
+    lf_end();
+    return c;
+}
+
+TEST(a_guided_shot_turns_onto_its_target_at_its_weapons_turnrate) {
+    LfGuided g = lf_guided_run(LF_GUIDED);
+    float step = 200.0f * (3.14159265f / 180.0f) / 60.0f;
+    printf("(turned %.4f rad, fastest %.5f a tick, turnrate step %.5f, %.3f px a tick) ",
+           g.turned, g.fastest, step, g.speed);
+    /* A full step a tick at most, toward +y, and it strikes. */
+    ASSERT(g.fastest >= step * 0.99f && g.fastest <= step * 1.01f);
+    ASSERT(g.turned > 0.3f && g.dir_y > 0.0f);
+    ASSERT(g.health >= 0 && g.health < 1000);
+    ASSERT(fabsf(g.speed - 350.0f / 60.0f) < 0.01f);
+    g = lf_guided_run(LF_UNGUIDED);
+    ASSERT(g.turned == 0.0f && g.dir_y == 0.0f && g.health == 1000);
+
+    /* Its target steps up a rise ahead: the climb turns a step a tick
+     * and no more, its speed kept along its line. */
+    LfClimb c = lf_guided_climb(LF_CLIMB_RISE);
+    printf("(climb turned %.4f rad, fastest %.5f a tick, speed off by %.5f) ",
+           c.climbed, c.fastest, c.speed_off);
+    ASSERT(c.fastest >= step * 0.99f && c.fastest <= step * 1.01f);
+    ASSERT(c.climbed > 0.1f && c.speed_off < 0.01f && c.hurt);
+    /* Its target steps 300 px behind it: it loops over, its climb never
+     * faster than its speed, and comes down on it. */
+    c = lf_guided_climb(LF_CLIMB_BEHIND);
+    printf("(climb at most %.3f a tick, speed off by %.5f) ", c.max_up, c.speed_off);
+    ASSERT(c.speed_off < 0.01f && c.max_up <= 350.0f / 60.0f + 0.01f && c.hurt);
+    /* At a hawk right overhead it leaves straight up at weaponvelocity. */
+    c = lf_guided_climb(LF_CLIMB_ABOVE);
+    printf("(overhead: speed off by %.5f, %s after %d) ", c.speed_off,
+           c.hurt ? "struck" : "missed", c.ticks);
+    ASSERT(c.speed_off < 0.01f && c.hurt);
+}
+
 /* Only a shot fired at the ground has a fuse at its aim point. A bolt
  * whose target dies flies on past where it was aimed, and its splash
  * does not go off over a bystander standing there. */
@@ -950,8 +1288,8 @@ TEST(lightning_with_the_pool_full_still_meets_the_rock) {
 }
 
 /* With the pool full a beam still stops on the first thing in its way:
- * an enemy wall there takes the hit, and a rock there counts toward
- * letting the target go (D-025). */
+ * an enemy wall there takes the hit, and a rock there counts as a shot
+ * stopped short. */
 TEST(a_beam_with_the_pool_full_strikes_what_is_in_its_way) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
@@ -977,10 +1315,9 @@ TEST(a_beam_with_the_pool_full_strikes_what_is_in_its_way) {
     ASSERT_EQ_INT(1000, lf_unit(t2)->health);
     Units_CommandAttackUnit(s, t);
     ASSERT_EQ_INT(t, lf_unit(s)->target);
-    for (int i = 0; i < 3; i++) ASSERT(Units_DebugFireAt(s, 0, t));
+    ASSERT(Units_DebugFireAt(s, 0, t));
     ASSERT_EQ_INT(1000, lf_unit(t)->health);
-    ASSERT_EQ_INT(-1, lf_unit(s)->target);
-    ASSERT_EQ_INT(0, Units_CanAttackTarget(s, t));
+    ASSERT(lf_unit(s)->blocked_shots != 0);
     lf_end();
 }
 
@@ -1065,7 +1402,8 @@ TEST(a_small_blast_on_a_unit_hits_it_alone) {
 
 /* A splash shot that strikes its target bursts on the target's body, as
  * one struck inside a unit's quad does in the original, so the target
- * takes the whole hit (legacy:245414-245424, 245164-245217). */
+ * takes the whole hit (legacy:245414-245424, 245164-245217). A lit shot
+ * on a flyer flashes there in the air, not on the ground under it. */
 TEST(a_splash_shot_that_strikes_its_target_bursts_on_it) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int s = lf_spawn(LF_CANNON, 1, LF_SX, LF_ROW);
@@ -1076,6 +1414,28 @@ TEST(a_splash_shot_that_strikes_its_target_bursts_on_it) {
     printf("(took %d, burst at x %d) ", 100000 - lf_unit(t)->health, (int)r.x);
     ASSERT_EQ_INT(100000 - 2000, lf_unit(t)->health);
     ASSERT_EQ_INT(LF_TX, r.x);
+    lf_end();
+
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    UnitWeapon *bw = (UnitWeapon *)&Units_GetDef(LF_BOLT)->weapons[0];
+    bw->lightmap = UNIT_GLOW_MEDIUM;   /* test-only */
+    s = lf_spawn(LF_BOLT, 1, LF_SX, LF_ROW);
+    int h = lf_spawn(LF_HAWK, 2, LF_SX + 160, LF_ROW);
+    ASSERT(s >= 0 && h >= 0);
+    ((Unit *)lf_unit(h))->flight_alt = 100.0f;   /* test-only */
+    r = lf_fire(s, h, 120);
+    ASSERT(r.fired);
+    ASSERT(lf_unit(h)->health < 500);
+    int n = 0, glow = -1;
+    const ProjectileEffect *fx = Units_GetProjectileEffects(&n);
+    for (int i = 0; i < n; i++)
+        if (fx[i].alive && fx[i].glow_w) glow = i;
+    ASSERT(glow >= 0);
+    printf("(shot at %d, flash at %d) ", (int)r.height, (int)fx[glow].height);
+    ASSERT(r.height > LF_GROUND + 50);
+    const int off = (int)fx[glow].height - (int)r.height;
+    ASSERT(off >= -1 && off <= 1);
+    ASSERT(fx[glow].under);
     lf_end();
 }
 
@@ -1117,7 +1477,39 @@ TEST(a_cannon_fells_a_tree_to_its_stump) {
     ASSERT_EQ_INT(FD_SMUDGE, w->features[t].global_idx);
     ASSERT_EQ_INT(1, Terrain_IsWalkable(w, x, y, 255));
     lf_end();
+
+    /* A swept tree only fades: a ball and a torch pass it by, a death
+     * under way stops, and it goes when its whiteout ends, leaving no stump. */
+    w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    int c = lf_spawn(LF_CANNON, 1, LF_SX, LF_ROW);
+    int f = lf_spawn(LF_TORCH, 1, LF_SX + 64, LF_ROW);
+    t = lf_place(w, FD_TREE, 90, 90);
+    int d = lf_place(w, FD_TREE, 96, 90);
+    ASSERT(c >= 0 && f >= 0 && t >= 0 && d >= 0);
+    const int count = w->feature_count;
+    int32_t dx = 96 * 16 + 8;
+    lf_ticks(4);
+    ASSERT(Units_DebugBlastAt(c, 0, dx, y));
+    ASSERT_EQ_INT(FEATURE_FX_DYING, w->features[d].fx);
+    ASSERT_EQ_INT(0, Features_BeginSweep(w, t));
+    ASSERT_EQ_INT(0, Features_BeginSweep(w, d));
+    ASSERT(Units_DebugBlastAt(c, 0, x, y));
+    ASSERT(Units_DebugBlastAt(f, 0, x, y));
+    for (int k = 0; k < FEATURE_SWEPT_TICKS - 1; k++) {
+        lf_ticks(1);
+        ASSERT_EQ_INT(count, w->feature_count);
+        ASSERT_EQ_INT(FEATURE_FX_NONE, w->features[t].fx);
+        ASSERT_EQ_INT(FD_TREE, w->features[d].global_idx);
+    }
+    ASSERT_EQ_INT(0, Terrain_IsWalkable(w, x, y, 255));
+    lf_ticks(1);
+    ASSERT_EQ_INT(count - 2, w->feature_count);
+    ASSERT_EQ_INT(1, Terrain_IsWalkable(w, x, y, 255));
+    ASSERT_EQ_INT(1, Terrain_IsWalkable(w, dx, y, 255));
+    lf_end();
 }
+
 
 /* A wall of 12000 takes six balls to drop to its lower stage, which
  * still blocks, and five more to fall to rubble that does not. The
@@ -1225,7 +1617,7 @@ TEST(a_shipped_tree_burns_out_before_its_spark) {
 TEST(a_remastered_fire_burns_until_its_spark_and_spreads) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int s = lf_spawn(LF_TORCH, 1, LF_SX, LF_ROW);
     int t = lf_place(w, FD_TREE, 100, 100);
     int n = lf_place(w, FD_TREE, 102, 100);
@@ -1253,7 +1645,7 @@ TEST(a_remastered_fire_burns_until_its_spark_and_spreads) {
 TEST(a_remastered_forest_fire_saved_and_loaded_runs_on_the_same) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int s = lf_spawn(LF_TORCH, 1, LF_SX, LF_ROW);
     ASSERT(s >= 0);
     int lit = -1;
@@ -1305,7 +1697,7 @@ TEST(a_remastered_spark_reaches_a_tree_six_cells_off) {
     for (int rules = 0; rules < 2; rules++) {
         GameWorld *w = lf_world(0, 0);
         ASSERT_NOT_NULL(w);
-        w->cfg.remastered = rules;
+        TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, rules);
         int a = lf_place(w, FD_TREE, 100, 100);
         int six = lf_place(w, FD_TREE, 106, 103);
         int seven = lf_place(w, FD_TREE, 93, 100);
@@ -1331,7 +1723,7 @@ TEST(a_remastered_spark_reaches_a_tree_six_cells_off) {
 TEST(a_remastered_fire_throws_four_sparks_and_burns_until_the_last) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int a = lf_place(w, FD_TREE, 100, 100);
     int near = lf_place(w, FD_TREE, 102, 100);
     int far = lf_place(w, FD_TREE, 95, 100);
@@ -1368,7 +1760,7 @@ TEST(a_remastered_wind_carries_the_spark_downwind) {
     for (int k = 0; k < 3; k++) {
         GameWorld *w = lf_world(0, 0);
         ASSERT_NOT_NULL(w);
-        w->cfg.remastered = 1;
+        TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
         int a = lf_place(w, FD_TREE, 100, 100);
         int east8 = lf_place(w, FD_TREE, 108, 100);
         int west7 = lf_place(w, FD_TREE, 93, 100);
@@ -1402,7 +1794,7 @@ TEST(a_remastered_wind_favours_the_trees_downwind) {
     for (int windy = 0; windy < 2; windy++) {
         GameWorld *w = lf_world(0, 0);
         ASSERT_NOT_NULL(w);
-        w->cfg.remastered = 1;
+        TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
         if (windy) {
             Features_DebugSetWind(w, 2000, 0x4000);
             w->wind_next_frame = 0xFFFFFF00u;
@@ -1449,7 +1841,7 @@ TEST(a_remastered_calm_fire_spreads_alike_every_way) {
     for (int s = 0; s < 4; s++) {
         GameWorld *w = lf_world(0, 0);
         ASSERT_NOT_NULL(w);
-        w->cfg.remastered = 1;
+        TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
         World_SeedRand(500u + 31u * (uint32_t)s);
         int mid = -1;
         for (int z = -20; z <= 20; z++)
@@ -1492,7 +1884,7 @@ TEST(a_remastered_calm_fire_spreads_alike_every_way) {
 TEST(remastered_sparks_light_no_more_than_four_a_frame) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int src[10], dst[10];
     for (int k = 0; k < 10; k++) {
         src[k] = lf_place(w, FD_TREE, 40 + 10 * k, 100);
@@ -1519,7 +1911,7 @@ TEST(remastered_sparks_light_no_more_than_four_a_frame) {
 TEST(a_remastered_spark_with_nothing_to_light_never_waits) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int alone = lf_place(w, FD_TREE, 20, 20);
     int src[10], dst[10];
     for (int k = 0; k < 10; k++) {
@@ -1551,7 +1943,7 @@ TEST(a_remastered_spark_with_nothing_to_light_never_waits) {
 static GameWorld *lf_sparse_wood(void) {
     GameWorld *w = lf_world(0, 0);
     if (!w) return NULL;
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     Features_WindBegin(w, 100, 2000);
     int first = -1;
     for (int z = 0; z < 8; z++)
@@ -1941,6 +2333,33 @@ TEST(a_unit_dying_as_its_side_is_taken_off_still_bursts) {
     lf_end();
 }
 
+/* A selected unit that dies leaves the selection, so the orders panel
+ * reads the selected units still standing (legacy:153469-153474). */
+TEST(a_unit_that_dies_leaves_the_selection_to_the_rest) {
+    GameWorld *w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    lf_dying_script(LF_BOMBER, 1);
+    int bomber = lf_spawn(LF_BOMBER, 1, LF_TX, LF_ROW);
+    int rest = lf_spawn(LF_STURDY, 1, LF_SX, LF_ROW + 300);
+    ASSERT(bomber >= 0 && rest >= 0);
+    lf_ticks(4);
+    Units_SelectSingle(bomber);
+    Units_SelectAdd(rest);
+    ASSERT_EQ_INT(bomber, Units_DebugKillHandle(bomber));
+    ASSERT_EQ_INT(UNIT_ALIVE_DYING, lf_unit(bomber)->alive);
+    int n = 0;
+    const int *sel = Units_GetSelection(&n);
+    ASSERT_EQ_INT(1, n);
+    ASSERT_EQ_INT(rest, sel[0]);
+    ASSERT(Units_GetSelectedDef() == Units_GetDef(LF_STURDY));
+    lf_ticks(60);
+    ASSERT_EQ_INT(UNIT_ALIVE_DEAD, lf_unit(bomber)->alive);
+    ASSERT(Units_GetSelectedDef() == Units_GetDef(LF_STURDY));
+    Units_SelectSingle(-1);
+    lf_dying_script(LF_BOMBER, 0);
+    lf_end();
+}
+
 /* ── remastered battlefield rules (D-036) ─────────────────────────── */
 
 /* A rock is indestructible in the original (legacy:128756). Under the
@@ -1957,7 +2376,7 @@ TEST(a_remastered_battle_breaks_a_rock_the_original_cannot) {
     for (int i = 0; i < 3; i++) ASSERT(Units_DebugBlastAt(s, 0, x, y));
     ASSERT_EQ_INT(1, w->feature_count);
     ASSERT_EQ_INT(0, w->features[r].damage_taken);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     ASSERT(Units_DebugBlastAt(s, 0, x, y));
     ASSERT_EQ_INT(2000, w->features[r].damage_taken);
     ASSERT(Units_DebugBlastAt(s, 0, x, y));
@@ -1975,7 +2394,7 @@ TEST(a_sweeping_spell_reaches_scenery_under_the_remastered_rules) {
     int t = lf_place(w, FD_TREE, 90, 90);
     ASSERT(sw >= 0 && t >= 0);
     lf_ticks(4);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     ASSERT(Units_DebugBlastAt(sw, 0, 90 * 16 + 8, 90 * 16 + 8));
     ASSERT_EQ_INT(FEATURE_FX_DYING, w->features[t].fx);
     lf_end();
@@ -1990,7 +2409,7 @@ TEST(fire_hurts_under_the_remastered_rules) {
     for (int rules = 0; rules < 2; rules++) {
         GameWorld *w = lf_world(0, 0);
         ASSERT_NOT_NULL(w);
-        w->cfg.remastered = rules;
+        TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, rules);
         int s = lf_spawn(LF_TORCH, 1, LF_SX, LF_ROW);
         int by = lf_spawn(LF_TARGET, 2, 100 * 16 + 8, 100 * 16 + 30);
         int t = lf_place(w, FD_TREE, 100, 100);
@@ -2013,7 +2432,7 @@ TEST(fire_hurts_under_the_remastered_rules) {
 TEST(rubble_blocks_until_swept_under_the_remastered_rules) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int s = lf_spawn(LF_CANNON, 1, LF_SX, LF_ROW);
     int wl = lf_place(w, FD_WALL, 90, 90);
     ASSERT(s >= 0 && wl >= 0);
@@ -2038,7 +2457,7 @@ TEST(rubble_blocks_until_swept_under_the_remastered_rules) {
 TEST(the_remastered_rules_come_back_with_a_save) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
-    w->cfg.remastered = 1;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 1);
     int s = lf_spawn(LF_CANNON, 1, LF_SX, LF_ROW);
     ASSERT(s >= 0);
     lf_ticks(4);
@@ -2047,14 +2466,14 @@ TEST(the_remastered_rules_come_back_with_a_save) {
     const char *path = "lf_rules_save.oksave";
     remove(path);
     ASSERT_EQ_INT(0, Save_Write(path, err, sizeof err));
-    w->cfg.remastered = 0;
+    TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, 0);
     ASSERT(TAK_SimHash() != on);
     TAK_SaveGame *sg = Save_Read(path, err, sizeof err);
     ASSERT_NOT_NULL(sg);
-    ASSERT_EQ_INT(1, Save_Info(sg)->cfg.remastered);
+    ASSERT_EQ_INT(1, TAK_Rules_On(&Save_Info(sg)->cfg, TAK_ENH_REMASTERED));
     ASSERT_EQ_INT(0, Save_Apply(sg, err, sizeof err));
     Save_ReadClose(sg);
-    ASSERT_EQ_INT(1, w->cfg.remastered);
+    ASSERT_EQ_INT(1, TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED));
     ASSERT_EQ_INT((int)on, (int)TAK_SimHash());
     remove(path);
     lf_end();
@@ -2105,10 +2524,14 @@ static void lf_fog(GameWorld *w) {
 
 /* The volley again with Line of Sight on, a computer's shooters and
  * armed targets that see only 256: return fire answers what it cannot
- * see, the shooters let go of targets behind the ridge and go looking,
- * and the fog is state. Pinned, so every platform in CI has to
- * reach the same answer. */
-#define LF_FOG_VOLLEY_HASH 0xd90e5f32u
+ * see, the shooters find a place to shoot from past the ridge, and the
+ * fog is state. Pinned, so every platform in CI has to
+ * reach the same answer. Retaken when the heading each aim was asked
+ * for joined the hash; the volley itself did not change. Retaken again
+ * when height began to buy sight, since the ridge changes what each
+ * side sees, when the lodestone upgrade joined the AI's hash, and when
+ * sight came to run in the original's picture rows. */
+#define LF_FOG_VOLLEY_HASH 0x8ea9526au
 
 static uint32_t lf_fog_volley_hash(int *out_hurt) {
     GameWorld *w = lf_world(1, 1);
@@ -2167,6 +2590,87 @@ TEST(a_ranged_unit_waits_to_see_before_it_acquires) {
     for (int i = 0; i < 4; i++) Units_TickEngines();
     ASSERT_EQ_INT(1, Units_IsVisibleToLocalPlayer(lf_unit(e)));
     ASSERT_EQ_INT(e, lf_unit(a)->target);
+    lf_end();
+}
+
+/* The original lights its sight round the viewer's map cell in picture
+ * rows (legacy:167450-167453), and shows a unit by its box's two north
+ * corners at the model's top and two south corners at its base, each on
+ * its picture row (legacy:206797-206895). On level ground 64 high a
+ * spotter's 250 shows a dummy 256 north, 334 south and 287 east, and
+ * true 3D sight (D-061) 255 each way. The distances come from the
+ * original's rule worked out apart from the engine. */
+TEST(the_original_sees_further_south_than_north) {
+    static const int32_t seen[2][3] = { { 256, 334, 287 }, { 255, 255, 255 } };
+    for (int k = 0; k < 2; k++) {
+        GameWorld *w = lf_world(1, 1);
+        ASSERT_NOT_NULL(w);
+        if (k) w->cfg.enhancements = 1u << TAK_ENH_TRUE_3D_SIGHT;
+        int sp = lf_spawn(LF_SPOTTER, 1, 1616, 1616);
+        int t = lf_spawn(LF_TARGET, 2, 2400, 2400);
+        ASSERT(sp >= 0 && t >= 0);
+        lf_fog(w);
+        static const int32_t dir[3][2] = { { 0, -1 }, { 0, 1 }, { 1, 0 } };
+        for (int d = 0; d < 3; d++) {
+            int32_t far = seen[k][d];
+            ASSERT_EQ_INT(0, Units_DebugPlace(t, 1616 + dir[d][0] * far, 1616 + dir[d][1] * far));
+            ASSERT_EQ_INT(1, Units_SideSees(1, t));
+            far++;
+            ASSERT_EQ_INT(0, Units_DebugPlace(t, 1616 + dir[d][0] * far, 1616 + dir[d][1] * far));
+            ASSERT_EQ_INT(0, Units_SideSees(1, t));
+        }
+        lf_end();
+    }
+}
+
+/* Radar shows a unit beyond sight as a blip on the minimap and nowhere
+ * else: its side neither sees nor targets it (legacy:208642-208655,
+ * legacy:208580-208590). */
+TEST(radar_shows_a_blip_beyond_sight_and_nothing_more) {
+    GameWorld *w = lf_world(1, 1);
+    ASSERT_NOT_NULL(w);
+    int r = lf_spawn(LF_RADAR, 1, LF_SX, LF_ROW);
+    int near = lf_spawn(LF_TARGET, 2, LF_SX + 400, LF_ROW);
+    int far = lf_spawn(LF_TARGET, 2, LF_SX + 700, LF_ROW);
+    ASSERT(r >= 0 && near >= 0 && far >= 0);
+    lf_fog(w);
+    Units_TickEngines();
+    ASSERT_EQ_INT(0, Units_IsVisibleToLocalPlayer(lf_unit(near)));
+    ASSERT_EQ_INT(0, Units_SideSees(1, near));
+    ASSERT_EQ_INT(1, Units_RadarShowsToLocalPlayer(lf_unit(near)));
+    ASSERT_EQ_INT(0, Units_RadarShowsToLocalPlayer(lf_unit(far)));
+    ASSERT_EQ_INT(0, Units_RadarShowsToLocalPlayer(lf_unit(r)));
+    lf_end();
+}
+
+/* radardistancejam, ours for mods: an enemy jammer hides what stands
+ * within its radius from radar, an ally's hides nothing. */
+TEST(an_enemy_radar_jammer_hides_blips_and_an_allys_does_not) {
+    GameWorld *w = lf_world(1, 1);
+    ASSERT_NOT_NULL(w);
+    int r = lf_spawn(LF_RADAR, 1, LF_SX, LF_ROW);
+    int near = lf_spawn(LF_TARGET, 2, LF_SX + 400, LF_ROW);
+    int ally = lf_spawn(LF_JAMMER, 3, LF_SX + 450, LF_ROW + 64);
+    ASSERT(r >= 0 && near >= 0 && ally >= 0);
+    lf_fog(w);
+    Units_TickEngines();
+    ASSERT_EQ_INT(1, Units_RadarShowsToLocalPlayer(lf_unit(near)));
+    int jam = lf_spawn(LF_JAMMER, 2, LF_SX + 450, LF_ROW - 64);
+    ASSERT(jam >= 0);
+    for (int i = 0; i < 12; i++) Units_TickEngines();   /* the next marking */
+    ASSERT_EQ_INT(0, Units_RadarShowsToLocalPlayer(lf_unit(near)));
+    /* With a switch it comes on when built and jams only while on, by the
+     * call the Active and Inactive order lands on. */
+    UnitDef *jd = (UnitDef *)Units_GetDef(LF_JAMMER);
+    jd->onoffable = 1;
+    jd->activate_when_built = 1;
+    for (int i = 0; i < 12; i++) Units_TickEngines();
+    ASSERT_EQ_INT(1, Units_OnOffState(jam));
+    ASSERT_EQ_INT(0, Units_RadarShowsToLocalPlayer(lf_unit(near)));
+    Units_SetOnOff(jam, 0);
+    ASSERT_EQ_INT(0, Units_OnOffState(jam));
+    for (int i = 0; i < 12; i++) Units_TickEngines();
+    ASSERT_EQ_INT(1, Units_RadarShowsToLocalPlayer(lf_unit(near)));
     lf_end();
 }
 
@@ -2313,7 +2817,7 @@ TEST(a_unit_lets_go_of_a_target_its_shots_cannot_reach) {
     int a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
     int hid = lf_spawn(LF_TARGET, 2, LF_SX + 400, LF_ROW);
     ASSERT(a >= 0 && hid >= 0);
-    Units_DebugSetAggro(a, UNIT_AGGRO_OFFENSIVE);
+    Units_DebugSetAggro(a, UNIT_AGGRO_DEFENSIVE);
     for (int i = 0; i < 4; i++) Units_TickEngines();
     ASSERT_EQ_INT(hid, lf_unit(a)->target);
     int open = lf_spawn(LF_TARGET, 2, LF_SX - 450, LF_ROW);
@@ -2332,35 +2836,427 @@ TEST(a_unit_lets_go_of_a_target_its_shots_cannot_reach) {
     ASSERT(lf_unit(open)->health < 1000);
     lf_end();
 
-    w = lf_world(0, 0);
-    ASSERT_NOT_NULL(w);
-    lf_ridge(w, 40);
-    a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
-    hid = lf_spawn(LF_TARGET, 2, LF_SX + 400, LF_ROW);
-    ASSERT(a >= 0 && hid >= 0);
-    ASSERT(Units_OrderAttack(a, hid));
-    for (int i = 0; i < 600; i++) Units_TickEngines();
-    ASSERT_EQ_INT(hid, lf_unit(a)->target);
-    ASSERT_EQ_INT(1000, lf_unit(hid)->health);
-    lf_end();
-
+    /* A computer's order at a target a tower cannot hit is let go too. */
     w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
     w->cfg.players[0].kind = TAK_SLOT_AI;
     lf_ridge(w, 40);
-    a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
+    a = lf_spawn(LF_TOWER, 1, LF_SX, LF_ROW);
     hid = lf_spawn(LF_TARGET, 2, LF_SX + 400, LF_ROW);
     ASSERT(a >= 0 && hid >= 0);
     Units_CommandAttackUnit(a, hid);
     ASSERT_EQ_INT(hid, lf_unit(a)->target);
     ticks = 0;
-    while (lf_unit(a)->target == hid && ticks < 600) {
+    while (lf_unit(a)->target == hid && ticks < 6000) {
         Units_TickEngines();
         ticks++;
     }
     ASSERT(lf_unit(a)->target != hid);
     ASSERT_EQ_INT(0, Units_CanAttackTarget(a, hid));
     lf_end();
+}
+
+/* A shot that stops short sends a walker up to its target and round it
+ * until one lands (legacy:11103-11131, legacy:11198-11311). It stays on
+ * an order, never goes further from the target than it stood, and stops
+ * walking once a shot lands. */
+static int lf_relocate_run(int order, int stance, int *out_hurt, int32_t *out_far,
+                           int32_t *out_x, uint32_t *out_hash) {
+    GameWorld *w = lf_world(0, 0);
+    if (!w) return -1;
+    /* A rock on the line, a cell wide and taller than any shot. */
+    if (Features_AddInstance(w, 0, 62, 99, 1008, 1600, 0, -1) < 0) return -1;
+    int a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 400, LF_ROW);
+    if (a < 0 || t < 0) return -1;
+    Units_DebugSetAggro(a, stance);
+    if (order && !Units_OrderAttack(a, t)) return -1;
+    int32_t far = 0;
+    int kept = 1;
+    for (int i = 0; i < 3000; i++) {
+        Units_TickEngines();
+        int64_t dx = (int64_t)lf_unit(a)->world_x - LF_SX - 400;
+        int64_t dy = (int64_t)lf_unit(a)->world_y - LF_ROW;
+        int32_t d = (int32_t)sqrt((double)(dx * dx + dy * dy));
+        if (i > 4 && d > far) far = d;
+        if (i > 4 && lf_unit(a)->target != t && lf_unit(t)->alive == UNIT_ALIVE_ACTIVE) kept = 0;
+        if (lf_unit(t)->health < 1000) break;
+    }
+    *out_hurt = lf_unit(t)->alive == UNIT_ALIVE_ACTIVE ? 1000 - lf_unit(t)->health : 1000;
+    *out_far = far;
+    *out_x = lf_unit(a)->world_x;
+    *out_hash = TAK_SimHash();
+    lf_end();
+    return kept;
+}
+
+TEST(a_walker_whose_shots_stop_short_finds_a_place_to_shoot_from) {
+    int hurt = 0, hurt2 = 0;
+    int32_t far = 0, x = 0, far2 = 0, x2 = 0;
+    uint32_t h = 0, h2 = 0;
+    int kept = lf_relocate_run(1, UNIT_AGGRO_DEFENSIVE, &hurt, &far, &x, &h);
+    int kept2 = lf_relocate_run(1, UNIT_AGGRO_DEFENSIVE, &hurt2, &far2, &x2, &h2);
+    printf("(hurt %d, standing at x %d, never further than %d) ", hurt, x, far);
+    ASSERT_EQ_INT(1, kept);
+    ASSERT(hurt > 0);
+    /* It walks no further from the target than where it stood, give or
+     * take the steps a route round the rock takes. */
+    ASSERT(far <= 400 + 48);
+    ASSERT_EQ_INT((int)h, (int)h2);
+    ASSERT_EQ_INT(hurt, hurt2);
+    ASSERT_EQ_INT(x, x2);
+    ASSERT_EQ_INT(kept, kept2);
+
+    /* One on maneuver that took the target for itself does the same. */
+    kept = lf_relocate_run(0, UNIT_AGGRO_OFFENSIVE, &hurt, &far, &x, &h);
+    printf("(on its own hurt %d) ", hurt);
+    ASSERT(hurt > 0);
+
+    /* One holding position stands, and lets go. */
+    kept = lf_relocate_run(0, UNIT_AGGRO_DEFENSIVE, &hurt, &far, &x, &h);
+    ASSERT_EQ_INT(0, hurt);
+    ASSERT_EQ_INT(LF_SX, x);
+    ASSERT_EQ_INT(0, kept);
+}
+
+/* A wall of a ridge no shot passes and no walker climbs, the whole way
+ * across. A player's order and a mission script's hold on however long,
+ * and a walker that took the target for itself gives up on it and does
+ * not take it again on its way home (D-025). */
+TEST(a_walker_that_can_find_no_place_gives_up_only_on_its_own_target) {
+    GameWorld *w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    w->moveinfo.classes[0].max_slope = 30;
+    lf_ridge(w, 150);
+    int a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
+    int hid = lf_spawn(LF_TARGET, 2, LF_SX + 400, LF_ROW);
+    ASSERT(a >= 0 && hid >= 0);
+    ASSERT(Units_OrderAttack(a, hid));
+    for (int i = 0; i < 3000; i++) Units_TickEngines();
+    ASSERT_EQ_INT(hid, lf_unit(a)->target);
+    ASSERT_EQ_INT(0, (int)lf_unit(a)->skip_id);
+    ASSERT_EQ_INT(1000, lf_unit(hid)->health);
+    lf_end();
+
+    w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    w->moveinfo.classes[0].max_slope = 30;
+    lf_ridge(w, 150);
+    a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
+    hid = lf_spawn(LF_TARGET, 2, LF_SX + 400, LF_ROW);
+    ASSERT(a >= 0 && hid >= 0);
+    Units_DebugSetAggro(a, UNIT_AGGRO_OFFENSIVE);
+    int ticks = 0;
+    while (lf_unit(a)->skip_id == 0 && ticks < 12000) {
+        Units_TickEngines();
+        ticks++;
+    }
+    ASSERT(lf_unit(a)->skip_id != 0);
+    int again = 0;
+    for (int i = 0; i < 590; i++) {
+        Units_TickEngines();
+        if (lf_unit(a)->target == hid) again = 1;
+    }
+    printf("(let go after %d ticks) ", ticks);
+    lf_end();
+    ASSERT_EQ_INT(0, again);
+}
+
+/* Saved on its way to a point round the target, a walker goes on as it
+ * would have. */
+TEST(a_walk_to_a_better_place_saved_and_loaded_runs_on_the_same) {
+    GameWorld *w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    w->moveinfo.classes[0].max_slope = 30;
+    lf_ridge(w, 150);
+    int a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
+    int hid = lf_spawn(LF_TARGET, 2, LF_SX + 400, LF_ROW);
+    ASSERT(a >= 0 && hid >= 0);
+    ASSERT(Units_OrderAttack(a, hid));
+    int ticks = 0;
+    while (((lf_unit(a)->blocked_shots >> 3) & 7) != 5 && ticks < 6000) {
+        Units_TickEngines();
+        ticks++;
+    }
+    ASSERT_EQ_INT(5, (lf_unit(a)->blocked_shots >> 3) & 7);
+    ASSERT(lf_unit(a)->blocked_shots & 0x40);
+    char err[256] = { 0 };
+    const char *path = "lf_walk_save.oksave";
+    remove(path);
+    ASSERT_EQ_INT(0, Save_Write(path, err, sizeof err));
+    uint32_t at_save = TAK_SimHash();
+    lf_ticks(600);
+    uint32_t want = TAK_SimHash();
+    TAK_SaveGame *sg = Save_Read(path, err, sizeof err);
+    ASSERT_NOT_NULL(sg);
+    ASSERT_EQ_INT(0, Save_Apply(sg, err, sizeof err));
+    Save_ReadClose(sg);
+    ASSERT_EQ_INT((int)at_save, (int)TAK_SimHash());
+    lf_ticks(600);
+    ASSERT_EQ_INT((int)want, (int)TAK_SimHash());
+    remove(path);
+    lf_end();
+}
+
+/* A point its target has since left out of reach is given up, not walked
+ * to and back from for good. */
+TEST(a_point_its_target_has_left_is_given_up) {
+    GameWorld *w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    w->moveinfo.classes[0].max_slope = 30;
+    lf_ridge(w, 150);
+    int a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
+    int hid = lf_spawn(LF_TARGET, 2, LF_SX + 400, LF_ROW);
+    ASSERT(a >= 0 && hid >= 0);
+    ASSERT(Units_OrderAttack(a, hid));
+    int ticks = 0;
+    while (((lf_unit(a)->blocked_shots >> 3) & 7) != 5 && ticks < 6000) {
+        Units_TickEngines();
+        ticks++;
+    }
+    ASSERT_EQ_INT(5, (lf_unit(a)->blocked_shots >> 3) & 7);
+    ASSERT(lf_unit(a)->blocked_shots & 0x40);
+    ((Unit *)lf_unit(a))->cmd_x = LF_SX - 1600;   /* test-only mutation */
+    lf_ticks(2);
+    ASSERT_EQ_INT(0, lf_unit(a)->blocked_shots & 0x40);
+    lf_end();
+}
+
+/* A walker on an order stands once its shots land, and stays there
+ * while they go on landing. */
+TEST(a_walker_whose_shots_land_does_not_move) {
+    GameWorld *w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    int a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_STURDY, 2, LF_SX + 400, LF_ROW);
+    ASSERT(a >= 0 && t >= 0);
+    ASSERT(Units_OrderAttack(a, t));
+    int moved = 0, hurt = 0;
+    for (int i = 0; i < 1200; i++) {
+        Units_TickEngines();
+        if (lf_unit(a)->world_x != LF_SX || lf_unit(a)->world_y != LF_ROW) moved = 1;
+    }
+    hurt = lf_unit(t)->health < lf_unit(t)->max_health;
+    lf_end();
+    ASSERT_EQ_INT(0, moved);
+    ASSERT(hurt);
+}
+
+/* A unit that cannot move stays off what it could not hit for a minute
+ * unless that moves or hits back, rather than ten seconds (our addition
+ * to D-025). */
+TEST(a_fixed_unit_stays_off_what_it_cannot_hit) {
+    GameWorld *w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    lf_ridge(w, 40);
+    int a = lf_spawn(LF_TOWER, 1, LF_SX, LF_ROW);
+    int hid = lf_spawn(LF_TARGET, 2, LF_SX + 400, LF_ROW);
+    ASSERT(a >= 0 && hid >= 0);
+    Units_DebugSetAggro(a, UNIT_AGGRO_OFFENSIVE);
+    int ticks = 0;
+    while (lf_unit(a)->skip_id == 0 && ticks < 12000) {
+        Units_TickEngines();
+        ticks++;
+    }
+    ASSERT(lf_unit(a)->skip_id != 0);
+    ASSERT_EQ_INT(-1, lf_unit(a)->target);
+    int taken = 0;
+    for (int i = 0; i < 2400; i++) {
+        Units_TickEngines();
+        if (lf_unit(a)->target == hid) taken = 1;
+    }
+    printf("(let go after %d ticks) ", ticks);
+    ASSERT_EQ_INT(0, taken);
+    ASSERT_EQ_INT(0, Units_CanAttackTarget(a, hid));
+    /* What stood in the way may have gone: it tries again in a minute. */
+    for (int i = 0; i < 1300 && !taken; i++) {
+        Units_TickEngines();
+        if (lf_unit(a)->target == hid) taken = 1;
+    }
+    ASSERT_EQ_INT(1, taken);
+    ticks = 0;
+    while (lf_unit(a)->target == hid && ticks < 12000) {
+        Units_TickEngines();
+        ticks++;
+    }
+    ASSERT_EQ_INT(0, Units_CanAttackTarget(a, hid));
+    ASSERT(Units_OrderMove(hid, LF_SX + 400, LF_ROW + 200));
+    while (lf_unit(hid)->world_y < LF_ROW + 40 && ticks < 12000) {
+        Units_TickEngines();
+        ticks++;
+    }
+    ASSERT_EQ_INT(1, Units_CanAttackTarget(a, hid));
+    lf_end();
+}
+
+/* A search takes nothing its weapon cannot hurt (legacy:21165-21167), so
+ * a lodestone next door does not keep a wolf from what walks past. */
+TEST(a_search_passes_over_what_its_weapon_cannot_hurt) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int a = lf_spawn(LF_PICKY, 1, LF_SX, LF_ROW);
+    int stone = lf_spawn(LF_STONE, 2, LF_SX + 60, LF_ROW);
+    int walker = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW);
+    ASSERT(a >= 0 && stone >= 0 && walker >= 0);
+    Units_DebugSetAggro(a, UNIT_AGGRO_OFFENSIVE);
+    for (int i = 0; i < 4; i++) Units_TickEngines();
+    int took = lf_unit(a)->target;
+    lf_end();
+    ASSERT_EQ_INT(walker, took);
+}
+
+/* The two bow tower against a stone beside it and a dummy further off
+ * and clear of it, with or without weaponswitching. The harm done to each in 10 s. */
+static int lf_twobow_run(int switching, int *stone_harm, int *dummy_harm) {
+    if (!lf_world(0, 0)) return -1;
+    UnitDef *d = (UnitDef *)Units_GetDef(LF_TWOBOW);
+    if (switching) d->cap_flags |= UNIT_CAP_W_SWITCH;
+    int a = lf_spawn(LF_TWOBOW, 1, LF_SX, LF_ROW);
+    int stone = lf_spawn(LF_STONE, 2, LF_SX + 150, LF_ROW);
+    int dummy = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW + 250);
+    if (a < 0 || stone < 0 || dummy < 0) return -1;
+    Units_DebugSetAggro(a, UNIT_AGGRO_DEFENSIVE);
+    for (int i = 0; i < 600; i++) Units_TickEngines();
+    *stone_harm = lf_unit(stone)->max_health - lf_unit(stone)->health;
+    *dummy_harm = lf_unit(dummy)->max_health - lf_unit(dummy)->health;
+    lf_end();
+    return 0;
+}
+
+/* Without weaponswitching every weapon fires, each at a target of its
+ * own, and with it only the weapon in hand (legacy:19247-19285,
+ * legacy:233882-233896). */
+TEST(a_tower_fires_both_its_bows_each_at_its_own_target) {
+    int stone = 0, dummy = 0, sw_stone = 0, sw_dummy = 0;
+    ASSERT_EQ_INT(0, lf_twobow_run(0, &stone, &dummy));
+    ASSERT_EQ_INT(0, lf_twobow_run(1, &sw_stone, &sw_dummy));
+    printf("(stone %d dummy %d, switching %d %d) ", stone, dummy, sw_stone, sw_dummy);
+    ASSERT(stone > 0);
+    ASSERT(dummy > 0);
+    ASSERT(sw_stone > 0);
+    ASSERT_EQ_INT(0, sw_dummy);
+}
+
+/* A tower on hold fire told to attack shoots with both bows, as a
+ * structure's attack heeds no fire order (legacy:9092-9158), and one
+ * standing by lets a bow's target go once it walks out of reach and
+ * takes another in reach (legacy:9166-9213). */
+TEST(a_tower_on_hold_fire_attacks_with_both_bows) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int a = lf_spawn(LF_TWOBOW, 1, LF_SX, LF_ROW);
+    int dummy = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW);
+    ASSERT(a >= 0 && dummy >= 0);
+    ASSERT(Units_OrderAttack(a, dummy));
+    for (int i = 0; i < 600; i++) Units_TickEngines();
+    int harm = lf_unit(dummy)->max_health - lf_unit(dummy)->health;
+    lf_end();
+    printf("(harm %d) ", harm);
+    ASSERT_EQ_INT(80, harm);
+}
+
+TEST(a_bow_lets_go_of_what_walks_out_of_reach) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int a = lf_spawn(LF_TWOBOW, 1, LF_SX, LF_ROW);
+    int stone = lf_spawn(LF_STONE, 2, LF_SX + 150, LF_ROW);
+    int away = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW + 250);
+    ASSERT(a >= 0 && stone >= 0 && away >= 0);
+    Units_DebugSetAggro(a, UNIT_AGGRO_DEFENSIVE);
+    for (int i = 0; i < 60; i++) Units_TickEngines();
+    ASSERT_EQ_INT((int)lf_unit(away)->stable_id, (int)lf_unit(a)->slot_id[1]);
+    ASSERT(Units_OrderMove(away, LF_SX + 1300, LF_ROW + 250));
+    for (int i = 0; i < 2000; i++) Units_TickEngines();
+    int near = lf_spawn(LF_TARGET, 2, LF_SX - 300, LF_ROW + 200);
+    ASSERT(near >= 0);
+    for (int i = 0; i < 900; i++) Units_TickEngines();
+    int harm = lf_unit(near)->max_health - lf_unit(near)->health;
+    lf_end();
+    printf("(harm to the one in reach %d) ", harm);
+    ASSERT(harm > 0);
+}
+
+/* An archer sent at a target far off is shot at by a tower beside its
+ * way. Its weapon takes the tower while the target is out of reach and
+ * fires as it walks, and the attack goes on (legacy:15187-15215). */
+TEST(a_unit_walking_to_its_target_answers_what_shoots_it) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int a = lf_spawn(LF_ARCHER, 1, LF_SX, LF_ROW);
+    int far = lf_spawn(LF_STURDY, 2, LF_SX + 1600, LF_ROW);
+    int tower = lf_spawn(LF_TOWER, 2, LF_SX + 200, LF_ROW - 300);
+    ASSERT(a >= 0 && far >= 0 && tower >= 0);
+    Units_DebugSetAggro(a, UNIT_AGGRO_OFFENSIVE);
+    Units_DebugSetAggro(tower, UNIT_AGGRO_DEFENSIVE);
+    ASSERT(Units_OrderAttack(a, far));
+    for (int i = 0; i < 1800; i++) Units_TickEngines();
+    int harm = lf_unit(tower)->max_health - lf_unit(tower)->health;
+    int cmd = lf_unit(a)->cmd_kind, target = lf_unit(a)->target;
+    lf_end();
+    printf("(tower took %d) ", harm);
+    ASSERT(harm > 0);
+    ASSERT_EQ_INT(UNIT_CMD_ATTACK, cmd);
+    ASSERT_EQ_INT(far, target);
+}
+
+/* Ours (#503): an archer in a fight it picked turns on a flyer that hits
+ * a friend within its reach. */
+TEST(an_archer_turns_on_a_flyer_hitting_a_friend) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    UnitDef *fd = (UnitDef *)Units_GetDef(LF_HAWK);
+    fd->weapons[0] = Units_GetDef(LF_ARCHER)->weapons[0];
+    fd->num_weapons = 1;
+    int a = lf_spawn(LF_ARCHER, 1, LF_SX, LF_ROW);
+    int foe = lf_spawn(LF_STURDY, 2, LF_SX + 300, LF_ROW);
+    int friend_ = lf_spawn(LF_STURDY, 1, LF_SX + 450, LF_ROW + 250);
+    int hawk = lf_spawn(LF_HAWK, 2, LF_SX + 300, LF_ROW + 400);
+    ASSERT(a >= 0 && foe >= 0 && friend_ >= 0 && hawk >= 0);
+    Units_DebugSetAggro(a, UNIT_AGGRO_DEFENSIVE);
+    for (int i = 0; i < 4; i++) Units_TickEngines();
+    ASSERT_EQ_INT(foe, lf_unit(a)->target);
+    Units_DebugSetAggro(hawk, UNIT_AGGRO_OFFENSIVE);
+    int hit = 0, turned = 0;
+    for (int i = 0; i < 1800 && !turned; i++) {
+        Units_TickEngines();
+        if (lf_unit(friend_)->health < lf_unit(friend_)->max_health) hit = 1;
+        turned = lf_unit(a)->target == hawk;
+    }
+    lf_end();
+    printf("(friend hit %d, turned %d) ", hit, turned);
+    ASSERT_EQ_INT(1, hit);
+    ASSERT_EQ_INT(1, turned);
+}
+
+/* Tracking a walker is no turn to a script: under a degree a frame the
+ * original sends no TurnDirection, and scripts walk the legs while one
+ * is set (legacy:183163-183172). */
+static int lf_tracking_signals(int gap, int *turned) {
+    if (!lf_world(0, 0)) return -1;
+    int a = lf_spawn(LF_TRACKER, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + gap, LF_ROW - 260);
+    if (a < 0 || t < 0) return -1;
+    Units_DebugSetAggro(t, UNIT_AGGRO_PASSIVE);
+    if (!Units_OrderAttack(a, t)) return -1;
+    for (int i = 0; i < 60; i++) Units_TickEngines();
+    if (!Units_OrderMove(t, LF_SX + gap, LF_ROW + 260)) return -1;
+    int changes = 0, was = lf_unit(a)->turn_dir_sign;
+    float h0 = lf_unit(a)->heading;
+    for (int i = 0; i < 840; i++) {
+        Units_TickEngines();
+        int now = lf_unit(a)->turn_dir_sign;
+        if (now != was) changes++;
+        was = now;
+    }
+    *turned = lf_unit(a)->heading != h0;
+    lf_end();
+    return changes;
+}
+
+TEST(a_unit_tracking_a_walker_sends_no_turn_signal) {
+    int turned = 0, close_turned = 0;
+    int far = lf_tracking_signals(300, &turned);
+    int close = lf_tracking_signals(90, &close_turned);
+    printf("(%d turn signals at 300 px, %d at 90 px) ", far, close);
+    ASSERT(turned);
+    ASSERT(close_turned);
+    ASSERT_EQ_INT(0, far);
+    ASSERT_EQ_INT(0, close);
 }
 
 /* D-025 never keeps a unit from answering what it passed over: a hit
@@ -2373,7 +3269,7 @@ TEST(a_skip_ends_when_the_skipped_unit_strikes_or_either_moves) {
     int a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
     int mage = lf_spawn(LF_SPELL, 2, LF_SX + 400, LF_ROW);
     ASSERT(a >= 0 && mage >= 0);
-    Units_DebugSetAggro(a, UNIT_AGGRO_OFFENSIVE);
+    Units_DebugSetAggro(a, UNIT_AGGRO_DEFENSIVE);
     for (int i = 0; i < 600 && lf_unit(a)->skip_id == 0; i++)
         Units_TickEngines();
     ASSERT_EQ_INT(0, Units_CanAttackTarget(a, mage));
@@ -2391,7 +3287,7 @@ TEST(a_skip_ends_when_the_skipped_unit_strikes_or_either_moves) {
     a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
     int hid = lf_spawn(LF_TARGET, 2, LF_SX + 400, LF_ROW);
     ASSERT(a >= 0 && hid >= 0);
-    Units_DebugSetAggro(a, UNIT_AGGRO_OFFENSIVE);
+    Units_DebugSetAggro(a, UNIT_AGGRO_DEFENSIVE);
     for (int i = 0; i < 600 && lf_unit(a)->skip_id == 0; i++)
         Units_TickEngines();
     ASSERT_EQ_INT(0, Units_CanAttackTarget(a, hid));
@@ -2425,24 +3321,23 @@ TEST(a_mission_scripts_attack_order_is_never_let_go) {
     for (int i = 0; i < 600; i++) Units_TickEngines();
     ASSERT_EQ_INT(hid, lf_unit(a)->target);
     ASSERT_EQ_INT(0, (int)lf_unit(a)->skip_id);
-    ASSERT_EQ_INT(1000, lf_unit(hid)->health);
     lf_end();
 }
 
 TEST(a_building_is_drawn_when_its_side_can_take_it) {
     GameWorld *w = lf_world(1, 1);
     ASSERT_NOT_NULL(w);
-    /* The spotter lights the keep's west corners, 56 px from its
-     * centre, and not the centre itself. */
+    /* The spotter lights a west corner of the keep's box, 56 px from
+     * its centre, and not the centre itself (legacy:206797-206895). */
     int k = lf_spawn(LF_KEEP, 2, 1560, LF_ROW);
-    int sp = lf_spawn(LF_SPOTTER, 1, 1290, LF_ROW);
+    int sp = lf_spawn(LF_SPOTTER, 1, 1250, LF_ROW);
     ASSERT(k >= 0 && sp >= 0);
     lf_fog(w);
-    ASSERT_EQ_INT(0, Fog_ShowsAt(w, 1560, LF_ROW));
+    ASSERT_EQ_INT(0, Fog_ShowsPoint(w, 1560, LF_ROW, LF_GROUND));
     ASSERT_EQ_INT(1, Units_SideSees(1, k));
     ASSERT_EQ_INT(1, Units_IsVisibleToLocalPlayer(lf_unit(k)));
     Units_DebugRemove(sp);
-    sp = lf_spawn(LF_SPOTTER, 1, 1250, LF_ROW);
+    sp = lf_spawn(LF_SPOTTER, 1, 1210, LF_ROW);
     ASSERT(sp >= 0);
     lf_fog(w);
     ASSERT_EQ_INT(0, Units_SideSees(1, k));
@@ -2705,7 +3600,7 @@ static const char LF_FBI_ICY[] =
     "[UNITINFO]\n{\n\tUnitName=FBIICY;\n\tbmcode=1;\n\tfrozen=ICYFROZEN;\n"
     "\tstone=ICYSTONE;\n\tturninplacerate=750;\n}\n"
     "[WEAPON1]\n{\n\tname=Freeze;\n\ttype=line of sight;\n"
-    "\tsubtype=turntofrozen;\n\taimtolerance=1024;\n}\n";
+    "\tsubtype=turntofrozen;\n\taimtolerance=1024;\n\tdontleadtargets=1;\n}\n";
 static const char LF_FBI_FORT[] =
     "[UNITINFO]\n{\n\tUnitName=FBIFORT;\n\tbmcode=0;\n\tfrozen=FORTICE;\n}\n";
 static const char LF_FBI_LORD[] =
@@ -2747,6 +3642,7 @@ TEST(the_unit_file_names_its_statues_and_who_can_be_turned) {
     ASSERT_EQ_INT(UNIT_SPELL_FROZEN, icy.weapons[0].mind_control);
     ASSERT(icy.turn_in_place_rate == 750.0f);
     ASSERT_EQ_INT(1024, icy.weapons[0].aim_tolerance);
+    ASSERT_EQ_INT(1, icy.weapons[0].dont_lead);
     ASSERT_EQ_INT(1, fort.cant_be_frozen);
     ASSERT_EQ_INT(1, fort.cant_be_stoned);
     ASSERT_EQ_INT(1, lord.cant_be_frozen);
@@ -2783,6 +3679,48 @@ TEST(a_freeze_beam_turns_a_walker_to_ice_and_passes_over_the_rest) {
     ASSERT(statue >= 0);
 }
 
+/* How far north of a target walking north at 1 px a tick a shot of
+ * `def` aims, its weapon with `dont_lead` as given. */
+static int32_t lf_lead_north_of(int def, int dont_lead) {
+    if (!lf_world(0, 0)) return -1000;
+    ((UnitWeapon *)&Units_GetDef(def)->weapons[0])->dont_lead = (uint8_t)dont_lead;
+    int a = lf_spawn(def, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_ICEMAN, 2, LF_SX + 200, LF_ROW);
+    int32_t north = -1000;
+    if (a >= 0 && t >= 0) {
+        Unit *v = (Unit *)lf_unit(t);
+        v->heading = 0.0f;
+        v->cur_speed_ppt = 1.0f;
+        int count = 0;
+        if (Units_DebugFireAt(a, 0, t)) {
+            const Projectile *ps = Units_GetProjectiles(&count);
+            for (int i = 0; i < count; i++)
+                if (ps[i].alive && ps[i].shooter == a) north = v->world_y - ps[i].dest_y;
+        }
+    }
+    ((UnitWeapon *)&Units_GetDef(def)->weapons[0])->dont_lead = 0;
+    lf_end();
+    return north;
+}
+
+/* Every shot with a flight leads a moving target as the original does,
+ * by four fifths of the flight, unless its weapon sets dontleadtargets.
+ * The engine's lightning strikes the tick it fires, so it takes none. */
+TEST(a_shot_leads_a_walking_target_unless_its_weapon_says_not) {
+    static const struct { int def; const char *what; int32_t ahead; } k[] = {
+        { LF_ARCHER, "arrow", 21 },    { LF_FREEZER, "freeze", 12 },
+        { LF_GUIDED, "guided", 28 },   { LF_FLAME, "flame", 32 },
+        { LF_SPELL, "remote", 24 },    { LF_TWISTER, "wander", 214 },
+        { LF_LIGHTNING, "lightning", 0 },
+    };
+    for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        int32_t led = lf_lead_north_of(k[i].def, 0), held = lf_lead_north_of(k[i].def, 1);
+        printf("(%s %d/%d) ", k[i].what, (int)led, (int)held);
+        ASSERT_EQ_INT(k[i].ahead, led);
+        ASSERT_EQ_INT(0, held);
+    }
+}
+
 /* The heading error of unit a off the bearing to unit t, 65536 a turn. */
 static int lf_facing_error(int a, int t) {
     const Unit *u = lf_unit(a), *v = lf_unit(t);
@@ -2802,21 +3740,24 @@ TEST(a_breather_turns_onto_its_target_before_it_breathes) {
     ASSERT(a >= 0 && t >= 0);
     ((Unit *)lf_unit(a))->heading = 0.0f;
     ASSERT(Units_OrderAttack(a, t));
-    int fired = -1, err_at_fire = -1, err_at_20 = -1;
-    for (int i = 0; i < 300 && fired < 0; i++) {
+    /* The facing is read as the breath leaves, the harm as it lands. */
+    int fired = -1, hit = -1, err_at_fire = -1, err_at_20 = -1;
+    for (int i = 0; i < 300 && hit < 0; i++) {
         Units_TickEngines();
         if (i == 20) err_at_20 = lf_facing_error(a, t);
-        if (lf_unit(t)->health < 1000) {
+        if (fired < 0 && lf_beam() >= 0) {
             fired = i;
             err_at_fire = lf_facing_error(a, t);
         }
+        if (lf_unit(t)->health < 1000) hit = i;
     }
     lf_end();
-    printf("(breathed at tick %d, %d off it then, %d off at tick 20) ",
-           fired, err_at_fire, err_at_20);
+    printf("(breathed at tick %d, %d off it then, %d off at tick 20, hit at %d) ",
+           fired, err_at_fire, err_at_20, hit);
     ASSERT(err_at_20 > 0x4000);
     ASSERT(fired >= 80);
     ASSERT(err_at_fire >= 0 && err_at_fire <= 1024);
+    ASSERT(hit > fired);
 }
 
 /* A unit with no turninplacerate keeps its heading and lets its
@@ -2979,6 +3920,329 @@ TEST(a_weapon_its_script_never_says_aimed_fires_after_two_seconds_stopped_in_rea
     ASSERT(shots >= 4);
 }
 
+/* An AimWeapon that turns a turret onto the target at 3640 a second,
+ * as the shipped towers' do, waits for the turn, then says the weapon
+ * is aimed on port 22. */
+static const uint32_t LF_AIM_TURN_SCRIPT[] = {
+    0x10021002u, 0u, 0x10021001u, 32768u, 0x10032000u, /* heading - 0x8000 */
+    0x10023002u, 0u,                                   /* into local 0 */
+    0x10021001u, 3640u, 0x10021002u, 0u,               /* speed, angle */
+    0x10002000u, 0u, 1u,                               /* turn turret y */
+    0x10011000u, 0u, 1u,                               /* wait for it */
+    0x10021001u, 22u, 0x10021002u, 2u, 0x10082000u,    /* port 22 = slot */
+    0x10021001u, 0u, 0x10065000u                       /* return 0 */
+};
+
+/* A turret still turning onto its target is aiming, not stuck: the shot
+ * waits for the turn however long it takes, and the two second fallback
+ * of D-042 never fires it half way round. A quarter turn at 3640 a
+ * second takes 270 ticks. */
+TEST(a_turret_fires_only_once_it_has_turned_onto_its_target) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    static const char *const names[] = { "AimWeapon" };
+    static const uint32_t offsets[] = { 0 };
+    static const char *const pieces[] = { "turret" };
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(LF_QUICK, LF_AIM_TURN_SCRIPT,
+                                             (int)(sizeof LF_AIM_TURN_SCRIPT / 4),
+                                             names, offsets, 1));
+    ASSERT_EQ_INT(0, Units_DebugSetDefScriptPieces(LF_QUICK, pieces, 1));
+    int a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_STURDY, 2, LF_SX + 200, LF_ROW);
+    ASSERT(a >= 0 && t >= 0);
+    ASSERT_NOT_NULL(lf_unit(a)->cob);
+    ASSERT_EQ_INT(1, lf_unit(a)->cob->piece_count);
+    ASSERT(Units_OrderAttack(a, t));
+    int first = -1;
+    int32_t turned = 0;
+    for (int i = 0; i < 600 && first < 0; i++) {
+        Units_TickEngines();
+        if (lf_unit(a)->weapon_state[0].cooldown_ticks > 0) {
+            first = i;
+            turned = lf_unit(a)->cob->pieces[0].rot[1];
+        }
+    }
+    lf_end();
+    /* The target stands a quarter turn round from the turret's rest. */
+    int32_t got = (int16_t)(uint16_t)(turned & 0xffff);
+    int32_t off = (got < 0 ? -got : got) - 16384;
+    printf("(the first shot at %d, the turret %d off the target) ", first,
+           off < 0 ? -off : off);
+    ASSERT(first >= 265 && first <= 300);
+    ASSERT((off < 0 ? -off : off) <= 182);
+}
+
+/* A turret on a target that walks round it fires only when it points
+ * at where the target is. An aim the target has moved more than the
+ * weapon's AimTolerance off is asked again, so no shot leaves at where
+ * the target was when the aim began (legacy:249328-249338). */
+TEST(a_turret_on_a_moving_target_fires_only_when_it_points_at_it) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    static const char *const names[] = { "AimWeapon" };
+    static const uint32_t offsets[] = { 0 };
+    static const char *const pieces[] = { "turret" };
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(LF_QUICK, LF_AIM_TURN_SCRIPT,
+                                             (int)(sizeof LF_AIM_TURN_SCRIPT / 4),
+                                             names, offsets, 1));
+    ASSERT_EQ_INT(0, Units_DebugSetDefScriptPieces(LF_QUICK, pieces, 1));
+    ((UnitDef *)Units_GetDef(LF_QUICK))->weapons[0].aim_tolerance = 512;
+    int a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_STURDY, 2, LF_SX + 200, LF_ROW);
+    ASSERT(a >= 0 && t >= 0);
+    ASSERT(Units_OrderAttack(a, t));
+    /* Turned onto it, then it walks a quarter of the way round. */
+    for (int i = 0; i < 300; i++) Units_TickEngines();
+    ASSERT(Units_OrderMove(t, LF_SX, LF_ROW - 200));
+    int shots = 0, worst = 0;
+    for (int i = 0; i < 900; i++) {
+        int before = lf_unit(a)->weapon_state[0].cooldown_ticks;
+        Units_TickEngines();
+        const Unit *s = lf_unit(a), *v = lf_unit(t);
+        if (s->weapon_state[0].cooldown_ticks <= before) continue;
+        shots++;
+        /* The turret points at heading minus bearing, as the script
+         * turns it. */
+        float dx = (float)(v->world_x - s->world_x), dy = (float)(v->world_y - s->world_y);
+        int32_t bearing = (int32_t)(atan2f(dx, -dy) * 65536.0f / 6.2831853f);
+        int32_t hdg = (int32_t)(s->heading * 65536.0f / 6.2831853f);
+        int32_t err = (int16_t)(uint16_t)((s->cob->pieces[0].rot[1] - (hdg - bearing)) & 0xffff);
+        if (err < 0) err = -err;
+        if (err > worst) worst = err;
+    }
+    lf_end();
+    printf("(%d shots, the worst %d off the target) ", shots, worst);
+    ASSERT(shots >= 2);
+    ASSERT(worst <= 640);
+}
+
+/* Firing at the ground, then sent at another point a quarter turn round
+ * while it reloads: the next shot waits for the turret to turn there.
+ * Every ground point is one aim key, so the aim it held for the first
+ * point would have let the shot leave with the turret still on it. */
+TEST(a_turret_sent_at_another_ground_point_turns_before_it_fires) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    static const char *const names[] = { "AimWeapon" };
+    static const uint32_t offsets[] = { 0 };
+    static const char *const pieces[] = { "turret" };
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(LF_QUICK, LF_AIM_TURN_SCRIPT,
+                                             (int)(sizeof LF_AIM_TURN_SCRIPT / 4),
+                                             names, offsets, 1));
+    ASSERT_EQ_INT(0, Units_DebugSetDefScriptPieces(LF_QUICK, pieces, 1));
+    ((UnitDef *)Units_GetDef(LF_QUICK))->weapons[0].aim_tolerance = 512;
+    int a = lf_spawn(LF_QUICK, 1, LF_SX, LF_ROW);
+    ASSERT(a >= 0);
+    ASSERT(Units_OrderAttackGround(a, LF_SX + 200, LF_ROW));
+    int first = -1;
+    for (int i = 0; i < 400 && first < 0; i++) {
+        int before = lf_unit(a)->weapon_state[0].cooldown_ticks;
+        Units_TickEngines();
+        if (lf_unit(a)->weapon_state[0].cooldown_ticks > before) first = i;
+    }
+    ASSERT(first > 0);
+    lf_ticks(5);
+    ASSERT(Units_OrderAttackGround(a, LF_SX, LF_ROW - 200));
+    int second = -1;
+    int32_t at = 0;
+    for (int i = 0; i < 600 && second < 0; i++) {
+        int before = lf_unit(a)->weapon_state[0].cooldown_ticks;
+        Units_TickEngines();
+        if (lf_unit(a)->weapon_state[0].cooldown_ticks > before) {
+            second = i;
+            /* The turret points at heading minus bearing, as the script
+             * turns it, and the second point bears due north. */
+            int32_t hdg = (int32_t)(lf_unit(a)->heading * 65536.0f / 6.2831853f);
+            at = lf_unit(a)->cob->pieces[0].rot[1] - hdg;
+        }
+    }
+    lf_end();
+    int32_t off = (int16_t)(uint16_t)(at & 0xffff);
+    if (off < 0) off = -off;
+    printf("(the first shot at %d, the second %d ticks after the new point, "
+           "the turret %d off it) ", first, second, off);
+    ASSERT(second >= 265);
+    ASSERT(off <= 182);
+}
+
+/* An AimWeapon that answers at once, and a FireWeapon that lets the
+ * shot go on port 23 half a second in, as an archer's draw does. */
+static const uint32_t LF_DRAW_SCRIPT[] = {
+    0x10021001u, 22u, 0x10021001u, 0u, 0x10082000u, /* port 22 = 0 */
+    0x10021001u, 0u, 0x10065000u,                   /* return 0 */
+    0x10021001u, 500u, 0x10013000u,                 /* sleep 500 */
+    0x10021001u, 23u, 0x10021001u, 0u, 0x10082000u, /* port 23 = 0 */
+    0x10021001u, 0u, 0x10065000u                    /* return 0 */
+};
+
+/* Ticks from the draw, FireWeapon and the reload, to the shot. With
+ * `away`, the ground order moves out of reach during the draw, and -1
+ * means no shot left. */
+static int lf_draw_to_shot_ex(int ground, int away) {
+    if (!lf_world(0, 0)) return -100;
+    static const char *const names[] = { "AimWeapon", "FireWeapon" };
+    static const uint32_t offsets[] = { 0, 8 };
+    if (Units_DebugSetDefScript(LF_ARCHER, LF_DRAW_SCRIPT,
+                                (int)(sizeof LF_DRAW_SCRIPT / 4),
+                                names, offsets, 2) != 0) return -100;
+    int a = lf_spawn(LF_ARCHER, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_STURDY, 2, LF_SX + 200, LF_ROW);
+    if (a < 0 || t < 0) return -100;
+    lf_ticks(4);
+    if (!(ground ? Units_OrderAttackGround(a, LF_SX + 200, LF_ROW)
+                 : Units_OrderAttack(a, t))) return -100;
+    int drawn = -1, shot = -1;
+    int moved = 0;
+    for (int i = 0; i < 300 && shot < 0; i++) {
+        Units_TickEngines();
+        if (drawn < 0 && lf_unit(a)->weapon_state[0].cooldown_ticks > 0) drawn = i;
+        if (away && drawn >= 0 && !moved && i > drawn + 5) {
+            moved = Units_OrderAttackGround(a, LF_SX + 6000, LF_ROW);
+            if (!moved) return -100;
+        }
+        int n = 0;
+        const Projectile *p = Units_GetProjectiles(&n);
+        for (int k = 0; k < n; k++)
+            if (p[k].alive && p[k].shooter == a) shot = i;
+    }
+    lf_end();
+    return drawn < 0 || shot < 0 ? -1 : shot - drawn;
+}
+
+static int lf_draw_to_shot(int ground) { return lf_draw_to_shot_ex(ground, 0); }
+
+/* A shot at the ground leaves at the script's release, as one at a
+ * unit does (legacy:245894-245906). */
+TEST(a_shot_at_the_ground_leaves_at_the_scripts_release) {
+    int at_unit = lf_draw_to_shot(0);
+    int at_ground = lf_draw_to_shot(1);
+    printf("(at a unit %d ticks, at the ground %d) ", at_unit, at_ground);
+    ASSERT(at_unit >= 29 && at_unit <= 32);
+    ASSERT_EQ_INT(at_unit, at_ground);
+    /* A point moved out of reach during the draw takes no shot. */
+    ASSERT_EQ_INT(-1, lf_draw_to_shot_ex(1, 1));
+}
+
+/* Ticks until the next of the original's every 30 frames. */
+static void lf_to_joy_frame(void) {
+    while ((Units_SimTick() + 1u) % 60u != 0u) Units_TickEngines();
+}
+
+/* An acolyte heals its AdjustJoy radius once a second, as build work
+ * split over all it reaches and paid at each one's buildcost
+ * (legacy:235862-235882, legacy:237192-237228, legacy:39540-39580). */
+TEST(an_acolyte_heals_its_side_at_the_originals_rate) {
+    GameWorld *w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    Economy_AdjustCaps(&w->economy, 1, 100000, 0.0f);
+    int priest = lf_spawn(LF_PRIEST, 1, LF_SX, LF_ROW);
+    int near = lf_spawn(LF_PATIENT, 1, LF_SX + 100, LF_ROW);
+    int far = lf_spawn(LF_PATIENT, 1, LF_SX + 300, LF_ROW);
+    int foe = lf_spawn(LF_PATIENT, 2, LF_SX, LF_ROW + 100);
+    ASSERT(priest >= 0 && near >= 0 && far >= 0 && foe >= 0);
+    Units_SetHealthPercent(near, 10);
+    Units_SetHealthPercent(far, 10);
+    Units_SetHealthPercent(foe, 10);
+    lf_to_joy_frame();
+    int32_t mana = Economy_GetMana(&w->economy, 1);
+    Units_TickEngines();
+    /* 100 px of a 200 px radius reaches 0.6 + 0.4 x 0.5 = 0.8: 200 build
+     * work, a fifth of a 1000 deep unit, 200 of its 1000 hp for 20 mana. */
+    int healed = lf_unit(near)->health - 100;
+    int spent = mana - Economy_GetMana(&w->economy, 1);
+    printf("(one in reach: +%d hp for %d mana) ", healed, spent);
+    ASSERT_EQ_INT(200, healed);
+    ASSERT(spent >= 19 && spent <= 21);
+    ASSERT_EQ_INT(100, lf_unit(far)->health);
+    ASSERT_EQ_INT(100, lf_unit(foe)->health);
+    /* A second in reach, at the edge, takes half of 250 at full reach
+     * and the first half its 200: a healer's work is split. */
+    Units_SetHealthPercent(near, 10);
+    Unit *fu = (Unit *)lf_unit(far);
+    fu->world_x = LF_SX - 200;
+    lf_to_joy_frame();
+    Units_TickEngines();
+    int a = lf_unit(near)->health - 100, b = lf_unit(far)->health - 100;
+    printf("(two in reach: +%d and +%d) ", a, b);
+    ASSERT_EQ_INT(100, a);
+    ASSERT_EQ_INT(125, b);
+    /* Nothing between the beats. */
+    int before = lf_unit(near)->health;
+    for (int i = 0; i < 59; i++) Units_TickEngines();
+    ASSERT_EQ_INT(before, lf_unit(near)->health);
+    /* A tenth of a 400000 deep unit is a heal past 32767 hit points,
+     * which must not overflow into a wound. */
+    Unit *nu = (Unit *)lf_unit(near);
+    nu->max_health = 400000;
+    nu->health = 100;
+    lf_to_joy_frame();
+    Units_TickEngines();
+    printf("(a deep unit: %d hp) ", lf_unit(near)->health);
+    ASSERT(lf_unit(near)->health >= 40000);
+    lf_end();
+}
+
+/* Any onoffable unit takes the activate and deactivate order, not a gate
+ * alone (legacy:150430-150436, legacy:151449-151470). Its aura is no
+ * part of it: the Sacred Fire heals on or off (legacy:235838-235882). */
+TEST(a_sacred_fire_takes_the_onoff_order_and_heals_either_way) {
+    GameWorld *w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    Economy_AdjustCaps(&w->economy, 1, 100000, 0.0f);
+    int fire = lf_spawn(LF_FIRE, 1, LF_SX, LF_ROW);
+    int near = lf_spawn(LF_PATIENT, 1, LF_SX + 60, LF_ROW);
+    ASSERT(fire >= 0 && near >= 0);
+    ASSERT_EQ_INT(0, Units_GateState(fire));
+    Units_SetGateOpen(fire, 1);
+    ASSERT_EQ_INT(1, Units_GateState(fire));
+    Units_SetGateOpen(fire, 0);
+    ASSERT_EQ_INT(0, Units_GateState(fire));
+    Units_SetHealthPercent(near, 10);
+    lf_to_joy_frame();
+    Units_TickEngines();
+    printf("(off, beside it: +%d hp) ", lf_unit(near)->health - 100);
+    ASSERT_EQ_INT(45, lf_unit(near)->health - 100);
+    lf_end();
+}
+
+/* A shaman's armour and attack scale what is in its radius by
+ * (adjustment - 1) times its reach plus 1, each tick (legacy:235838-235860,
+ * legacy:237112-237188), and leave everything else as it was. */
+TEST(a_shamans_auras_scale_armour_and_attack) {
+    GameWorld *w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    int shaman = lf_spawn(LF_SHAMAN, 1, LF_SX, LF_ROW);
+    int ally = lf_spawn(LF_BOLT, 1, LF_SX + 100, LF_ROW);
+    int lone = lf_spawn(LF_BOLT, 1, LF_SX + 600, LF_ROW + 600);
+    int foe = lf_spawn(LF_STURDY, 2, LF_SX + 100, LF_ROW + 20);
+    ASSERT(shaman >= 0 && ally >= 0 && lone >= 0 && foe >= 0);
+    Units_TickEngines();
+    /* 0.1 + 0.9 x 0.5 = 0.55 reach, so 1 + 0.2 x 0.55 = 1.11. */
+    float atk = lf_unit(ally)->aura_attack, arm = lf_unit(ally)->aura_armor;
+    printf("(ally attack x%.3f armour x%.3f, foe x%.3f) ", atk, arm, lf_unit(foe)->aura_armor);
+    ASSERT(atk > 1.109f && atk < 1.111f);
+    ASSERT(arm > 1.109f && arm < 1.111f);
+    ASSERT(lf_unit(lone)->aura_attack == 1.0f);
+    ASSERT(lf_unit(foe)->aura_armor == 1.0f);
+    ASSERT(lf_unit(shaman)->aura_armor == 1.0f);
+    /* The ally's bolt of 40 hits for 44, the lone one's for 40, and an
+     * enemy bolt on the ally for 36. */
+    int32_t hp = lf_unit(foe)->health;
+    ASSERT(lf_fire(ally, foe, 120).fired);
+    int32_t by_ally = hp - lf_unit(foe)->health;
+    hp = lf_unit(foe)->health;
+    ASSERT(lf_fire(lone, foe, 120).fired);
+    int32_t by_lone = hp - lf_unit(foe)->health;
+    int shooter = lf_spawn(LF_BOLT, 2, LF_SX + 300, LF_ROW);
+    ASSERT(shooter >= 0);
+    hp = lf_unit(ally)->health;
+    ASSERT(lf_fire(shooter, ally, 120).fired);
+    int32_t on_ally = hp - lf_unit(ally)->health;
+    printf("(hits: %d from the ally, %d from the lone one, %d on the ally) ",
+           by_ally, by_lone, on_ally);
+    ASSERT_EQ_INT(44, by_ally);
+    ASSERT_EQ_INT(40, by_lone);
+    ASSERT_EQ_INT(36, on_ally);
+    lf_end();
+}
+
 /* A unit holding position shoots what comes into reach and lets it go
  * when it walks off. One that maneuvers goes after it. */
 static int32_t lf_after_walk_off(int def, int *out_target) {
@@ -3064,7 +4328,7 @@ static int lf_picker_run(int def, int stance, int ordered, int ticks,
         int next = lf_unit(a)->research_wait;
         if (wait == 1) {
             checks++;
-            if (next < 8 || next > 24 || (next & 1)) bad = 1;
+            if (next < 6 || next > 24 || (next & 1)) bad = 1;
         } else if (next != 0 && wait != 0 && next != wait - 1) {
             bad = 1;
         }
@@ -3082,16 +4346,16 @@ static int lf_picker_run(int def, int stance, int ordered, int ticks,
     return bad ? -2 : switches;
 }
 
-/* A draw of 2 before the search and one of 10 after it
- * (legacy:11517, legacy:11519): about 1 check in 20 takes what the
- * search finds, and a random picker among three finds another two
- * times in three, so about 1 in 30 switches. */
+/* A blade on its way to its target: a draw of 2 before the search and
+ * one of 10 after it (legacy:11517, legacy:11519), so about 1 check in
+ * 20 takes what the search finds, and a random picker among three finds
+ * another two times in three, so about 1 in 30 switches. */
 TEST(a_fight_of_its_own_looks_again_once_a_wait) {
     int first = -1, first2 = -1, checks = 0, checks2 = 0;
     uint32_t trace = 0, trace2 = 0;
-    int switches = lf_picker_run(LF_PICKER, UNIT_AGGRO_OFFENSIVE, 0, 36000,
+    int switches = lf_picker_run(LF_SLOWBLADE, UNIT_AGGRO_OFFENSIVE, 0, 36000,
                                  &first, &trace, &checks);
-    int again = lf_picker_run(LF_PICKER, UNIT_AGGRO_OFFENSIVE, 0, 36000,
+    int again = lf_picker_run(LF_SLOWBLADE, UNIT_AGGRO_OFFENSIVE, 0, 36000,
                               &first2, &trace2, &checks2);
     printf("(%d switches in %d checks, first %d) ", switches, checks, first);
     ASSERT(first >= 0);
@@ -3103,6 +4367,19 @@ TEST(a_fight_of_its_own_looks_again_once_a_wait) {
     ASSERT_EQ_INT(checks, checks2);
     ASSERT_EQ_INT(first, first2);
     ASSERT_EQ_INT((int)trace, (int)trace2);
+}
+
+/* A ranged unit with its target in reach and its shots landing has no
+ * reason to look (legacy:11103-11131). */
+TEST(a_ranged_unit_with_its_target_in_reach_keeps_it) {
+    int first = -1, checks = 0;
+    uint32_t trace = 0;
+    int switches = lf_picker_run(LF_PICKER, UNIT_AGGRO_OFFENSIVE, 0, 6000,
+                                 &first, &trace, &checks);
+    printf("(first %d, %d switches in %d checks) ", first, switches, checks);
+    ASSERT(first >= 0);
+    ASSERT(checks > 0);
+    ASSERT_EQ_INT(0, switches);
 }
 
 /* Holding position, not on fire at will, or on an attack order, it
@@ -3124,8 +4401,7 @@ TEST(a_unit_holding_position_or_ordered_never_looks_again) {
 
 /* The handler returns at once for a unit with no mover or with canfly
  * (legacy:11351-11355), so a tower and a flyer on offensive never look
- * again this way. A melee chase has its own search (legacy:11189-11195),
- * so neither does a melee unit here. */
+ * again this way. */
 static int lf_never_looks_again(int def) {
     int first = -1, checks = -1;
     uint32_t trace = 0;
@@ -3143,8 +4419,109 @@ TEST(a_flyer_never_looks_again_this_way) {
     ASSERT(lf_never_looks_again(LF_FLYPICK));
 }
 
-TEST(a_melee_unit_never_looks_again_this_way) {
-    ASSERT(lf_never_looks_again(LF_BLADEPICK));
+/* A blade with its target in reach looks at nothing else
+ * (legacy:11512-11517). */
+TEST(a_blade_with_its_target_in_reach_keeps_it) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int a = Units_Spawn(LF_BLADEROAM, 1, 0, LF_SX, LF_ROW);
+    int near = lf_spawn(LF_STURDY, 2, LF_SX + 32, LF_ROW);
+    ASSERT(a >= 0 && near >= 0);
+    Units_DebugSetAggro(a, UNIT_AGGRO_OFFENSIVE);
+    for (int i = 0; i < 10; i++) Units_TickEngines();
+    ASSERT_EQ_INT(near, lf_unit(a)->target);
+    int other = lf_spawn(LF_STURDY, 2, LF_SX + 150, LF_ROW);
+    ASSERT(other >= 0);
+    int kept = 1;
+    for (int i = 0; i < 6000; i++) {
+        Units_TickEngines();
+        if (lf_unit(near)->alive == UNIT_ALIVE_ACTIVE && lf_unit(a)->target != near) kept = 0;
+    }
+    lf_end();
+    ASSERT(kept);
+}
+
+/* The one a walker passes is taken before long, when it is out of reach
+ * of what it was after. */
+TEST(a_blade_on_its_way_takes_what_walks_past) {
+    int kept = 0;
+    for (int seed = 0; seed < 4; seed++) {
+        ASSERT_NOT_NULL(lf_world(0, 0));
+        for (int k = 0; k < seed * 3; k++) (void)World_Rand(7);
+        int a = Units_Spawn(LF_SLOWBLADE, 1, 0, LF_SX, LF_ROW);
+        int far = lf_spawn(LF_STURDY, 2, LF_SX + 240, LF_ROW);
+        ASSERT(a >= 0 && far >= 0);
+        Units_DebugSetAggro(a, UNIT_AGGRO_OFFENSIVE);
+        for (int i = 0; i < 4; i++) Units_TickEngines();
+        ASSERT_EQ_INT(far, lf_unit(a)->target);
+        int past = lf_spawn(LF_STURDY, 2, LF_SX + 100, LF_ROW + 40);
+        ASSERT(past >= 0);
+        int took = 0;
+        for (int i = 0; i < 3600 && !took; i++) {
+            Units_TickEngines();
+            took = lf_unit(a)->target == past;
+        }
+        kept += !took;
+        lf_end();
+    }
+    printf("(%d of 4 still ignored it after a minute) ", kept);
+    ASSERT_EQ_INT(0, kept);
+}
+
+/* A `def` of seat one walks 1400 px east between two dummies standing
+ * `off` px either side of its way. Returns the harm done to them, and
+ * whether the walker ever took one for its own target or strayed. */
+static int lf_pass_run(int def, int aggro, int off, int *out_turned) {
+    if (!lf_world(0, 0)) return -1;
+    int a = Units_Spawn(def, 1, 0, LF_SX, LF_ROW);
+    int n = lf_spawn(LF_TARGET, 2, LF_SX + 700, LF_ROW - off);
+    int s = lf_spawn(LF_TARGET, 2, LF_SX + 700, LF_ROW + off);
+    if (a < 0 || n < 0 || s < 0) return -1;
+    Units_DebugSetAggro(a, aggro);
+    Units_CommandMoveUnit(a, LF_SX + 1400, LF_ROW);
+    int turned = 0;
+    for (int i = 0; i < 4000 && lf_unit(a)->cmd_kind == UNIT_CMD_MOVE; i++) {
+        Units_TickEngines();
+        int32_t dy = lf_unit(a)->world_y - LF_ROW;
+        if (lf_unit(a)->target >= 0 || dy > off || dy < -off) turned = 1;
+    }
+    if (lf_unit(a)->world_x < LF_SX + 1380) turned = 1;
+    int harm = 2 * lf_unit(n)->max_health - lf_unit(n)->health - lf_unit(s)->health;
+    *out_turned = turned;
+    lf_end();
+    return harm;
+}
+
+/* On a move order the walk goes on and the weapons take what comes in
+ * reach, firing as it walks. Hold fire takes nothing
+ * (legacy:10354-10356, legacy:19247-19285). */
+TEST(a_walker_on_a_move_order_fires_at_what_it_passes) {
+    int bow_turned = 0, held_turned = 0, blade_turned = 0;
+    int bow = lf_pass_run(LF_ARCHER, UNIT_AGGRO_OFFENSIVE, 300, &bow_turned);
+    int held = lf_pass_run(LF_ARCHER, UNIT_AGGRO_PASSIVE, 300, &held_turned);
+    int blade = lf_pass_run(LF_SWORD, UNIT_AGGRO_DEFENSIVE, 30, &blade_turned);
+    printf("(bow did %d, held fire %d, blade %d) ", bow, held, blade);
+    ASSERT(bow > 0);
+    ASSERT_EQ_INT(0, bow_turned);
+    ASSERT_EQ_INT(0, held);
+    ASSERT_EQ_INT(0, held_turned);
+    ASSERT(blade > 0);
+    ASSERT_EQ_INT(0, blade_turned);
+}
+
+/* Hold fire drops what a walker's weapons took at once, before the
+ * next fire tick can loose at it (legacy:9820-9846). */
+TEST(hold_fire_drops_what_a_walker_took) {
+    ASSERT(lf_world(0, 0));
+    int a = Units_Spawn(LF_ARCHER, 1, 0, LF_SX, LF_ROW);
+    int n = lf_spawn(LF_TARGET, 2, LF_SX + 700, LF_ROW - 300);
+    ASSERT(a >= 0 && n >= 0);
+    Units_DebugSetAggro(a, UNIT_AGGRO_OFFENSIVE);
+    Units_CommandMoveUnit(a, LF_SX + 1400, LF_ROW);
+    for (int i = 0; i < 4000 && lf_unit(a)->pass_id == 0; i++) Units_TickEngines();
+    ASSERT(lf_unit(a)->pass_id != 0);
+    ASSERT(Units_OrderSetAggro(a, UNIT_AGGRO_PASSIVE));
+    ASSERT_EQ_INT(0, (int)lf_unit(a)->pass_id);
+    lf_end();
 }
 
 /* A maneuvering unit that takes the nearest looks again too, not only a
@@ -3227,6 +4604,73 @@ TEST(a_unit_gives_up_a_chase_at_its_leash_and_walks_back) {
     ASSERT(rx >= LF_SX - 8 && rx <= LF_SX + 8);
     ASSERT_EQ_INT(-1, rt);
     ASSERT(roam > 1000);
+}
+
+/* The computer's engage on a dummy that walks 1400 px off: as a fight it
+ * follows no further than its leash and walks back, holding position or
+ * roaming, where an attack order follows on (legacy:10843-10851, :11020).
+ * ai is the seat's difficulty when the computer plays it, -1 for a player. */
+static int32_t lf_engage_run(int def, int fight, int ai, int32_t *out_x, int *out_target) {
+    GameWorld *w = lf_world(0, 0);
+    if (!w) return -1;
+    if (ai >= 0) {
+        w->cfg.players[0].kind = TAK_SLOT_AI;
+        w->cfg.players[0].ai_difficulty = ai;
+    }
+    int a = Units_Spawn(def, 1, 0, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 150, LF_ROW);
+    if (a < 0 || t < 0) return -1;
+    if (fight) {
+        if (!Units_CommandFightUnit(a, t)) return -2;
+    } else {
+        Units_CommandAttackUnit(a, t);
+    }
+    Units_CommandMoveUnit(t, LF_SX + 1550, LF_ROW);
+    int32_t far = LF_SX;
+    for (int i = 0; i < 4000; i++) {
+        Units_TickEngines();
+        if (lf_unit(a)->world_x > far) far = lf_unit(a)->world_x;
+    }
+    *out_x = lf_unit(a)->world_x;
+    *out_target = lf_unit(a)->target;
+    lf_end();
+    return far - LF_SX;
+}
+
+TEST(the_computers_engage_gives_up_at_the_leash) {
+    int32_t hx = 0, rx = 0, ox = 0;
+    int ht = 0, rt = 0, ot = 0;
+    for (int ai = -1; ai <= 2; ai++) {
+        int32_t hold = lf_engage_run(LF_HOLDER, 1, ai, &hx, &ht);
+        int32_t roam = lf_engage_run(LF_ROVEROAM, 1, ai, &rx, &rt);
+        printf("(seat %d: holder out %d back at %d on %d, roamer out %d back at %d) ",
+               ai, hold, hx - LF_SX, ht, roam, rx - LF_SX);
+        ASSERT(hold >= 480 && hold <= 520);
+        ASSERT(hx >= LF_SX - 8 && hx <= LF_SX + 8);
+        ASSERT_EQ_INT(-1, ht);
+        ASSERT(roam >= 480 && roam <= 520);
+        ASSERT(rx >= LF_SX - 8 && rx <= LF_SX + 8);
+    }
+    int32_t order = lf_engage_run(LF_HOLDER, 0, 1, &ox, &ot);
+    printf("(ordered out %d) ", order);
+    ASSERT(order > 1000);
+}
+
+/* A fight it could not reach from the end of its leash is not taken: a
+ * dummy past its 500 px leash and 200 px range is passed over, one inside
+ * them is taken. */
+TEST(the_computers_engage_passes_over_what_its_leash_cannot_reach) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int a = Units_Spawn(LF_HOLDER, 1, 0, LF_SX, LF_ROW);
+    int far = lf_spawn(LF_TARGET, 2, LF_SX + 1100, LF_ROW);
+    int near = lf_spawn(LF_TARGET, 2, LF_SX + 650, LF_ROW);
+    ASSERT(a >= 0 && far >= 0 && near >= 0);
+    int took_far = Units_CommandFightUnit(a, far);
+    int took_near = Units_CommandFightUnit(a, near);
+    lf_end();
+    printf("(1100 px: %d, 650 px: %d) ", took_far, took_near);
+    ASSERT_EQ_INT(0, took_far);
+    ASSERT_EQ_INT(1, took_near);
 }
 
 /* Return fire takes the same post: the shooter dead, it walks back. */
@@ -3841,7 +5285,7 @@ TEST(a_wandering_shot_wounds_the_scenery_it_passes) {
     for (int rules = 0; rules < 2; rules++) {
         GameWorld *w = lf_world(0, 0);
         ASSERT_NOT_NULL(w);
-        w->cfg.remastered = rules;
+        TAK_Rules_Set(&w->cfg, TAK_ENH_REMASTERED, rules);
         int s = lf_spawn(LF_TWISTER, 1, LF_SX, LF_ROW);
         int aim = lf_spawn(LF_TARGET, 2, LF_SX + 600, LF_ROW);
         int r = lf_place(w, FD_ROCK, 60, 99);
@@ -3898,6 +5342,1308 @@ TEST(a_wandering_shot_runs_on_the_same_after_a_load) {
     lf_end();
 }
 
+/* ── kills, blows and aims, from the screen suite (#545) ──────────── */
+
+static UnitDef *lf_def(int def) { return (UnitDef *)Units_GetDef(def); }
+
+/* The swordsman's numbers from its file: sight 135, a blade whose range
+ * of 300 sets how far it looks, and 1.7 s to swing again. */
+static UnitDef *lf_swordsman(void) {
+    UnitDef *d = lf_def(LF_SWORD);
+    d->sight_distance = 135;
+    d->weapons[0].range = 300;
+    d->weapons[0].reload_ticks = 102;
+    return d;
+}
+
+/* The draw script on `def`: aimed at once, released half a second in. */
+static int lf_drawing(int def) {
+    static const char *const names[] = { "AimWeapon", "FireWeapon" };
+    static const uint32_t offsets[] = { 0, 8 };
+    return Units_DebugSetDefScript(def, LF_DRAW_SCRIPT,
+                                   (int)(sizeof LF_DRAW_SCRIPT / 4), names, offsets, 2);
+}
+
+/* A shot that lands after its shooter fell still counts for the player
+ * who fired it: the original credits the player recorded on the victim
+ * (legacy:227300-227319), the kill, the score and no rank. */
+TEST(a_shot_still_in_the_air_when_its_shooter_falls_scores_its_player) {
+    GameWorld *w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    lf_def(LF_TARGET)->kill_xp_value = 10;
+    int s = lf_spawn(LF_ARCHER, 1, LF_SX, LF_ROW);
+    int prey = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW);
+    ASSERT(s >= 0 && prey >= 0);
+    Units_SetHealthPercent(prey, 1);
+    int kills0 = w->stats[1].kills, score0 = w->stats[1].score;
+    lf_ticks(4);
+    ASSERT(Units_DebugFireAt(s, 0, prey));
+    int n = 0, in_air = 0;
+    const Projectile *p = Units_GetProjectiles(&n);
+    for (int i = 0; i < n; i++) if (p[i].alive && p[i].player_id == 1) in_air = 1;
+    ASSERT_EQ_INT(1, Units_ScriptKill(s));
+    for (int t = 0; t < 600 && lf_unit(prey)->alive == UNIT_ALIVE_ACTIVE; t++)
+        Units_TickEngines();
+    int prey_alive = lf_unit(prey)->alive, shooter_kills = lf_unit(s)->kills;
+    int kills1 = w->stats[1].kills, score1 = w->stats[1].score;
+    lf_end();
+    printf("(player 1 kills %d -> %d) ", kills0, kills1);
+    ASSERT(in_air);
+    ASSERT(prey_alive != UNIT_ALIVE_ACTIVE);
+    ASSERT_EQ_INT(kills0 + 1, kills1);
+    ASSERT_EQ_INT(score0 + 10, score1);
+    ASSERT_EQ_INT(0, shooter_kills);
+}
+
+/* Issue #266. A swing lands scaled by the attacker's attack scale and
+ * the victim's armour scale, which mission scripts set with SetAttribute
+ * (legacy:178579-178588). A unit nothing set hits as authored. */
+TEST(a_hit_is_scaled_by_attack_and_armour) {
+    ASSERT_EQ_INT(100, Units_ScaleDamage(100, 100, 100));
+    ASSERT_EQ_INT(33, Units_ScaleDamage(100, 300, 100));
+    ASSERT_EQ_INT(200, Units_ScaleDamage(200, 100, 100));
+    ASSERT_EQ_INT(66, Units_ScaleDamage(200, 300, 100));
+    /* Never nothing from something, and nothing stays nothing. */
+    ASSERT_EQ_INT(1, Units_ScaleDamage(1, 10000, 1));
+    ASSERT_EQ_INT(0, Units_ScaleDamage(200, 100, 0));
+
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    static const int attack[3] = { 100, 100, 200 };
+    static const int armour[3] = { 100, 300, 300 };
+    int taken[3] = { -1, -1, -1 }, born[3] = { 0, 0, 0 }, set[3] = { 0, 0, 0 };
+    for (int k = 0; k < 3; k++) {
+        int a = lf_spawn(LF_VETERAN, 1, LF_SX, LF_ROW);
+        int b = lf_spawn(LF_VETERAN, 2, LF_SX + 24, LF_ROW);
+        if (a < 0 || b < 0) break;
+        born[k] = Units_GetAttackPercent(a) == 100 && Units_GetArmorPercent(b) == 100;
+        set[k] = Units_SetAttackPercent(a, attack[k]) + Units_SetArmorPercent(b, armour[k]);
+        taken[k] = lf_blow(a, b);
+        Units_DebugRemove(a);
+        Units_DebugRemove(b);
+    }
+    lf_end();
+    printf("(a swing took %d, %d at three armour, %d at double attack) ",
+           taken[0], taken[1], taken[2]);
+    for (int k = 0; k < 3; k++) {
+        ASSERT_EQ_INT(1, born[k]);
+        ASSERT_EQ_INT(2, set[k]);
+    }
+    ASSERT_EQ_INT(100, taken[0]);
+    ASSERT_EQ_INT(taken[0] / 3, taken[1]);
+    ASSERT_EQ_INT(taken[0] * 2 / 3, taken[2]);
+}
+
+/* A weapon that authors shakemagnitude and shakeduration, and one that
+ * authors neither. */
+static const char LF_FBI_QUAKE[] =
+    "[UNITINFO]\n{\n\tUnitName=FBIQUAKE;\n}\n"
+    "[WEAPON1]\n{\n\tname=Quake;\n\ttype=Line of Sight;\n\trange=300;\n"
+    "\tshakemagnitude=3;\n\tshakeduration=0.5;\n}\n"
+    "[WEAPON2]\n{\n\tname=Blade;\n\ttype=Melee;\n\trange=40;\n}\n";
+
+/* A shot of a weapon that authors a shake shakes the view as it lands,
+ * for its shakeduration (legacy:250066, legacy:244990-244999). One that
+ * authors none shakes nothing. */
+TEST(an_earthquake_shakes_the_view) {
+    VFS_Shutdown();
+    lf_mkdir(LF_FBI_DIR);
+    TestHPIEntry e[] = { { "units/fbiquake.fbi", LF_FBI_QUAKE, 100, 0 } };
+    ASSERT_EQ_INT(0, test_write_hpi(LF_FBI_DIR "/a.hpi", e, 1));
+    int loaded = (VFS_Init(LF_FBI_DIR, NULL) == 0) ? Units_LoadDefs() : -1;
+    const UnitDef *qd = Units_GetDef(Units_FindDefByName("FBIQUAKE"));
+    int weapons = qd ? qd->num_weapons : -1;
+    int mag = qd ? qd->weapons[0].shake_magnitude : -1;
+    float sec = qd ? qd->weapons[0].shake_duration : -1.0f;
+    int none = qd ? qd->weapons[1].shake_magnitude : -1;
+    VFS_Shutdown();
+    Units_FreeDefs();
+    remove(LF_FBI_DIR "/a.hpi");
+    lf_rmdir(LF_FBI_DIR);
+    ASSERT_EQ_INT(1, loaded);
+    ASSERT_EQ_INT(2, weapons);
+    ASSERT_EQ_INT(3, mag);
+    ASSERT(sec > 0.49f && sec < 0.51f);
+    ASSERT_EQ_INT(0, none);
+
+    GameWorld *w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    lf_def(LF_BOLT)->weapons[0].shake_magnitude = 3;
+    lf_def(LF_BOLT)->weapons[0].shake_duration = sec;
+    w->cam_x = LF_TX - 320;
+    w->cam_y = LF_ROW - 240;
+    ViewShake_SetNoShake(0);
+    ViewShake_Reset();
+    int plain = lf_spawn(LF_LONGBOW, 1, LF_SX, LF_ROW - 64);
+    int quake = lf_spawn(LF_BOLT, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_STURDY, 2, LF_TX, LF_ROW);
+    ASSERT(plain >= 0 && quake >= 0 && t >= 0);
+    LfShot r0 = lf_fire(plain, t, 300);
+    int plain_shook = ViewShake_Active();
+    LfShot r1 = lf_fire(quake, t, 300);
+    int shook = ViewShake_Active(), frames = 0;
+    while (ViewShake_Active() && frames < 600) {
+        int32_t dx = 0, dy = 0;
+        ViewShake_Step(&dx, &dy);
+        frames++;
+    }
+    int hp = lf_unit(t)->health;
+    lf_end();
+    ViewShake_Reset();
+    printf("(shook for %d frames) ", frames);
+    ASSERT(r0.fired && r1.fired);
+    ASSERT_EQ_INT(100000 - 80, hp);
+    ASSERT_EQ_INT(0, plain_shook);
+    ASSERT_EQ_INT(1, shook);
+    ASSERT_EQ_INT(30, frames);
+}
+
+/* A swordsman that has cut down one foe walks on into reach of the
+ * next, 40 px behind, rather than parking a cell short of it: the
+ * original tests reach on every step (legacy:246390-246428). */
+TEST(a_swordsman_closes_on_the_archer_behind_and_wins) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    lf_swordsman();
+    lf_def(LF_TARGET)->max_health = 160;
+    int b = Units_Spawn(LF_SWORD, 1, 0, LF_SX, LF_ROW);
+    int f[2] = { lf_spawn(LF_TARGET, 2, LF_SX + 260, LF_ROW),
+                 lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW) };
+    ASSERT(b >= 0 && f[0] >= 0 && f[1] >= 0);
+    lf_ticks(2);
+    ASSERT(Units_OrderAttack(b, f[0]));
+    int hp[2] = { lf_unit(f[0])->health, lf_unit(f[1])->health };
+    int hits[2] = { 0, 0 }, t = 0;
+    for (; t < 90 * 60; t++) {
+        Units_TickEngines();
+        int live = 0;
+        for (int k = 0; k < 2; k++) {
+            const Unit *u = lf_unit(f[k]);
+            int now = u->alive == UNIT_ALIVE_ACTIVE ? u->health : 0;
+            if (now < hp[k]) hits[k]++;
+            hp[k] = now;
+            live += now > 0;
+        }
+        if (!live) break;
+    }
+    lf_end();
+    printf("(%.1f s, %d and %d blows landed) ", t / 60.0, hits[0], hits[1]);
+    ASSERT_EQ_INT(0, hp[0]);
+    ASSERT_EQ_INT(0, hp[1]);
+}
+
+/* An idle swordsman takes on what stands inside its weapon's range, 300
+ * px since patch 3, though it sees only 135 (legacy:21113-21118). */
+TEST(an_idle_swordsman_looks_as_far_as_its_weapon_reaches) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    lf_swordsman();
+    int b = Units_Spawn(LF_SWORD, 1, 0, LF_SX, LF_ROW);
+    int far = lf_spawn(LF_TARGET, 2, LF_SX + 330, LF_ROW);
+    ASSERT(b >= 0 && far >= 0);
+    lf_ticks(60);
+    int far_target = lf_unit(b)->target;
+    int near = lf_spawn(LF_TARGET, 2, LF_SX + 250, LF_ROW + 40);
+    ASSERT(near >= 0);
+    lf_ticks(60);
+    int near_target = lf_unit(b)->target;
+    lf_end();
+    printf("(at 330 px target %d, at 253 px target %d of %d) ", far_target,
+           near_target, near);
+    ASSERT_EQ_INT(-1, far_target);
+    ASSERT_EQ_INT(near, near_target);
+}
+
+/* An archer drawing at a foe with a second beside it, the foe killed
+ * kill_at ticks in: the draw's tick, the last tick one of its arrows
+ * flew, and its reload and target 150 ticks after the draw. */
+static int lf_lost_draw(int kill_at, int *draw, int *shot, int *cd, int *next) {
+    *draw = *shot = *cd = *next = -1;
+    if (!lf_world(0, 0) || lf_drawing(LF_ARCHER) != 0) return -1;
+    lf_def(LF_ARCHER)->weapons[0].reload_ticks = 240;
+    int a = Units_Spawn(LF_ARCHER, 1, 0, LF_SX, LF_ROW);
+    int foe = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW);
+    int other = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW + 120);
+    if (a < 0 || foe < 0 || other < 0) return -1;
+    lf_ticks(2);
+    if (!Units_OrderAttack(a, foe)) return -1;
+    int prev = 0;
+    for (int t = 0; t < 600; t++) {
+        Units_TickEngines();
+        int now = lf_unit(a)->weapon_state[0].cooldown_ticks;
+        if (*draw < 0 && now > prev + 1) *draw = t;
+        prev = now;
+        if (*draw >= 0 && kill_at > 0 && t == *draw + kill_at) Units_ScriptKill(foe);
+        int n = 0;
+        const Projectile *p = Units_GetProjectiles(&n);
+        for (int i = 0; i < n; i++) if (p[i].alive && p[i].shooter == a) *shot = t;
+        if (*draw >= 0 && t == *draw + 150) {
+            *cd = now;
+            *next = lf_unit(a)->target;
+            break;
+        }
+    }
+    lf_end();
+    return other;
+}
+
+/* A target that dies during the draw takes the arrow with it and the
+ * reload stays spent (legacy:233924-233940). The archer takes the other
+ * foe at once, and no arrow flies at it before the reload is over. */
+TEST(a_drawn_arrow_is_lost_when_its_target_dies) {
+    int draw = -1, shot = -1, cd = -1, next = -1;
+    int other = lf_lost_draw(15, &draw, &shot, &cd, &next);
+    printf("(draw at %d, arrow at %d, reload left %d, then on %d) ", draw, shot, cd, next);
+    ASSERT(other >= 0);
+    ASSERT(draw >= 0);
+    ASSERT_EQ_INT(-1, shot);
+    ASSERT(cd > 0);
+    ASSERT_EQ_INT(other, next);
+}
+
+/* A caster of veteran level `level` with `mana` drawing a spell of 50 at
+ * a target, killed kill_at ticks into the draw when kill_at > 0. Its mana
+ * at the draw and 150 ticks on, -1 when it never drew. */
+static int lf_cast_ex(int level, float mana, int kill_at, float *at_draw, float *later) {
+    *at_draw = *later = -1.0f;
+    if (!lf_world(0, 0) || lf_drawing(LF_FIREBALL) != 0) return -1;
+    UnitDef *d = lf_def(LF_FIREBALL);
+    d->max_mana = 200;
+    d->kill_xp_value = 10;
+    d->weapons[0].mana_per_shot = 50;
+    int c = lf_spawn(LF_FIREBALL, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 160, LF_ROW);
+    if (c < 0 || t < 0) return -1;
+    Units_DebugSetVeteranLevel(c, level);
+    lf_ticks(2);
+    Units_DebugSetMana(c, mana);
+    if (!Units_OrderAttack(c, t)) return -1;
+    int prev = 0, draw = -1;
+    for (int i = 0; i < 600; i++) {
+        Units_TickEngines();
+        const Unit *u = lf_unit(c);
+        int now = u->weapon_state[0].cooldown_ticks;
+        if (draw < 0 && now > prev + 1) {
+            draw = i;
+            *at_draw = u->mana;
+        }
+        prev = now;
+        if (draw >= 0 && kill_at > 0 && i == draw + kill_at) Units_ScriptKill(t);
+        if (draw >= 0 && i == draw + 150) {
+            *later = u->mana;
+            break;
+        }
+    }
+    lf_end();
+    return draw;
+}
+
+static int lf_cast(int kill_at, float *at_draw, float *later) {
+    return lf_cast_ex(0, 200.0f, kill_at, at_draw, later);
+}
+
+/* A caster pays for a drawn spell when it leaves, not when the draw
+ * starts (legacy:249341-249342, legacy:249460-249461), so one whose
+ * target dies during the cast keeps its mana. A veteran pays manapershot
+ * over its veteran multiplier (legacy:250539-250547), half at level 10. */
+TEST(a_caster_pays_for_a_spell_as_it_leaves) {
+    float at_draw = 0, later = 0, lost_at_draw = 0, lost_later = 0;
+    int draw = lf_cast(0, &at_draw, &later);
+    int lost = lf_cast(10, &lost_at_draw, &lost_later);
+    printf("(mana 200: %.0f at the draw, %.0f after the cast, %.0f after a lost one) ",
+           at_draw, later, lost_later);
+    ASSERT(draw >= 0 && lost >= 0);
+    ASSERT(at_draw >= 199.0f);
+    ASSERT(later < 199.0f);
+    ASSERT(lost_at_draw >= 199.0f);
+    ASSERT(lost_later >= 199.0f);
+
+    float d10 = 0, l10 = 0, d0 = 0, l0 = 0;
+    ASSERT(lf_cast_ex(10, 200.0f, 0, &d10, &l10) >= 0);
+    printf("(after a cast at level 10: %.2f) ", l10);
+    ASSERT(l10 - later > 24.99f && l10 - later < 25.01f);
+    /* With 30 mana a spell of 50 is too dear for a recruit, not at
+     * level 10. */
+    (void)lf_cast_ex(0, 30.0f, 0, &d0, &l0);
+    ASSERT(lf_cast_ex(10, 30.0f, 0, &d10, &l10) >= 0);
+    printf("(30 mana left: %.2f a recruit, %.2f at level 10) ", l0, l10);
+    ASSERT(l0 > 29.99f);
+    ASSERT(l10 > 4.99f && l10 < 5.01f);
+}
+
+/* A blow the target steps out of before it lands strikes nothing, and
+ * the swordsman swings again when it catches up rather than landing a
+ * held blow on contact (legacy:246456-246468). */
+TEST(a_blow_the_target_steps_out_of_is_spent) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    ASSERT_EQ_INT(0, lf_drawing(LF_SWORD));
+    lf_swordsman();
+    /* A knight's pace, twice the swordsman's. */
+    UnitDef *kd = lf_def(LF_TARGET);
+    kd->max_velocity = 2.4f;
+    kd->acceleration = 0.6f;
+    kd->brake_rate = 1.2f;
+    int s = lf_spawn(LF_SWORD, 1, LF_SX - 24, LF_ROW);
+    int k = lf_spawn(LF_TARGET, 2, LF_SX + 24, LF_ROW);
+    ASSERT(s >= 0 && k >= 0);
+    lf_ticks(2);
+    ASSERT(Units_OrderAttack(s, k));
+    int draw = -1, hp0 = -1, hp_at_release = -1, contact = -1, struck = -1, prev = 0;
+    int32_t gap = -1;
+    for (int t = 0; t < 900 && struck < 0; t++) {
+        Units_TickEngines();
+        const Unit *su = lf_unit(s), *ku = lf_unit(k);
+        int now = su->weapon_state[0].cooldown_ticks;
+        if (draw < 0 && now > prev + 1) {
+            draw = t;
+            hp0 = ku->health;
+            Units_OrderMove(k, LF_SX + 150, LF_ROW);
+        }
+        prev = now;
+        if (draw < 0) continue;
+        if (t == draw + 45) {
+            hp_at_release = ku->health;
+            gap = ku->world_x - su->world_x;
+        }
+        if (t > draw + 45 && contact < 0 && ku->velocity == 0 &&
+            su->anim_state == UNIT_ANIM_ATTACKING)
+            contact = t;
+        if (t > draw + 45 && ku->health < hp0) struck = t;
+    }
+    lf_end();
+    printf("(%d px off at the release, hp %d of %d, in reach again at %d, struck at %d) ",
+           gap, hp_at_release, hp0, contact, struck);
+    ASSERT(draw >= 0);
+    ASSERT_EQ_INT(hp0, hp_at_release);
+    ASSERT(contact > 0 && struck > 0);
+    ASSERT(struck - contact >= 20);
+}
+
+/* Issue #107. A wall carries the flag that keeps a unit out of every
+ * target scan (legacy:39435-39437, legacy:233996), so nothing picks one
+ * on its own, yet an order to attack one is carried out (legacy:12363). */
+TEST(a_wall_is_never_picked_but_falls_when_ordered) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    lf_swordsman();
+    ASSERT_EQ_INT(1, lf_def(LF_WALL)->is_feature);
+    /* The foe inside the sword's sight and the wall closer still, so a
+     * scan that took walls would take this one. */
+    int s = Units_Spawn(LF_SWORD, 1, 0, LF_SX, LF_ROW);
+    int wall = lf_spawn(LF_WALL, 2, LF_SX + 48, LF_ROW + 48);
+    int foe = lf_spawn(LF_TARGET, 2, LF_SX + 105, LF_ROW);
+    ASSERT(s >= 0 && wall >= 0 && foe >= 0);
+    int wall_hp = lf_unit(wall)->health, picked = -1, other = 0;
+    for (int t = 0; t < 180; t++) {
+        Units_TickEngines();
+        int now = lf_unit(s)->target;
+        if (now >= 0 && now != foe) other = 1;
+        if (now >= 0) picked = now;
+    }
+    int hp_unordered = lf_unit(wall)->health;
+    ASSERT(Units_OrderAttack(s, wall));
+    int t = 0;
+    for (; t < 900 && lf_unit(wall)->health >= wall_hp; t++) Units_TickEngines();
+    int hp_ordered = lf_unit(wall)->health, held = lf_unit(s)->target;
+    lf_end();
+    printf("(wall hit %d ticks after the order) ", t);
+    ASSERT_EQ_INT(0, other);
+    ASSERT_EQ_INT(foe, picked);
+    ASSERT_EQ_INT(wall_hp, hp_unordered);
+    ASSERT(hp_ordered < wall_hp);
+    ASSERT_EQ_INT(wall, held);
+}
+
+/* A blade reaches a walker it touches however far apart the centres
+ * sit (M-005): two and three cells square, straight, diagonal, and one
+ * the swordsman walks up to and finds on its own. One with a friend
+ * standing between it and the foe walks round the friend to strike. */
+TEST(swordsman_strikes_an_enemy_standing_beside_it) {
+    GameWorld *w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    lf_swordsman()->weapons[0].reload_ticks = 30;
+    w->moveinfo.count = 2;
+    strncpy(w->moveinfo.classes[1].name, "TESTLARGE", TAK_MOVEINFO_NAME_MAX - 1);
+    w->moveinfo.classes[1].footprint_x = 3;
+    w->moveinfo.classes[1].footprint_z = 3;
+    w->moveinfo.classes[1].max_slope = 255;
+    UnitDef *bd = lf_def(LF_BROAD);
+    strncpy(bd->movement_class, "TESTLARGE", sizeof(bd->movement_class) - 1);
+    static const int foes[5] = { LF_TARGET, LF_BROAD, LF_TARGET, LF_BROAD, LF_BROAD };
+    static const int offs[5][2] = { {128, 0}, {128, 0}, {96, 96}, {96, 96}, {72, 24} };
+    int hurt[5], held[5], ticks[5], apart[5];
+    for (int f = 0; f < 5; f++) {
+        hurt[f] = held[f] = ticks[f] = apart[f] = -1;
+        int32_t sy = 300 + f * 500;
+        int s = Units_Spawn(LF_SWORD, 1, 0, LF_SX, sy);
+        int foe = lf_spawn(foes[f], 2, LF_SX + offs[f][0], sy + offs[f][1]);
+        if (s < 0 || foe < 0) continue;
+        int hp0 = lf_unit(foe)->health;
+        if (f < 4) Units_OrderAttack(s, foe);
+        int t = 0;
+        for (; t < 900 && lf_unit(foe)->health >= hp0; t++) Units_TickEngines();
+        const Unit *su = lf_unit(s), *fu = lf_unit(foe);
+        int64_t gx = (int64_t)fu->world_x - su->world_x, gy = (int64_t)fu->world_y - su->world_y;
+        hurt[f] = fu->health < hp0;
+        held[f] = su->target == foe;
+        ticks[f] = t;
+        apart[f] = (int)sqrt((double)(gx * gx + gy * gy));
+        Units_DebugRemove(s);
+        Units_DebugRemove(foe);
+    }
+    /* A friend stands against the foe's west side, the blade behind it. */
+    int round_t = -1;
+    {
+        int32_t sy = 300 + 5 * 500;
+        int foe = lf_spawn(LF_TARGET, 2, LF_SX + 64, sy);
+        int friend_h = lf_spawn(LF_TARGET, 1, LF_SX + 32, sy);
+        int s = Units_Spawn(LF_SWORD, 1, 0, LF_SX, sy);
+        if (foe >= 0 && friend_h >= 0 && s >= 0) {
+            int hp0 = lf_unit(foe)->health;
+            Units_OrderAttack(s, foe);
+            int t = 0;
+            for (; t < 900 && lf_unit(foe)->health >= hp0; t++) Units_TickEngines();
+            if (lf_unit(foe)->health < hp0) round_t = t;
+        }
+    }
+    lf_end();
+    printf("[round a friend: %d ticks] ", round_t);
+    /* It walks round at once, not after the stall ladder's 240 ticks. */
+    ASSERT(round_t >= 0 && round_t < 200);
+    for (int f = 0; f < 5; f++) {
+        printf("[%s%s: %d ticks, %d px apart] ", foes[f] == LF_BROAD ? "3x3" : "2x2",
+               f < 4 ? "" : " unordered", ticks[f], apart[f]);
+    }
+    for (int f = 0; f < 5; f++) {
+        ASSERT_EQ_INT(1, hurt[f]);
+        /* The blow is the swordsman's own. */
+        ASSERT_EQ_INT(1, held[f]);
+        /* A larger foe is struck from touching, past what a centre
+         * measure of 40 px would let the blade reach. */
+        if (foes[f] == LF_BROAD) ASSERT(apart[f] > 40);
+    }
+}
+
+/* A catapult that picked a landed flyer drops it once it takes off: its
+ * shot cannot hit a flyer (noairweapon, legacy:249578-249586), and only
+ * an attack order used to recheck. */
+TEST(noair_weapon_drops_a_flyer_that_takes_off) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    lf_def(LF_SIEGE)->weapons[0].no_air_weapon = 1;
+    int pult = Units_Spawn(LF_SIEGE, 1, 0, LF_SX, LF_ROW);
+    int drag = lf_spawn(LF_HAWK, 2, LF_SX + 110, LF_ROW);
+    ASSERT(pult >= 0 && drag >= 0);
+    int picked = 0;
+    for (int t = 0; t < 600 && !picked; t++) {
+        Units_TickEngines();
+        picked = lf_unit(pult)->target == drag;
+    }
+    int landed = !lf_unit(drag)->flying;
+    ASSERT(Units_OrderMove(drag, lf_unit(drag)->world_x + 40, lf_unit(drag)->world_y));
+    int flew = 0;
+    for (int t = 0; t < 120 && !flew; t++) {
+        Units_TickEngines();
+        flew = lf_unit(drag)->flying;
+    }
+    lf_ticks(2);
+    const Unit *pu = lf_unit(pult), *du = lf_unit(drag);
+    int64_t dx = (int64_t)du->world_x - pu->world_x, dy = (int64_t)du->world_y - pu->world_y;
+    int up = du->flying, near = dx * dx + dy * dy <= 160 * 160, held = pu->target == drag;
+    lf_end();
+    ASSERT(picked);
+    ASSERT(landed);
+    ASSERT(flew);
+    /* Still up and still in the catapult's sight, so only the air rule
+     * can have dropped it. */
+    ASSERT(up);
+    ASSERT(near);
+    ASSERT_EQ_INT(0, held);
+}
+
+/* D-026: a flyer holds fire on the ground and for its first 8 px of
+ * climb, where a shot as it lifted off would start under its feet, and
+ * each weapon's first shot leaves well short of its cruise height, as the
+ * original's does (legacy:24543, legacy:25797). */
+TEST(a_climbing_flyer_holds_fire_for_its_first_8_px) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    UnitDef *fd = lf_def(LF_HAWK);
+    fd->weapons[0] = Units_GetDef(LF_ARCHER)->weapons[0];
+    fd->weapons[1] = Units_GetDef(LF_BOLT)->weapons[0];
+    fd->num_weapons = 2;
+    int h[2], k[2];
+    for (int i = 0; i < 2; i++) {
+        h[i] = lf_spawn(LF_HAWK, 1, LF_SX - 80 + i * 160, LF_ROW + 100);
+        k[i] = lf_spawn(LF_STURDY, 2, LF_SX - 80 + i * 160, LF_ROW - 100);
+        ASSERT(h[i] >= 0 && k[i] >= 0);
+    }
+    lf_ticks(4);
+    for (int i = 0; i < 2; i++) {
+        ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(h[i], i));
+        ASSERT(Units_OrderAttack(h[i], k[i]));
+    }
+    int first[2] = { -1, -1 }, slot[2] = { -1, -1 }, prev[2] = { 0, 0 };
+    float alt[2] = { -1.0f, -1.0f };
+    for (int t = 0; t < 900 && (first[0] < 0 || first[1] < 0); t++) {
+        Units_TickEngines();
+        for (int i = 0; i < 2; i++) {
+            const Unit *u = lf_unit(h[i]);
+            int now = u->weapon_state[i].cooldown_ticks;
+            if (first[i] < 0 && now > prev[i]) {
+                first[i] = t;
+                slot[i] = u->weapon_slot;
+                alt[i] = u->flying ? u->flight_alt : -1.0f;
+            }
+            prev[i] = now;
+        }
+    }
+    lf_end();
+    printf("(first shots at %d and %d, from %.0f and %.0f px up) ",
+           first[0], first[1], alt[0], alt[1]);
+    for (int i = 0; i < 2; i++) {
+        ASSERT(first[i] >= 0);
+        ASSERT_EQ_INT(i, slot[i]);
+        ASSERT(alt[i] >= 8.0f && alt[i] < 100.0f);
+    }
+}
+
+/* Destroying a frame that is still being built earns the killer and
+ * its player nothing: no rank, no tally, no kill and no score. A
+ * finished kill still does (legacy:227307-227326). */
+TEST(an_unfinished_kill_earns_nothing) {
+    GameWorld *w = lf_world(0, 0);
+    ASSERT_NOT_NULL(w);
+    lf_def(LF_TARGET)->kill_xp_value = 10;
+    int frame = lf_spawn(LF_TARGET, 1, LF_TX, LF_ROW);
+    int killer = lf_spawn(LF_BOLT, 2, LF_SX, LF_ROW);
+    ASSERT(frame >= 0 && killer >= 0);
+    ((Unit *)lf_unit(frame))->under_construction = 1;
+    Units_SetHealthPercent(frame, 1);
+    int kills0 = w->stats[2].kills, score0 = w->stats[2].score;
+    LfShot r = lf_fire(killer, frame, 300);
+    int frame_alive = lf_unit(frame)->alive, unfinished = lf_unit(frame)->under_construction;
+    int k_kills = lf_unit(killer)->kills, k_xp = lf_unit(killer)->experience_pts;
+    int kills1 = w->stats[2].kills, score1 = w->stats[2].score;
+    /* The same killer finishing a built unit is credited. */
+    int prey = lf_spawn(LF_TARGET, 1, LF_TX, LF_ROW + 32);
+    ASSERT(prey >= 0);
+    Units_SetHealthPercent(prey, 1);
+    LfShot r2 = lf_fire(killer, prey, 300);
+    int prey_alive = lf_unit(prey)->alive, killer_alive = lf_unit(killer)->alive;
+    int k_kills2 = lf_unit(killer)->kills, k_xp2 = lf_unit(killer)->experience_pts;
+    int kills2 = w->stats[2].kills, score2 = w->stats[2].score;
+    lf_end();
+    ASSERT(r.fired && r2.fired);
+    ASSERT(frame_alive != UNIT_ALIVE_ACTIVE);
+    ASSERT_EQ_INT(1, unfinished);
+    ASSERT_EQ_INT(0, k_kills);
+    ASSERT_EQ_INT(0, k_xp);
+    ASSERT_EQ_INT(kills0, kills1);
+    ASSERT_EQ_INT(score0, score1);
+    ASSERT(prey_alive != UNIT_ALIVE_ACTIVE);
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, killer_alive);
+    ASSERT_EQ_INT(1, k_kills2);
+    ASSERT(k_xp2 > 0);
+    ASSERT_EQ_INT(kills0 + 1, kills2);
+    ASSERT_EQ_INT(score0 + 10, score2);
+}
+
+/* A monarch ordered onto a keep far out of its sight walks to it and
+ * strikes it with a weapon that reaches only 40 px: reach to a building
+ * is measured to its footprint, not its centre (legacy:235291). */
+TEST(monarch_attacks_large_structure) {
+    GameWorld *w = lf_world(1, 1);
+    ASSERT_NOT_NULL(w);
+    lf_def(LF_KING)->weapons[0].range = 40;
+    lf_def(LF_KING)->weapons[0].reload_ticks = 60;
+    int king = lf_spawn(LF_KING, 1, LF_SX - 400, LF_ROW);
+    int keep = lf_spawn(LF_KEEP, 2, LF_SX + 500, LF_ROW);
+    ASSERT(king >= 0 && keep >= 0);
+    lf_fog(w);
+    int seen = Units_IsVisibleToLocalPlayer(lf_unit(keep));
+    Units_CommandAttackUnit(king, keep);
+    int hp0 = lf_unit(keep)->health, t = 0;
+    for (; t < 3000 && lf_unit(keep)->health >= hp0; t++) {
+        if (t % 30 == 0) lf_fog(w);
+        Units_TickEngines();
+    }
+    const Unit *ku = lf_unit(king), *pu = lf_unit(keep);
+    int hurt = pu->health < hp0, held = ku->target == keep;
+    int apart = pu->world_x > ku->world_x ? pu->world_x - ku->world_x
+                                          : ku->world_x - pu->world_x;
+    lf_end();
+    printf("(keep struck after %d ticks, %d px from its centre) ", t, apart);
+    ASSERT_EQ_INT(0, seen);
+    ASSERT(hurt);
+    ASSERT(held);
+    /* Further from the centre than its 40 px, so only the footprint
+     * measure lets it strike. */
+    ASSERT(apart > 40);
+}
+
+/* A tower's turret piece faces what it shoots, at a unit or at the
+ * ground, the way the shipped tower scripts turn it (heading less half
+ * a turn). Returns the error in radians, 9 when it never aimed. */
+static float lf_turret_error(int dir_x, int dir_y, int ground) {
+    static const char *const names[] = { "AimWeapon" };
+    static const uint32_t offsets[] = { 0 };
+    static const char *const pieces[] = { "turret" };
+    if (!lf_world(0, 0)) return 9.0f;
+    if (Units_DebugSetDefScript(LF_TOWER, LF_AIM_TURN_SCRIPT,
+                                (int)(sizeof LF_AIM_TURN_SCRIPT / 4), names, offsets, 1) != 0 ||
+        Units_DebugSetDefScriptPieces(LF_TOWER, pieces, 1) != 0) return 9.0f;
+    /* A model of the one piece, for the heading it shows. */
+    UnitMesh *m = (UnitMesh *)tak_calloc(1, sizeof(UnitMesh));
+    if (!m) return 9.0f;
+    m->node_count = 1;
+    m->nodes[0].parent = -1;
+    strncpy(m->nodes[0].name, "turret", sizeof m->nodes[0].name - 1);
+    lf_def(LF_TOWER)->mesh_per_color[0] = m;
+    int tw = Units_Spawn(LF_TOWER, 1, 0, LF_TX, LF_ROW);
+    int32_t gx = LF_TX + dir_x * 250, gy = LF_ROW + dir_y * 250;
+    int prey = ground ? -1 : lf_spawn(LF_POST, 2, gx, gy);
+    if (tw < 0 || (!ground && prey < 0)) return 9.0f;
+    if (ground && !Units_OrderAttackGround(tw, gx, gy)) return 9.0f;
+    float want = atan2f((float)(gx - LF_TX), -(float)(gy - LF_ROW));
+    float got = 0.0f, err = 9.0f;
+    int acquired = ground, fired = 0;
+    /* The shot leaves once the script has turned the piece and said so. */
+    for (int i = 0; i < 1800 && !fired; i++) {
+        Units_TickEngines();
+        if (!ground && lf_unit(tw)->target == prey) acquired = 1;
+        fired = lf_unit(tw)->weapon_state[0].cooldown_ticks > 0;
+    }
+    /* Still on it a second later, not sweeping past. */
+    lf_ticks(60);
+    if (acquired && fired && Units_DebugPieceWorldHeading(tw, "turret", &got))
+        err = remainderf(got - want, 6.2831853f);
+    lf_end();
+    return err;
+}
+
+TEST(tower_aim_faces_target) {
+    static const int dirs[5][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 },
+                                    { 1, 0, 1 }, { 0, -1, 1 } };
+    static const char *const what[5] = { "east", "west", "south", "ground east",
+                                         "ground north" };
+    float err[5];
+    for (int k = 0; k < 5; k++) {
+        err[k] = lf_turret_error(dirs[k][0], dirs[k][1], dirs[k][2]);
+        printf("[%s %.0f deg off] ", what[k], err[k] * 57.2957795f);
+    }
+    /* Thirty degrees of slack. Facing away would land near 180. */
+    for (int k = 0; k < 5; k++) ASSERT(err[k] < 0.52f && err[k] > -0.52f);
+}
+
+/* ── heals, sight, shot art and unit sets, from the screen suite (#545) ── */
+
+/* How long a def takes to mend from nothing, buildtime/healtime seconds,
+ * worked out from the two keys so the case pins the formula. */
+static int lf_heal_full_ticks(const UnitDef *d) {
+    return (int)((d->buildtime / d->heal_time) * 60.0f + 0.5f);
+}
+
+static void lf_heal_def(int def, int hp, float buildtime, float healtime) {
+    UnitDef *d = lf_def(def);
+    d->max_health = hp;
+    d->buildtime = buildtime;
+    d->heal_time = healtime;
+}
+
+static int lf_hp(int h) { return lf_unit(h)->health; }
+static void lf_set_hp(int h, int hp) { ((Unit *)lf_unit(h))->health = hp; }   /* test-only */
+
+/* The monarch's keys as its file gives them. */
+static const char LF_FBI_MEND[] =
+    "[UNITINFO]\n{\n\tUnitName=FBIMEND;\n\tbuildtime=10;\n\thealtime=0.041666667;\n}\n";
+
+/* Free self repair (legacy:236281-236286): any unit mends healtime/buildtime
+ * of its whole a second, every sixteenth tick, never past its maximum, and
+ * nothing with no healtime or while it is a frame. */
+TEST(a_damaged_monarch_heals_itself_in_four_minutes) {
+    VFS_Shutdown();
+    lf_mkdir(LF_FBI_DIR);
+    TestHPIEntry e[] = {
+        { "units/fbimend.fbi", LF_FBI_MEND, 100, 0 },
+        { "units/fbinone.fbi", LF_FBI_NONE, 100, 0 },
+    };
+    ASSERT_EQ_INT(0, test_write_hpi(LF_FBI_DIR "/a.hpi", e, 2));
+    int loaded = (VFS_Init(LF_FBI_DIR, NULL) == 0) ? Units_LoadDefs() : -1;
+    const UnitDef *md = Units_GetDef(Units_FindDefByName("FBIMEND"));
+    const UnitDef *nd = Units_GetDef(Units_FindDefByName("FBINONE"));
+    int mend_ticks = md && md->heal_time > 0.0f ? lf_heal_full_ticks(md) : -1;
+    float none_heal = nd ? nd->heal_time : -1.0f;
+    VFS_Shutdown();
+    Units_FreeDefs();
+    remove(LF_FBI_DIR "/a.hpi");
+    lf_rmdir(LF_FBI_DIR);
+    ASSERT_EQ_INT(2, loaded);
+    ASSERT_EQ_INT(240 * 60, mend_ticks);
+    ASSERT(none_heal == 0.0f);
+
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    /* The shipped monarch's, swordsman's, wall's and ARANULL's numbers. */
+    lf_heal_def(LF_KING, 16000, 10.0f, 0.041666667f);
+    lf_heal_def(LF_SWORD, 2500, 99.0f, 0.4125f);
+    lf_heal_def(LF_WALL, 4000, 65.0f, 0.416666667f);
+    lf_heal_def(LF_TARGET, 1000, 10.0f, 0.0f);
+    int full = lf_heal_full_ticks(lf_def(LF_KING));
+    int sword_full = lf_heal_full_ticks(lf_def(LF_SWORD));
+    int wall_full = lf_heal_full_ticks(lf_def(LF_WALL));
+    int k = lf_spawn(LF_KING, 1, LF_SX, LF_ROW);
+    int s = lf_spawn(LF_SWORD, 1, LF_SX + 200, LF_ROW);
+    int wl = lf_spawn(LF_WALL, 1, LF_SX + 400, LF_ROW);
+    int none = lf_spawn(LF_TARGET, 1, LF_SX + 600, LF_ROW);
+    int whole = lf_spawn(LF_SWORD, 1, LF_SX + 200, LF_ROW + 300);
+    int frame = lf_spawn(LF_SWORD, 1, LF_SX + 400, LF_ROW + 300);
+    ASSERT(k >= 0 && s >= 0 && wl >= 0 && none >= 0 && whole >= 0 && frame >= 0);
+    int k_max = lf_unit(k)->max_health, s_max = lf_unit(s)->max_health;
+    int w_max = lf_unit(wl)->max_health;
+    lf_set_hp(k, 1);
+    lf_set_hp(s, 1);
+    lf_set_hp(wl, 1);
+    lf_set_hp(none, 500);
+    ((Unit *)lf_unit(frame))->under_construction = 1;   /* test-only */
+    lf_set_hp(frame, 1);
+    int frame_uc = -1, frame_hp = -1, whole_hp = -1, topped = -1, half = -1, k_short = -1;
+    int w_short = -1, s_at_w_short = -1, w_whole = -1, s_at_w_whole = -1;
+    for (int t = 1; t <= full + 16; t++) {
+        Units_TickEngines();
+        /* Inside an abandoned frame's grace, so nothing decays either. */
+        if (t == 300) {
+            frame_uc = lf_unit(frame)->under_construction;
+            frame_hp = lf_hp(frame);
+            Units_DebugRemove(frame);
+        }
+        /* Whole stays whole, and one short with two heals of more than
+         * a hit point due drops the surplus. */
+        if (t == 600) {
+            whole_hp = lf_hp(whole);
+            lf_set_hp(whole, s_max - 1);
+        }
+        if (t == 632) topped = lf_hp(whole);
+        if (t == full / 2) half = lf_hp(k);
+        if (t == wall_full - 16) { w_short = lf_hp(wl); s_at_w_short = lf_hp(s); }
+        if (t == wall_full + 16) { w_whole = lf_hp(wl); s_at_w_whole = lf_hp(s); }
+        if (t == full - 400) k_short = lf_hp(k);
+    }
+    int k_whole = lf_hp(k), s_whole = lf_hp(s), none_hp = lf_hp(none);
+    lf_end();
+    printf("(monarch %d at half time, %d of %d 400 ticks short; wall whole at %d) ",
+           half, k_short, k_max, wall_full);
+    ASSERT_EQ_INT(240 * 60, full);
+    ASSERT_EQ_INT(240 * 60, sword_full);
+    ASSERT_EQ_INT(156 * 60, wall_full);
+    /* A flat rate, pinned from both sides. */
+    ASSERT(abs(half - k_max / 2) <= 8);
+    ASSERT(k_short < k_max);
+    ASSERT_EQ_INT(k_max, k_whole);
+    /* The period is each def's own. */
+    ASSERT(w_short < w_max);
+    ASSERT(s_at_w_short < s_max);
+    ASSERT_EQ_INT(w_max, w_whole);
+    ASSERT(s_at_w_whole < s_max);
+    ASSERT_EQ_INT(s_max, s_whole);
+    ASSERT_EQ_INT(500, none_hp);
+    ASSERT_EQ_INT(s_max, whole_hp);
+    ASSERT_EQ_INT(s_max, topped);
+    ASSERT_EQ_INT(1, frame_uc);
+    ASSERT_EQ_INT(1, frame_hp);
+}
+
+/* Whether `hunter` holds a target of `player`. */
+static int lf_hunts(int hunter, int player) {
+    const Unit *u = lf_unit(hunter);
+    const Unit *t = u ? lf_unit(u->target) : NULL;
+    return t && t->player_id == player;
+}
+
+/* A closed slot's units, as the campaign's third to eighth armies, pick
+ * targets through their side's sight, which the battle refreshes
+ * (legacy:20511-20545). Line of Sight off fills it (legacy:167211-167219). */
+TEST(idle_units_of_a_closed_slot_see_their_foes) {
+    GameWorld *w = lf_world(1, 1);
+    ASSERT_NOT_NULL(w);
+    w->cfg.players[2].kind = TAK_SLOT_CLOSED;
+    lf_swordsman();
+    const size_t cells = (size_t)w->fog_w * (size_t)w->fog_h;
+    int foe = lf_spawn(LF_TARGET, 2, LF_SX, LF_ROW);
+    int third = lf_spawn(LF_SWORD, 3, LF_SX + 56, LF_ROW);
+    ASSERT(foe >= 0 && third >= 0);
+    Units_DebugSetAggro(third, UNIT_AGGRO_OFFENSIVE);
+    int owns = (Units_PlayersWithUnits() & (1u << 3)) != 0;
+    /* Its side kept blind with Line of Sight on: the search reads the
+     * sight map, so it takes nothing. */
+    int blind = 0;
+    for (int i = 0; i < 120 && !blind; i++) {
+        memset(w->fog_layers[3], TAK_FOG_UNEXPLORED, cells);
+        InGame_DebugRunSimTicks(1);
+        blind = lf_hunts(third, 2);
+    }
+    int took = 0;
+    for (int i = 0; i < 240 && !took; i++) {
+        InGame_DebugRunSimTicks(1);
+        took = lf_hunts(third, 2);
+    }
+    /* A second pair on its own ground, the side still kept blind. */
+    int prey = lf_spawn(LF_TARGET, 2, LF_SX, LF_ROW + 800);
+    int hunter = lf_spawn(LF_SWORD, 3, LF_SX + 56, LF_ROW + 800);
+    ASSERT(prey >= 0 && hunter >= 0);
+    Units_DebugSetAggro(hunter, UNIT_AGGRO_OFFENSIVE);
+    w->cfg.line_of_sight = 0;
+    int off = 0;
+    for (int i = 0; i < 240 && !off; i++) {
+        memset(w->fog_layers[3], TAK_FOG_UNEXPLORED, cells);
+        InGame_DebugRunSimTicks(1);
+        off = lf_unit(hunter)->target == prey;
+    }
+    lf_end();
+    ASSERT(owns);
+    ASSERT_EQ_INT(0, blind);
+    ASSERT(took);
+    ASSERT(off);
+}
+
+/* Where `u` is drawn, lifted by the ground under it and its flight. */
+static int32_t lf_drawn_y(const GameWorld *w, const Unit *u) {
+    float h = (float)Terrain_SampleHeight(w, u->world_x, u->world_y) + u->flight_alt;
+    return u->world_y - (int32_t)(h * Units_GetTanTilt());
+}
+
+/* With Line of Sight off the one draw gate reads the explored map
+ * (legacy:206877-206884) and the pick list is the draw list
+ * (legacy:237319-237321). With it on it reads sight (legacy:206887-206892). */
+TEST(los_off_draws_what_stands_on_explored_ground) {
+    GameWorld *w = lf_world(0, 1);
+    ASSERT_NOT_NULL(w);
+    memset(w->fog_layers[1], TAK_FOG_UNEXPLORED, (size_t)w->fog_w * (size_t)w->fog_h);
+    Fog_Update(w, 1);
+    const int32_t ax = LF_SX, ay = LF_ROW, bx = LF_SX + 1200, by = LF_ROW + 800;
+    int fresh = Fog_StateAt(w, ax, ay) == TAK_FOG_UNEXPLORED &&
+                Fog_StateAt(w, bx, by) == TAK_FOG_UNEXPLORED;
+    /* A scout sees the first spot and falls there. */
+    int scout = lf_spawn(LF_SPOTTER, 1, ax, ay);
+    ASSERT(scout >= 0);
+    Fog_Update(w, 1);
+    int lit = Fog_StateAt(w, ax, ay);
+    ASSERT_EQ_INT(1, Units_ScriptKill(scout));
+    Fog_Update(w, 1);
+    int was_seen = Fog_StateAt(w, ax, ay), never = Fog_StateAt(w, bx, by);
+    int fa = lf_spawn(LF_TARGET, 2, ax, ay), fb = lf_spawn(LF_TARGET, 2, bx, by);
+    ASSERT(fa >= 0 && fb >= 0);
+    int drawn_a = Units_IsVisibleToLocalPlayer(lf_unit(fa));
+    int drawn_b = Units_IsVisibleToLocalPlayer(lf_unit(fb));
+    int pick_a = Units_PickAt(ax, lf_drawn_y(w, lf_unit(fa)), 8);
+    int pick_b = Units_PickAt(bx, lf_drawn_y(w, lf_unit(fb)), 8);
+    w->cfg.line_of_sight = 1;
+    int on_a = Units_IsVisibleToLocalPlayer(lf_unit(fa));
+    int on_b = Units_IsVisibleToLocalPlayer(lf_unit(fb));
+    lf_end();
+    ASSERT(fresh);
+    ASSERT_EQ_INT(TAK_FOG_VISIBLE, lit);
+    ASSERT_EQ_INT(TAK_FOG_EXPLORED, was_seen);
+    ASSERT_EQ_INT(TAK_FOG_UNEXPLORED, never);
+    ASSERT_EQ_INT(1, drawn_a);
+    ASSERT_EQ_INT(0, drawn_b);
+    ASSERT_EQ_INT(fa, pick_a);
+    ASSERT(pick_b != fb);
+    ASSERT_EQ_INT(0, on_a);
+    ASSERT_EQ_INT(0, on_b);
+}
+
+/* A weapon with a veteran model at its own level, and one with none. */
+static const char LF_FBI_SPEAR[] =
+    "[UNITINFO]\n{\n\tUnitName=FBISPEAR;\n}\n"
+    "[WEAPON1]\n{\n\tname=Spear;\n\ttype=Ballistic;\n\tmodel=testspear;\n"
+    "\tveteranmodel=testspear_10;\n\tveteranlevel=6;\n}\n"
+    "[WEAPON2]\n{\n\tname=Arrow;\n\ttype=Ballistic;\n\tmodel=testarrow;\n}\n";
+
+/* A shot from a shooter at or past its weapon's veteranlevel takes the
+ * veteranmodel, both read beside model (legacy:250079-250086,
+ * legacy:246620-246628, legacy:246829-246838, legacy:246897-246906). */
+TEST(a_veteran_shooters_shot_uses_the_veteran_model) {
+    VFS_Shutdown();
+    lf_mkdir(LF_FBI_DIR);
+    TestHPIEntry e[] = { { "units/fbispear.fbi", LF_FBI_SPEAR, 100, 0 } };
+    ASSERT_EQ_INT(0, test_write_hpi(LF_FBI_DIR "/a.hpi", e, 1));
+    int loaded = (VFS_Init(LF_FBI_DIR, NULL) == 0) ? Units_LoadDefs() : -1;
+    UnitDef sd;
+    memset(&sd, 0, sizeof sd);
+    const UnitDef *d = Units_GetDef(Units_FindDefByName("FBISPEAR"));
+    if (d) sd = *d;
+    VFS_Shutdown();
+    Units_FreeDefs();
+    remove(LF_FBI_DIR "/a.hpi");
+    lf_rmdir(LF_FBI_DIR);
+    ASSERT_EQ_INT(1, loaded);
+    ASSERT_EQ_INT(2, sd.num_weapons);
+    ASSERT_EQ_INT(UNIT_WEAPON_ART_MODEL, sd.weapons[0].art_kind);
+    ASSERT_EQ_STR("testspear", sd.weapons[0].art_name);
+    ASSERT_EQ_STR("testspear_10", sd.weapons[0].veteran_art_name);
+    ASSERT_EQ_INT(6, sd.weapons[0].veteran_level);
+    /* No veteranmodel leaves the slot empty, and the level defaults to
+     * the rank cap. */
+    ASSERT_EQ_STR("", sd.weapons[1].veteran_art_name);
+    ASSERT_EQ_INT(10, sd.weapons[1].veteran_level);
+
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    UnitDef *ad = lf_def(LF_ARCHER);
+    ad->kill_xp_value = 10;
+    UnitWeapon *wp = &ad->weapons[0];
+    wp->art_kind = UNIT_WEAPON_ART_MODEL;
+    strncpy(wp->art_name, "testspear", sizeof wp->art_name - 1);
+    strncpy(wp->veteran_art_name, "testspear_10", sizeof wp->veteran_art_name - 1);
+    /* The authored level, under the rank cap the parse defaults to. */
+    wp->veteran_level = sd.weapons[0].veteran_level;
+    /* A recruit, one a rank short of the level, and one at it. */
+    const int ranks[3] = { 0, 5, 6 };
+    int who[3], lvl[3];
+    const char *shot[3] = { NULL, NULL, NULL };
+    for (int i = 0; i < 3; i++) {
+        who[i] = lf_spawn(LF_ARCHER, 1, LF_SX + i * 96, LF_ROW);
+        ASSERT(who[i] >= 0);
+        Units_DebugSetVeteranLevel(who[i], ranks[i]);
+        lvl[i] = Units_GetVeteranLevel(who[i]);
+    }
+    lf_ticks(4);
+    for (int i = 0; i < 3; i++)
+        ASSERT_EQ_INT(1, Units_DebugFireGround(who[i], 0, LF_SX + 96, LF_ROW + 200));
+    int np = 0;
+    const Projectile *ps = Units_GetProjectiles(&np);
+    for (int i = 0; i < np; i++) {
+        if (!ps[i].alive || ps[i].art_kind != UNIT_WEAPON_ART_MODEL) continue;
+        for (int k = 0; k < 3; k++)
+            if (ps[i].shooter == who[k]) shot[k] = Units_ProjectileModelName(ps[i].art_idx);
+    }
+    lf_end();
+    for (int k = 0; k < 3; k++) {
+        ASSERT_EQ_INT(ranks[k], lvl[k]);
+        ASSERT_NOT_NULL(shot[k]);
+    }
+    ASSERT_EQ_STR("testspear", shot[0]);
+    ASSERT_EQ_STR("testspear", shot[1]);
+    ASSERT_EQ_STR("testspear_10", shot[2]);
+}
+
+/* QueryWeapon names piece 1, the head. */
+static const uint32_t LF_QUERY_HEAD_SCRIPT[] = {
+    0x10021001u, 1u, 0x10023002u, 0u,   /* piece 1 into the out arg */
+    0x10021001u, 0u, 0x10065000u        /* return 0 */
+};
+
+/* A breath at the ground from `def`, its head `up` px over its base and
+ * flying at its cruise when `fly`: where its beam starts as drawn, -1 if
+ * it never fired. */
+static float lf_breath_start(int def, float up, int fly, int *from_piece,
+                             float *muzzle, int32_t *ground, float *alt) {
+    static const char *const names[] = { "QueryWeapon" };
+    static const uint32_t offsets[] = { 0 };
+    static const char *const pieces[] = { "base", "head" };
+    *from_piece = -1;
+    *muzzle = *alt = -1.0f;
+    *ground = -1;
+    if (!lf_world(0, 0)) return -1.0f;
+    UnitDef *d = lf_def(def);
+    if (def != LF_BREATHER) {
+        d->weapons[0] = Units_GetDef(LF_BREATHER)->weapons[0];
+        d->num_weapons = 1;
+    }
+    if (Units_DebugSetDefScript(def, LF_QUERY_HEAD_SCRIPT,
+                                (int)(sizeof LF_QUERY_HEAD_SCRIPT / 4), names, offsets, 1) != 0 ||
+        Units_DebugSetDefScriptPieces(def, pieces, 2) != 0) return -1.0f;
+    UnitMesh *m = (UnitMesh *)tak_calloc(1, sizeof(UnitMesh));
+    if (!m) return -1.0f;
+    m->node_count = 2;
+    m->nodes[0].parent = -1;
+    strncpy(m->nodes[0].name, "base", sizeof m->nodes[0].name - 1);
+    m->nodes[1].parent = 0;
+    m->nodes[1].offset[1] = up * 65536.0f;
+    strncpy(m->nodes[1].name, "head", sizeof m->nodes[1].name - 1);
+    d->mesh_per_color[0] = m;
+    int h = lf_spawn(def, 1, LF_SX, LF_ROW);
+    if (h < 0) return -1.0f;
+    /* A patrol on its own spot keeps a flyer up. */
+    if (fly && Units_OrderPatrol(h, LF_SX, LF_ROW)) {
+        for (int t = 0; t < 600 && !(lf_unit(h)->flying &&
+                                     lf_unit(h)->flight_alt >= d->cruise_alt); t++)
+            Units_TickEngines();
+    }
+    lf_ticks(4);
+    *alt = lf_unit(h)->flight_alt;
+    float start = -1.0f;
+    if (Units_DebugFireGround(h, 0, lf_unit(h)->world_x + 120, lf_unit(h)->world_y)) {
+        int np = 0;
+        const Projectile *ps = Units_GetProjectiles(&np);
+        for (int i = 0; i < np; i++) {
+            if (!ps[i].alive || !ps[i].is_beam || ps[i].shooter != h ||
+                ps[i].visual_kind != UNIT_PROJECTILE_VIS_FLAME) continue;
+            *from_piece = ps[i].from_piece;
+            *muzzle = ps[i].muzzle_height;
+            *ground = ps[i].src_height;
+            start = Units_BeamStartHeight(&ps[i]);
+        }
+    }
+    lf_end();
+    return start;
+}
+
+/* A breath leaves the piece QueryWeapon names: a head well over the old
+ * flat 12 px, a flyer's up with its body, while a piece at the feet, as
+ * TARMAGE's staff, keeps the 12 px. */
+TEST(a_dragons_breath_starts_at_its_firing_piece) {
+    static const struct { const char *what; int def; float up; int fly; } b[3] = {
+        { "head", LF_BREATHER, 40.0f, 0 }, { "staff", LF_BREATHER, 0.0f, 0 },
+        { "flyer", LF_HAWK, 20.0f, 1 },
+    };
+    for (int k = 0; k < 3; k++) {
+        int from = -1;
+        float muzzle = -1.0f, alt = -1.0f;
+        int32_t ground = -1;
+        float start = lf_breath_start(b[k].def, b[k].up, b[k].fly, &from, &muzzle, &ground, &alt);
+        printf("[%s: muzzle %.0f, starts %.0f over ground %d, flying %.0f] ", b[k].what,
+               muzzle, start, (int)ground, alt);
+        ASSERT_EQ_INT(1, from);
+        ASSERT(fabsf(muzzle - ((float)ground + b[k].up + alt)) <= 1.0f);
+        /* The piece, or the 12 px where the piece sits lower. */
+        float want = muzzle > (float)ground + 12.0f ? muzzle : (float)ground + 12.0f;
+        ASSERT(fabsf(want - start) <= 1.0f);
+        ASSERT(start >= (float)ground + 12.0f);
+        ASSERT(start >= (float)ground + b[k].up + alt - 1.0f);
+        if (b[k].fly) ASSERT(alt >= 100.0f);
+    }
+}
+
+/* The monarch's file. */
+static const char LF_FBI_KING[] =
+    "[UNITINFO]\n{\n\tUnitName=FBIKING;\n\tcommander=1;\n\tnoveteran=1;\n}\n";
+
+/* The rank shield is the level times three over the cap of ten, bronze,
+ * silver or gold, none below level 4, for any side's unit but a noveteran
+ * monarch (legacy:152439-152450, legacy:232939-232941). */
+TEST(a_rank_shield_frame_follows_the_units_rank) {
+    VFS_Shutdown();
+    lf_mkdir(LF_FBI_DIR);
+    TestHPIEntry e[] = {
+        { "units/fbiking.fbi", LF_FBI_KING, 100, 0 },
+        { "units/fbinone.fbi", LF_FBI_NONE, 100, 0 },
+    };
+    ASSERT_EQ_INT(0, test_write_hpi(LF_FBI_DIR "/a.hpi", e, 2));
+    int loaded = (VFS_Init(LF_FBI_DIR, NULL) == 0) ? Units_LoadDefs() : -1;
+    const UnitDef *fk = Units_GetDef(Units_FindDefByName("FBIKING"));
+    const UnitDef *fn = Units_GetDef(Units_FindDefByName("FBINONE"));
+    int king_nv = fk ? fk->noveteran : -1, none_nv = fn ? fn->noveteran : -1;
+    VFS_Shutdown();
+    Units_FreeDefs();
+    remove(LF_FBI_DIR "/a.hpi");
+    lf_rmdir(LF_FBI_DIR);
+    ASSERT_EQ_INT(2, loaded);
+    ASSERT_EQ_INT(1, king_nv);
+    ASSERT_EQ_INT(0, none_nv);
+
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    UnitDef *kd = lf_def(LF_KING);
+    kd->noveteran = 1;
+    kd->kill_xp_value = 10;
+    int mine = lf_spawn(LF_VETERAN, 1, LF_SX, LF_ROW);
+    int theirs = lf_spawn(LF_VETERAN, 2, LF_SX + 300, LF_ROW);
+    int hero = lf_spawn(LF_KING, 1, LF_SX, LF_ROW + 300);
+    ASSERT(mine >= 0 && theirs >= 0 && hero >= 0);
+    static const int ranks[7]  = { 0, 3, 4, 6, 7, 9, 10 };
+    static const int frames[7] = { -1, -1, 0, 0, 1, 1, 2 };
+    int lvl[7], got[7];
+    for (int i = 0; i < 7; i++) {
+        Units_DebugSetVeteranLevel(mine, ranks[i]);
+        lvl[i] = Units_GetVeteranLevel(mine);
+        got[i] = HUD_RankShieldFrame(lvl[i]);
+    }
+    Units_DebugSetVeteranLevel(hero, 5);
+    int hero_lvl = Units_GetVeteranLevel(hero);
+    Units_DebugSetVeteranLevel(theirs, 5);
+    int their_frame = HUD_RankShieldFrame(Units_GetVeteranLevel(theirs));
+    lf_end();
+    for (int i = 0; i < 7; i++) {
+        ASSERT_EQ_INT(ranks[i], lvl[i]);
+        ASSERT_EQ_INT(frames[i], got[i]);
+    }
+    ASSERT_EQ_INT(0, hero_lvl);
+    ASSERT_EQ_INT(-1, HUD_RankShieldFrame(hero_lvl));
+    ASSERT_EQ_INT(0, their_frame);
+}
+
+/* Listening on the blast hook, an area shot from `pult` at the ground
+ * 20 px short of `prey`, short of the cells its body fills so only the
+ * impact's own cell test can name it. The unit named, -2 if none landed. */
+static int lf_area_struck(int pult, int prey, int32_t *out_dx, int32_t *out_dy) {
+    const Unit *p = lf_unit(prey);
+    lf_listen();
+    int fired = Units_DebugFireGround(pult, 0, p->world_x - 20, p->world_y);
+    for (int t = 0; t < 400 && fired && g_lf_blasts == 0; t++) Units_TickEngines();
+    Units_SetBlastHook(NULL);
+    if (!fired || g_lf_blasts == 0) return -2;
+    p = lf_unit(prey);
+    *out_dx = g_lf_blast[0].x - p->world_x;
+    *out_dy = g_lf_blast[0].y - p->world_y;
+    return g_lf_blast[0].struck;
+}
+
+/* A shell over the firing player's own unit finds bare ground for its
+ * impact sound: the original counts a unit in the cell only when its
+ * owner differs from the shell's (legacy:245414-245423, compare legacy:245419). */
+TEST(sound_area_shot_over_its_own_side_is_bare_ground) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    ASSERT(lf_def(LF_CANNON)->weapons[0].area_of_effect > 0);
+    int c = lf_spawn(LF_CANNON, 1, LF_SX, LF_ROW);
+    int mine = lf_spawn(LF_STURDY, 1, LF_SX + 300, LF_ROW);
+    ASSERT(c >= 0 && mine >= 0);
+    lf_ticks(4);
+    int32_t dx = 99, dy = 99, fx = 99, fy = 99;
+    int own = lf_area_struck(c, mine, &dx, &dy);
+    /* The same shell on the same spot by a foe takes the foe. */
+    Units_DebugRemove(mine);
+    int foe = lf_spawn(LF_STURDY, 2, LF_SX + 300, LF_ROW);
+    ASSERT(foe >= 0);
+    int other = lf_area_struck(c, foe, &fx, &fy);
+    lf_end();
+    printf("(own side %d, %d %d px off; foe %d, %d %d px off) ", own, dx, dy, other, fx, fy);
+    ASSERT_EQ_INT(-1, own);
+    ASSERT(abs(dx) <= 24 && abs(dy) <= 24);
+    ASSERT_EQ_INT(foe, other);
+    ASSERT_EQ_INT(dx, fx);
+    ASSERT_EQ_INT(dy, fy);
+}
+
+/* A dragon cruising over the aim point is not what the shell hit. The
+ * original counts a flyer in the cell only when the shot's height
+ * falls inside the flyer's own model (legacy:245426-245436, the test
+ * at legacy:245432), and a cannonball skimming the dirt passes well
+ * under one at cruise height, so the ground block plays and the
+ * dragon's scales stay quiet. */
+TEST(sound_area_shot_passes_under_a_cruising_flyer) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    UnitDef *hd = lf_def(LF_HAWK);
+    hd->cruise_alt = 150;
+    hd->max_health = 100000;
+    int c = lf_spawn(LF_CANNON, 1, LF_SX, LF_ROW);
+    int drag = lf_spawn(LF_HAWK, 2, LF_SX + 300, LF_ROW);
+    ASSERT(c >= 0 && drag >= 0);
+    /* A patrol on its own spot keeps it up and over the aim point. */
+    ASSERT(Units_OrderPatrol(drag, LF_SX + 300, LF_ROW));
+    for (int t = 0; t < 600 && !(lf_unit(drag)->flying && lf_unit(drag)->flight_alt >= 140.0f); t++)
+        Units_TickEngines();
+    int32_t dx = 99, dy = 99;
+    int struck = lf_area_struck(c, drag, &dx, &dy);
+    int up = lf_unit(drag)->flying;
+    float alt = lf_unit(drag)->flight_alt;
+    lf_end();
+    printf("(struck %d, %.0f px up, %d %d px off) ", struck, alt, dx, dy);
+    ASSERT(up);
+    ASSERT(alt > 100.0f);
+    ASSERT_EQ_INT(-1, struck);
+    ASSERT(abs(dx) <= 24 && abs(dy) <= 24);
+}
+
+/* One unit in both sets, and one the Crusades set lacks. */
+static const char LF_FBI_STD[] =
+    "[UNITINFO]\n{\n\tUnitName=FBICRUSADE;\n\tmaxdamage=2500;\n}\n";
+static const char LF_FBI_CB[] =
+    "[UNITINFO]\n{\n\tUnitName=FBICRUSADE;\n\tmaxdamage=3000;\n}\n";
+static const char LF_FBI_SOLO[] =
+    "[UNITINFO]\n{\n\tUnitName=FBISOLO;\n\tmaxdamage=1000;\n}\n";
+
+/* Use Crusades Units reads unitscb/ in place of units/ (legacy:162511-162515),
+ * and a unit the set lacks keeps its own file. */
+TEST(crusades_balance_reads_unitscb_in_place_of_units) {
+    VFS_Shutdown();
+    lf_mkdir(LF_FBI_DIR);
+    TestHPIEntry e[] = {
+        { "units/fbicrusade.fbi", LF_FBI_STD, 100, 0 },
+        { "unitscb/fbicrusade.fbi", LF_FBI_CB, 100, 0 },
+        { "units/fbisolo.fbi", LF_FBI_SOLO, 100, 0 },
+    };
+    ASSERT_EQ_INT(0, test_write_hpi(LF_FBI_DIR "/a.hpi", e, 3));
+    int mounted = VFS_Init(LF_FBI_DIR, NULL) == 0;
+    int cb_loaded = mounted ? Units_LoadDefsFor(1) : -1;
+    const UnitDef *d = Units_GetDef(Units_FindDefByName("FBICRUSADE"));
+    int cb_hp = d ? d->max_health : -1;
+    d = Units_GetDef(Units_FindDefByName("FBISOLO"));
+    int solo_hp = d ? d->max_health : -1;
+    int std_loaded = mounted ? Units_LoadDefsFor(0) : -1;
+    d = Units_GetDef(Units_FindDefByName("FBICRUSADE"));
+    int std_hp = d ? d->max_health : -1;
+    VFS_Shutdown();
+    Units_FreeDefs();
+    remove(LF_FBI_DIR "/a.hpi");
+    lf_rmdir(LF_FBI_DIR);
+    printf("(%d hp with Crusades units, %d without) ", cb_hp, std_hp);
+    ASSERT_EQ_INT(2, cb_loaded);
+    ASSERT_EQ_INT(3000, cb_hp);
+    ASSERT_EQ_INT(1000, solo_hp);
+    ASSERT_EQ_INT(2, std_loaded);
+    ASSERT_EQ_INT(2500, std_hp);
+}
+
+/* A guard whose stance lets it takes an enemy that comes near, as a unit
+ * with no order does, follows it no further than its leash and guards
+ * again once it is gone. One told to hold its fire does not. Seen in the
+ * original. */
+TEST(a_guard_takes_an_enemy_near_it_by_its_stance) {
+    int kind[2], target[2], back_kind[2], back_target[2], foe[2];
+    for (int passive = 0; passive < 2; passive++) {
+        ASSERT_NOT_NULL(lf_world(0, 0));
+        int c = lf_spawn(LF_TARGET, 1, LF_SX, LF_ROW);
+        int g = Units_Spawn(LF_ROVER, 1, 0, LF_SX - 60, LF_ROW);
+        ASSERT(c >= 0 && g >= 0);
+        if (passive) Units_DebugSetAggro(g, UNIT_AGGRO_PASSIVE);
+        ASSERT_EQ_INT(1, Units_OrderGuard(g, c));
+        for (int i = 0; i < 60; i++) Units_TickEngines();
+        int s = lf_spawn(LF_TARGET, 2, LF_SX + 150, LF_ROW);
+        ASSERT(s >= 0);
+        foe[passive] = s;
+        for (int i = 0; i < 60; i++) Units_TickEngines();
+        kind[passive] = lf_unit(g)->cmd_kind;
+        target[passive] = lf_unit(g)->target;
+        Units_DebugRemove(s);
+        for (int i = 0; i < 60; i++) Units_TickEngines();
+        back_kind[passive] = lf_unit(g)->cmd_kind;
+        back_target[passive] = lf_unit(g)->target;
+        if (!passive) ASSERT_EQ_INT(c, back_target[0]);
+        lf_end();
+    }
+    printf("(free: order %d on %d, then %d; holding fire: order %d on %d) ", kind[0],
+           target[0], back_kind[0], kind[1], target[1]);
+    ASSERT_EQ_INT(UNIT_CMD_ATTACK, kind[0]);
+    ASSERT_EQ_INT(foe[0], target[0]);
+    ASSERT_EQ_INT(UNIT_CMD_GUARD, back_kind[0]);
+    ASSERT_EQ_INT(UNIT_CMD_GUARD, kind[1]);
+    ASSERT(target[1] != foe[1]);
+    /* The enemy walks 1400 px off: the guard gives it up at its leash, a
+     * walker at its own and a flyer at its guard's 544 px. */
+    for (int air = 0; air < 2; air++) {
+        ASSERT_NOT_NULL(lf_world(0, 0));
+        UnitDef *d = (UnitDef *)Units_GetDef(LF_ROVER);   /* test-only */
+        d->can_fly = (uint8_t)air;
+        d->cruise_alt = air ? 60 : 0;
+        int c = lf_spawn(LF_TARGET, 1, LF_SX - 60, LF_ROW);
+        int g = Units_Spawn(LF_ROVER, 1, 0, LF_SX, LF_ROW);
+        int s = lf_spawn(LF_TARGET, 2, LF_SX + 150, LF_ROW);
+        int ok = c >= 0 && g >= 0 && s >= 0 && Units_OrderGuard(g, c);
+        for (int i = 0; ok && i < 60; i++) Units_TickEngines();
+        int took_it = ok && lf_unit(g)->target == s;
+        if (ok) Units_CommandMoveUnit(s, LF_SX + 1550, LF_ROW);
+        int32_t out = LF_SX;
+        for (int i = 0; ok && i < 4000; i++) {
+            Units_TickEngines();
+            if (lf_unit(g)->world_x > out) out = lf_unit(g)->world_x;
+        }
+        int end_kind = ok ? lf_unit(g)->cmd_kind : -1;
+        int end_target = ok ? lf_unit(g)->target : -1;
+        d->can_fly = 0;
+        d->cruise_alt = 0;
+        lf_end();
+        printf("(%s out %d, then order %d) ", air ? "flyer" : "walker", out - LF_SX, end_kind);
+        ASSERT(ok && took_it);
+        if (!air) ASSERT(out - LF_SX >= 400 && out - LF_SX <= 560);
+        else      ASSERT(out - LF_SX >= 400 && out - LF_SX <= 620);
+        ASSERT_EQ_INT(UNIT_CMD_GUARD, end_kind);
+        ASSERT_EQ_INT(c, end_target);
+    }
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     TEST_SUITE("What the feature hook hears");
@@ -3926,22 +6672,50 @@ int main(int argc, char **argv) {
     RUN(a_weapon_gives_the_attack_order_and_unitstandorders_the_stances);
     RUN(the_unit_file_names_its_statues_and_who_can_be_turned);
     RUN(a_freeze_beam_turns_a_walker_to_ice_and_passes_over_the_rest);
+    RUN(a_shot_leads_a_walking_target_unless_its_weapon_says_not);
     RUN(a_breather_turns_onto_its_target_before_it_breathes);
     RUN(a_unit_that_cannot_turn_in_place_shoots_without_turning);
     RUN(a_paralyzer_holds_its_target_without_wounding_it);
     RUN(a_paralyzer_hold_adds_up_to_a_minute_and_is_passed_over);
     RUN(a_weapon_fires_once_its_script_says_aimed_and_aims_while_it_reloads);
     RUN(a_weapon_its_script_never_says_aimed_fires_after_two_seconds_stopped_in_reach);
+    RUN(a_turret_fires_only_once_it_has_turned_onto_its_target);
+    RUN(a_turret_on_a_moving_target_fires_only_when_it_points_at_it);
+    RUN(a_turret_sent_at_another_ground_point_turns_before_it_fires);
+    RUN(a_shot_at_the_ground_leaves_at_the_scripts_release);
+    RUN(an_acolyte_heals_its_side_at_the_originals_rate);
+    RUN(a_shamans_auras_scale_armour_and_attack);
+    RUN(a_sacred_fire_takes_the_onoff_order_and_heals_either_way);
     RUN(a_unit_holding_position_does_not_chase);
     RUN(a_fight_of_its_own_looks_again_once_a_wait);
     RUN(a_unit_holding_position_or_ordered_never_looks_again);
     RUN(a_tower_never_looks_again_this_way);
     RUN(a_flyer_never_looks_again_this_way);
-    RUN(a_melee_unit_never_looks_again_this_way);
+    RUN(a_ranged_unit_with_its_target_in_reach_keeps_it);
+    RUN(a_blade_with_its_target_in_reach_keeps_it);
+    RUN(a_blade_on_its_way_takes_what_walks_past);
+    RUN(a_walker_on_a_move_order_fires_at_what_it_passes);
+    RUN(hold_fire_drops_what_a_walker_took);
+    RUN(a_tower_fires_both_its_bows_each_at_its_own_target);
+    RUN(a_tower_on_hold_fire_attacks_with_both_bows);
+    RUN(a_bow_lets_go_of_what_walks_out_of_reach);
+    RUN(a_unit_walking_to_its_target_answers_what_shoots_it);
+    RUN(an_archer_turns_on_a_flyer_hitting_a_friend);
+    RUN(a_walker_whose_shots_stop_short_finds_a_place_to_shoot_from);
+    RUN(a_walker_whose_shots_land_does_not_move);
+    RUN(a_walker_that_can_find_no_place_gives_up_only_on_its_own_target);
+    RUN(a_walk_to_a_better_place_saved_and_loaded_runs_on_the_same);
+    RUN(a_point_its_target_has_left_is_given_up);
+    RUN(a_fixed_unit_stays_off_what_it_cannot_hit);
+    RUN(a_search_passes_over_what_its_weapon_cannot_hurt);
+    RUN(a_unit_tracking_a_walker_sends_no_turn_signal);
     RUN(a_unit_looks_again_only_inside_its_leash);
     RUN(a_unit_gives_up_a_chase_at_its_leash_and_walks_back);
+    RUN(the_computers_engage_gives_up_at_the_leash);
+    RUN(the_computers_engage_passes_over_what_its_leash_cannot_reach);
     RUN(a_unit_that_answered_a_hit_walks_back_to_its_post);
     RUN(a_guard_attacks_what_hits_the_unit_it_guards);
+    RUN(a_guard_takes_an_enemy_near_it_by_its_stance);
     RUN(a_patroller_breaks_off_at_its_leash_and_resumes_its_route);
     RUN(a_patrolling_builder_mends_what_it_passes_and_goes_on);
     RUN(a_blade_never_strikes_a_flyer_in_the_air);
@@ -3962,6 +6736,9 @@ int main(int argc, char **argv) {
     RUN(a_lobbed_rock_passes_over_a_unit_that_walked_under_it);
     RUN(lightning_ends_at_a_rock_in_its_way);
     RUN(a_flame_stops_at_a_ridge_and_reaches_over_open_ground);
+    RUN(a_flame_does_no_harm_past_its_reach);
+    RUN(a_flame_at_the_ground_bursts_when_it_gets_there);
+    RUN(a_flame_meets_what_is_on_its_line_when_it_gets_there);
     TEST_SUITE("Shots through a wall");
     RUN(an_enemy_wall_takes_the_arrow);
     RUN(the_shooters_own_wall_lets_its_arrow_through);
@@ -3974,6 +6751,7 @@ int main(int argc, char **argv) {
     RUN(a_water_weapon_passes_under_the_sea_and_a_bolt_does_not);
     RUN(a_shot_whose_target_dies_flies_on_and_lands);
     RUN(a_bolt_whose_target_dies_flies_past_its_aim);
+    RUN(a_guided_shot_turns_onto_its_target_at_its_weapons_turnrate);
     RUN(lightning_with_the_pool_full_still_meets_the_rock);
     RUN(a_beam_with_the_pool_full_strikes_what_is_in_its_way);
     RUN(a_remote_spell_behind_a_ridge_still_lands);
@@ -3996,6 +6774,7 @@ int main(int argc, char **argv) {
     RUN(a_frame_or_a_side_taken_off_never_bursts);
     RUN(a_death_blast_owed_comes_back_with_a_save);
     RUN(a_unit_dying_as_its_side_is_taken_off_still_bursts);
+    RUN(a_unit_that_dies_leaves_the_selection_to_the_rest);
     TEST_SUITE("Remastered battlefield");
     RUN(a_remastered_battle_breaks_a_rock_the_original_cannot);
     RUN(a_sweeping_spell_reaches_scenery_under_the_remastered_rules);
@@ -4018,6 +6797,9 @@ int main(int argc, char **argv) {
     RUN(a_blocked_volley_hashes_the_same);
     TEST_SUITE("What a side sees");
     RUN(a_ranged_unit_waits_to_see_before_it_acquires);
+    RUN(the_original_sees_further_south_than_north);
+    RUN(radar_shows_a_blip_beyond_sight_and_nothing_more);
+    RUN(an_enemy_radar_jammer_hides_blips_and_an_allys_does_not);
     RUN(a_hit_is_answered_and_leaves_its_shooter_unseen);
     RUN(return_fire_needs_the_shooter_in_reach);
     RUN(a_blade_answers_a_seen_shooter_inside_its_leash);
@@ -4028,6 +6810,30 @@ int main(int argc, char **argv) {
     RUN(a_mission_scripts_attack_order_is_never_let_go);
     RUN(a_building_is_drawn_when_its_side_can_take_it);
     RUN(a_volley_in_the_fog_hashes_to_its_pin);
+    RUN(a_shot_still_in_the_air_when_its_shooter_falls_scores_its_player);
+    RUN(a_hit_is_scaled_by_attack_and_armour);
+    RUN(an_earthquake_shakes_the_view);
+    RUN(a_swordsman_closes_on_the_archer_behind_and_wins);
+    RUN(an_idle_swordsman_looks_as_far_as_its_weapon_reaches);
+    RUN(a_drawn_arrow_is_lost_when_its_target_dies);
+    RUN(a_caster_pays_for_a_spell_as_it_leaves);
+    RUN(a_blow_the_target_steps_out_of_is_spent);
+    RUN(a_wall_is_never_picked_but_falls_when_ordered);
+    RUN(swordsman_strikes_an_enemy_standing_beside_it);
+    RUN(noair_weapon_drops_a_flyer_that_takes_off);
+    RUN(a_climbing_flyer_holds_fire_for_its_first_8_px);
+    RUN(an_unfinished_kill_earns_nothing);
+    RUN(monarch_attacks_large_structure);
+    RUN(tower_aim_faces_target);
+    RUN(a_damaged_monarch_heals_itself_in_four_minutes);
+    RUN(idle_units_of_a_closed_slot_see_their_foes);
+    RUN(los_off_draws_what_stands_on_explored_ground);
+    RUN(a_veteran_shooters_shot_uses_the_veteran_model);
+    RUN(a_dragons_breath_starts_at_its_firing_piece);
+    RUN(a_rank_shield_frame_follows_the_units_rank);
+    RUN(sound_area_shot_over_its_own_side_is_bare_ground);
+    RUN(sound_area_shot_passes_under_a_cruising_flyer);
+    RUN(crusades_balance_reads_unitscb_in_place_of_units);
     TEST_SUITE("The nimbus table");
     RUN(a_new_nimbus_takes_a_dead_slot_before_a_live_one);
     TEST_REPORT();

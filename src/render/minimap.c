@@ -30,6 +30,8 @@
 #include "tak_hud.h"
 #include "tak_ui.h"
 #include "tak_unit.h"
+#include "tak_terrain.h"
+#include "tak_click_map.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -104,7 +106,7 @@ static void blips_load(TAK_Platform *plat) {
             tak_free(px);
             if (!mb.tex[k][c]) continue;
             GPU_SetTextureFilter(mb.tex[k][c], 0);
-            GPU_SetTextureBlend(mb.tex[k][c], 1);
+            GPU_SetTextureBlend(mb.tex[k][c], GPU_BLEND_ALPHA);
             mb.w[k] = fh->width;
             mb.h[k] = fh->height;
             mb.ox[k] = fh->offset_x;
@@ -189,17 +191,25 @@ static int minimap_slot_rect(TAK_Platform *plat, SDL_Rect *out) {
 /* Where the map image itself lands: aspect-preserving fit, centred in
  * the slot. Legacy fits the map into the radar surface the same way
  * (:208355-208400). Whatever the fit leaves over stays black. */
+/* The radar is the play area. The picture shows the original's, so with
+ * the border open (D-062) the radar grows by the border's share past it. */
 static int minimap_compute_rect(TAK_Platform *plat, SDL_Rect *out) {
     SDL_Rect slot;
     if (mm.src_w <= 0 || mm.src_h <= 0) return 0;
     if (!minimap_slot_rect(plat, &slot)) return 0;
     if (slot.w <= 0 || slot.h <= 0) return 0;
 
+    float aw = (float)mm.src_w, ah = (float)mm.src_h;
+    const GameWorld *world = World_Get();
+    if (world && World_BorderedW(world) > 0 && World_BorderedH(world) > 0) {
+        aw *= (float)World_PlayW(world) / (float)World_BorderedW(world);
+        ah *= (float)World_PlayH(world) / (float)World_BorderedH(world);
+    }
     int dw = slot.w;
-    int dh = (int)((float)slot.w * (float)mm.src_h / (float)mm.src_w + 0.5f);
+    int dh = (int)((float)slot.w * ah / aw + 0.5f);
     if (dh > slot.h) {
         dh = slot.h;
-        dw = (int)((float)slot.h * (float)mm.src_w / (float)mm.src_h + 0.5f);
+        dw = (int)((float)slot.h * aw / ah + 0.5f);
     }
     out->x = slot.x + (slot.w - dw) / 2;
     out->y = slot.y + (slot.h - dh) / 2;
@@ -208,19 +218,37 @@ static int minimap_compute_rect(TAK_Platform *plat, SDL_Rect *out) {
     return 1;
 }
 
-/* Dot rect for one world position, clipped to the drawn map rect.
- * Legacy scales the position by the radar rect over the map size and
- * adds the rect origin (legacy:208475-208479). It also shifts north by
- * half the unit's altitude, which is the world view's isometric skew,
- * baked into world_y here instead. Returns 0 when the dot falls
- * outside the map rect. */
+/* Where the picture lies on the radar: all of it, or its top left with
+ * the border open, the strip past it left dark. */
+static SDL_Rect minimap_picture_rect(const GameWorld *world, const SDL_Rect *map) {
+    SDL_Rect pic = *map;
+    if (world && World_PlayW(world) > 0 && World_PlayH(world) > 0) {
+        pic.w = (int)((int64_t)map->w * World_BorderedW(world) / World_PlayW(world));
+        pic.h = (int)((int64_t)map->h * World_BorderedH(world) / World_PlayH(world));
+    }
+    return pic;
+}
+
+/* The radar picture is the play area as the screen shows it: a point
+ * lands at its drawn row, lifted by half its height, scaled by the radar
+ * over the play area (legacy:208475-208479). */
+static int minimap_px_x(const GameWorld *world, const SDL_Rect *map, int32_t x) {
+    return map->x + (int)((int64_t)x * map->w / World_PlayW(world));
+}
+
+static int minimap_px_y(const GameWorld *world, const SDL_Rect *map, int32_t drawn_y) {
+    return map->y + (int)((int64_t)drawn_y * map->h / World_PlayH(world));
+}
+
+/* Dot rect for a point at x on drawn row drawn_y, clipped to the map
+ * rect. Returns 0 when the dot falls outside it. */
 static int minimap_dot_rect(const GameWorld *world, const SDL_Rect *map,
-                            int32_t world_x, int32_t world_y,
+                            int32_t world_x, int32_t drawn_y,
                             SDL_Rect *out) {
     if (!world || world->map_pixels_w <= 0 || world->map_pixels_h <= 0)
         return 0;
-    int mx = map->x + (int)((int64_t)world_x * map->w / world->map_pixels_w);
-    int my = map->y + (int)((int64_t)world_y * map->h / world->map_pixels_h);
+    int mx = minimap_px_x(world, map, world_x);
+    int my = minimap_px_y(world, map, drawn_y);
     SDL_Rect r = { mx - MINIMAP_DOT_ORIGIN, my - MINIMAP_DOT_ORIGIN,
                    MINIMAP_DOT_PX, MINIMAP_DOT_PX };
     if (!SDL_IntersectRect(&r, map, out)) return 0;
@@ -232,15 +260,16 @@ static int minimap_dot_rect(const GameWorld *world, const SDL_Rect *map,
  * refresh and draws every unit carrying the minimap-visible bit
  * (legacy:208470-208524), colouring the blip from the owner's player
  * record rather than the viewer's (legacy:208505). Own units carry the
- * bit unconditionally, anyone else's only while the local player's
- * sight covers the ground they stand on, or with Line of Sight off
- * while that ground is explored (legacy:208633-208707). That is the
- * rule Units_IsVisibleToLocalPlayer applies. */
+ * bit unconditionally, anyone else's while the local player's sight
+ * covers the ground they stand on, or with Line of Sight off while that
+ * ground is explored (legacy:208633-208707), which is the rule
+ * Units_IsVisibleToLocalPlayer applies, or while the viewer's radar
+ * reaches them (legacy:208642-208655). */
 static int minimap_shows_unit(const GameWorld *world, const Unit *u) {
     /* +Radar shows every unit (legacy:208463-208465). */
     int me = Units_LocalPlayer();
     if (world && me >= 1 && me <= TAK_MAX_PLAYERS && world->console.radar[me]) return 1;
-    return Units_IsVisibleToLocalPlayer(u);
+    return Units_IsVisibleToLocalPlayer(u) || Units_RadarShowsToLocalPlayer(u);
 }
 
 /* The large radar's blips, at the art's own size on the canvas. */
@@ -266,8 +295,8 @@ static void minimap_draw_unit_blips(TAK_Platform *plat, const GameWorld *world,
         int k = blip_kind(Units_GetDef(u->def_idx));
         int c = u->team_color_idx;
         if (c < 0 || c >= MM_BLIP_COLOURS || !mb.tex[k][c]) continue;
-        int mx = map->x + (int)((int64_t)u->world_x * map->w / world->map_pixels_w);
-        int my = map->y + (int)((int64_t)u->world_y * map->h / world->map_pixels_h);
+        int mx = minimap_px_x(world, map, u->world_x);
+        int my = minimap_px_y(world, map, Units_DrawnY(world, u));
         SDL_Rect dst = { mx - (int)((float)mb.ox[k] * scale),
                          my - (int)((float)mb.oy[k] * scale),
                          (int)((float)mb.w[k] * scale + 0.5f),
@@ -293,7 +322,7 @@ static void minimap_draw_unit_dots(TAK_Platform *plat, const GameWorld *world,
         if (u->alive != UNIT_ALIVE_ACTIVE) continue;
         if (!minimap_shows_unit(world, u)) continue;
         SDL_Rect dot;
-        if (!minimap_dot_rect(world, map, u->world_x, u->world_y, &dot))
+        if (!minimap_dot_rect(world, map, u->world_x, Units_DrawnY(world, u), &dot))
             continue;
         uint32_t rgba = Units_GetTeamColorRGBA(u->team_color_idx);
         SDL_SetRenderDrawColor(plat->renderer,
@@ -329,14 +358,21 @@ int Minimap_RenderThumbnail(uint8_t *out_rgb, int tw, int th) {
     const uint8_t *src = world->tnt.ingame_minimap_bg;
 
     /* Nearest sample of the overview image. The sidebar radar fits the
-     * image to its slot and leaves the margin black; here the panel is
-     * the picture, so the whole image is stretched into it. */
+     * image to its slot and leaves the margin black. Here the panel is
+     * the play area, so the image is stretched over the original's part
+     * of it, and the rest, with the border open, is left black. */
+    SDL_Rect panel = { 0, 0, tw, th };
+    SDL_Rect pic = minimap_picture_rect(world, &panel);
+    if (pic.w < 1) pic.w = 1;
+    if (pic.h < 1) pic.h = 1;
     for (int y = 0; y < th; y++) {
-        int sy = (int)(((int64_t)y * sh) / th);
-        if (sy >= sh) sy = sh - 1;
+        int sy = (int)(((int64_t)y * sh) / pic.h);
         for (int x = 0; x < tw; x++) {
-            int sx = (int)(((int64_t)x * sw) / tw);
-            if (sx >= sw) sx = sw - 1;
+            int sx = (int)(((int64_t)x * sw) / pic.w);
+            if (sx >= sw || sy >= sh) {
+                thumb_put(out_rgb, tw, th, x, y, 0, 0, 0);
+                continue;
+            }
             uint8_t r, g, b;
             SDL_GetRGB(world->terrain_rgba[src[(size_t)sy * (size_t)sw + sx]],
                        fmt, &r, &g, &b);
@@ -390,8 +426,8 @@ int Minimap_RenderThumbnail(uint8_t *out_rgb, int tw, int th) {
             const Unit *u = &units[i];
             if (u->alive != UNIT_ALIVE_ACTIVE) continue;
             if (!minimap_shows_unit(world, u)) continue;
-            int dx = (int)(((int64_t)u->world_x * tw) / world->map_pixels_w);
-            int dy = (int)(((int64_t)u->world_y * th) / world->map_pixels_h);
+            int dx = (int)(((int64_t)u->world_x * tw) / World_PlayW(world));
+            int dy = (int)(((int64_t)Units_DrawnY(world, u) * th) / World_PlayH(world));
             uint32_t rgba = Units_GetTeamColorRGBA(u->team_color_idx);
             uint8_t r = (uint8_t)(rgba & 0xFFu);
             uint8_t g = (uint8_t)((rgba >> 8) & 0xFFu);
@@ -412,13 +448,23 @@ int Minimap_DebugMapRect(TAK_Platform *plat, SDL_Rect *out) {
     return plat && out && mm.tex ? minimap_compute_rect(plat, out) : 0;
 }
 
+int Minimap_DebugPictureRect(TAK_Platform *plat, SDL_Rect *out) {
+    SDL_Rect map;
+    if (!out || !Minimap_DebugMapRect(plat, &map)) return 0;
+    *out = minimap_picture_rect(World_Get(), &map);
+    return 1;
+}
+
 int Minimap_DebugDotRect(TAK_Platform *plat, int32_t world_x, int32_t world_y,
                          SDL_Rect *out) {
     SDL_Rect map;
     const GameWorld *world = World_Get();
     if (!out || !world) return 0;
     if (!minimap_compute_rect(plat, &map)) return 0;
-    return minimap_dot_rect(world, &map, world_x, world_y, out);
+    /* A walker's dot, drawn at the ground's lift there. */
+    int32_t drawn = ClickMap_DrawnY(world_y, (float)Terrain_SampleHeight(world, world_x, world_y),
+                                    Units_GetTanTilt());
+    return minimap_dot_rect(world, &map, world_x, drawn, out);
 }
 
 void Minimap_Draw(TAK_Platform *plat) {
@@ -439,13 +485,13 @@ void Minimap_Draw(TAK_Platform *plat) {
     SDL_RenderFillRect(plat->renderer, &slot);
     SDL_SetRenderDrawBlendMode(plat->renderer, prev_blend);
 
-    GPU_DrawToWindow(plat, mm.tex, NULL, &dst);
-
     const GameWorld *world = World_Get();
     if (!world) {
         fprintf(stderr, "Minimap_Draw: no GameWorld available\n");
         return;
     }
+    SDL_Rect pic = minimap_picture_rect(world, &dst);
+    GPU_DrawToWindow(plat, mm.tex, NULL, &pic);
 
     /* Per-cell composite, exactly legacy's three cases (:208407-208418):
      * never seen writes 0 (black), seen but not currently visible takes
@@ -504,14 +550,13 @@ void Minimap_Draw(TAK_Platform *plat) {
     if (g_mm_large) minimap_draw_unit_blips(plat, world, &dst);
     else minimap_draw_unit_dots(plat, world, &dst);
 
-    /* Camera-viewport indicator: clipped to the minimap rect so a
-     * very small viewport doesn't visually detach into a stray box,
-     * and drawn in a soft yellow that reads as "your view here"
-     * rather than a UI artefact. Matches the legacy game's behaviour. */
-    int cx = dst.x + (world->cam_x * dw / world->map_pixels_w);
-    int cy = dst.y + (world->cam_y * dh / world->map_pixels_h);
-    int cw = world->viewport_w * dw / world->map_pixels_w;
-    int ch = world->viewport_h * dh / world->map_pixels_h;
+    /* Camera-viewport indicator, scaled over the play area as the
+     * picture is (legacy:207415-207423), clipped to the minimap rect so a
+     * very small viewport doesn't visually detach into a stray box. */
+    int cx = dst.x + (world->cam_x * dw / World_PlayW(world));
+    int cy = dst.y + (world->cam_y * dh / World_PlayH(world));
+    int cw = world->viewport_w * dw / World_PlayW(world);
+    int ch = world->viewport_h * dh / World_PlayH(world);
     /* Minimum 8×8 so the indicator stays visible on huge maps. */
     if (cw < 8) cw = 8;
     if (ch < 8) ch = 8;
@@ -543,10 +588,38 @@ int Minimap_PointToWorld(TAK_Platform *plat, int win_x, int win_y, int clamp,
     if (win_x > dst.x + dst.w - 1) win_x = dst.x + dst.w - 1;
     if (win_y < dst.y) win_y = dst.y;
     if (win_y > dst.y + dst.h - 1) win_y = dst.y + dst.h - 1;
-    /* The radar's own scale (legacy:208734-208740). */
-    *out_x = (int32_t)((int64_t)(win_x - dst.x) * world->map_pixels_w / dst.w);
-    *out_y = (int32_t)((int64_t)(win_y - dst.y) * world->map_pixels_h / dst.h);
+    /* The radar's own scale over the play area, a flat point the
+     * ground under it is taken from (legacy:208734-208740, :243952-243979). */
+    *out_x = (int32_t)((int64_t)(win_x - dst.x) * World_PlayW(world) / dst.w);
+    *out_y = (int32_t)((int64_t)(win_y - dst.y) * World_PlayH(world) / dst.h);
     return 1;
+}
+
+int Minimap_UnitAt(TAK_Platform *plat, int win_x, int win_y) {
+    const GameWorld *world = World_Get();
+    SDL_Rect map;
+    if (!plat || !world || !world->loaded || !mm.tex ||
+        world->map_pixels_w <= 0 || world->map_pixels_h <= 0 ||
+        !minimap_compute_rect(plat, &map))
+        return -1;
+    /* The original keeps where it drew each blip and takes the nearest
+     * under four in squared radar pixels (legacy:208518-208522,
+     * legacy:238386-238401). */
+    const float s = plat->scale > 0.0f ? plat->scale : 1.0f;
+    float best = 4.0f * s * s;
+    int pick = -1, count = 0;
+    const Unit *units = Units_GetActive(&count);
+    for (int i = 0; units && i < count; i++) {
+        const Unit *u = &units[i];
+        if (u->alive != UNIT_ALIVE_ACTIVE || !minimap_shows_unit(world, u)) continue;
+        const float dx = (float)(win_x - minimap_px_x(world, &map, u->world_x));
+        const float dy = (float)(win_y - minimap_px_y(world, &map, Units_DrawnY(world, u)));
+        if (dx * dx + dy * dy < best) {
+            best = dx * dx + dy * dy;
+            pick = i;
+        }
+    }
+    return pick;
 }
 
 void Minimap_Shutdown(TAK_Platform *plat) {

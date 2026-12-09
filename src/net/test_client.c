@@ -16,12 +16,15 @@
 #include "test_framework.h"
 
 #include "tak_net_client.h"
+#include "tak_rules.h"
 #include "tak_net_relay.h"
 #include "tak_net_ledger.h"
 #include "tak_net_player.h"
 #include "tak_net_match.h"
 #include "tak_command_queue.h"
 #include "tak_net_turn.h"
+
+#include "tak_memory.h"
 
 #include <string.h>
 
@@ -198,6 +201,22 @@ TEST(a_room_snapshot_names_our_own_seat) {
     ASSERT_EQ_INT(2, (int)g_c.seat);
     ASSERT_EQ_STR("a room", g_c.room.name);
     ASSERT(saw_event(TAK_NC_EV_ROOM_STATE));
+
+    /* Nobody readies for an enhancement this build does not have. */
+    TAK_MsgRoomEdit ready;
+    memset(&ready, 0, sizeof ready);
+    ready.field = TAK_EDIT_READY;
+    ready.value = 1;
+    rs.revision = 11;
+    rs.options = 1u << (TAK_ROOMOPT_ENH_SHIFT + TAK_ENH_ID_LIMIT - 1);
+    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 2100));
+    ASSERT_EQ_INT(-1, TAK_NetClient_EditRoom(&g_c, &ready));
+    rs.revision = 12;
+    rs.options = TAK_Rules_ToRoomOptions(TAK_Rules_KnownMask());
+    n = TAK_Msg_RoomStateEncode(&rs, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 2200));
+    ASSERT_EQ_INT(0, TAK_NetClient_EditRoom(&g_c, &ready));
 }
 
 TEST(an_older_snapshot_never_walks_the_screen_backwards) {
@@ -369,6 +388,7 @@ static void relay_up(void) {
     memcpy(cfg.server_name, "loopback", 9);
     cfg.seed = 5;
     TAK_NetTransport tx;
+    memset(&tx, 0, sizeof tx);
     tx.ctx = NULL;
     tx.send = relay_send;
     tx.close = relay_close;
@@ -606,6 +626,7 @@ static void relay_up2(void) {
     memcpy(cfg.server_name, "loopback", 9);
     cfg.seed = 5;
     TAK_NetTransport tx;
+    memset(&tx, 0, sizeof tx);
     tx.ctx = NULL;
     tx.send = relay_send2;
     tx.close = relay_close;
@@ -726,6 +747,67 @@ TEST(two_clients_reach_a_room_together) {
     ASSERT_EQ_INT((int)g_c.room.room_id, (int)g_c2.room.room_id);
     ASSERT(g_c.seat != g_c2.seat);
     ASSERT_EQ_STR("two castles", g_c.room.map_name);
+}
+
+/* The host's map crosses the real relay to a joiner without it, the
+ * joiner's client holding pieces in any order and the host's answering
+ * only while its out queue has room for one. */
+TEST(the_hosts_map_crosses_the_relay_to_a_joiner_a_piece_at_a_time) {
+    ASSERT_EQ_INT(0, two_in_a_room());
+    static uint8_t bundle[3 * TAK_NET_MAP_CHUNK + 999];
+    for (uint32_t i = 0; i < sizeof bundle; i++) bundle[i] = (uint8_t)(i * 31u + 7u);
+    TAK_MsgRoomEdit ed;
+    memset(&ed, 0, sizeof ed);
+    ed.field = TAK_EDIT_MAP_SHARE;
+    ed.seat = TAK_NET_SEAT_NONE;
+    ed.value = TAK_MAPSHARE_OFFERED;
+    memcpy(ed.fingerprint, MAPFP, sizeof MAPFP);
+    ASSERT_EQ_INT(0, TAK_NetClient_EditRoom(&g_c, &ed));
+    settle2(1400);
+    ASSERT_EQ_INT(TAK_MAPSHARE_OFFERED, g_c2.room.map_share);
+
+    /* Asking needs a map named first. */
+    ASSERT(TAK_NetClient_MapAsk(&g_c2, 0) != 0);
+    TAK_NetClient_MapBegin(&g_c2, MAPFP, 1400);
+    uint64_t now = 1400;
+    uint32_t pieces = (sizeof bundle + TAK_NET_MAP_CHUNK - 1) / TAK_NET_MAP_CHUNK;
+    /* The last first, then the rest, which is any order. */
+    ASSERT_EQ_INT(0, TAK_NetClient_MapAsk(&g_c2, (pieces - 1) * TAK_NET_MAP_CHUNK));
+    for (uint32_t k = 0; k + 1 < pieces; k++)
+        ASSERT_EQ_INT(0, TAK_NetClient_MapAsk(&g_c2, k * TAK_NET_MAP_CHUNK));
+    int answered = 0;
+    for (int round = 0; round < 40 && g_c2.map_in_got < sizeof bundle; round++) {
+        now += 30;
+        TAK_Relay_Tick(&g_relay, now);
+        settle2(now);
+        TAK_MsgMapRequest a;
+        while (TAK_NetClient_MapCanSend(&g_c) && TAK_NetClient_MapTakeAsk(&g_c, &a)) {
+            ASSERT_EQ_INT((int)g_c2.session_id, (int)a.client_id);
+            TAK_MsgMapData d;
+            memset(&d, 0, sizeof d);
+            d.client_id = a.client_id;
+            memcpy(d.fingerprint, a.fingerprint, sizeof d.fingerprint);
+            d.total = sizeof bundle;
+            d.offset = a.offset;
+            uint32_t left = (uint32_t)sizeof bundle - a.offset;
+            d.len = (uint16_t)(left < TAK_NET_MAP_CHUNK ? left : TAK_NET_MAP_CHUNK);
+            d.data = bundle + a.offset;
+            ASSERT_EQ_INT(0, TAK_NetClient_MapSend(&g_c, &d));
+            answered++;
+        }
+        settle2(now);
+    }
+    ASSERT_EQ_INT((int)pieces, answered);
+    ASSERT_EQ_INT((int)sizeof bundle, (int)g_c2.map_in_total);
+    ASSERT_EQ_INT((int)sizeof bundle, (int)g_c2.map_in_got);
+    ASSERT_EQ_INT(0, memcmp(g_c2.map_in, bundle, sizeof bundle));
+    for (uint32_t k = 0; k < pieces; k++)
+        ASSERT_EQ_INT(1, TAK_NetClient_MapHave(&g_c2, k * TAK_NET_MAP_CHUNK));
+    ASSERT_EQ_INT(0, g_c2.map_in_bad);
+    ASSERT_EQ_INT(0, g_c2.map_in_refused);
+    /* Leaving the room lets go of it. */
+    ASSERT_EQ_INT(0, TAK_NetClient_LeaveRoom(&g_c2));
+    ASSERT(g_c2.map_in == NULL);
 }
 
 TEST(a_match_starts_and_both_worlds_are_asked_for) {
@@ -1208,6 +1290,16 @@ TEST(a_battle_says_whom_it_is_waiting_for) {
     g_c.pace.paused = 0;
     g_c.pace.seat = TAK_NET_SEAT_NONE;
     ASSERT_EQ_INT(TAK_MATCH_FLOWING, TAK_Match_Waiting(line, sizeof line));
+
+    /* No more turns will come, and the battle says why rather than
+     * stand still with nothing on the screen. */
+    g_c.pace.reason = TAK_PACE_DESYNC_HALT;
+    g_c.pace.paused = 1;
+    ASSERT_EQ_INT(TAK_MATCH_STOPPED, TAK_Match_Waiting(line, sizeof line));
+    ASSERT_EQ_STR("The game stopped: the players' battles no longer agree.", line);
+    g_c.state = TAK_NC_GONE;
+    ASSERT_EQ_INT(TAK_MATCH_STOPPED, TAK_Match_Waiting(line, sizeof line));
+    ASSERT_EQ_STR("The connection to the game server was lost.", line);
     TAK_Match_End();
 }
 
@@ -1261,6 +1353,126 @@ TEST(a_battle_says_whom_it_is_slowing_down_for) {
     ASSERT_EQ_INT(TAK_MATCH_SLOWED, TAK_Match_Waiting(small, sizeof small));
     ASSERT_EQ_INT(11, (int)strlen(small));
     TAK_Match_End();
+}
+
+/* A GO while the match is already playing is a resync: what is held
+ * belongs to the world being thrown away, and the battle is rebuilt. */
+TEST(a_go_in_the_middle_of_a_match_asks_for_a_rebuild) {
+    ASSERT_EQ_INT(0, both_playing());
+    TAK_Relay_Tick(&g_relay, 1650);
+    settle2(1650);
+    ASSERT(TAK_NetClient_TurnsHeld(&g_c) > 0);
+    ASSERT_EQ_INT(0, g_c.resync);
+    uint8_t msg[64];
+    TAK_MsgGo go;
+    go.first_turn = 0;
+    size_t n = TAK_Msg_GoEncode(&go, msg, sizeof msg);
+    ASSERT(n > 0);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1700));
+    ASSERT_EQ_INT(1, g_c.resync);
+    ASSERT_EQ_INT(0, (int)TAK_NetClient_TurnsHeld(&g_c));
+    ASSERT_EQ_INT(0, (int)g_c.next_turn);
+    ASSERT_EQ_INT(TAK_NC_PLAYING, g_c.state);
+}
+
+/* A snapshot asked of this world goes up in pieces no bigger than the
+ * protocol allows, leaving room in the queue for the acks, and one that
+ * comes down is put together in order and answered. */
+TEST(a_snapshot_goes_up_in_pieces_and_comes_down_whole) {
+    ASSERT_EQ_INT(0, both_playing());
+    uint8_t msg[TAK_NET_FRAME_MAX];
+    while (TAK_NetClient_TakeMessage(&g_c, msg, sizeof msg) > 0) { }
+    TAK_MsgSnapRequest rq;
+    rq.snap_id = 9;
+    rq.wait = 0;
+    size_t n = TAK_Msg_SnapRequestEncode(&rq, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1700));
+    ASSERT_EQ_INT(9, (int)g_c.snap_asked);
+    /* Told to wait instead, its world stops for the GO. */
+    rq.snap_id = 10;
+    rq.wait = 1;
+    n = TAK_Msg_SnapRequestEncode(&rq, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1700));
+    ASSERT_EQ_INT(1, g_c.snap_waiting);
+    ASSERT_EQ_INT(9, (int)g_c.snap_asked);
+
+    uint32_t total = 3 * TAK_NET_SNAP_CHUNK + 100;
+    uint8_t *bytes = (uint8_t *)tak_malloc(total);
+    ASSERT_NOT_NULL(bytes);
+    for (uint32_t i = 0; i < total; i++) bytes[i] = (uint8_t)(i * 7);
+    ASSERT_EQ_INT(0, TAK_NetClient_SnapshotGive(&g_c, bytes, total, 1260));
+    ASSERT_EQ_INT(0, (int)g_c.snap_asked);
+    uint32_t got = 0;
+    for (int round = 0; round < 8 && got < total; round++) {
+        (void)TAK_NetClient_SnapshotPump(&g_c, 2 * TAK_NET_SNAP_CHUNK);
+        ASSERT(g_c.out_len <= sizeof g_c.out / 2);
+        size_t m;
+        while ((m = TAK_NetClient_TakeMessage(&g_c, msg, sizeof msg)) > 0) {
+            TAK_NetFrame f;
+            TAK_MsgSnapData d;
+            ASSERT_EQ_INT(0, TAK_Net_Split(msg, m, &f));
+            if (f.type != TAK_MSG_SNAP_DATA) continue;
+            ASSERT_EQ_INT(0, TAK_Msg_SnapDataDecode(&d, f.payload, f.payload_len));
+            ASSERT_EQ_INT(9, (int)d.snap_id);
+            ASSERT_EQ_INT(1260, (int)d.tick);
+            ASSERT_EQ_INT((int)total, (int)d.total);
+            ASSERT_EQ_INT((int)got, (int)d.offset);
+            ASSERT(d.len <= TAK_NET_SNAP_CHUNK);
+            ASSERT_EQ_INT((uint8_t)(got * 7), d.data[0]);
+            got += d.len;
+        }
+    }
+    ASSERT_EQ_INT((int)total, (int)got);
+    ASSERT(g_c.snap_out == NULL);
+
+    /* Down: pieces out of order drop it, in order it is whole. */
+    static uint8_t body[2 * TAK_NET_SNAP_CHUNK];
+    for (uint32_t i = 0; i < sizeof body; i++) body[i] = (uint8_t)(i ^ 0x5a);
+    TAK_MsgSnapData d;
+    d.snap_id = 4;
+    d.tick = 600;
+    d.total = sizeof body;
+    d.offset = TAK_NET_SNAP_CHUNK;
+    d.len = TAK_NET_SNAP_CHUNK;
+    d.data = body + d.offset;
+    n = TAK_Msg_SnapDataEncode(&d, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1800));
+    ASSERT_EQ_INT(0, g_c.snap_in_whole);
+    ASSERT(g_c.snap_in == NULL);
+    for (uint32_t off = 0; off < sizeof body; off += TAK_NET_SNAP_CHUNK) {
+        d.offset = off;
+        d.data = body + off;
+        n = TAK_Msg_SnapDataEncode(&d, msg, sizeof msg);
+        ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1800));
+    }
+    ASSERT_EQ_INT(1, g_c.snap_in_whole);
+    ASSERT_EQ_INT(600, (int)g_c.snap_in_tick);
+    ASSERT(memcmp(g_c.snap_in, body, sizeof body) == 0);
+    while (TAK_NetClient_TakeMessage(&g_c, msg, sizeof msg) > 0) { }
+    ASSERT_EQ_INT(0, TAK_NetClient_SnapshotResult(&g_c, 1));
+    n = TAK_NetClient_TakeMessage(&g_c, msg, sizeof msg);
+    TAK_NetFrame f;
+    TAK_MsgSnapResult r;
+    ASSERT_EQ_INT(0, TAK_Net_Split(msg, n, &f));
+    ASSERT_EQ_INT(TAK_MSG_SNAP_RESULT, f.type);
+    ASSERT_EQ_INT(0, TAK_Msg_SnapResultDecode(&r, f.payload, f.payload_len));
+    ASSERT_EQ_INT(4, (int)r.snap_id);
+    ASSERT_EQ_INT(1, r.ok);
+    /* A GO for another turn ends a snapshot part way down. */
+    d.snap_id = 6;
+    d.offset = 0;
+    d.data = body;
+    n = TAK_Msg_SnapDataEncode(&d, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1900));
+    ASSERT(g_c.snap_in != NULL);
+    TAK_MsgGo go;
+    go.first_turn = 0;
+    n = TAK_Msg_GoEncode(&go, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1950));
+    ASSERT(g_c.snap_in == NULL);
+    ASSERT_EQ_INT(0, (int)g_c.snap_in_len);
+    TAK_NetClient_Free(&g_c);
+    ASSERT(g_c.snap_in == NULL);
 }
 
 TEST(a_finished_tick_is_acknowledged_and_hashed_on_the_sixtieth) {
@@ -1628,6 +1840,60 @@ static int playing_client(void) {
     return g_c.state == TAK_NC_PLAYING ? 0 : -1;
 }
 
+/* The room's talk stays in the room, a busy battle keeps its newest
+ * lines, and battle chat never crowds the turns out of the link. */
+TEST(battle_chat_keeps_the_newest_lines_and_never_floods_the_link) {
+    ASSERT_EQ_INT(0, welcome_client(7));
+    uint8_t msg[TAK_NET_FRAME_MAX];
+    TAK_MsgChat ch;
+    memset(&ch, 0, sizeof ch);
+    ch.from_seat = 1;
+    snprintf(ch.text, sizeof ch.text, "%s", "lobby talk");
+    size_t n = TAK_Msg_ChatEncode(&ch, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1000));
+    ASSERT_EQ_INT(1, (int)g_c.chat_in_count);
+    ASSERT_EQ_INT(-1, TAK_NetClient_BattleChat(&g_c, &ch));
+
+    TAK_MsgStartGame sg;
+    memset(&sg, 0, sizeof sg);
+    sg.match_id = 1;
+    sg.your_seat = 0;
+    sg.turn_ticks = 3;
+    n = TAK_Msg_StartGameEncode(&sg, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1000));
+    ASSERT_EQ_INT(0, (int)g_c.chat_in_count);
+    TAK_MsgGo go;
+    go.first_turn = 0;
+    n = TAK_Msg_GoEncode(&go, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1000));
+    ASSERT_EQ_INT(TAK_NC_PLAYING, g_c.state);
+    for (int i = 0; i < TAK_NC_CHAT_IN + 2; i++) {
+        snprintf(ch.text, sizeof ch.text, "line %d", i);
+        n = TAK_Msg_ChatEncode(&ch, msg, sizeof msg);
+        ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1000));
+    }
+    TAK_MsgChat got;
+    ASSERT_EQ_INT(1, TAK_NetClient_TakeChat(&g_c, &got));
+    ASSERT_EQ_STR("line 2", got.text);
+    int left = 1;
+    while (TAK_NetClient_TakeChat(&g_c, &got)) left++;
+    ASSERT_EQ_INT(TAK_NC_CHAT_IN, left);
+    ASSERT_EQ_STR("line 9", got.text);
+
+    memset(ch.text, 'x', sizeof ch.text - 1);
+    int sent = 0;
+    while (sent < 4096 && TAK_NetClient_BattleChat(&g_c, &ch) == 0) sent++;
+    ASSERT(sent > 0 && sent < 4096);
+    ASSERT_EQ_INT(0, (int)g_c.out_overflow);
+    /* An order and an ack still fit behind it. */
+    uint8_t order[64];
+    memset(order, 1, sizeof order);
+    TAK_CmdBlob blob = { order, (uint16_t)sizeof order };
+    ASSERT_EQ_INT(0, TAK_NetClient_SendCommands(&g_c, &blob, 1));
+    ASSERT_EQ_INT(0, TAK_NetClient_Ack(&g_c, 0, TAK_NET_NO_HASH, 0));
+    ASSERT_EQ_INT(0, (int)g_c.out_overflow);
+}
+
 /* One turn into the client: `cmds` commands from `seat`, each four bytes
  * naming its turn, or an empty run of `run` when cmds is 0. */
 static int feed_turn(uint32_t turn, uint8_t seat, int cmds, uint16_t run) {
@@ -1667,6 +1933,58 @@ static int take_checked(uint32_t want, int cmds) {
             b[3] != (uint8_t)k) return -1;
     }
     return 0;
+}
+
+/* A client the relay lets go from its match stops there and says why. A
+ * refusal of something else in the match leaves it playing. */
+TEST(a_client_let_go_from_its_match_stops) {
+    ASSERT_EQ_INT(0, playing_client());
+    uint8_t msg[TAK_NET_FRAME_MAX];
+    TAK_MsgReject r;
+    memset(&r, 0, sizeof r);
+    r.reason = TAK_REJECT_RATE_LIMITED;
+    size_t n = TAK_Msg_RejectEncode(&r, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1300));
+    ASSERT_EQ_INT(TAK_NC_PLAYING, g_c.state);
+    r.reason = TAK_REJECT_GAME_CLOSED;
+    r.detail = TAK_REJECT_DETAIL_LET_GO;
+    n = TAK_Msg_RejectEncode(&r, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1400));
+    ASSERT_EQ_INT(TAK_NC_REFUSED, g_c.state);
+    /* One still waiting for its snapshot has built nothing: the lobby. */
+    ASSERT_EQ_INT(0, welcome_client(7));
+    TAK_MsgStartGame sg;
+    memset(&sg, 0, sizeof sg);
+    sg.turn_ticks = 3;
+    sg.flags = TAK_STARTF_SNAPSHOT;
+    n = TAK_Msg_StartGameEncode(&sg, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1500));
+    n = TAK_Msg_RejectEncode(&r, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1600));
+    ASSERT_EQ_INT(TAK_NC_LOBBY, g_c.state);
+}
+
+/* A world joined from a snapshot drops the live turns that came before
+ * its GO, and takes the log from the snapshot's turn, in order. */
+TEST(a_snapshot_join_takes_its_turns_from_the_snapshots_turn) {
+    ASSERT_EQ_INT(0, welcome_client(7));
+    uint8_t msg[TAK_NET_FRAME_MAX];
+    TAK_MsgStartGame sg;
+    memset(&sg, 0, sizeof sg);
+    sg.match_id = 1;
+    sg.your_seat = 0;
+    sg.turn_ticks = 3;
+    sg.flags = TAK_STARTF_SNAPSHOT;
+    size_t n = TAK_Msg_StartGameEncode(&sg, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1000));
+    ASSERT_EQ_INT(0, feed_turn(100, 1, 2, 1));
+    ASSERT_EQ_INT(0, feed_turn(101, 0, 0, 1));
+    TAK_MsgGo go;
+    go.first_turn = 90;
+    n = TAK_Msg_GoEncode(&go, msg, sizeof msg);
+    ASSERT_EQ_INT(0, TAK_NetClient_OnMessage(&g_c, msg, n, 1200));
+    for (uint32_t t = 90; t < 102; t++) ASSERT_EQ_INT(0, feed_turn(t, 1, 1, 1));
+    for (uint32_t t = 90; t < 102; t++) ASSERT_EQ_INT(0, take_checked(t, 1));
 }
 
 /* A player who rejoins or drops in is sent the whole log while the world
@@ -1765,22 +2083,26 @@ TEST(a_catch_up_feeds_the_queue_without_overflowing_it) {
 
 /* The relay's own entries become the command that hands a seat over, on
  * their turn's tick and after that turn's orders, and a player who sends
- * one of those itself is ignored the same way everywhere. */
+ * one of those itself, or a +AI, is ignored the same way everywhere. */
 TEST(the_relays_seat_entries_become_seat_commands_on_their_tick) {
     ASSERT_EQ_INT(0, playing_client());
     g_applied = 0;
     TAK_Match_Begin(&g_c, 0, 3);
-    TAK_GameCommand forged, move;
+    TAK_GameCommand forged, ai, move;
     memset(&forged, 0, sizeof forged);
     forged.type = TAK_CMD_SEAT_CONTROL;
     forged.arg = TAK_SEAT_TO_HUMAN;
+    memset(&ai, 0, sizeof ai);
+    ai.type = TAK_CMD_POWER_CODE;
+    ai.arg = (uint16_t)(TAK_CODE_AI | (3u << 8));
     memset(&move, 0, sizeof move);
     move.type = TAK_CMD_MOVE;
     move.unit_count = 1;
     move.unit_ids[0] = 9;
-    uint8_t fb[64], mb[64], left[8], take[8], back[8];
-    size_t fl = 0, ml = 0;
+    uint8_t fb[64], ab[64], mb[64], left[8], take[8], back[8];
+    size_t fl = 0, al = 0, ml = 0;
     ASSERT_EQ_INT(0, TAK_CommandSerialize(&forged, fb, sizeof fb, &fl));
+    ASSERT_EQ_INT(0, TAK_CommandSerialize(&ai, ab, sizeof ab, &al));
     ASSERT_EQ_INT(0, TAK_CommandSerialize(&move, mb, sizeof mb, &ml));
     size_t ll = TAK_Sys_PlayerLeft(2, TAK_LEFT_COMPUTER_TAKES_OVER, left, sizeof left);
     size_t tl = TAK_Sys_SeatTakeover(3, 0x77, take, sizeof take);
@@ -1796,9 +2118,10 @@ TEST(the_relays_seat_entries_become_seat_commands_on_their_tick) {
     t.turn = 1;
     t.entry_count = 2;
     t.entry[0].seat = 1;
-    t.entry[0].count = 2;
+    t.entry[0].count = 3;
     t.entry[0].cmd[0].data = fb; t.entry[0].cmd[0].len = (uint16_t)fl;
     t.entry[0].cmd[1].data = mb; t.entry[0].cmd[1].len = (uint16_t)ml;
+    t.entry[0].cmd[2].data = ab; t.entry[0].cmd[2].len = (uint16_t)al;
     t.entry[1].seat = TAK_NET_SEAT_SERVER;
     t.entry[1].count = 3;
     t.entry[1].cmd[0].data = left; t.entry[1].cmd[0].len = (uint16_t)ll;
@@ -1810,7 +2133,7 @@ TEST(the_relays_seat_entries_become_seat_commands_on_their_tick) {
     ASSERT_EQ_INT(2, TAK_Match_Pump());
     while (TAK_Match_CanAdvance()) TAK_CmdQueue_Run();
 
-    /* The move, then the three hand overs by seat. The forgery is gone. */
+    /* The move, then the three hand overs by seat. The forgeries are gone. */
     ASSERT_EQ_INT(4, g_applied);
     int seat_cmds = 0;
     for (int i = 0; i < g_applied; i++) {
@@ -1934,6 +2257,7 @@ static int play_w(int secs, uint64_t *now) {
     memcpy(cfg.server_name, "loopback", 9);
     cfg.seed = 5;
     TAK_NetTransport tx;
+    memset(&tx, 0, sizeof tx);
     tx.ctx = NULL;
     tx.send = relay_send_w;
     tx.close = relay_close;
@@ -2034,6 +2358,52 @@ static int same_turns_w(void) {
     return n > 0;
 }
 
+/* A match that hears nothing from the relay for ten seconds is on a link
+ * that died without a word, and says so. Before that, and outside a
+ * match, it is not. */
+TEST(a_match_that_hears_nothing_is_silent) {
+    static TAK_NetClient c;   /* megabytes, too big for a thread's stack */
+    memset(&c, 0, sizeof c);
+    c.state = TAK_NC_PLAYING;
+    ASSERT_EQ_INT(0, TAK_NetClient_Silent(&c, 50000));
+    c.heard_ms = 1000;
+    ASSERT_EQ_INT(0, TAK_NetClient_Silent(&c, 1000 + TAK_NC_SILENT_MS - 1));
+    ASSERT_EQ_INT(1, TAK_NetClient_Silent(&c, 1000 + TAK_NC_SILENT_MS));
+    c.state = TAK_NC_LOBBY;
+    ASSERT_EQ_INT(0, TAK_NetClient_Silent(&c, 1000 + TAK_NC_SILENT_MS));
+}
+
+/* A player back on a fresh connection numbers its orders from 1 again,
+ * and the relay takes them however many it gave before it went. */
+TEST(a_rejoined_player_s_orders_are_taken) {
+    uint64_t t = 0;
+    ASSERT_EQ_INT(0, play_w(30, &t));
+    TAK_RelayRoom *rr = TAK_Relay_FindRoom(&g_relay, g_w[0].room.room_id);
+    ASSERT_NOT_NULL(rr);
+    int hs = TAK_TurnClock_SimOf(&rr->clock, g_w[0].session_id);
+    ASSERT(hs >= 0);
+    ASSERT(rr->clock.sim[hs].last_seq >= 20);
+
+    /* Protocol 9 replays the log: no world here gives a snapshot. */
+    hello_w(0, "host", 9, 1, t);
+    for (int k = 0; k < 3000 && rr->clock.sim[hs].status != TAK_PSTATUS_CONNECTED;
+         k++, t += 10)
+        step_w(t, 0);
+    ASSERT_EQ_INT(TAK_NC_PLAYING, g_w[0].state);
+    ASSERT_EQ_INT(TAK_PSTATUS_CONNECTED, rr->clock.sim[hs].status);
+    uint32_t back_at = rr->clock.head;
+    for (int k = 0; k < 3; k++) {
+        uint8_t body[6] = { 9, 8, 7, 6, (uint8_t)k, 0 };
+        TAK_CmdBlob b = { body, sizeof body };
+        ASSERT_EQ_INT(0, TAK_NetClient_SendCommands(&g_w[0], &b, 1));
+        for (int s = 0; s < 50; s++, t += 10) step_w(t, 0);
+    }
+    int after = 0;
+    for (uint32_t k = back_at; k < g_wnext[1] && k < W_TURNS; k++) after += g_wcmds[1][k];
+    printf("(%d of 3 orders after the rejoin reached the other player) ", after);
+    ASSERT_EQ_INT(3, after);
+}
+
 /* Two minutes of match is 2400 turns. The watcher
  * joins, builds its world for five seconds without taking a turn, then
  * catches up and follows live: at no point does it hold more than the
@@ -2046,7 +2416,8 @@ TEST(a_watcher_catches_up_on_a_long_match_a_window_at_a_time) {
     ASSERT_NOT_NULL(rr);
     ASSERT(rr->clock.head >= 2300);
 
-    hello_w(2, "watcher", TAK_NET_PROTOCOL_VERSION, 0, t);
+    /* Protocol 9 replays the log, which a later client also falls back on. */
+    hello_w(2, "watcher", 9, 0, t);
     settle_w(t);
     ASSERT_EQ_INT(TAK_NC_LOBBY, g_w[2].state);
     ASSERT_EQ_INT(0, TAK_NetClient_ListRooms(&g_w[2]));
@@ -2221,7 +2592,8 @@ TEST(a_catch_up_never_overfills_the_command_queue) {
     TAK_RelayRoom *rr = TAK_Relay_FindRoom(&g_relay, g_w[0].room.room_id);
     ASSERT_NOT_NULL(rr);
     ASSERT(TAK_TurnClock_CanReplay(&rr->clock));
-    hello_w(2, "watcher", TAK_NET_PROTOCOL_VERSION, 0, t);
+    /* Protocol 9 replays the log, which a later client also falls back on. */
+    hello_w(2, "watcher", 9, 0, t);
     settle_w(t);
     TAK_MsgJoinRoom jr;
     memset(&jr, 0, sizeof jr);
@@ -2270,6 +2642,7 @@ int main(void) {
     RUN(nothing_is_asked_for_before_the_welcome);
     RUN(a_message_this_build_never_heard_of_is_skipped);
     RUN(a_queue_that_fills_says_so_rather_than_losing_a_message);
+    RUN(battle_chat_keeps_the_newest_lines_and_never_floods_the_link);
     RUN(a_closed_transport_is_reported_once);
 
     TEST_SUITE("The client against the real relay");
@@ -2282,6 +2655,7 @@ int main(void) {
 
     TEST_SUITE("A match between two of them");
     RUN(two_clients_reach_a_room_together);
+    RUN(the_hosts_map_crosses_the_relay_to_a_joiner_a_piece_at_a_time);
     RUN(the_room_list_carries_the_hosts_ping);
     RUN(a_match_starts_and_both_worlds_are_asked_for);
     RUN(loading_progress_reaches_the_other_seat);
@@ -2299,6 +2673,8 @@ int main(void) {
     RUN(a_move_bigger_than_a_turn_goes_over_several_and_loses_nothing);
     RUN(a_finished_tick_is_acknowledged_and_hashed_on_the_sixtieth);
     RUN(outside_a_match_the_simulation_is_never_held_back);
+    RUN(a_snapshot_join_takes_its_turns_from_the_snapshots_turn);
+    RUN(a_client_let_go_from_its_match_stops);
     RUN(twenty_minutes_of_turn_log_is_held_while_the_world_loads);
     RUN(a_ring_that_never_empties_reuses_the_space_of_taken_turns);
     RUN(a_catch_up_feeds_the_queue_without_overflowing_it);
@@ -2306,6 +2682,8 @@ int main(void) {
 
     TEST_SUITE("The verdict, for the leaderboard");
     RUN(a_battle_says_whom_it_is_waiting_for);
+    RUN(a_go_in_the_middle_of_a_match_asks_for_a_rebuild);
+    RUN(a_snapshot_goes_up_in_pieces_and_comes_down_whole);
     RUN(a_battle_says_whom_it_is_slowing_down_for);
     RUN(a_player_who_falls_behind_is_named_until_they_catch_up);
     RUN(a_verdict_is_reported_once_and_only_while_playing);
@@ -2316,6 +2694,8 @@ int main(void) {
     RUN(a_blank_name_is_refused_and_a_padded_one_is_trimmed);
 
     TEST_SUITE("Watching a match");
+    RUN(a_rejoined_player_s_orders_are_taken);
+    RUN(a_match_that_hears_nothing_is_silent);
     RUN(a_watcher_catches_up_on_a_long_match_a_window_at_a_time);
     RUN(an_older_watcher_is_sent_the_whole_log_at_once);
     RUN(a_watcher_gives_no_order_and_the_players_hear_who_watches);

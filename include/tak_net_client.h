@@ -59,6 +59,8 @@ typedef struct {
 /* Events are polled, not called back, so a screen reads them where it
  * already runs. Sixteen is more than a frame ever produces. */
 #define TAK_NC_EVENTS_MAX 16
+/* Chat lines held for the battle, which takes them a frame at a time. */
+#define TAK_NC_CHAT_IN    8
 
 /* Turns held but not yet simulated. A player who rejoins, or drops in
  * to a match under way, is handed the whole turn log at once, while the
@@ -70,9 +72,15 @@ typedef struct {
 #define TAK_NC_CMDS_MAX   65536
 #define TAK_NC_TURN_ARENA (4u << 20)
 
+/* Requests for the room's map a host holds until it answers them. */
+#define TAK_NC_MAP_ASKS   32
+
 /* How often a client measures its own round trip, the relay's own
  * heartbeat cadence. */
 #define TAK_NC_PING_MS    2000u
+/* The relay pings every 2 s and sends a turn every 50 ms, so a match
+ * that hears nothing this long is on a link that has died unnoticed. */
+#define TAK_NC_SILENT_MS  10000u
 
 /* One turn, ready to hand to the simulation. */
 typedef struct TAK_NetTurn {
@@ -96,6 +104,13 @@ typedef struct TAK_NetClient {
     TAK_MsgRoomList  rooms;
     TAK_MsgRoomState room;
     TAK_MsgChat      chat;
+    /* Chat held for the battle, oldest first. A START_GAME empties it,
+     * so the room's talk stays in the room. */
+    TAK_MsgChat      chat_in[TAK_NC_CHAT_IN];
+    uint8_t          chat_in_count;
+    /* The name this client said hello with, which the relay signs our
+     * lines with. */
+    char             name[TAK_NET_NAME_MAX];
     /* Which seat the server gave us, once we are in a room, and
      * TAK_NET_SEAT_NONE before that. The server stamps every command
      * with it, so nothing here has to be told twice. */
@@ -106,6 +121,7 @@ typedef struct TAK_NetClient {
     uint32_t         ping_ms;
     uint64_t         next_ping_ms;
     uint32_t         ping_seq;
+    uint64_t         heard_ms;     /* the last message of any kind */
 
     /* The match, once one starts. */
     TAK_MsgStartGame    start;
@@ -120,6 +136,35 @@ typedef struct TAK_NetClient {
      * lockstep in one sentence. */
     uint32_t next_turn;
     uint32_t last_turn_held;
+    /* A GO came in the middle of a match: the server restarts this world
+     * from its turn log, and the battle has to be built again. */
+    uint8_t  resync;
+    /* The seat was given up to watch, once a match. */
+    uint8_t  resigned;
+    /* Snapshots, protocol 9. The relay asked this world for one (its id,
+     * 0 for none), and the one going up a piece at a time. */
+    uint32_t snap_asked;
+    uint32_t snap_out_id, snap_out_tick, snap_out_len, snap_out_sent;
+    uint8_t *snap_out;
+    /* One coming down to replace this world, and whether it is whole. */
+    uint32_t snap_in_id, snap_in_tick, snap_in_len, snap_in_got;
+    uint8_t *snap_in;
+    uint8_t  snap_in_whole;
+    /* Told its world is being replaced: it stops until the GO. */
+    uint8_t  snap_waiting;
+    /* The room's map, protocol 11. As host, the pieces players asked
+     * for and not yet answered. As a player without it, the one coming
+     * down, its pieces in any order, once MapBegin names it. */
+    TAK_MsgMapRequest map_asks[TAK_NC_MAP_ASKS];
+    uint8_t  map_ask_count;
+    uint8_t  map_in_fp[TAK_NET_FINGERPRINT_BYTES];
+    uint8_t  map_in_on;
+    uint8_t  map_in_refused;   /* the host said it cannot send it */
+    uint8_t  map_in_bad;       /* pieces that disagree on its size */
+    uint8_t *map_in;
+    uint32_t map_in_total, map_in_got;
+    uint8_t  map_in_have[TAK_NET_MAP_MAX / TAK_NET_MAP_CHUNK / 8];
+    uint64_t map_in_heard_ms;  /* the last piece, or the begin */
     /* Ours and rising. It is not what orders the commands, the turn
      * is, but it lets the server see a gap. */
     uint32_t cmd_seq;
@@ -168,6 +213,40 @@ int  TAK_NetClient_OnMessage(TAK_NetClient *c, const void *msg, size_t len,
 /* The transport went. Marks the session gone and raises the event. */
 void TAK_NetClient_OnClose(TAK_NetClient *c);
 
+/* Frees what a session holds beyond the struct, the snapshots. Safe on
+ * a session that never had any. */
+void TAK_NetClient_Free(TAK_NetClient *c);
+
+/* The snapshot the relay asked for: `bytes` is a save of this world at
+ * queue tick `tick`, taken over (NULL to say it cannot be had). It goes
+ * up as SnapshotPump allows. */
+int  TAK_NetClient_SnapshotGive(TAK_NetClient *c, uint8_t *bytes, uint32_t len,
+                                uint32_t tick);
+/* Queue snapshot pieces up to `budget` bytes. Returns the bytes queued. */
+size_t TAK_NetClient_SnapshotPump(TAK_NetClient *c, size_t budget);
+/* Whether the snapshot coming down could be taken, which lets the relay
+ * send the turns after it or the whole log instead. */
+int  TAK_NetClient_SnapshotResult(TAK_NetClient *c, int ok);
+/* Drop the snapshot that came down. */
+void TAK_NetClient_SnapshotDrop(TAK_NetClient *c);
+
+/* ── The room's map, protocol 11 ───────────────────────────────────── */
+
+/* Start taking the map with this fingerprint, dropping any other. */
+void TAK_NetClient_MapBegin(TAK_NetClient *c, const uint8_t fp[TAK_NET_FINGERPRINT_BYTES],
+                            uint64_t now_ms);
+void TAK_NetClient_MapDrop(TAK_NetClient *c);
+/* Ask the host, through the relay, for the piece at offset. */
+int  TAK_NetClient_MapAsk(TAK_NetClient *c, uint32_t offset);
+/* Whether the piece at offset has come. */
+int  TAK_NetClient_MapHave(const TAK_NetClient *c, uint32_t offset);
+/* As host: the oldest request held, 1 with *out filled and taken. */
+int  TAK_NetClient_MapTakeAsk(TAK_NetClient *c, TAK_MsgMapRequest *out);
+/* As host: whether a whole piece fits in the out queue now, leaving
+ * room for everything else the room says. */
+int  TAK_NetClient_MapCanSend(const TAK_NetClient *c);
+int  TAK_NetClient_MapSend(TAK_NetClient *c, const TAK_MsgMapData *m);
+
 /* Bytes the host should send, and how many of them it managed. Every
  * message is whole, so a host that frames them can take one at a time
  * with TAK_Net_Split. */
@@ -181,6 +260,9 @@ size_t TAK_NetClient_TakeMessage(TAK_NetClient *c, void *out, size_t cap);
 /* Queue a PING when one is due, once welcomed. The relay sends it
  * straight back, and the PONG sets `ping_ms`. Call it every frame. */
 void TAK_NetClient_Heartbeat(TAK_NetClient *c, uint64_t now_ms);
+
+/* 1 when a match has heard nothing from the relay for TAK_NC_SILENT_MS. */
+int TAK_NetClient_Silent(const TAK_NetClient *c, uint64_t now_ms);
 
 /* Read the events this exchange produced, then forget them. */
 int  TAK_NetClient_PollEvent(TAK_NetClient *c, TAK_NetClientEvent *out);
@@ -198,7 +280,21 @@ int TAK_NetClient_LeaveRoom(TAK_NetClient *c);
  * and a screen should not have to know that. A host only field, a kick
  * or a block, keeps the seat the caller put in it. */
 int TAK_NetClient_EditRoom(TAK_NetClient *c, const TAK_MsgRoomEdit *m);
+/* The host's change to a computer seat's side, colour or team. The seat
+ * goes as named, since a computer belongs to the room (N-003). */
+int TAK_NetClient_EditComputer(TAK_NetClient *c, uint8_t seat,
+                               uint8_t field, uint32_t value);
+/* In a match: give up the seat and watch. The world stays and keeps
+ * reporting its hash, which is checked against the players' and never
+ * counted with them. */
+int TAK_NetClient_Resign(TAK_NetClient *c);
 int TAK_NetClient_Chat(TAK_NetClient *c, const TAK_MsgChat *m);
+/* A chat line from the battle. It never crowds out the turns: past half
+ * the out queue it is refused, and nothing is flagged. */
+int TAK_NetClient_BattleChat(TAK_NetClient *c, const TAK_MsgChat *m);
+/* The oldest chat line held for the battle: 1 with *out filled, 0 when
+ * none is held. */
+int TAK_NetClient_TakeChat(TAK_NetClient *c, TAK_MsgChat *out);
 int TAK_NetClient_Start(TAK_NetClient *c);
 
 /* ── The match ─────────────────────────────────────────────────────── */

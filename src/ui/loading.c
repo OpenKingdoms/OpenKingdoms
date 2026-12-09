@@ -12,6 +12,7 @@
 #include "tak_settings.h"
 #include "tak_sim_hash.h"
 #include "tak_loading.h"
+#include "tak_multiplayer.h"
 #include "tak_maps.h"
 #include "tak_gameloop.h"
 #include "tak_gui.h"
@@ -31,6 +32,8 @@
 #include "tak_memory.h"
 #include "tak_mission.h"
 #include "tak_mission_script.h"
+#include "tak_map_scenario.h"
+#include "tak_chat.h"
 #include "tak_game_sound.h"
 #include "tak_fog.h"
 #include "tak_moveinfo.h"
@@ -278,6 +281,17 @@ static void mission_script_sound(const char *name, int flags) {
     GameSound_Play2D(name, 0x7f, flags & 7);
 }
 
+/* A scripted map's line for this machine's seat, "name> text" as the
+ * original writes it (legacy:171683-171727). */
+static void scenario_message(int to, int from, const char *text) {
+    const GameWorld *w = World_Get();
+    if (!w || to != Units_LocalPlayer() || TAK_Match_IsWatching()) return;
+    const char *name = from >= 1 && from <= TAK_MAX_PLAYERS ? w->cfg.players[from - 1].name : "";
+    char line[CHAT_TEXT_MAX];
+    snprintf(line, sizeof line, "%s> %s", name, text);
+    Chat_Push(line, CHAT_TYPE_MINE, to, SDL_GetTicks());
+}
+
 /* "missions/missions/takmission01_mt.ota" to "takmission01_mt". */
 static void mission_stem(const char *path, char *out, size_t cap) {
     const char *base = path;
@@ -407,6 +421,9 @@ static void loading_advance_step(TAK_Platform *platform) {
         if (is_campaign_ota && Mission_LoadOTA(ota_path, &world->mission) == 0) {
             /* LS_INIT_WORLD builds the fog from these options. */
             Mission_ApplyVisibility(&world->mission, &world->cfg);
+            /* A save keeps the colours its battle was played in. */
+            if (!World_IsRestoring())
+                Mission_ApplySeatColors(&world->mission, &world->cfg);
             fprintf(stderr,
                     "LS_PARSE_OTA: campaign mission placements parsed: %d\n",
                     world->mission.placement_count);
@@ -733,6 +750,7 @@ static void loading_advance_step(TAK_Platform *platform) {
         Units_LoadDefsFor(world ? world->cfg.crusades_balance : 0);
         uint64_t t_build = SDL_GetPerformanceCounter();
         Units_LoadAllBuildables();
+        Units_PlanShadeBands();
         uint64_t t_bake = SDL_GetPerformanceCounter();
         Units_ClearInstances();
         /* M6: pre-bake the canonical monarch meshes so the LS_FINALIZE
@@ -759,6 +777,9 @@ static void loading_advance_step(TAK_Platform *platform) {
             fprintf(stderr, "No GameWorld struct? That's not good!");
             return;
         }
+        /* Here, which every load passes, even one whose map had no
+         * terrain to read and so kept the last battle's types. */
+        Units_ApplyMissionRoster(&world->mission);
         /* 16 px per tile — confirmed in the legacy map init at
          * line 224930 which stores W_tiles*16 as the map pixel width.
          * Block size follows: 2 tiles per block × 16 = 32 map pixels. */
@@ -792,8 +813,8 @@ static void loading_advance_step(TAK_Platform *platform) {
             }
         }
 
-        world->cam_x = clamp_i32(cam_x, 0, world->map_pixels_w - world->viewport_w);
-        world->cam_y = clamp_i32(cam_y, 0, world->map_pixels_h - world->viewport_h);
+        world->cam_x = clamp_i32(cam_x, 0, World_CamMaxX(world));
+        world->cam_y = clamp_i32(cam_y, 0, World_CamMaxY(world));
         fprintf(stderr, "LS_POSITION_CAMERA: cam=(%d, %d)\n", cam_x, cam_y);
 
         ld.step = LS_FINALIZE;
@@ -825,7 +846,15 @@ static void loading_advance_step(TAK_Platform *platform) {
             MissionScript_SetSoundHook(mission_script_sound);
             MissionScript_SetManaHook(mission_seat_mana);
             MissionScript_Begin(stem, Units_LocalPlayer(), 0);
-            MissionScript_SetUnitLimit(world->cfg.units_per_side);
+            MissionScript_SetUnitLimit(Units_SeatUnitCap());
+        }
+        /* A scripted map in a match plays its .crt, new or out of a
+         * save, in place of the monarchs (legacy:177664-177693). */
+        int scenario = 0;
+        if (world && !world->mission.path[0] && world->cfg.map_script) {
+            MapScenario_SetSpawnHook(mission_unit_joins_economy);
+            MapScenario_SetMessageHook(scenario_message);
+            scenario = MapScenario_Begin(world->map_name) == 1;
         }
         if (world && restoring) {
             fprintf(stderr,
@@ -841,22 +870,21 @@ static void loading_advance_step(TAK_Platform *platform) {
             for (int i = 0; i < world->mission.placement_count; i++) {
                 const MissionPlacement *p = &world->mission.placements[i];
                 int def = Units_FindDefByName(p->unitname);
-                int color = p->player > 0 ? (p->player - 1) % 12 : 0;
+                int color = Units_PlayerColorIndex(p->player);
                 if (def < 0) {
                     fprintf(stderr,
                         "LS_FINALIZE: missing mission unit def '%s' in %s; skipping\n",
                         p->unitname, p->section);
                     continue;
                 }
-                int handle = Units_Spawn(def, p->player, color, p->x * 16, p->z * 16);
+                /* takmission18_ph places 168 units for a seat its maxunits
+                 * caps at 150, so a placement is made past the seat's limit. */
+                int32_t px = p->x * 16, pz = p->z * 16;
+                Units_MissionPlacePoint(def, 0, &px, &pz);
+                int handle = Units_SpawnUncapped(def, p->player, color, px, pz);
                 if (handle >= 0) {
                     if (handles) handles[i] = handle;
-                    /* Authored angles are in the legacy frame, where 0
-                     * faces south (the projector sends the model's -z
-                     * front down-screen, legacy:197689). Ours puts 0 at
-                     * north, so shift by half a turn. */
-                    float heading = (float)p->angle * 6.2831853f / 65536.0f
-                                  + 3.14159265f;
+                    float heading = Mission_AngleToHeading(p->angle);
                     const UnitDef *d = Units_GetDef(def);
                     Units_SetHeading(handle, heading);
                     Units_SetHealthPercent(handle, p->health_percent);
@@ -893,6 +921,8 @@ static void loading_advance_step(TAK_Platform *platform) {
             }
             tak_free(handles);
             fprintf(stderr, "LS_FINALIZE: spawned %d campaign unit(s)\n", spawned);
+        } else if (world && scenario) {
+            MapScenario_Start();
         } else if (world && world->num_start_positions > 0) {
             int has_start[TAK_MAX_PLAYERS + 1] = { 0 };
             int spawnable_slots = 0;
@@ -1049,7 +1079,21 @@ static int loading_apply_pending_save(TAK_Platform *platform) {
     int rc = Save_Apply(s_pending_save, err, sizeof(err));
     Save_ReadClose(s_pending_save);
     s_pending_save = NULL;
-    if (rc == 0) return 0;
+    if (rc == 0) {
+        /* A save made before the border could hold the camera past it. */
+        GameWorld *w = World_Get();
+        if (w) {
+            w->cam_x = clamp_i32(w->cam_x, 0, World_CamMaxX(w));
+            w->cam_y = clamp_i32(w->cam_y, 0, World_CamMaxY(w));
+        }
+        MP_SnapshotApplied();
+        return 0;
+    }
+    if (MP_SnapshotApplyFailed(platform)) {
+        Loading_Shutdown();
+        (void)Loading_Init(platform);
+        return -1;
+    }
     strncpy(s_save_refusal, err[0] ? err : "This save could not be loaded.",
             sizeof(s_save_refusal) - 1);
     s_save_refusal[sizeof(s_save_refusal) - 1] = '\0';
@@ -1110,14 +1154,20 @@ static void loading_report_progress(void) {
 
 /* The world is built. Returns 1 when the battle may start, which
  * outside a match is always and inside one is when the server says
- * go. */
+ * go, and -1 when the link to the match went. */
 static int loading_match_ready(void) {
     TAK_NetClient *c = NetSession_Client();
     if (!c) return 1;
+    /* The link went under a match's world: not a battle to play alone. */
+    if ((c->state == TAK_NC_GONE || c->state == TAK_NC_REFUSED) && c->start.turn_ticks)
+        return -1;
     if (c->state == TAK_NC_PLAYING) {
+        /* A world the relay will restart holds here for that GO. */
+        if (MP_SnapshotRejected()) return 0;
         /* GO arrived. From here the simulation runs on turns. */
         if (!TAK_Match_IsLive()) {
-            TAK_Match_Begin(c, c->seat, c->start.turn_ticks);
+            /* From turn 0, or from a snapshot's turn. */
+            TAK_Match_BeginAt(c, c->seat, c->start.turn_ticks, c->next_turn);
             /* A tab that closes now finds its way back (#293). */
             Settings_SetStr("RejoinMatch", "1");
             Settings_Save();
@@ -1246,7 +1296,16 @@ int Loading_Tick(TAK_Platform *platform, float frame_dt) {
             /* In a match nobody starts until everyone can. The world
              * is built, so it is hashed and reported, and the screen
              * waits here for the server to say go. */
-            if (!loading_match_ready()) return GAMESTATE_GAME_LOADING;
+            int ready = loading_match_ready();
+            if (ready < 0) {
+                /* Select Game connects again and is handed the match,
+                 * which this machine never left. */
+                Settings_SetStr("RejoinMatch", "1");
+                Settings_Save();
+                World_End(platform);
+                return GAMESTATE_SELECT_GAME;
+            }
+            if (!ready) return GAMESTATE_GAME_LOADING;
             SDL_Rect whole = { 0, 0, 640, 480 };
             fill_rect(off, whole, SDL_MapRGBA(off->format, 0, 0, 0, 0));
             return GAMESTATE_IN_GAME;

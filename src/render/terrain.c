@@ -20,6 +20,7 @@
  */
 
 #include "tak_terrain.h"
+#include "tak_rules.h"
 #include "tak_gpu.h"
 #include "tak_types.h"
 #include "tak_hpi.h"
@@ -247,14 +248,66 @@ int Terrain_SampleHeight(const struct GameWorld *world,
 }
 
 
+/* A cell's height byte, the one its top edge draws lifted by. */
+static int border_cell_height(const TNTFile *t, int cx, int cz) {
+    if (!t->heightmap || cx >= t->height_w || cz >= t->height_h) return 0;
+    return t->heightmap[(size_t)cz * (size_t)t->height_w + (size_t)cx];
+}
+
+/* Where a row's top edge draws down the screen, the cell's height lifting
+ * it by half (legacy:224680, legacy:224700). */
+static int border_row_top(const TNTFile *t, int cx, int cz) {
+    return cz * 16 - (border_cell_height(t, cx, cz) >> 1);
+}
+
+void Terrain_BorderRows(const struct GameWorld *world, int cx, int *top, int *end) {
+    *top = *end = 0;
+    if (!world) return;
+    const TNTFile *t = &world->tnt;
+    const int wc = t->width_tiles, hc = t->height_tiles;
+    if (wc <= 0 || hc <= 0 || cx < 0 || cx >= wc) return;
+    if (!World_BorderClosed(world)) { *end = hc; return; }
+    /* The last two columns are closed whole (legacy:224662-224673). */
+    if (cx >= wc - 2) return;
+    /* From the top, each row that draws above the map (legacy:224675-224692). */
+    int r = 0;
+    while (r < hc && border_row_top(t, cx, r) < 0) r++;
+    *top = r;
+    /* From the bottom, the row above each one whose top edge draws past the
+     * camera's south stop (legacy:224694-224714). */
+    const int play_h = hc * 16 - TAK_MAP_BORDER_SOUTH_PX;
+    r = hc - 1;
+    while (r > 0 && border_row_top(t, cx, r) > play_h) r--;
+    *end = r < hc - 1 ? r : hc;
+    if (*end < *top) *end = *top;
+}
+
+int Terrain_IsBorderCell(const struct GameWorld *world, int cx, int cz) {
+    if (!world || !World_BorderClosed(world)) return 0;
+    const TNTFile *t = &world->tnt;
+    if (t->width_tiles <= 0 || cx < 0 || cz < 0 || cx >= t->width_tiles ||
+        cz >= t->height_tiles) return 0;
+    int top, end;
+    Terrain_BorderRows(world, cx, &top, &end);
+    /* The south run never marks the last row itself. */
+    return cz < top || (cz >= end && cz < t->height_tiles - 1) ||
+           cx >= t->width_tiles - 2;
+}
+
 /* A cell the map itself marks impassable (0xFFFC in the feature layer)
- * blocks every mover like a blocking feature (legacy:225023, :219659). */
+ * blocks every mover like a blocking feature (legacy:225023, :219659), and
+ * so does the border the original closes after loading (legacy:224660-224714). */
 static int map_marks_impassable(const struct GameWorld *world,
                                 int32_t world_x, int32_t world_y) {
     const TNTFile *t = &world->tnt;
-    if (!t->feature_layer || world_x < 0 || world_y < 0) return 0;
+    if (world_x < 0 || world_y < 0) return 0;
     int cx = (int)(world_x / 16), cz = (int)(world_y / 16);
     if (cx >= t->width_tiles || cz >= t->height_tiles) return 0;
+    /* Only the edge cells can be border, the rest skip the walk. */
+    if (cx >= t->width_tiles - 2 || cz < 8 || cz >= t->height_tiles - 10) {
+        if (Terrain_IsBorderCell(world, cx, cz)) return 1;
+    }
+    if (!t->feature_layer) return 0;
     return t->feature_layer[cz * t->width_tiles + cx] == TNT_CELL_IMPASSABLE;
 }
 
@@ -342,6 +395,97 @@ void Terrain_BlockingBegin(const struct GameWorld *world,
 
 void Terrain_BlockingEnd(void) { g_block_scope.world = NULL; }
 
+/* The blocking features of the whole map, a byte per 16 px tile. Derived
+ * from the list, so neither saved nor hashed. */
+static struct {
+    const struct GameWorld *world;
+    const void *src;
+    int      count, remastered, map_w, map_h;
+    int      tw, th;
+    size_t   cap;
+    uint8_t *blocked;
+    int      no_memory;   /* the loop answers until the grid is dropped */
+} g_walk;
+
+/* Tiles [x0, x1) by [z0, z1) of the grid take again from the list. */
+static void walk_stamp(const struct GameWorld *world, int x0, int z0, int x1, int z1) {
+    for (int z = z0; z < z1; z++)
+        memset(&g_walk.blocked[(size_t)z * g_walk.tw + x0], 0, (size_t)(x1 - x0));
+    g_feature_tests += (uint64_t)world->feature_count;
+    for (int i = 0; i < world->feature_count; i++) {
+        if (!Features_InstanceBlocks(world, i)) continue;
+        int fp_x, fp_z;
+        Features_InstanceFootprint(world, i, &fp_x, &fp_z);
+        int fx0 = (int)world->features[i].tile_x;
+        int fz0 = (int)world->features[i].tile_z;
+        int ax = fx0 > x0 ? fx0 : x0, bx = fx0 + fp_x < x1 ? fx0 + fp_x : x1;
+        int az = fz0 > z0 ? fz0 : z0, bz = fz0 + fp_z < z1 ? fz0 + fp_z : z1;
+        for (int z = az; z < bz; z++)
+            for (int x = ax; x < bx; x++)
+                g_walk.blocked[(size_t)z * g_walk.tw + x] = 1;
+    }
+}
+
+static int walk_keyed(const struct GameWorld *world) {
+    return g_walk.world == world &&
+           g_walk.remastered == TAK_Rules_On(&world->cfg, TAK_ENH_REMASTERED) &&
+           g_walk.map_w == world->map_pixels_w && g_walk.map_h == world->map_pixels_h;
+}
+
+static int walk_ready(const struct GameWorld *world) {
+    if (walk_keyed(world) && g_walk.src == (const void *)world->features &&
+        g_walk.count == world->feature_count)
+        return 1;
+    g_walk.world = NULL;
+    if (g_walk.no_memory) return 0;
+    int tw = (world->map_pixels_w + 15) / 16, th = (world->map_pixels_h + 15) / 16;
+    if (tw <= 0 || th <= 0) return 0;
+    size_t n = (size_t)tw * (size_t)th;
+    if (n > g_walk.cap) {
+        tak_free(g_walk.blocked);
+        g_walk.blocked = (uint8_t *)tak_malloc(n);
+        g_walk.cap = g_walk.blocked ? n : 0;
+        g_walk.no_memory = !g_walk.blocked;
+        if (!g_walk.blocked) return 0;
+    }
+    g_walk.tw = tw;
+    g_walk.th = th;
+    walk_stamp(world, 0, 0, tw, th);
+    g_walk.src = world->features;
+    g_walk.count = world->feature_count;
+    g_walk.remastered = TAK_Rules_On(&world->cfg, TAK_ENH_REMASTERED);
+    g_walk.map_w = world->map_pixels_w;
+    g_walk.map_h = world->map_pixels_h;
+    g_walk.world = world;
+    return 1;
+}
+
+void Terrain_FeaturesChanged(const struct GameWorld *world,
+                             const void *was_src, int was_count,
+                             int tx0, int tz0, int tx1, int tz1) {
+    if (!world || g_walk.world != world) return;
+    /* Patched only from the very list it was stamped from. */
+    if (!walk_keyed(world) || g_walk.src != was_src || g_walk.count != was_count) {
+        g_walk.world = NULL;
+        return;
+    }
+    g_walk.src = world->features;
+    g_walk.count = world->feature_count;
+    if (tx0 < 0) tx0 = 0;
+    if (tz0 < 0) tz0 = 0;
+    if (tx1 >= g_walk.tw) tx1 = g_walk.tw - 1;
+    if (tz1 >= g_walk.th) tz1 = g_walk.th - 1;
+    if (tx0 <= tx1 && tz0 <= tz1) walk_stamp(world, tx0, tz0, tx1 + 1, tz1 + 1);
+}
+
+void Terrain_FeaturesReplaced(void) {
+    g_walk.world = NULL;
+    tak_free(g_walk.blocked);
+    g_walk.blocked = NULL;
+    g_walk.cap = 0;
+    g_walk.no_memory = 0;
+}
+
 int Terrain_IsWalkable(const struct GameWorld *world,
                        int32_t world_x, int32_t world_y,
                        int max_slope) {
@@ -356,6 +500,9 @@ int Terrain_IsWalkable(const struct GameWorld *world,
         if (tx >= 0 && tz >= 0 && tx < g_block_scope.tw && tz < g_block_scope.th)
             return !g_block_scope.blocked[tz * g_block_scope.tw + tx];
     }
+    if (world->features && world->feature_count > 0 && walk_ready(world))
+        return !g_walk.blocked[(size_t)(world_y / 16) * (size_t)g_walk.tw +
+                               (size_t)(world_x / 16)];
     if (world->features && world->feature_count > 0) {
         g_feature_tests += (uint64_t)world->feature_count;
         for (int i = 0; i < world->feature_count; i++) {

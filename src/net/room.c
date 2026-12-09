@@ -38,8 +38,12 @@ static int fingerprint_set(const uint8_t *fp) {
 /* A new map: nobody has confirmed it yet except the host, whose client
  * computed the fingerprint the room now carries. */
 static void reset_map_flags(TAK_Room *r) {
-    for (int i = 0; i < TAK_NET_SEATS; i++)
+    for (int i = 0; i < TAK_NET_SEATS; i++) {
         r->slot[i].flags = (uint8_t)(r->slot[i].flags & ~TAK_SLOTF_HAS_MAP);
+        r->slot[i].map_state = 0;
+    }
+    r->map_share = TAK_MAPSHARE_UNKNOWN;
+    r->map_share_by = 0;
     uint8_t host = TAK_Room_SeatOf(r, r->host_client_id);
     if (host != TAK_NET_SEAT_NONE && fingerprint_set(r->cfg.map_fingerprint))
         r->slot[host].flags |= TAK_SLOTF_HAS_MAP;
@@ -384,10 +388,22 @@ static int own_row_field(uint8_t field) {
     case TAK_EDIT_READY:
     case TAK_EDIT_HAVE_MAP:
     case TAK_EDIT_START:
+    case TAK_EDIT_MAP_STATE:
         return 1;
     default:
         return 0;
     }
+}
+
+/* The original let the machine hosting a computer player set its side,
+ * colour and team (legacy:134904-134908, legacy:134850-134853,
+ * legacy:135290-135293). Here it belongs to the room, so the host does. */
+static int host_sets_computer(const TAK_Room *r, int host,
+                              const TAK_MsgRoomEdit *e) {
+    if (!host || e->seat >= TAK_NET_SEATS) return 0;
+    if (r->slot[e->seat].kind != TAK_NSLOT_COMPUTER) return 0;
+    return e->field == TAK_EDIT_SIDE || e->field == TAK_EDIT_COLOUR ||
+           e->field == TAK_EDIT_TEAM;
 }
 
 int TAK_Room_Edit(TAK_Room *r, uint32_t client_id,
@@ -401,8 +417,14 @@ int TAK_Room_Edit(TAK_Room *r, uint32_t client_id,
 
     uint8_t mine = TAK_Room_SeatOf(r, client_id);
     int host = is_host(r, client_id);
+    /* The row a side, colour or team edit lands on. */
+    uint8_t row = mine;
+    int computer = 0;
 
-    if (own_row_field(e->field)) {
+    if (host_sets_computer(r, host, e)) {
+        row = e->seat;
+        computer = 1;
+    } else if (own_row_field(e->field)) {
         if (mine == TAK_NET_SEAT_NONE) return TAK_REJECT_NOT_ALLOWED;
         if (e->seat != mine) return TAK_REJECT_NOT_ALLOWED;
     } else if (e->field != TAK_EDIT_ADD_COMPUTER && !host) {
@@ -414,24 +436,24 @@ int TAK_Room_Edit(TAK_Room *r, uint32_t client_id,
     switch (e->field) {
     case TAK_EDIT_SIDE: {
         if (e->value >= TAK_ROOM_SIDES) return TAK_REJECT_NOT_ALLOWED;
-        r->slot[mine].side = (uint8_t)e->value;
-        r->slot[mine].ready = 0;
-        fx->seat = mine;
+        r->slot[row].side = (uint8_t)e->value;
+        if (!computer) r->slot[row].ready = 0;
+        fx->seat = row;
         break;
     }
     case TAK_EDIT_COLOUR: {
         if (e->value >= TAK_ROOM_COLOURS) return TAK_REJECT_NOT_ALLOWED;
         /* A colour is a request. The server hands back the next free one. */
-        r->slot[mine].colour = (uint8_t)next_free_colour(r, mine, (int)e->value);
-        r->slot[mine].ready = 0;
-        fx->seat = mine;
+        r->slot[row].colour = (uint8_t)next_free_colour(r, row, (int)e->value);
+        if (!computer) r->slot[row].ready = 0;
+        fx->seat = row;
         break;
     }
     case TAK_EDIT_TEAM: {
         if (e->value > TAK_ROOM_TEAMS) return TAK_REJECT_NOT_ALLOWED;
-        r->slot[mine].team = (uint8_t)e->value;
-        r->slot[mine].ready = 0;
-        fx->seat = mine;
+        r->slot[row].team = (uint8_t)e->value;
+        if (!computer) r->slot[row].ready = 0;
+        fx->seat = row;
         break;
     }
     case TAK_EDIT_NAME: {
@@ -464,9 +486,29 @@ int TAK_Room_Edit(TAK_Room *r, uint32_t client_id,
         int match = fingerprint_set(r->cfg.map_fingerprint) &&
                     memcmp(e->fingerprint, r->cfg.map_fingerprint,
                            TAK_NET_FINGERPRINT_BYTES) == 0;
-        if (match) r->slot[mine].flags |= TAK_SLOTF_HAS_MAP;
-        else r->slot[mine].flags = (uint8_t)(r->slot[mine].flags & ~TAK_SLOTF_HAS_MAP);
+        if (match) {
+            r->slot[mine].flags |= TAK_SLOTF_HAS_MAP;
+            r->slot[mine].map_state = 0;
+        } else {
+            r->slot[mine].flags = (uint8_t)(r->slot[mine].flags & ~TAK_SLOTF_HAS_MAP);
+        }
         fx->seat = mine;
+        break;
+    }
+    case TAK_EDIT_MAP_STATE: {
+        if (e->value > 100 && e->value != TAK_MAPSTATE_FAILED &&
+            e->value != TAK_MAPSTATE_CONFLICT) return TAK_REJECT_NOT_ALLOWED;
+        r->slot[mine].map_state = (uint8_t)e->value;
+        fx->seat = mine;
+        break;
+    }
+    case TAK_EDIT_MAP_SHARE: {
+        /* Said of one map, so a word about the last one is dropped. */
+        if (e->value >= TAK_MAPSHARE_COUNT || !fingerprint_set(r->cfg.map_fingerprint) ||
+            memcmp(e->fingerprint, r->cfg.map_fingerprint, TAK_NET_FINGERPRINT_BYTES) != 0)
+            return TAK_REJECT_NOT_ALLOWED;
+        r->map_share = (uint8_t)e->value;
+        r->map_share_by = client_id;
         break;
     }
     case TAK_EDIT_WATCH: {
@@ -495,6 +537,11 @@ int TAK_Room_Edit(TAK_Room *r, uint32_t client_id,
     }
     case TAK_EDIT_MAP: {
         if (!e->text[0]) return TAK_REJECT_NOT_ALLOWED;
+        /* The same map again changes nothing: who has it, the starts and
+         * everyone's ready stay, and nobody would report the map twice. */
+        if (strcmp(r->cfg.map_name, e->text) == 0 &&
+            memcmp(r->cfg.map_fingerprint, e->fingerprint, TAK_NET_FINGERPRINT_BYTES) == 0)
+            return 0;
         copy_str(r->cfg.map_name, TAK_NET_MAP_NAME_MAX, e->text);
         /* The fingerprint travels beside the name, computed from the map
          * itself. A host that sends a name with no fingerprint leaves the
@@ -594,7 +641,8 @@ int TAK_Room_Edit(TAK_Room *r, uint32_t client_id,
         return TAK_REJECT_NOT_ALLOWED;
     }
 
-    if (changes_the_rules(e->field)) clear_all_ready(r, fx);
+    /* A computer seat changed is the lineup changed, as when one is added. */
+    if (computer || changes_the_rules(e->field)) clear_all_ready(r, fx);
     touch(r);
     return 0;
 }
@@ -695,6 +743,11 @@ uint32_t TAK_Room_SetConnected(TAK_Room *r, uint32_t client_id, int connected) {
 
 /* ── Views ──────────────────────────────────────────────────────────── */
 
+uint8_t TAK_Room_MapShare(const TAK_Room *r) {
+    return r->map_share_by && r->map_share_by == r->host_client_id
+         ? r->map_share : (uint8_t)TAK_MAPSHARE_UNKNOWN;
+}
+
 void TAK_Room_Snapshot(const TAK_Room *r, TAK_MsgRoomState *out) {
     memset(out, 0, sizeof(*out));
     out->room_id = r->id;
@@ -715,6 +768,7 @@ void TAK_Room_Snapshot(const TAK_Room *r, TAK_MsgRoomState *out) {
     for (int i = 0; i < TAK_NET_SEATS; i++) out->slot[i] = r->slot[i];
     for (int i = 0; i < r->watcher_count && i < TAK_NET_WATCHERS_MAX; i++)
         copy_str(out->watcher_name[i], TAK_NET_NAME_MAX, r->watcher[i].name);
+    out->map_share = TAK_Room_MapShare(r);
 }
 
 void TAK_Room_Summary(const TAK_Room *r, uint32_t viewer_build,

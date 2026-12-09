@@ -35,6 +35,7 @@
 #include "tak_crash.h"
 #include "tak_gameloop.h"
 #include "tak_hpi.h"
+#include "tak_hud.h"
 #include "tak_ingame.h"
 #include "tak_loading.h"
 #include "tak_platform.h"
@@ -151,6 +152,10 @@ TEST(a_cached_texture_is_never_reused_across_renderers) {
     ASSERT(gen1 != 0);
     ASSERT_EQ_INT((int)gen1, (int)Units_DebugShadowMaskGen());
     ASSERT(Units_DebugProjStripsOnGen(gen1) > 0);
+    /* The HUD's cursors too, from the screen suite (#545): the shipped
+     * sheet's normal cursor is one frame and the patrol cursor twenty. */
+    ASSERT_EQ_INT((int)gen1, (int)HUD_DebugCursorGen());
+    ASSERT_EQ_INT(1, HUD_CursorFrameCount(HUD_CUR_NORMAL));
 
     /* A different renderer on the same address. Nothing has told the
      * caches, which is the whole hazard. */
@@ -159,8 +164,22 @@ TEST(a_cached_texture_is_never_reused_across_renderers) {
     ASSERT(gen2 != gen1);
     Units_RenderFeatures(world, &platform);
     Units_Render(world, &platform);
+    /* The HUD loads its cursors as a battle comes up on the new one. */
+    HUD_LoadCursors(&platform);
 
     ASSERT_EQ_INT((int)gen2, (int)Units_DebugShadowMaskGen());
+    ASSERT_EQ_INT((int)gen2, (int)HUD_DebugCursorGen());
+    ASSERT_EQ_INT(1, HUD_DrawCursorById(&platform, HUD_CUR_NORMAL, 20, 20));
+    ASSERT_EQ_INT(20, HUD_CursorFrameCount(HUD_CMD_PATROL));
+    ASSERT_EQ_INT(1, HUD_DrawCursorById(&platform, HUD_CMD_PATROL, 80, 80));
+    /* The revive cursor's 22 frames each show for a delay of 10 plus one
+     * step before the next. */
+    ASSERT_EQ_INT(22, HUD_CursorFrameCount(HUD_CUR_REVIVE));
+    ASSERT_EQ_INT(0, HUD_CursorFrameAt(HUD_CUR_REVIVE, 0));
+    ASSERT_EQ_INT(0, HUD_CursorFrameAt(HUD_CUR_REVIVE, 11 * 33 - 1));
+    ASSERT_EQ_INT(1, HUD_CursorFrameAt(HUD_CUR_REVIVE, 11 * 33));
+    ASSERT_EQ_INT(21, HUD_CursorFrameAt(HUD_CUR_REVIVE, 22 * 11 * 33 - 1));
+    ASSERT_EQ_INT(0, HUD_CursorFrameAt(HUD_CUR_REVIVE, 22 * 11 * 33));
     /* Only the art this frame asked for is uploaded again, so the old
      * generation may still hold strips nothing drew twice. What must
      * be true is that the strips this frame drew came back under the

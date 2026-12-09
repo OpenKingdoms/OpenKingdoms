@@ -42,6 +42,11 @@ int Minimap_RenderThumbnail(uint8_t *out_rgb, int tw, int th);
 int Minimap_PointToWorld(TAK_Platform *plat, int win_x, int win_y, int clamp,
                          int32_t *out_x, int32_t *out_y);
 
+/* The unit whose blip is under a window point on the minimap, the
+ * nearest drawn there within two radar pixels, radar blips beyond sight
+ * among them, or -1. */
+int Minimap_UnitAt(TAK_Platform *plat, int win_x, int win_y);
+
 /* Debug: the window-pixel rect a unit dot at this world position would
  * occupy, clipped to the drawn map. Returns 0 when the minimap is not
  * up or the position falls outside it. */
@@ -51,6 +56,9 @@ int Minimap_DebugDotRect(TAK_Platform *plat, int32_t world_x, int32_t world_y,
 /* Debug: the window-pixel rect the map image is drawn into, and how
  * many draws the fog over it has taken since the process began. */
 int      Minimap_DebugMapRect(TAK_Platform *plat, SDL_Rect *out);
+/* Where the map's picture lies inside that rect: all of it, or its top
+ * left with the whole map enhancement on (D-062). */
+int      Minimap_DebugPictureRect(TAK_Platform *plat, SDL_Rect *out);
 uint32_t Minimap_DebugFogDraws(void);
 
 /* Tab's full screen radar: the same map over the whole play area, its

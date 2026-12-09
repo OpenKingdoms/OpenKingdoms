@@ -2,6 +2,7 @@
 #define TAK_WORLD_H
 
 #include "tak_battle_config.h"
+#include "tak_rules.h"
 #include "tak_battle_record.h"
 #include "tak_economy.h"
 #include "tak_tnt.h"
@@ -128,8 +129,8 @@ typedef struct GameWorld {
     uint8_t      mission_cond_celebrated[TAK_MISSION_MAX_CONDITIONS];
 
     /* Skirmish end-state. Campaign maps use MissionData objectives;
-     * skirmish maps use the original's unit-count rule (docs/notes/
-     * 2026-09-10-end-of-battle.md). */
+     * skirmish maps use the original's unit-count rule
+     * (docs/notes/gameflow.md). */
     int          skirmish_elapsed_ticks;
     int          skirmish_game_over;
     int          skirmish_winner_team;   /* 0 = none/draw, else normalized team */
@@ -236,6 +237,9 @@ typedef struct GameWorld {
         /* Sparks a burning feature throws after the one spark counts
          * down to, under the remastered rules (D-036). */
         uint8_t  sparks;
+        /* Ticks left of the whiteout a finished sweep starts. The
+         * feature keeps its cells and takes no orders until it ends. */
+        uint8_t  swept;
     } *features;
     int        feature_count;
     int        feature_cap;   /* allocated entries; >= feature_count */
@@ -254,6 +258,9 @@ typedef struct GameWorld {
     int        fog_w;
     int        fog_h;
     int        fog_cell_px;
+    /* The lowest ground in each fog cell, built from the heightmap at
+     * the first Fog_Update. NULL reads as level ground. */
+    int16_t   *fog_ground;
 
     /* 1 when this battle is played over the network. Zero for skirmish
      * and story, which is every battle today: the multiplayer lobby has
@@ -296,6 +303,51 @@ typedef struct GameWorld {
     uint8_t    wind_changed;
     uint32_t   wind_rand;
 } GameWorld;
+
+/* The original plays every map on all but its last 32 px east and 128 px
+ * south. The camera and the radar stop there (legacy:224660-224661). */
+#define TAK_MAP_BORDER_EAST_PX  32
+#define TAK_MAP_BORDER_SOUTH_PX 128
+
+/* Whether the battle closes that border. The whole map enhancement opens
+ * it (D-062), and this is the one place that asks. */
+static inline int World_BorderClosed(const GameWorld *w) {
+    return !TAK_Rules_On(&w->cfg, TAK_ENH_WHOLE_MAP);
+}
+
+/* The original's play area whatever the rules, which its radar picture
+ * shows. */
+static inline int World_BorderedW(const GameWorld *w) {
+    return w->map_pixels_w > TAK_MAP_BORDER_EAST_PX
+         ? w->map_pixels_w - TAK_MAP_BORDER_EAST_PX : w->map_pixels_w;
+}
+
+static inline int World_BorderedH(const GameWorld *w) {
+    return w->map_pixels_h > TAK_MAP_BORDER_SOUTH_PX
+         ? w->map_pixels_h - TAK_MAP_BORDER_SOUTH_PX : w->map_pixels_h;
+}
+
+/* The battle's play area: the original's, or the whole map with the
+ * border open. */
+static inline int World_PlayW(const GameWorld *w) {
+    return World_BorderClosed(w) ? World_BorderedW(w) : w->map_pixels_w;
+}
+
+static inline int World_PlayH(const GameWorld *w) {
+    return World_BorderClosed(w) ? World_BorderedH(w) : w->map_pixels_h;
+}
+
+/* The furthest east and south the camera's corner goes (legacy:120388-120389),
+ * 0 when the view is wider than the play area. */
+static inline int32_t World_CamMaxX(const GameWorld *w) {
+    int32_t m = (int32_t)World_PlayW(w) - w->viewport_w;
+    return m > 0 ? m : 0;
+}
+
+static inline int32_t World_CamMaxY(const GameWorld *w) {
+    int32_t m = (int32_t)World_PlayH(w) - w->viewport_h;
+    return m > 0 ? m : 0;
+}
 
 /* Create a fresh world with the given Battle Setup handoff. Copies cfg
  * by value; caller's pointer does not need to outlive this call. If a

@@ -72,7 +72,8 @@ int Capture_Check(const TAK_CaptureArgs *a, int skirmish, int screenshot,
 
 int Capture_FogCell(const GameWorld *w, int cx, int cy) {
     if (!w) return TAK_FOG_UNEXPLORED;
-    int st = Fog_StateAt(w, cx * 16 + 8, cy * 16 + 8);
+    /* The overlay over this picture cell is drawn TAK_FOG_LIFT_PX up. */
+    int st = Fog_StateAt(w, cx * 16 + 8, cy * 16 + 8 + TAK_FOG_LIFT_PX);
     if (st == TAK_FOG_EXPLORED && !w->cfg.line_of_sight) st = TAK_FOG_VISIBLE;
     return st;
 }
@@ -126,7 +127,7 @@ int Capture_ScoutTick(GameWorld *w, uint32_t tick, uint32_t turn_back_tick) {
     /* The view holds the middle of the walk, kept on the map. */
     int32_t cam_x = (g_scout.home_x + g_scout.far_x) / 2 - w->viewport_w / 2;
     int32_t cam_y = (g_scout.home_y + g_scout.far_y) / 2 - w->viewport_h / 2;
-    int32_t max_x = w->map_pixels_w - w->viewport_w, max_y = w->map_pixels_h - w->viewport_h;
+    int32_t max_x = World_CamMaxX(w), max_y = World_CamMaxY(w);
     if (cam_x > max_x) cam_x = max_x;
     if (cam_y > max_y) cam_y = max_y;
     if (cam_x < 0) cam_x = 0;

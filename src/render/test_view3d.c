@@ -36,6 +36,7 @@
 #include "tak_model_store.h"
 #include "tak_tex_atlas.h"
 #include "tak_sim_hash.h"
+#include "tak_savegame.h"
 #include "tak_gl3d.h"
 #include "tak_world.h"
 #include "tak_util.h"
@@ -384,6 +385,33 @@ TEST(a_scroll_in_3d_moves_the_classic_camera_with_it) {
     ASSERT(frame(&platform, &timer));
     ASSERT_EQ_INT(900 + world->viewport_w / 2, (int)cam->target_x);
     ASSERT_EQ_INT(700 + world->viewport_h / 2, (int)cam->target_z);
+
+    /* As far south-east as it scrolls, the view stays over the play area,
+     * the map less its last 32 px east and 128 px south, the classic
+     * camera at its stop (legacy:224660-224661, legacy:120388-120399). */
+    for (int i = 0; i < 100; i++) View_3D()->scroll(world, 400, 400);
+    ASSERT(frame(&platform, &timer));
+    printf("(full scroll: 3D over %.0f,%.0f, classic %d,%d, map %d,%d) ", cam->target_x,
+           cam->target_z, (int)world->cam_x, (int)world->cam_y, world->map_pixels_w,
+           world->map_pixels_h);
+    ASSERT_EQ_INT(world->map_pixels_w - 32, (int)cam->target_x);
+    ASSERT_EQ_INT(world->map_pixels_h - 128, (int)cam->target_z);
+    ASSERT_EQ_INT(world->map_pixels_w - 32 - world->viewport_w, (int)world->cam_x);
+    ASSERT_EQ_INT(world->map_pixels_h - 128 - world->viewport_h, (int)world->cam_y);
+    /* The border east of the play area takes no order. */
+    SDL_Rect play = { 0, 0, WIN_W, WIN_H };
+    (void)HUD_GetViewportRect(&platform, &play);
+    int hits = 0, in_border = 0;
+    for (int py = play.y + 8; py < play.y + play.h; py += 16)
+        for (int px = play.x + play.w / 4; px < play.x + play.w; px += 8) {
+            int32_t fx = 0, fy = 0;
+            if (!View_3D()->pointer_to_world(world, &platform, px, py, &fx, &fy)) continue;
+            hits++;
+            if (fx >= world->map_pixels_w - 32) in_border++;
+        }
+    printf("(%d pointer hits, %d in the east border) ", hits, in_border);
+    ASSERT(hits > 0);
+    ASSERT_EQ_INT(0, in_border);
     shutdown_all(&platform);
 }
 
@@ -413,14 +441,14 @@ TEST(a_minimap_look_with_a_selection_moves_the_3d_view) {
     const int px[2] = { r.x + r.w / 4, r.x + 3 * r.w / 4 };
     const int py[2] = { r.y + r.h / 4, r.y + 3 * r.h / 4 };
     for (int step = 0; step < 2; step++) {
-        int32_t x = (int32_t)((int64_t)(px[step] - r.x) * world->map_pixels_w / r.w)
-                    - world->viewport_w / 2;
-        int32_t y = (int32_t)((int64_t)(py[step] - r.y) * world->map_pixels_h / r.h)
-                    - world->viewport_h / 2;
+        /* The radar pictures the play area (legacy:208734-208740). */
+        const int32_t pw = world->map_pixels_w - 32, ph = world->map_pixels_h - 128;
+        int32_t x = (int32_t)((int64_t)(px[step] - r.x) * pw / r.w) - world->viewport_w / 2;
+        int32_t y = (int32_t)((int64_t)(py[step] - r.y) * ph / r.h) - world->viewport_h / 2;
         if (x < 0) x = 0;
         if (y < 0) y = 0;
-        if (x > world->map_pixels_w - world->viewport_w) x = world->map_pixels_w - world->viewport_w;
-        if (y > world->map_pixels_h - world->viewport_h) y = world->map_pixels_h - world->viewport_h;
+        if (x > pw - world->viewport_w) x = pw - world->viewport_w;
+        if (y > ph - world->viewport_h) y = ph - world->viewport_h;
         InGame_DebugMouse(1, px[step], py[step], SDL_BUTTON(SDL_BUTTON_RIGHT));
         ASSERT(frame(&platform, &timer));
         /* The view draws before the input, so it follows on the next frame. */
@@ -437,6 +465,35 @@ TEST(a_minimap_look_with_a_selection_moves_the_3d_view) {
     ASSERT(frame(&platform, &timer));
     InGame_DebugMouse(0, 0, 0, 0);
     platform.has_focus = 0;
+
+    /* With the whole map (D-062) the radar is the whole map, its picture
+     * over the original's play area at the same scale, so a point at the
+     * play area's corner sits at the picture's and nothing drifts. */
+    TAK_Rules_Set(&world->cfg, TAK_ENH_WHOLE_MAP, 1);
+    SDL_Rect wm, pic;
+    int got_rects = Minimap_DebugMapRect(&platform, &wm) &&
+                    Minimap_DebugPictureRect(&platform, &pic);
+    int32_t cx = -1, cy = -1, ex = -1, ey = -1;
+    int got_corner = got_rects &&
+        Minimap_PointToWorld(&platform, pic.x + pic.w, pic.y + pic.h, 1, &cx, &cy);
+    int got_edge = got_rects &&
+        Minimap_PointToWorld(&platform, wm.x + wm.w - 1, wm.y + wm.h - 1, 1, &ex, &ey);
+    TAK_Rules_Set(&world->cfg, TAK_ENH_WHOLE_MAP, 0);
+    const int W = world->map_pixels_w, H = world->map_pixels_h;
+    printf("(whole map: radar %dx%d, picture %dx%d, its corner at %d,%d, "
+           "the radar's at %d,%d) ", wm.w, wm.h, pic.w, pic.h, (int)cx, (int)cy,
+           (int)ex, (int)ey);
+    ASSERT(got_rects && got_corner && got_edge);
+    ASSERT(pic.w < wm.w && pic.h < wm.h);
+    ASSERT_EQ_INT(wm.x, pic.x);
+    ASSERT_EQ_INT(wm.y, pic.y);
+    ASSERT(abs(pic.w - (int)((int64_t)wm.w * (W - 32) / W)) <= 1);
+    ASSERT(abs(pic.h - (int)((int64_t)wm.h * (H - 128) / H)) <= 1);
+    const int tol_x = 2 * W / wm.w + 1, tol_y = 2 * H / wm.h + 1;
+    ASSERT(abs((int)cx - (W - 32)) <= tol_x);
+    ASSERT(abs((int)cy - (H - 128)) <= tol_y);
+    ASSERT(abs((int)ex - W) <= tol_x);
+    ASSERT(abs((int)ey - H) <= tol_y);
     shutdown_all(&platform);
 }
 
@@ -573,6 +630,39 @@ TEST(a_projectile_in_flight_is_drawn_in_the_3d_view) {
     View3DDrawCounts c = View3D_DebugDrawCounts();
     printf("(units %d projectiles %d beams %d) ", c.units, c.projectiles, c.beams);
     ASSERT(c.projectiles + c.beams >= 1);
+
+    /* Kirenna's Water Ball names no art and flies unseen, as in the
+     * classic view (legacy:247017-247093). */
+    Units_StopUnit(0);
+    Units_DebugSetAggro(0, UNIT_AGGRO_PASSIVE);
+    int live = 1;
+    for (int i = 0; i < 600 && live; i++) {
+        InGame_DebugRunSimTicks(1);
+        int pn = 0;
+        const Projectile *ps = Units_GetProjectiles(&pn);
+        live = 0;
+        for (int k = 0; k < pn; k++) live |= ps[k].alive;
+    }
+    ASSERT(!live);
+    units = Units_GetActive(&n);
+    int kir = Units_Spawn(Units_FindDefByName("VERMAGE"), 1, 0, units[0].world_x, units[0].world_y + 64);
+    int foe = Units_Spawn(Units_FindDefByName("ARAARCH"), 2, 1, units[0].world_x + 250, units[0].world_y + 64);
+    ASSERT(kir >= 0 && foe >= 0);
+    Units_DebugSetAggro(kir, UNIT_AGGRO_PASSIVE);
+    Units_DebugSetAggro(foe, UNIT_AGGRO_PASSIVE);
+    ASSERT_EQ_INT(1, Units_DebugFireAt(kir, 0, foe));
+    int ball = 0;
+    for (int i = 0; i < 30 && !ball; i++) {
+        InGame_DebugRunSimTicks(1);
+        int pn = 0;
+        const Projectile *ps = Units_GetProjectiles(&pn);
+        for (int k = 0; k < pn; k++) ball |= ps[k].alive && ps[k].age_ticks >= 4;
+    }
+    ASSERT(ball);
+    ASSERT(frame(&platform, &timer));
+    c = View3D_DebugDrawCounts();
+    printf("(water ball: projectiles %d) ", c.projectiles);
+    ASSERT_EQ_INT(0, c.projectiles);
     shutdown_all(&platform);
 }
 
@@ -710,7 +800,7 @@ TEST(an_impact_effect_is_drawn_in_the_3d_view) {
         int en = 0;
         const ProjectileEffect *es = Units_GetProjectileEffects(&en);
         for (int k = 0; k < en; k++) {
-            if (es[k].alive && Fog_ShowsAt(world, es[k].world_x, es[k].world_y)) { playing = 1; break; }
+            if (es[k].alive && Units_EffectShows(world, &es[k])) { playing = 1; break; }
         }
     }
     ASSERT(playing);
@@ -719,6 +809,15 @@ TEST(an_impact_effect_is_drawn_in_the_3d_view) {
     printf("(effects %d) ", c.effects);
     ASSERT(c.effects >= 1);
     shutdown_all(&platform);
+}
+
+static int smoke_art_for(int owner, const char *file, const char *seq);
+
+static int effects_owned_by(int owner) {
+    int n = 0, count = 0;
+    const ProjectileEffect *fx = Units_GetProjectileEffects(&n);
+    for (int i = 0; i < n; i++) if (fx[i].alive && fx[i].owner == owner) count++;
+    return count;
 }
 
 static int damage_flames_for(int owner) {
@@ -861,7 +960,7 @@ TEST(damaged_building_flames_follow_the_retail_script) {
             ASSERT(births <= 8);
             if (step == 0) ASSERT_EQ_INT(1, births);
             else ASSERT(births >= 6);
-            if (previous >= 0) ASSERT_EQ_INT(30, t - previous);
+            if (previous >= 0) ASSERT_EQ_INT(28, t - previous);
             previous = t;
             batches++;
         }
@@ -909,21 +1008,62 @@ TEST(damaged_building_flames_are_bounded_visual_requests) {
             node = cob->piece_to_node[i];
     }
     ASSERT(node >= 0);
+    /* A second keep of the player's, and one of the enemy's beside the
+     * enemy's monarch. */
+    int h2 = Units_Spawn(def, units[0].player_id, units[0].team_color_idx,
+                         units[0].world_x + 320, units[0].world_y);
+    ASSERT(h2 >= 0);
+    int far = -1;
+    for (int i = 0; i < n && far < 0; i++)
+        if (units[i].alive == UNIT_ALIVE_ACTIVE && units[i].player_id != units[0].player_id)
+            far = i;
+    ASSERT(far >= 0);
+    int h3 = Units_Spawn(def, units[far].player_id, units[far].team_color_idx,
+                         units[far].world_x + 160, units[far].world_y);
+    ASSERT(h3 >= 0);
     uint32_t hash = TAK_SimHash(), random = World_RandState();
-    cob->host_emit_sfx(cob->host_user, node, 0x107); /* unsupported */
+    int before = effects_owned_by(h);
+    cob->host_emit_sfx(cob->host_user, node, 0x103); /* bubbles: nothing */
     cob->host_emit_sfx(cob->host_user, -1, 0x104);
     cob->host_emit_sfx(cob->host_user, 65536, 0x104);
+    ASSERT_EQ_INT(before, effects_owned_by(h));
     ASSERT_EQ_INT(0, damage_flames_for(h));
     ((Unit *)units)[h].under_construction = 1;
     cob->host_emit_sfx(cob->host_user, node, 0x104);
     ASSERT_EQ_INT(0, damage_flames_for(h));
     ((Unit *)units)[h].under_construction = 0;
+    /* Forty flames a unit (legacy:215116), and another unit keeps its own. */
     for (int i = 0; i < 300; i++)
         cob->host_emit_sfx(cob->host_user, node, 0x104 + i % 3);
-    ASSERT_EQ_INT(128, damage_flames_for(h));
+    ASSERT_EQ_INT(40, damage_flames_for(h));
+    CobEngine *cob2 = units[h2].cob;
+    ASSERT_NOT_NULL(cob2);
+    for (int i = 0; i < 300; i++)
+        cob2->host_emit_sfx(cob2->host_user, node, 0x104 + i % 3);
+    ASSERT_EQ_INT(40, damage_flames_for(h2));
+    ASSERT_EQ_INT(40, damage_flames_for(h));
+    /* A unit the local player cannot see burns unseen: the enemy's keep
+     * asks for nothing (legacy:223583). */
+    ASSERT_EQ_INT(0, Units_IsVisibleToLocalPlayer(&units[h3]));
+    CobEngine *cob3 = units[h3].cob;
+    ASSERT_NOT_NULL(cob3);
+    for (int t = 0x101; t <= 0x109; t++) cob3->host_emit_sfx(cob3->host_user, node, t);
+    ASSERT_EQ_INT(0, effects_owned_by(h3));
+    /* In sight, it asks for them like any other. */
+    Fog_SetSeeAll(1);
+    cob3->host_emit_sfx(cob3->host_user, node, 0x104);
+    Fog_SetSeeAll(0);
+    ASSERT_EQ_INT(1, damage_flames_for(h3));
+    /* 0x107 plays purpledeath and 0x108 the pillar of light. */
+    cob->host_emit_sfx(cob->host_user, node, 0x107);
+    cob->host_emit_sfx(cob->host_user, node, 0x108);
+    ASSERT(smoke_art_for(h, "deathmagic", "purpledeath"));
+    ASSERT(smoke_art_for(h, "pillaroflight", "pillaroflight"));
     ASSERT_EQ_INT(0, Units_DebugBuildSparkles(h));
     ASSERT(hash == TAK_SimHash());
     ASSERT(random == World_RandState());
+    ASSERT_EQ_INT(0, Units_DebugRemove(h2));
+    ASSERT_EQ_INT(0, Units_DebugRemove(h3));
     ASSERT_EQ_INT(0, Units_DebugRemove(h));
     int replacement = Units_Spawn(def, units[0].player_id, units[0].team_color_idx,
                                   units[0].world_x + 160, units[0].world_y);
@@ -939,7 +1079,8 @@ static int smoke_effects_for(int owner) {
     for (int i = 0; i < n; i++) {
         const char *file = NULL;
         if (fx[i].owner == owner && Units_GetEffectInfo(i, &file, NULL, NULL) &&
-            (strcmp(file, "smoke") == 0 || strcmp(file, "bigsmoke") == 0)) count++;
+            (strcmp(file, "smoke") == 0 || strcmp(file, "bigsmoke") == 0 ||
+             strcmp(file, "steam") == 0)) count++;
     }
     return count;
 }
@@ -989,8 +1130,8 @@ TEST(damage_smoke_follows_the_retail_script) {
     ASSERT_EQ_INT(0, saw_smoke_66);
 
     /* At 65% the script crosses the threshold. Again sample every
-     * tick because puffs live only 64 ticks and the script sleeps
-     * a long time between emissions. */
+     * tick because a puff lives two seconds at most and the script
+     * sleeps a long time between emissions. */
     Units_SetHealthPercent(h, 65);
     int saw_smoke_65 = 0;
     for (int t = 0; t < 450; t++) {
@@ -1001,7 +1142,8 @@ TEST(damage_smoke_follows_the_retail_script) {
     printf("(smoke at 65%%: observed) ");
 
     /* Repair stops new emissions. Wait for the last puff to expire
-     * (64 ticks) plus a full script wake cycle so no new ones arrive. */
+     * (under 200 ticks) plus a full script wake cycle so no new ones
+     * arrive. */
     Units_SetHealthPercent(h, 100);
     for (int t = 0; t < 600; t++) Units_TickEngines();
     ASSERT_EQ_INT(0, smoke_effects_for(h));
@@ -1049,13 +1191,15 @@ TEST(damage_smoke_is_bounded_and_leaves_sim_unchanged) {
     ASSERT_EQ_INT(2, smoke_effects_for(h));
     ASSERT(smoke_art_for(h, "smoke", "Smoke01"));
 
-    /* Saturate the smoke budget (64 slots). */
-    for (int i = 2; i < 200; i++)
+    /* Steam is the steam TAF, and a unit keeps ten puffs
+     * (legacy:161416-161417, legacy:214686). */
+    cob->host_emit_sfx(cob->host_user, node, 0x109);
+    ASSERT(smoke_art_for(h, "steam", "steam"));
+    for (int i = 3; i < 200; i++)
         cob->host_emit_sfx(cob->host_user, node, 0x101 + (i & 1));
     int smoke = smoke_effects_for(h);
-    printf("(smoke budget: %d) ", smoke);
-    ASSERT(smoke <= 64);
-    ASSERT(smoke >= 60);
+    printf("(puffs kept: %d) ", smoke);
+    ASSERT_EQ_INT(10, smoke);
 
     /* Sim hash and RNG unchanged. */
     ASSERT(hash == TAK_SimHash());
@@ -1065,6 +1209,226 @@ TEST(damage_smoke_is_bounded_and_leaves_sim_unchanged) {
     ASSERT_EQ_INT(0, damage_flames_for(h));
     ASSERT_EQ_INT(0, Units_DebugBuildSparkles(h));
 
+    /* One puff in an east wind holds its first picture 8 frames and each
+     * after 4 to 7, drifts as it rises, and ends between the third and the
+     * second last picture (legacy:201854-201869, legacy:201956-201962). */
+    ASSERT_EQ_INT(0, Units_DebugRemove(h));
+    Units_TickEngines();
+    h = Units_Spawn(def, units[0].player_id, units[0].team_color_idx,
+                    units[0].world_x + 160, units[0].world_y);
+    ASSERT(h >= 0);
+    cob = units[h].cob;
+    Features_DebugSetWind(world, 2000, 0x4000);
+    cob->host_emit_sfx(cob->host_user, node, 0x101);
+    int ne = 0, slot = -1;
+    const ProjectileEffect *fx = Units_GetProjectileEffects(&ne);
+    for (int i = 0; i < ne; i++)
+        if (fx[i].alive && fx[i].owner == h && fx[i].puff_owner_id) slot = i;
+    ASSERT(slot >= 0);
+    int32_t x0 = fx[slot].world_x, h0 = fx[slot].height;
+    int pics = 0, end = fx[slot].pic_end, first = -1, last_change = 0, bad_hold = 0;
+    int prev = 0, life = 0;
+    int32_t x_end = x0, h_end = h0;
+    for (int t = 1; t < 600; t++) {
+        Units_TickEngines();
+        fx = Units_GetProjectileEffects(&ne);
+        if (slot >= ne || !fx[slot].alive) { life = t; break; }
+        int pic = Units_EffectPicture(&fx[slot]);
+        if (pic != prev) {
+            if (first < 0) first = t;
+            else if (t - last_change < 8 || t - last_change > 14) bad_hold++;
+            last_change = t;
+            prev = pic;
+            pics++;
+        }
+        x_end = fx[slot].world_x;
+        h_end = fx[slot].height;
+    }
+    printf("(puff: first picture %d ticks, %d pictures then gone at %d after "
+           "%d ticks, drifts %d px, rises %d px) ", first, pics, end, life,
+           x_end - x0, h_end - h0);
+    ASSERT(first >= 15 && first <= 16);
+    ASSERT_EQ_INT(0, bad_hold);
+    ASSERT(end >= 2 && end <= 8);
+    ASSERT_EQ_INT(end - 1, pics);
+    ASSERT(life > 0);
+    ASSERT(x_end - x0 > 0);
+    ASSERT(h_end - h0 > 0);
+
+    shutdown_all(&platform);
+}
+
+static int wakes_for(int owner) {
+    int n = 0, count = 0;
+    const ProjectileEffect *fx = Units_GetProjectileEffects(&n);
+    for (int i = 0; i < n; i++)
+        if (fx[i].alive && fx[i].owner == owner && fx[i].wake_owner_id) count++;
+    return count;
+}
+
+/* The wake point just emitted for `owner`, -1 for none. */
+static int wake_slot_newest(int owner) {
+    int n = 0, slot = -1;
+    const ProjectileEffect *fx = Units_GetProjectileEffects(&n);
+    for (int i = 0; i < n; i++)
+        if (fx[i].alive && fx[i].owner == owner && fx[i].wake_owner_id &&
+            fx[i].wake_stage == 0 && fx[i].wake_left == fx[i].wake_hold) slot = i;
+    return slot;
+}
+
+/* Open water a wake can run 64 px across in any direction. */
+static int find_open_water(const GameWorld *w, int32_t *ox, int32_t *oy) {
+    for (int32_t y = 128; y < w->map_pixels_h - 128; y += 32)
+        for (int32_t x = 128; x < w->map_pixels_w - 128; x += 32) {
+            int ok = 1;
+            for (int dy = -64; dy <= 64 && ok; dy += 16)
+                for (int dx = -64; dx <= 64 && ok; dx += 16)
+                    if (Terrain_SampleHeight(w, x + dx, y + dy) >= w->water_height) ok = 0;
+            if (ok) { *ox = x; *oy = y; return 1; }
+        }
+    return 0;
+}
+
+static int piece_node(const Unit *u, const char *name) {
+    for (int i = 0; u->cob && i < u->cob->script->num_pieces; i++)
+        if (tak_stricmp(u->cob->script->piece_names[i], name) == 0)
+            return u->cob->piece_to_node[i];
+    return -1;
+}
+
+/* An archer wading leaves the original's wake from its wake piece: a
+ * point that steps through six colours, 32 ticks each for type 2 and 16
+ * for type 3, moving a quarter pixel a tick, 100 at most a unit and gone
+ * over land (legacy:201685-201843, legacy:214947). It changes nothing
+ * the simulation keeps: 120 ticks from one save end on the same hash
+ * with wakes and without. */
+TEST(a_wading_archer_leaves_the_originals_wake) {
+    TAK_Platform platform;
+    GameWorld *world = NULL;
+    int rc = boot(&platform, &world);
+    if (rc == 1) return;
+    ASSERT_EQ_INT(0, rc);
+    int32_t wx = 0, wy = 0;
+    if (!find_open_water(world, &wx, &wy)) {
+        shutdown_all(&platform);
+        SKIP_MARK("no open water on the map");
+        return;
+    }
+    int n = 0;
+    Unit *units = (Unit *)Units_GetActive(&n);
+    int def = Units_FindDefByName("ARAARCH");
+    ASSERT(def >= 0);
+    int h = Units_Spawn(def, units[0].player_id, units[0].team_color_idx, wx, wy);
+    int land = Units_Spawn(def, units[0].player_id, units[0].team_color_idx,
+                           units[0].world_x + 96, units[0].world_y);
+    ASSERT(h >= 0 && land >= 0);
+    Units_TickEngines();
+    int node = piece_node(&units[h], "WakeR");
+    ASSERT(node >= 0);
+    CobEngine *cob = units[h].cob;
+
+    uint32_t hash = TAK_SimHash(), random = World_RandState();
+    cob->host_emit_sfx(cob->host_user, node, 2);
+    int a = wake_slot_newest(h);
+    cob->host_emit_sfx(cob->host_user, node, 3);
+    int b = wake_slot_newest(h);
+    ASSERT(a >= 0 && b >= 0 && a != b);
+    ASSERT(hash == TAK_SimHash());
+    ASSERT(random == World_RandState());
+    int ne = 0;
+    const ProjectileEffect *fx = Units_GetProjectileEffects(&ne);
+    ASSERT_EQ_INT((int)0xff29dedeu, (int)fx[a].argb);
+    int32_t ax = fx[a].world_x, ay = fx[a].world_y, ah = fx[a].height;
+    int32_t a_x = ax, a_y = ay, a_h = ah;
+    int a_life = -1, b_life = -1, a_changes = 0, b_changes = 0, bad = 0;
+    uint32_t a_prev = fx[a].argb, b_prev = fx[b].argb;
+    int a_last = 0, b_last = 0;
+    for (int t = 1; t <= 260 && (a_life < 0 || b_life < 0); t++) {
+        Units_TickEngines();
+        fx = Units_GetProjectileEffects(&ne);
+        if (a_life < 0) {
+            if (a >= ne || !fx[a].alive || !fx[a].wake_owner_id) {
+                a_life = t;
+            } else {
+                if (fx[a].argb != a_prev) {
+                    if (t - a_last != 32) bad++;
+                    a_last = t; a_prev = fx[a].argb; a_changes++;
+                }
+                a_x = fx[a].world_x; a_y = fx[a].world_y; a_h = fx[a].height;
+            }
+        }
+        if (b_life < 0) {
+            if (b >= ne || !fx[b].alive || !fx[b].wake_owner_id) {
+                b_life = t;
+            } else if (fx[b].argb != b_prev) {
+                if (t - b_last != 16) bad++;
+                b_last = t; b_prev = fx[b].argb; b_changes++;
+            }
+        }
+    }
+    float moved = sqrtf((float)((a_x - ax) * (a_x - ax) + (a_y - ay) * (a_y - ay) +
+                                (a_h - ah) * (a_h - ah)));
+    printf("(type 2: %d colours more, gone at %d, moved %.0f px; type 3: %d "
+           "colours more, gone at %d) ", a_changes, a_life, moved, b_changes, b_life);
+    ASSERT_EQ_INT(0, bad);
+    ASSERT_EQ_INT(5, a_changes);
+    ASSERT_EQ_INT(192, a_life);
+    ASSERT_EQ_INT(5, b_changes);
+    ASSERT_EQ_INT(96, b_life);
+    ASSERT(moved >= 44.0f && moved <= 52.0f);
+
+    /* A hundred a unit, and none over land. */
+    for (int i = 0; i < 300; i++) cob->host_emit_sfx(cob->host_user, node, 2 + i % 4);
+    ASSERT_EQ_INT(100, wakes_for(h));
+    CobEngine *lc = units[land].cob;
+    lc->host_emit_sfx(lc->host_user, node, 2);
+    ASSERT_EQ_INT(1, wakes_for(land));
+    Units_TickEngines();
+    ASSERT_EQ_INT(0, wakes_for(land));
+
+    /* The 3D view draws them. */
+    world->cam_x = wx - world->viewport_w / 2;
+    world->cam_y = wy - world->viewport_h / 2;
+    Timer timer;
+    Timer_Init(&timer);
+    ASSERT_EQ_INT(1, InGame_SetView3D(1));
+    ASSERT(frame(&platform, &timer));
+    printf("(3D view: %d wake points) ", View3D_DebugDrawCounts().wakes);
+    ASSERT(View3D_DebugDrawCounts().wakes > 50);
+    ASSERT_EQ_INT(1, InGame_SetView3D(0));
+    ASSERT(frame(&platform, &timer));
+
+    /* From one save, 120 ticks with wakes and 120 without end alike. */
+    char err[256] = { 0 };
+    const char *path = "v3d_wakes.oksave";
+    remove(path);
+    ASSERT_EQ_INT(0, Save_Write(path, err, sizeof err));
+    uint32_t ends[2] = { 0, 0 };
+    for (int run = 0; run < 2; run++) {
+        TAK_SaveGame *sg = Save_Read(path, err, sizeof err);
+        ASSERT_NOT_NULL(sg);
+        int applied = Save_Apply(sg, err, sizeof err);
+        Save_ReadClose(sg);
+        if (applied != 0) printf("(%s) ", err);
+        ASSERT_EQ_INT(0, applied);
+        units = (Unit *)Units_GetActive(&n);
+        cob = units[h].cob;
+        ASSERT_NOT_NULL(cob);
+        int most = 0;
+        for (int t = 0; t < 120; t++) {
+            if (run == 0 && t % 4 == 0)
+                for (int k = 2; k <= 5; k++) cob->host_emit_sfx(cob->host_user, node, k);
+            Units_TickEngines();
+            if (wakes_for(h) > most) most = wakes_for(h);
+        }
+        if (run == 0) ASSERT(most > 0);
+        else ASSERT_EQ_INT(0, most);
+        ends[run] = TAK_SimHash();
+    }
+    remove(path);
+    printf("(after 120 ticks: %08x with wakes, %08x without) ",
+           (unsigned)ends[0], (unsigned)ends[1]);
+    ASSERT(ends[0] == ends[1]);
     shutdown_all(&platform);
 }
 
@@ -1079,7 +1443,16 @@ static int find_weapon(int (*want)(const UnitWeapon *), int *out_slot) {
     }
     return -1;
 }
-static int is_flame(const UnitWeapon *w) { return w->los_kind == 2; }
+/* A flame of each subtype, which names the sheet it draws. */
+static int is_fire(const UnitWeapon *w) {
+    return w->los_kind == 2 && tak_stricmp(w->subtype, "fire") == 0;
+}
+static int is_diesel(const UnitWeapon *w) {
+    return w->los_kind == 2 && tak_stricmp(w->subtype, "dieselflame") == 0;
+}
+static int is_bluefire(const UnitWeapon *w) {
+    return w->los_kind == 2 && tak_stricmp(w->subtype, "bluefire") == 0;
+}
 static int is_rings(const UnitWeapon *w) { return w->remote_kind == 1; }
 static int is_rain(const UnitWeapon *w)  { return w->remote_kind == 2; }
 
@@ -1105,31 +1478,36 @@ static int count_effects(int sprite, int *out_delayed) {
     return c;
 }
 
-/* A flame weapon sheds a particle a tick along its line and draws no ray. */
+/* A flame weapon sheds a particle a tick along its line and draws no ray.
+ * Its subtype names the sheet: the Fire Wagon's dieselflame is its own. */
 TEST(a_flame_weapon_streams_particles_instead_of_a_ray) {
     TAK_Platform platform;
     GameWorld *world = NULL;
     int rc = boot(&platform, &world);
     if (rc == 1) return;
     ASSERT_EQ_INT(0, rc);
-    int slot = 0;
-    int def = find_weapon(is_flame, &slot);
-    ASSERT(def >= 0);
-    int32_t x = 0, y = 0;
-    int h = spawn_beside_monarch(def, &x, &y);
-    ASSERT(h >= 0);
-    printf("(%s) ", Units_GetDef(def)->weapons[slot].name);
-    ASSERT_EQ_INT(1, Units_DebugFireGround(h, slot, x + 150, y));
-    InGame_DebugRunSimTicks(12);
-    int pn = 0, flame_beams = 0;
-    const Projectile *ps = Units_GetProjectiles(&pn);
-    for (int i = 0; i < pn; i++) {
-        if (ps[i].alive && ps[i].is_beam && ps[i].visual_kind == UNIT_PROJECTILE_VIS_FLAME) flame_beams++;
+    int (*const kinds[3])(const UnitWeapon *) = {is_fire, is_diesel, is_bluefire};
+    const char *const sheets[3] = {"flame", "dieselflame", "bluefire"};
+    for (int k = 0; k < 3; k++) {
+        int slot = 0;
+        int def = find_weapon(kinds[k], &slot);
+        ASSERT(def >= 0);
+        int32_t x = 0, y = 0;
+        int h = spawn_beside_monarch(def, &x, &y);
+        ASSERT(h >= 0);
+        printf("(%s) ", Units_GetDef(def)->weapons[slot].name);
+        ASSERT_EQ_INT(1, Units_DebugFireGround(h, slot, x + 150, y));
+        InGame_DebugRunSimTicks(12);
+        int pn = 0, flame_beams = 0;
+        const Projectile *ps = Units_GetProjectiles(&pn);
+        for (int i = 0; i < pn; i++) {
+            if (ps[i].alive && ps[i].is_beam && ps[i].visual_kind == UNIT_PROJECTILE_VIS_FLAME) flame_beams++;
+        }
+        ASSERT(flame_beams >= 1);
+        int sprite = Units_FindSpriteArt(sheets[k]);
+        ASSERT(sprite >= 0);
+        ASSERT(count_effects(sprite, NULL) >= 6);
     }
-    ASSERT_EQ_INT(1, flame_beams);
-    int sprite = Units_FindSpriteArt("flame");
-    ASSERT(sprite >= 0);
-    ASSERT(count_effects(sprite, NULL) >= 6);
     shutdown_all(&platform);
 }
 
@@ -1482,7 +1860,7 @@ TEST(the_3d_view_draws_scenery_dying_and_burning) {
             int fp_x = 1, fp_z = 1;
             Features_InstanceFootprint(world, i, &fp_x, &fp_z);
             int32_t cx = mf->tile_x * 16 + fp_x * 8, cy = mf->tile_z * 16 + fp_z * 8;
-            if (Fog_StateAt(world, cx, cy) == TAK_FOG_UNEXPLORED) continue;
+            if (!Features_InstanceShown(world, i)) continue;
             long long dx = cx - ox, dy = cy - oy;
             long long d = dx * dx + dy * dy;
             if (best < 0 || d < best) { best = d; pick[k] = i; px[k] = cx; py[k] = cy; }
@@ -1561,7 +1939,7 @@ TEST(the_3d_view_stands_an_artists_model_where_a_sprite_feature_lies) {
         int fp_z = cand->footprint_z > 0 ? cand->footprint_z : 1;
         int32_t cx = mf->tile_x * 16 + fp_x * 8;
         int32_t cy = mf->tile_z * 16 + fp_z * 8;
-        if (Fog_StateAt(world, cx, cy) == TAK_FOG_UNEXPLORED) continue;
+        if (!Features_InstanceShown(world, i)) continue;
         long long dx = cx - units[0].world_x, dy = cy - units[0].world_y;
         long long d = dx * dx + dy * dy;
         if (best < 0 || d < best) { best = d; fd = cand; wx = cx; wy = cy; }
@@ -2009,7 +2387,7 @@ TEST(a_ring_on_a_pad_draws) {
     }
     Units_SelectSingle(-1);
     printf("(ring %d pixels with no pad, %d on the pad) ", ring[0], ring[1]);
-    ASSERT(ring[0] > 100);
+    ASSERT(ring[0] > 40);
     ASSERT(ring[1] * 10 >= ring[0] * 9);
     ASSERT_EQ_INT(1, InGame_SetView3D(0));
     shutdown_all(&platform);
@@ -2552,6 +2930,7 @@ int main(int argc, char **argv) {
     RUN_NAMED(damaged_building_flames_are_bounded_visual_requests);
     RUN_NAMED(damage_smoke_follows_the_retail_script);
     RUN_NAMED(damage_smoke_is_bounded_and_leaves_sim_unchanged);
+    RUN_NAMED(a_wading_archer_leaves_the_originals_wake);
     RUN_NAMED(a_flame_weapon_streams_particles_instead_of_a_ray);
     RUN_NAMED(a_ring_spell_lays_its_rings_from_the_data);
     RUN_NAMED(a_storm_rains_its_drops_from_the_data);

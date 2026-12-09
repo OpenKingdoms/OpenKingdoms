@@ -10,6 +10,7 @@
 #include "test_framework.h"
 #include "tak_net_protocol.h"
 #include "tak_bytes.h"
+#include "tak_rules.h"
 
 #include <string.h>
 
@@ -128,6 +129,35 @@ TEST(hello_round_trips) {
 /* Protocol 4 names the mod set after the access key. A greeting of 3
  * or less is the 129 bytes it always was, and each version is held to
  * its own length, so neither form passes for the other. */
+/* Protocol 8 adds the host's game folder models after the mod sets, and
+ * every shorter form still reads. */
+TEST(room_list_carries_game_folder_models_from_protocol_eight) {
+    TAK_MsgRoomList a, b;
+    memset(&a, 0, sizeof(a));
+    a.count = 2;
+    for (int i = 0; i < 2; i++) {
+        a.room[i].room_id = (uint32_t)(i + 1);
+        a.room[i].host_ping_ms = (uint16_t)(50 + i);
+        a.room[i].content_hash = 0xc0de000000000000ull + (uint64_t)i;
+    }
+    a.room[1].loose_models = 20;
+    a.room[1].loose_hash = 0x0b1ec75ull;
+    TAK_NetFrame f;
+    size_t n8 = TAK_Msg_RoomListEncodeV(&a, 8, buf, sizeof(buf));
+    ASSERT_EQ_INT((int)(TAK_NET_FRAME_HEADER + 2 + 2 * 175 + 2 * 2 + 2 * 56 + 2 * 10), (int)n8);
+    ASSERT_EQ_INT((int)n8, (int)TAK_Msg_RoomListEncode(&a, buf2, sizeof(buf2)));
+    ASSERT_EQ_INT(0, TAK_Net_Split(buf, n8, &f));
+    ASSERT_EQ_INT(0, TAK_Msg_RoomListDecode(&b, f.payload, f.payload_len));
+    ASSERT(memcmp(&a, &b, sizeof(a)) == 0);
+    ASSERT_EQ_INT(3, accepted_truncations(buf, n8));
+
+    char line[TAK_NET_CHAT_MAX];
+    TAK_Net_ModelFolderAdvice(line, sizeof line, NULL, 0, 20);
+    ASSERT_EQ_STR("The host's game folder has 20 models in objects3d that yours does "
+                  "not. Both players need the same files: both include the objects3d "
+                  "folder, or both leave it out.", line);
+}
+
 TEST(hello_names_the_mod_set_from_protocol_four_and_not_before) {
     TAK_MsgHello a, b;
     memset(&a, 0, sizeof(a));
@@ -271,12 +301,124 @@ TEST(room_state_round_trips_all_eight_slots) {
     ASSERT_EQ_INT(0, TAK_Net_Split(buf, n, &f));
     ASSERT_EQ_INT(0, TAK_Msg_RoomStateDecode(&b, f.payload, f.payload_len));
     ASSERT(memcmp(&a, &b, sizeof(a)) == 0);
-    /* The protocol 1 and 2 forms are the only shorter ones that read. */
+    /* The protocol 1, 2 and 5 forms are the only shorter ones that read. */
     ASSERT_EQ_INT((int)(n - TAK_NET_FRAME_HEADER - TAK_NET_SEATS -
-                        2 * TAK_NET_NAME_MAX),
+                        2 * TAK_NET_NAME_MAX - (TAK_NET_SEATS + 1)),
                   first_accepted_truncation(buf, n));
-    ASSERT_EQ_INT(2, accepted_truncations(buf, n));
+    ASSERT_EQ_INT(3, accepted_truncations(buf, n));
     ASSERT(accepts_trailing(buf, n) == 0);
+}
+
+/* Protocol 11 adds each seat's word on the map and the host's, after the
+ * watchers. An older client is written what it always was. */
+TEST(room_state_carries_the_maps_share_from_protocol_eleven_and_not_before) {
+    TAK_MsgRoomState a, b;
+    for (int watchers = 0; watchers <= 2; watchers++) {
+        memset(&a, 0, sizeof(a));
+        a.room_id = 4;
+        a.seat_count = TAK_NET_SEATS;
+        a.watchers = (uint8_t)watchers;
+        for (int w = 0; w < watchers; w++) strcpy(a.watcher_name[w], w ? "Elm" : "Yew");
+        for (int i = 0; i < TAK_NET_SEATS; i++) {
+            a.slot[i].kind = i < 3 ? TAK_NSLOT_HUMAN : TAK_NSLOT_EMPTY;
+            a.slot[i].start_pos = (uint8_t)i;
+        }
+        a.slot[1].map_state = 40;
+        a.slot[2].map_state = TAK_MAPSTATE_FAILED;
+        a.map_share = TAK_MAPSHARE_OFFERED;
+        uint8_t v10[1024], v11[1024];
+        size_t n10 = TAK_Msg_RoomStateEncodeV(&a, 10, v10, sizeof v10);
+        size_t n11 = TAK_Msg_RoomStateEncodeV(&a, 11, v11, sizeof v11);
+        ASSERT(n10 > 0);
+        ASSERT_EQ_INT((int)(n10 + TAK_NET_SEATS + 1), (int)n11);
+        ASSERT(memcmp(v10 + TAK_NET_FRAME_HEADER, v11 + TAK_NET_FRAME_HEADER,
+                      n10 - TAK_NET_FRAME_HEADER) == 0);
+        TAK_NetFrame f;
+        ASSERT_EQ_INT(0, TAK_Net_Split(v11, n11, &f));
+        ASSERT_EQ_INT(0, TAK_Msg_RoomStateDecode(&b, f.payload, f.payload_len));
+        ASSERT(memcmp(&a, &b, sizeof(a)) == 0);
+        /* 10 reads back with nothing said of the map. */
+        ASSERT_EQ_INT(0, TAK_Net_Split(v10, n10, &f));
+        ASSERT_EQ_INT(0, TAK_Msg_RoomStateDecode(&b, f.payload, f.payload_len));
+        ASSERT_EQ_INT(TAK_MAPSHARE_UNKNOWN, b.map_share);
+        ASSERT_EQ_INT(0, b.slot[1].map_state);
+        ASSERT_EQ_INT(2, b.slot[2].start_pos);
+        ASSERT_EQ_STR(watchers ? "Yew" : "", b.watcher_name[0]);
+    }
+}
+
+/* A request names a whole piece, and a piece is the whole of the one it
+ * answers, so neither end can be fed a part of one or more than one. */
+TEST(map_requests_and_pieces_round_trip_and_are_whole_or_refused) {
+    TAK_MsgMapRequest q, q2;
+    memset(&q, 0, sizeof q);
+    q.client_id = 7;
+    for (int i = 0; i < TAK_NET_FINGERPRINT_BYTES; i++) q.fingerprint[i] = (uint8_t)(i * 5 + 1);
+    q.offset = 3 * TAK_NET_MAP_CHUNK;
+    size_t n = TAK_Msg_MapRequestEncode(&q, buf, sizeof(buf));
+    ASSERT(n > 0);
+    TAK_NetFrame f;
+    ASSERT_EQ_INT(0, TAK_Net_Split(buf, n, &f));
+    ASSERT_EQ_INT(TAK_MSG_MAP_REQUEST, f.type);
+    ASSERT_EQ_INT(0, TAK_Msg_MapRequestDecode(&q2, f.payload, f.payload_len));
+    ASSERT(memcmp(&q, &q2, sizeof q) == 0);
+    ASSERT_EQ_INT(-1, first_accepted_truncation(buf, n));
+    ASSERT(accepts_trailing(buf, n) == 0);
+    /* Part way into a piece, or past the largest map, is not a piece. */
+    tak_put_u32(buf + n - 4, 5);
+    ASSERT(TAK_Net_Validate(buf, n) != 0);
+    tak_put_u32(buf + n - 4, TAK_NET_MAP_MAX);
+    ASSERT(TAK_Net_Validate(buf, n) != 0);
+    q.offset = 5;
+    ASSERT_EQ_INT(0, (int)TAK_Msg_MapRequestEncode(&q, buf, sizeof(buf)));
+
+    static uint8_t piece[TAK_NET_MAP_CHUNK];
+    for (uint32_t i = 0; i < TAK_NET_MAP_CHUNK; i++) piece[i] = (uint8_t)(i * 13u);
+    TAK_MsgMapData d, d2;
+    memset(&d, 0, sizeof d);
+    d.client_id = 9;
+    memcpy(d.fingerprint, q.fingerprint, sizeof d.fingerprint);
+    d.total = 2 * TAK_NET_MAP_CHUNK + 100;
+    d.offset = 2 * TAK_NET_MAP_CHUNK;
+    d.len = 100;
+    d.data = piece;
+    n = TAK_Msg_MapDataEncode(&d, buf, sizeof(buf));
+    ASSERT(n > 0);
+    ASSERT_EQ_INT(0, TAK_Net_Split(buf, n, &f));
+    ASSERT_EQ_INT(0, TAK_Msg_MapDataDecode(&d2, f.payload, f.payload_len));
+    ASSERT_EQ_INT(9, (int)d2.client_id);
+    ASSERT_EQ_INT((int)d.total, (int)d2.total);
+    ASSERT_EQ_INT(100, d2.len);
+    ASSERT(d2.data >= buf && d2.data < buf + n);
+    ASSERT(memcmp(d2.data, piece, 100) == 0);
+    ASSERT_EQ_INT(-1, first_accepted_truncation(buf, n));
+    ASSERT(accepts_trailing(buf, n) == 0);
+
+    /* A whole piece fits a frame. */
+    d.offset = 0;
+    d.len = TAK_NET_MAP_CHUNK;
+    ASSERT(TAK_Msg_MapDataEncode(&d, buf, sizeof(buf)) > 0);
+    /* Short of the piece, past the map, or bigger than any map. */
+    d.len = TAK_NET_MAP_CHUNK - 1;
+    ASSERT_EQ_INT(0, (int)TAK_Msg_MapDataEncode(&d, buf, sizeof(buf)));
+    d.offset = 2 * TAK_NET_MAP_CHUNK;
+    d.len = 99;
+    ASSERT_EQ_INT(0, (int)TAK_Msg_MapDataEncode(&d, buf, sizeof(buf)));
+    d.offset = 3 * TAK_NET_MAP_CHUNK;
+    d.len = 0;
+    ASSERT_EQ_INT(0, (int)TAK_Msg_MapDataEncode(&d, buf, sizeof(buf)));
+    d.total = TAK_NET_MAP_MAX + 1;
+    d.offset = 0;
+    d.len = TAK_NET_MAP_CHUNK;
+    ASSERT_EQ_INT(0, (int)TAK_Msg_MapDataEncode(&d, buf, sizeof(buf)));
+    /* A total of 0 is the host saying no, and carries nothing. */
+    d.total = 0;
+    d.len = 0;
+    n = TAK_Msg_MapDataEncode(&d, buf, sizeof(buf));
+    ASSERT(n > 0);
+    ASSERT_EQ_INT(0, TAK_Net_Validate(buf, n));
+    d.len = 1;
+    ASSERT_EQ_INT(0, (int)TAK_Msg_MapDataEncode(&d, buf, sizeof(buf)));
 }
 
 /* Protocol 5 names the watchers after the starts. A client of 2 to 4 is
@@ -474,8 +616,6 @@ TEST(room_list_carries_mod_sets_from_protocol_four_and_not_before) {
     TAK_NetFrame f;
     size_t n4 = TAK_Msg_RoomListEncodeV(&a, 4, buf, sizeof(buf));
     ASSERT_EQ_INT((int)(TAK_NET_FRAME_HEADER + 2 + 3 * 175 + 3 * 2 + 3 * 56), (int)n4);
-    ASSERT_EQ_INT((int)n4, (int)TAK_Msg_RoomListEncode(&a, buf2, sizeof(buf2)));
-    ASSERT(memcmp(buf, buf2, n4) == 0);
     ASSERT_EQ_INT(0, TAK_Net_Split(buf, n4, &f));
     ASSERT_EQ_INT(0, TAK_Msg_RoomListDecode(&b, f.payload, f.payload_len));
     ASSERT(memcmp(&a, &b, sizeof(a)) == 0);
@@ -543,6 +683,112 @@ TEST(start_game_and_load_messages_round_trip) {
     /* A seat outside the table is refused. */
     buf[TAK_NET_FRAME_HEADER + 1] = TAK_NET_SEATS;
     ASSERT(TAK_Net_Validate(buf, n) != 0);
+}
+
+/* The enhancements ride in the high half of the options word, so the
+ * relay passes them untouched and every seat builds the same rules. A
+ * host game locked to its rules refuses a room on others, with why. */
+TEST(a_room_carries_its_enhancements_and_a_locked_host_refuses_other_rules) {
+    /* The registry: stable ids under the wire's limit, unique keys and
+     * room bits, each at 16 plus its id but remastered's old one, and no
+     * local row before the accessor reads one (tak_rules.h). */
+    uint32_t seen = 0, bits = 0;
+    for (int i = 0; i < TAK_Rules_Count(); i++) {
+        const TAK_EnhInfo *e = TAK_Rules_At(i);
+        ASSERT((unsigned)e->id < (unsigned)TAK_ENH_ID_END);
+        ASSERT((seen & (1u << (unsigned)e->id)) == 0);
+        seen |= 1u << (unsigned)e->id;
+        ASSERT_EQ_INT((int)(e->id == TAK_ENH_REMASTERED ? TAK_ROOMOPT_REMASTERED
+                            : 1u << (TAK_ROOMOPT_ENH_SHIFT + (unsigned)e->id)), (int)e->room_bit);
+        ASSERT((bits & e->room_bit) == 0);
+        bits |= e->room_bit;
+        ASSERT_EQ_INT(TAK_ENH_SIM, e->scope);
+        ASSERT(TAK_Rules_ByKey(e->key) == e);
+        ASSERT(e->deviation && e->owner && e->description[0]);
+    }
+    uint32_t all = TAK_Rules_KnownMask();
+    ASSERT_EQ_INT((int)seen, (int)all);
+    ASSERT_EQ_INT(0, (int)TAK_Rules_PresetMask(TAK_PRESET_CLASSIC));
+    ASSERT_EQ_INT((int)all, (int)TAK_Rules_PresetMask(TAK_PRESET_ENHANCED));
+    ASSERT_EQ_INT(TAK_PRESET_CLASSIC, TAK_Rules_PresetOf(0, all));
+    ASSERT_EQ_INT(TAK_PRESET_ENHANCED, TAK_Rules_PresetOf(all, all));
+
+    /* Specs: a preset, keys in any case, and a word that is neither. */
+    uint32_t m = 99;
+    char why[160];
+    ASSERT_EQ_INT(0, TAK_Rules_Parse("Enhanced", &m, why, sizeof why));
+    ASSERT_EQ_INT((int)all, (int)m);
+    ASSERT_EQ_INT(0, TAK_Rules_Parse(" SIGHT.true_3d, ", &m, why, sizeof why));
+    ASSERT_EQ_INT((int)(1u << TAK_ENH_TRUE_3D_SIGHT), (int)m);
+    ASSERT_EQ_INT(0, TAK_Rules_Parse(NULL, &m, why, sizeof why));
+    ASSERT_EQ_INT(0, (int)m);
+    ASSERT_EQ_INT(-1, TAK_Rules_Parse("classic,sight.fog", &m, why, sizeof why));
+    ASSERT(strstr(why, "sight.fog") != NULL);
+    char spec[64];
+    TAK_Rules_Format(all, spec, sizeof spec);
+    ASSERT_EQ_STR("Enhanced", spec);
+    TAK_Rules_Format(0, spec, sizeof spec);
+    ASSERT_EQ_STR("Classic", spec);
+
+    /* START_GAME carries the mask beside the original's own bits. */
+    TAK_MsgStartGame a, b;
+    memset(&a, 0, sizeof a);
+    strcpy(a.map_name, "Bleak Hollow");
+    a.turn_ticks = TAK_NET_TURN_TICKS;
+    a.options = TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_MAP_SCRIPT | TAK_Rules_ToRoomOptions(all);
+    size_t n = TAK_Msg_StartGameEncode(&a, buf, sizeof(buf));
+    TAK_NetFrame f;
+    ASSERT_EQ_INT(0, TAK_Net_Split(buf, n, &f));
+    ASSERT_EQ_INT(0, TAK_Msg_StartGameDecode(&b, f.payload, f.payload_len));
+    ASSERT_EQ_INT((int)all, (int)TAK_Rules_FromRoomOptions(b.options));
+    ASSERT_EQ_INT((int)(TAK_ROOMOPT_LINE_OF_SIGHT | TAK_ROOMOPT_MAP_SCRIPT),
+                  (int)(b.options & ~TAK_Rules_RoomBits()));
+    /* Remastered keeps the bit older builds, the relay's pages and the
+     * ledger know, both ways, and its id's own slot is never a rule. */
+    uint32_t rem = 1u << TAK_ENH_REMASTERED;
+    ASSERT_EQ_INT((int)TAK_ROOMOPT_REMASTERED, (int)TAK_Rules_ToRoomOptions(rem));
+    ASSERT(b.options & TAK_ROOMOPT_REMASTERED);
+    ASSERT_EQ_INT((int)rem, (int)TAK_Rules_FromRoomOptions(TAK_ROOMOPT_REMASTERED |
+                                                           TAK_ROOMOPT_LINE_OF_SIGHT));
+    ASSERT_EQ_INT(-1, TAK_Rules_Check(TAK_Rules_FromRoomOptions(
+        1u << (TAK_ROOMOPT_ENH_SHIFT + TAK_ENH_REMASTERED)), why, sizeof why));
+
+    /* An open lobby plays any room it knows the rules of. */
+    uint32_t classic_room = TAK_ROOMOPT_LINE_OF_SIGHT;
+    uint32_t enhanced_room = classic_room | TAK_Rules_ToRoomOptions(all);
+    uint32_t unknown_room = classic_room | (1u << (TAK_ROOMOPT_ENH_SHIFT + TAK_ENH_ID_LIMIT - 1));
+    ASSERT_EQ_INT(0, TAK_Rules_RoomRefusal(classic_room, why, sizeof why));
+    ASSERT_EQ_INT(0, TAK_Rules_RoomRefusal(enhanced_room, why, sizeof why));
+    ASSERT_EQ_INT(-1, TAK_Rules_RoomRefusal(unknown_room, why, sizeof why));
+    ASSERT(strstr(why, "does not have") != NULL);
+    ASSERT_EQ_INT(-1, TAK_Rules_Check(TAK_Rules_FromRoomOptions(unknown_room), why, sizeof why));
+
+    /* A host game locked to Enhanced: its lobby starts there whatever was
+     * kept, and a Classic room is refused in words a player reads. Read
+     * first and reset, so no failure leaves the host locked. */
+    int bad = TAK_Rules_SetHost("Enhanced, sight.none", 1, why, sizeof why);
+    int locked_by_bad = TAK_Rules_HostLocked();
+    int set = TAK_Rules_SetHost("Enhanced", 1, why, sizeof why);
+    uint32_t locked_start = TAK_Rules_LobbyStart("Classic");
+    int same_refused = TAK_Rules_RoomRefusal(enhanced_room, why, sizeof why);
+    int refused = TAK_Rules_RoomRefusal(classic_room, why, sizeof why);
+    char said[160];
+    snprintf(said, sizeof said, "%s", why);
+    /* Left open, the host's choice is only where a fresh lobby starts. */
+    (void)TAK_Rules_SetHost("Enhanced", 0, why, sizeof why);
+    uint32_t fresh = TAK_Rules_LobbyStart(""), kept = TAK_Rules_LobbyStart("Classic");
+    int open_refused = TAK_Rules_RoomRefusal(classic_room, why, sizeof why);
+    ASSERT_EQ_INT(0, TAK_Rules_SetHost("Classic", 0, why, sizeof why));
+    ASSERT_EQ_INT(-1, bad);
+    ASSERT_EQ_INT(0, locked_by_bad);
+    ASSERT_EQ_INT(0, set);
+    ASSERT_EQ_INT((int)all, (int)locked_start);
+    ASSERT_EQ_INT(0, same_refused);
+    ASSERT_EQ_INT(-1, refused);
+    ASSERT_EQ_STR("That game plays the Classic rules. This game plays only Enhanced.", said);
+    ASSERT_EQ_INT((int)all, (int)fresh);
+    ASSERT_EQ_INT(0, (int)kept);
+    ASSERT_EQ_INT(0, open_refused);
 }
 
 /* ── Commands and turns ─────────────────────────────────────────────── */
@@ -848,6 +1094,8 @@ TEST(every_reject_reason_has_text) {
         const char *s = TAK_Net_RejectText((uint8_t)i);
         ASSERT_NOT_NULL(s);
         ASSERT(s[0] != '\0');
+        /* Whole in a REJECT's text field. */
+        ASSERT(strlen(s) < TAK_NET_TEXT_MAX);
     }
     ASSERT_EQ_STR("The game is full.", TAK_Net_RejectText(TAK_REJECT_GAME_FULL));
     /* Reason 8 is the one the reference pins: a build mismatch asks for a
@@ -884,6 +1132,19 @@ TEST(random_and_mutated_frames_never_crash_the_parser) {
     strcpy(jr.code, "ABC234");
     seed_len[seeds] = TAK_Msg_JoinRoomEncode(&jr, seed[seeds], sizeof(seed[0]));
     seeds++;
+    TAK_MsgMapRequest mq;
+    memset(&mq, 0, sizeof(mq));
+    mq.offset = TAK_NET_MAP_CHUNK;
+    seed_len[seeds] = TAK_Msg_MapRequestEncode(&mq, seed[seeds], sizeof(seed[0]));
+    seeds++;
+    static const uint8_t piece[40] = { 1, 2, 3 };
+    TAK_MsgMapData md;
+    memset(&md, 0, sizeof(md));
+    md.total = 40;
+    md.len = 40;
+    md.data = piece;
+    seed_len[seeds] = TAK_Msg_MapDataEncode(&md, seed[seeds], sizeof(seed[0]));
+    seeds++;
 
     int accepted = 0;
     for (int iter = 0; iter < 200000; iter++) {
@@ -916,13 +1177,17 @@ int main(void) {
     RUN(an_unterminated_text_field_comes_back_terminated);
     RUN(welcome_reject_and_ping_round_trip);
     RUN(room_state_round_trips_all_eight_slots);
+    RUN(room_state_carries_the_maps_share_from_protocol_eleven_and_not_before);
+    RUN(map_requests_and_pieces_round_trip_and_are_whole_or_refused);
     RUN(room_state_and_start_game_speak_protocol_one_without_the_starts);
     RUN(room_state_names_its_watchers_from_protocol_five_and_not_before);
     RUN(room_list_refuses_more_rooms_than_the_cap);
     RUN(room_list_carries_host_pings_from_protocol_three_and_not_before);
     RUN(room_list_carries_mod_sets_from_protocol_four_and_not_before);
+    RUN(room_list_carries_game_folder_models_from_protocol_eight);
     RUN(hello_names_the_mod_set_from_protocol_four_and_not_before);
     RUN(start_game_and_load_messages_round_trip);
+    RUN(a_room_carries_its_enhancements_and_a_locked_host_refuses_other_rules);
     RUN(cmd_round_trips_and_points_into_the_frame);
     RUN(cmd_refuses_a_zero_length_or_oversized_command);
     RUN(an_empty_turn_is_seven_bytes_and_carries_a_run);

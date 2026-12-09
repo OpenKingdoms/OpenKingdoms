@@ -42,7 +42,8 @@ int TAK_CommandTypeTakesUnits(unsigned type) {
 }
 
 int TAK_ConsoleCodeNeedsRoom(unsigned code) {
-    return code > (unsigned)TAK_CODE_NONE && code < (unsigned)TAK_CODE_SHARE_LIMIT;
+    return (code > (unsigned)TAK_CODE_NONE && code < (unsigned)TAK_CODE_SHARE_LIMIT) ||
+           code == (unsigned)TAK_CODE_UNIT || code == (unsigned)TAK_CODE_AI;
 }
 
 void TAK_CommandBuffer_Init(TAK_CommandBuffer *buf, uint32_t sequence) {

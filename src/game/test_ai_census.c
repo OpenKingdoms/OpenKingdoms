@@ -142,6 +142,19 @@ const UnitDef *Units_GetDef(int idx) {
 }
 int Units_GetDefCount(void) { return MOCK_DEFS; }
 
+/* As units.c counts it: the seat's live units of the type, frames too. */
+int Units_TypeCapReached(int player_id, int def_idx) {
+    if (def_idx < 0 || def_idx >= MOCK_DEFS || g_defs[def_idx].total_allowed == 0)
+        return 0;
+    if (g_defs[def_idx].total_allowed < 0) return 1;
+    int n = 0;
+    for (int i = 0; i < g_unit_count; i++)
+        n += g_units[i].player_id == player_id && g_units[i].def_idx == def_idx &&
+             (g_units[i].alive == UNIT_ALIVE_ACTIVE ||
+              g_units[i].alive == UNIT_ALIVE_TRANSPORTED);
+    return n >= g_defs[def_idx].total_allowed;
+}
+
 GameWorld *World_Get(void) { return (GameWorld *)g_world; }
 
 const Unit *Units_GetActive(int *out_count) {
@@ -205,6 +218,10 @@ int Units_PlayersAreEnemies(int a, int b) {
     return ta != tb;
 }
 
+/* No neutral seat and no order list here: they are a campaign's. */
+int Units_HoldsFireOn(int attacker, int target) { (void)attacker; (void)target; return 0; }
+int MissionOrders_Holds(int handle) { (void)handle; return 0; }
+
 int Units_CanAttackTarget(int handle, int target_handle) {
     return handle >= 0 && target_handle >= 0 && handle != target_handle;
 }
@@ -248,6 +265,27 @@ void Units_CommandAttackUnit(int handle, int target_handle) {
     g_units[handle].target = (int16_t)target_handle;
 }
 
+int Units_FightMayTake(int handle, int target_handle) {
+    (void)handle; (void)target_handle; return 1;
+}
+
+int Units_CommandFightUnit(int handle, int target_handle) {
+    Units_CommandAttackUnit(handle, target_handle);
+    return handle >= 0 && handle < g_unit_count && g_units[handle].target == target_handle;
+}
+
+uint32_t Units_SimTick(void) { return 0; }
+/* The stable id index, as a scan. */
+int Units_FindByStableId(uint32_t stable_id) {
+    for (int i = 0; stable_id && i < g_unit_count; i++)
+        if (g_units[i].stable_id == stable_id && g_units[i].alive >= 1) return i;
+    return -1;
+}
+int Units_OrderSwitchWeapon(int handle, int slot) { (void)handle; (void)slot; return 0; }
+int Units_ComputeWeaponDamageForCategory(const UnitWeapon *wp, const char *category) {
+    (void)category;
+    return wp ? wp->damage : 0;
+}
 int Units_OrderSetAggro(int handle, int aggro_mode) {
     if (handle < 0 || handle >= g_unit_count) return 0;
     g_units[handle].aggro_mode = (uint8_t)aggro_mode;
@@ -276,6 +314,10 @@ int Units_GetBuildables(int builder_def_idx, int *out_def_idxs, int max_out) {
     return n;
 }
 
+int Units_GetBuildMenu(int builder_def_idx, int *out_def_idxs, int max_out) {
+    return Units_GetBuildables(builder_def_idx, out_def_idxs, max_out);
+}
+
 void Terrain_BlockingBegin(const struct GameWorld *world,
                            int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
     (void)world; (void)x0; (void)y0; (void)x1; (void)y1;
@@ -293,6 +335,52 @@ int Units_IsBuildSiteClear(int def_idx, int32_t world_x, int32_t world_y) {
 /* The site search's test that counts every unit. The stub above has no
  * units to count. */
 int Units_IsBuildSiteFree(int def_idx, int32_t world_x, int32_t world_y) {
+    return Units_IsBuildSiteClear(def_idx, world_x, world_y);
+}
+
+/* The transport orders a ferry gives (A-013). No mock seat ferries. */
+int Units_CanSetDownAt(int def_idx, int32_t world_x, int32_t world_y) {
+    (void)def_idx; (void)world_x; (void)world_y;
+    return 1;
+}
+int TAK_PathClearanceAt(const struct GameWorld *world,
+                        const struct MoveClassDef *move_class,
+                        int fallback_max_slope, int tile_x, int tile_y) {
+    (void)world; (void)move_class; (void)fallback_max_slope; (void)tile_x; (void)tile_y;
+    return 0;
+}
+int Units_CanCarry(int carrier, int rider) { (void)carrier; (void)rider; return 0; }
+int Units_OrderLoadList(int carrier, const int *riders, int count, int queued) {
+    (void)carrier; (void)riders; (void)count; (void)queued;
+    return 0;
+}
+int Units_OrderUnload(int handle, int32_t world_x, int32_t world_y) {
+    (void)handle; (void)world_x; (void)world_y;
+    return 0;
+}
+
+int Units_WeaponIsMelee(int def_idx, int slot) { (void)def_idx; (void)slot; return 0; }
+/* A recruit's cost: the mock units have no veteran level. */
+float Units_ShotManaCost(int handle, int slot) {
+    if (handle < 0 || handle >= g_unit_count) return 0.0f;
+    const UnitDef *d = Units_GetDef(g_units[handle].def_idx);
+    if (!d || slot < 0 || slot >= d->num_weapons) return 0.0f;
+    return (float)d->weapons[slot].mana_per_shot;
+}
+int Units_CanStandAt(int handle, int32_t world_x, int32_t world_y) {
+    (void)handle; (void)world_x; (void)world_y;
+    return 1;
+}
+
+int Units_ToggleSelfDestruct(const int *handles, int n) { (void)handles; return n; }
+int Units_SelfDestructing(int handle) { (void)handle; return 0; }
+int Units_OrderRepair(int handle, int target_handle) {
+    (void)handle; (void)target_handle;
+    return 1;
+}
+int Units_IsBuildSiteClearWithout(int def_idx, int32_t world_x, int32_t world_y,
+                                  int without) {
+    (void)without;
     return Units_IsBuildSiteClear(def_idx, world_x, world_y);
 }
 
@@ -338,10 +426,34 @@ int Units_BeginBuildingForUnit(int builder_handle, int building_def_idx,
     return slot;
 }
 
-int Fog_IsVisibleForPlayer(const struct GameWorld *world, int player_id,
-                           int32_t world_x, int32_t world_y) {
-    (void)world;
-    return ((world_x >> 9) + (world_y >> 9) + player_id) % 4 != 0;
+/* A walker that is far off holds the order with no frame, as units.c
+ * does, for sim_step to raise later. */
+int Units_OrderBuild(int builder_handle, int def_idx, int32_t world_x,
+                     int32_t world_y, int facing, int endless) {
+    (void)facing; (void)endless;
+    if (builder_handle >= 0 && builder_handle < g_unit_count &&
+        def_idx >= 0 && def_idx < MOCK_DEFS &&
+        g_defs[g_units[builder_handle].def_idx].max_velocity > 0.0f &&
+        ((uint32_t)(world_x + world_y) & 16u)) {
+        Unit *b = &g_units[builder_handle];
+        log_i(6); log_i(builder_handle); log_i(def_idx);
+        b->cmd_kind = UNIT_CMD_BUILD;
+        b->build_target = -1;
+        b->build_held = 1;
+        b->build_def = (int16_t)def_idx;
+        b->cmd_x = world_x;
+        b->cmd_y = world_y;
+        g_builds++;
+        return 1;
+    }
+    return Units_BeginBuildingForUnit(builder_handle, def_idx, world_x,
+                                      world_y) >= 0;
+}
+
+int Units_SideSees(int player_id, int handle) {
+    if (handle < 0 || handle >= g_unit_count) return 0;
+    const Unit *u = &g_units[handle];
+    return ((u->world_x >> 9) + (u->world_y >> 9) + player_id) % 4 != 0;
 }
 
 /* ── The populations ──────────────────────────────────────────────── */
@@ -509,7 +621,13 @@ static void sim_step(void) {
         if (u->under_construction && rnd(40) == 0) u->under_construction = 0;
         if (rnd(900) == 0) { u->alive = UNIT_ALIVE_DYING; continue; }
         if (u->cmd_kind != UNIT_CMD_NONE && rnd(30) == 0) {
+            if (u->build_held && u->cmd_kind == UNIT_CMD_BUILD && rnd(2) == 0) {
+                u->build_held = 0;
+                (void)Units_BeginBuildingForUnit(i, u->build_def, u->cmd_x, u->cmd_y);
+                continue;
+            }
             u->cmd_kind = UNIT_CMD_NONE;
+            u->build_held = 0;
             u->build_target = -1;
             u->target = -1;
         }

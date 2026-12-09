@@ -26,7 +26,9 @@
 #include "tak_sides.h"
 #include "tak_dataset.h"
 #include "tak_map_fingerprint.h"
+#include "tak_map_transfer.h"
 #include "tak_net_session.h"
+#include "tak_net_match.h"
 #include "tak_net_room.h"
 #include "tak_blit.h"
 #include "tak_gaf.h"
@@ -41,6 +43,14 @@
 #include "tak_world.h"
 #include "tak_map_browser.h"
 #include "tak_web_stats.h"
+#include "tak_savegame.h"
+#include "tak_loading.h"
+#include "tak_options.h"
+#include "tak_sim_hash.h"
+#include "tak_obj3d.h"
+#include "tak_map_scenario.h"
+#include "tak_rules.h"
+#include "tak_rules_dialog.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <string.h>
@@ -61,6 +71,13 @@ static Font          *mp_font;
  * choice and the expansion (legacy:134048-134052). */
 static int            mp_host_side = 0;
 static int            mp_allow_creon = 0;
+/* Options is up over the room, which keeps talking to the server. */
+static int            mp_options_open;
+static int            mp_rules_open;     /* the Enhancements dialog */
+/* An Escape that closed a dialog over the room, still down. */
+static int            mp_esc_held;
+/* Enter and Backspace as the chat line last saw them. */
+static int            mp_prev_enter, mp_prev_back;
 
 static const SimpleScreenClick mp_routes[] = {
     { NULL, 0 }
@@ -85,12 +102,25 @@ static const struct { const char *widget; uint32_t bit; } mp_rules[] = {
     { "CheatCodes",     TAK_ROOMOPT_POWER_CODES },
     { "SlowGame",       TAK_ROOMOPT_SLOW_GAME },
     { "Crusades",       TAK_ROOMOPT_CRUSADES_BALANCE },
-    { "Remastered",     TAK_ROOMOPT_REMASTERED },
+    { "MapScript",      TAK_ROOMOPT_MAP_SCRIPT },
 };
 #define MP_RULES ((int)(sizeof mp_rules / sizeof mp_rules[0]))
 
 static const TAK_MsgRoomState *mp_room_state(void);
 static int mp_row_of(const GUIWidget *w);
+
+/* Use Map Script reads ticked only on a map with a script, and cannot
+ * be ticked on another (legacy:139516-139526). */
+static int mp_map_has_script(const char *map) {
+    static char seen[96];
+    static int has;
+    if (!map || !map[0]) return 0;
+    if (tak_stricmp(seen, map) != 0) {
+        snprintf(seen, sizeof seen, "%s", map);
+        has = MapScenario_MapHasScript(map);
+    }
+    return has;
+}
 
 /* The side's team logo sheet, one frame per colour, decoded once.
  * Loaded the way the skirmish screen loads it. */
@@ -419,17 +449,18 @@ static int mp_row_of(const GUIWidget *w);
  * A map we do not have is reported too. The server greys the row and
  * says why, which is the whole point of carrying the reason. */
 static void mp_report_have_map(void) {
-    static uint8_t sent_for[TAK_NET_FINGERPRINT_BYTES];
-    static int     sent_any;
+    static uint32_t sent_room;
+    static uint8_t  sent_for[TAK_NET_FINGERPRINT_BYTES];
+    static uint64_t sent_ms;
     TAK_NetClient *c = NetSession_Client();
     if (!c || c->seat == TAK_NET_SEAT_NONE) return;
     if (!c->room.map_name[0]) return;
-    if (sent_any &&
-        memcmp(sent_for, c->room.map_fingerprint, sizeof sent_for) == 0) {
-        return;
-    }
-    memcpy(sent_for, c->room.map_fingerprint, sizeof sent_for);
-    sent_any = 1;
+    uint64_t now = SDL_GetTicks64();
+    int fresh = sent_room != c->room.room_id ||
+                memcmp(sent_for, c->room.map_fingerprint, sizeof sent_for) != 0;
+    /* A seat taken again, or a room joined again, has lost our word. */
+    int lost = !(c->room.slot[c->seat].flags & TAK_SLOTF_HAS_MAP) && now - sent_ms > 3000;
+    if (!fresh && !lost) return;
 
     TAK_MsgRoomEdit e;
     memset(&e, 0, sizeof e);
@@ -437,7 +468,13 @@ static void mp_report_have_map(void) {
     /* Our own fingerprint for that map name. The server compares it
      * with the host's and decides. If we cannot compute one we send
      * zeroes, which cannot match, which is the honest answer. */
-    (void)TAK_MapFingerprint_FromName(c->room.map_name, e.fingerprint);
+    int have = TAK_MapFingerprint_FromName(c->room.map_name, e.fingerprint) == 0 &&
+               memcmp(e.fingerprint, c->room.map_fingerprint, sizeof e.fingerprint) == 0;
+    sent_room = c->room.room_id;
+    memcpy(sent_for, c->room.map_fingerprint, sizeof sent_for);
+    sent_ms = now;
+    /* Saying no again changes nothing. */
+    if (!fresh && !have) return;
     (void)TAK_NetClient_EditRoom(c, &e);
 }
 
@@ -473,6 +510,14 @@ static int mp_on_click(SimpleScreen *s, const char *name, int widget_index) {
     (void)s;
     TAK_NetClient *c = NetSession_Client();
 
+    /* Options opens over the room and closes back onto it, as it does
+     * over the skirmish lobby (legacy:137340-137347). */
+    if (tak_stricmp(name, "Options") == 0) {
+        Options_SetReturnState(GAMESTATE_MULTIPLAYER);
+        if (Options_Init(mp_platform) == 0) mp_options_open = 1;
+        return 1;
+    }
+
     if (c && c->room.room_id != 0) {
         if (tak_stricmp(name, "Play") == 0) {
             (void)TAK_NetClient_Start(c);
@@ -482,11 +527,24 @@ static int mp_on_click(SimpleScreen *s, const char *name, int widget_index) {
             (void)TAK_NetClient_LeaveRoom(c);
             return 1;
         }
+        /* Anyone may look at the enhancements, the host alone changes
+         * them, and a host game that fixed its rules shows them only. */
+        if (tak_stricmp(name, "Enhancements") == 0 ||
+            tak_stricmp(name, "EnhancementsText") == 0) {
+            int may = mp_is_host() && !TAK_Rules_HostLocked();
+            if (RulesDialog_Open(TAK_Rules_FromRoomOptions(c->room.options), may,
+                                 TAK_Rules_HostLocked() ? "This game sets its own rules."
+                                                        : "Only the host changes the rules.") == 0)
+                mp_rules_open = 1;
+            return 1;
+        }
         /* The room's own fields. The host changes them and everyone
          * else sees the result arrive in the next snapshot. */
         for (int i = 0; i < MP_RULES; i++) {
             if (tak_stricmp(name, mp_rules[i].widget) != 0) continue;
             if (!mp_is_host()) { mp_say("Only the host changes the rules."); return 1; }
+            if (mp_rules[i].bit == TAK_ROOMOPT_MAP_SCRIPT &&
+                !mp_map_has_script(c->room.map_name)) return 1;
             mp_edit_room(TAK_EDIT_OPTIONS, c->room.options ^ mp_rules[i].bit);
             return 1;
         }
@@ -550,29 +608,47 @@ static int mp_on_click(SimpleScreen *s, const char *name, int widget_index) {
             }
             return 1;
         }
-        /* Only your own row is yours to change, which is the server's
-         * rule as well as the screen's. */
-        if (row < 0 || (uint8_t)row != c->seat) return 0;
-        if (tak_stricmp(name, "PlayerSide") == 0) {
-            int next = Sides_Cycle(c->room.slot[row].side,
-                                   TAK_SIDES_MULTIPLAYER,
-                                   Multiplayer_CreonAllowed());
-            mp_edit_own_row(TAK_EDIT_SIDE, (uint32_t)next);
+        /* Your own row is yours to change, and the host sets a computer
+         * seat's side, colour and team, which is the server's rule as
+         * well as the screen's (legacy:135290-135293). */
+        if (row < 0) return 0;
+        int own = (uint8_t)row == c->seat;
+        int computer = !own && c->room.slot[row].kind == TAK_NSLOT_COMPUTER;
+        if (!own && !computer) return 0;
+        int field = tak_stricmp(name, "PlayerSide") == 0  ? TAK_EDIT_SIDE
+                  : tak_stricmp(name, "PlayerTeam") == 0  ? TAK_EDIT_TEAM
+                  : tak_stricmp(name, "PlayerColor") == 0 ? TAK_EDIT_COLOUR
+                  : TAK_EDIT_NONE;
+        if (computer && field == TAK_EDIT_NONE) return 0;
+        if (computer && !mp_is_host()) {
+            mp_say("Only the host changes a computer player.");
             return 1;
         }
-        if (tak_stricmp(name, "PlayerTeam") == 0) {
-            uint32_t team = c->room.slot[row].team;
-            mp_edit_own_row(TAK_EDIT_TEAM, (team + 1) % (TAK_ROOM_TEAMS + 1));
-            return 1;
+        uint32_t value = 0;
+        if (field == TAK_EDIT_SIDE) {
+            value = (uint32_t)Sides_Cycle(c->room.slot[row].side,
+                                          TAK_SIDES_MULTIPLAYER,
+                                          Multiplayer_CreonAllowed());
+        } else if (field == TAK_EDIT_TEAM) {
+            value = (c->room.slot[row].team + 1u) % (TAK_ROOM_TEAMS + 1);
+        } else if (field == TAK_EDIT_COLOUR) {
+            value = (c->room.slot[row].colour + 1u) % TAK_ROOM_COLOURS;
         }
-        if (tak_stricmp(name, "PlayerColor") == 0) {
-            uint32_t col = c->room.slot[row].colour;
-            mp_edit_own_row(TAK_EDIT_COLOUR, (col + 1) % TAK_ROOM_COLOURS);
+        if (field != TAK_EDIT_NONE) {
+            if (computer) (void)TAK_NetClient_EditComputer(c, (uint8_t)row,
+                                                           (uint8_t)field, value);
+            else mp_edit_own_row((uint8_t)field, value);
             return 1;
         }
         if (tak_stricmp(name, "PlayerReady") == 0) {
             /* Go toggles and does not latch, so the value is ignored
              * and the press is the whole message. */
+            char why[128];
+            if (!c->room.slot[row].ready &&
+                TAK_Rules_RoomRefusal(c->room.options, why, sizeof why) != 0) {
+                mp_say(why);
+                return 1;
+            }
             mp_edit_own_row(TAK_EDIT_READY, 1);
             return 1;
         }
@@ -660,9 +736,26 @@ static void mp_fill_room_fields(void) {
     if (!rs || !mp.rt) return;
     mp_keep_rules(rs);
     for (int i = 0; i < MP_RULES; i++) {
-        GUIRuntime_SetFrameOverride(mp.rt, mp_rules[i].widget,
-                                    (rs->options & mp_rules[i].bit) ? 4 : 3);
+        int on = (rs->options & mp_rules[i].bit) != 0;
+        if (mp_rules[i].bit == TAK_ROOMOPT_MAP_SCRIPT) on = on && mp_map_has_script(rs->map_name);
+        GUIRuntime_SetFrameOverride(mp.rt, mp_rules[i].widget, on ? 4 : 3);
     }
+    uint32_t enh = TAK_Rules_FromRoomOptions(rs->options);
+    char caption[64];
+    RulesDialog_RowCaption(enh, caption, (int)sizeof caption);
+    GUIRuntime_SetWidgetText(mp.rt, "EnhancementsText", caption);
+    GUIRuntime_SetFrameOverride(mp.rt, "Enhancements", enh ? 4 : 3);
+    /* A host game that fixed its rules puts them on a room it comes to
+     * host, once a snapshot. Rules this machine may not play say so. */
+    static uint32_t pushed_rev;
+    uint32_t own = TAK_Rules_ToRoomOptions(TAK_Rules_HostMask());
+    if (mp_is_host() && TAK_Rules_HostLocked() &&
+        (rs->options & TAK_Rules_RoomBits()) != own && pushed_rev != rs->revision) {
+        pushed_rev = rs->revision;
+        mp_edit_room(TAK_EDIT_OPTIONS, (rs->options & ~TAK_Rules_RoomBits()) | own);
+    }
+    char why[128];
+    if (TAK_Rules_RoomRefusal(rs->options, why, sizeof why) != 0) mp_say(why);
     char units[16];
     snprintf(units, sizeof units, "%u", (unsigned)rs->unit_cap);
     GUIRuntime_SetWidgetText(mp.rt, "NumberOfUnits", units);
@@ -748,18 +841,26 @@ static void mp_pick_first_map(void) {
     TAK_Maps_Free(found);
 }
 
-/* The remastered battlefield row under the original's rules (D-036). */
+/* The Enhancements row under the original's rules, the remastered
+ * battlefield (D-036) among them. */
 static void mp_add_rows(SimpleScreen *s) {
     /* Iron Plague's file names its row CrusadesBalance. */
+    /* Use Map Script heads the column and the new row goes at its foot,
+     * placed by the rows under it as before. */
     const char *rows[MP_RULES + 1];
-    for (int i = 0; i < MP_RULES; i++) rows[i] = mp_rules[i].widget;
-    rows[MP_RULES] = "CrusadesBalance";
-    GUIDialog_AddOptionRow(&s->dialog, rows, MP_RULES + 1, "Remastered",
-                           TAK_REMASTERED_CAPTION, TAK_REMASTERED_TOOLTIP);
+    int n = 0;
+    for (int i = 0; i < MP_RULES; i++)
+        if (mp_rules[i].bit != TAK_ROOMOPT_MAP_SCRIPT) rows[n++] = mp_rules[i].widget;
+    rows[n++] = "CrusadesBalance";
+    char caption[64];
+    RulesDialog_RowCaption(0, caption, (int)sizeof caption);
+    GUIDialog_AddOptionRow(&s->dialog, rows, n, "Enhancements", caption,
+                           TAK_RULES_ROW_TOOLTIP);
 }
 
 int Multiplayer_Init(TAK_Platform *platform) {
     memset(&mp, 0, sizeof(mp));
+    mp_platform = platform;
     mp_kept_options = 0xffffffffu;
     mp_kept_cap = 0xffffffffu;
     Translate_Free(&mp_tt);
@@ -839,7 +940,8 @@ static void mp_rules_to_config(uint32_t options, BattleConfig *cfg) {
     cfg->power_codes            = (options & TAK_ROOMOPT_POWER_CODES) != 0;
     cfg->slow_game              = (options & TAK_ROOMOPT_SLOW_GAME) != 0;
     cfg->crusades_balance       = (options & TAK_ROOMOPT_CRUSADES_BALANCE) != 0;
-    cfg->remastered             = (options & TAK_ROOMOPT_REMASTERED) != 0;
+    cfg->map_script             = (options & TAK_ROOMOPT_MAP_SCRIPT) != 0;
+    cfg->enhancements           = TAK_Rules_FromRoomOptions(options);
 }
 
 /* The battle the server just described, in the terms a world is built
@@ -870,27 +972,147 @@ static void mp_config_from_start(const TAK_MsgStartGame *sg,
     }
 }
 
+/* The hash a world loaded from a snapshot has to come up with, armed
+ * until the load says whether it did. */
+static uint32_t mp_snap_hash;
+static int      mp_snap_armed;
+static int      mp_snap_used;
+/* The relay was told this world cannot be the snapshot's, so its next GO
+ * restarts it from the log and nothing may run before that. */
+static int      mp_snap_rejected;
+
+/* Seats count from zero on the wire and players from one. A watcher sees
+ * the whole map through the first player's sidebar. */
+static void mp_local_seat(const TAK_MsgStartGame *sg) {
+    if (sg->your_seat < TAK_NET_SEATS) {
+        Units_SetLocalPlayer((int)sg->your_seat + 1);
+        return;
+    }
+    Units_SetLocalPlayer(MP_WatchFirstSeat(sg) + 1);
+    Fog_SetSeeAll(1);
+}
+
+/* Why the last match world was not built, for the status line. */
+static char mp_refusal[128];
+
+const char *MP_BuildRefusal(void) { return mp_refusal; }
+
+/* Rules this build lacks, or a seat a host game may not play. Watching
+ * needs only the rules known. */
+static int mp_rules_refused(const TAK_MsgStartGame *sg) {
+    mp_refusal[0] = '\0';
+    if (TAK_Rules_Check(TAK_Rules_FromRoomOptions(sg->options), NULL, 0) == 0 &&
+        (sg->your_seat >= TAK_NET_SEATS ||
+         TAK_Rules_RoomRefusal(sg->options, mp_refusal, sizeof mp_refusal) == 0)) {
+        mp_refusal[0] = '\0';
+        return 0;
+    }
+    if (!mp_refusal[0])
+        snprintf(mp_refusal, sizeof mp_refusal, "%s",
+                 "That game plays an enhancement this build does not have.");
+    fprintf(stderr, "Match: %s\n", mp_refusal);
+    return 1;
+}
+
+int MP_RebuildMatchWorld(TAK_Platform *platform) {
+    TAK_NetClient *c = NetSession_Client();
+    if (!c) return -1;
+    if (mp_rules_refused(&c->start)) return -1;
+    c->resync = 0;
+    TAK_Match_End();
+    mp_snap_armed = 0;
+    mp_snap_used = 0;
+    mp_snap_rejected = 0;
+    uint32_t tick = 0;
+    TAK_SaveGame *sg = NetSession_TakeSnapshot(&tick);
+    uint8_t ticks = c->start.turn_ticks ? c->start.turn_ticks : 3;
+    if (sg && c->next_turn > 0 && tick == c->next_turn * (uint32_t)ticks) {
+        const TAK_SaveInfo *info = Save_Info(sg);
+        fprintf(stderr, "Match: rebuilding the world from a snapshot of tick %u\n",
+                (unsigned)tick);
+        if (World_BeginLoad(platform, &info->cfg, info->map_name, info->map_kingdom) == 0) {
+            mp_local_seat(&c->start);
+            Obj3D_SetGameFolderModels(0);
+            /* After BeginLoad: the snapshot carries the armies. */
+            World_SetRestoring(1);
+            mp_snap_hash = info->sim_state_hash;
+            mp_snap_armed = 1;
+            mp_snap_used = 1;
+            Loading_SetPendingSave(sg);
+            return 0;
+        }
+    }
+    if (sg) Save_ReadClose(sg);
+    /* A GO for a snapshot this world cannot take: the whole log instead. */
+    if (c->next_turn > 0) {
+        /* Held until the relay's GO for turn 0, when it heard us. */
+        mp_snap_rejected = TAK_NetClient_SnapshotResult(c, 0) == 0;
+        c->next_turn = 0;
+    }
+    fprintf(stderr, "Match: rebuilding the world from the server's turn log\n");
+    return MP_BeginMatchWorld(platform, &c->start);
+}
+
+void MP_SnapshotApplied(void) {
+    if (!mp_snap_armed) return;
+    mp_snap_armed = 0;
+    /* The donor's own verdict came with its world. This machine reads
+     * its seat's afresh; the hash leaves both out for that reason. */
+    GameWorld *w = World_Get();
+    if (w) {
+        w->skirmish_local_result = 0;
+        w->skirmish_end_reason[0] = '\0';
+    }
+    uint32_t now = TAK_SimHash();
+    if (now == mp_snap_hash) return;
+    /* Not the world that was sent. The relay replays the log instead. */
+    fprintf(stderr, "Match: the snapshot loaded as %08x, not %08x\n",
+            (unsigned)now, (unsigned)mp_snap_hash);
+    TAK_NetClient *c = NetSession_Client();
+    if (c) mp_snap_rejected = TAK_NetClient_SnapshotResult(c, 0) == 0;
+}
+
+int MP_SnapshotApplyFailed(TAK_Platform *platform) {
+    if (!mp_snap_armed) return 0;
+    mp_snap_armed = 0;
+    TAK_NetClient *c = NetSession_Client();
+    if (!c) return 0;
+    /* Not a reason to leave the match: the relay replays the log, into a
+     * world built as the match began. */
+    fprintf(stderr, "Match: the snapshot would not apply, asking for the log\n");
+    mp_snap_rejected = TAK_NetClient_SnapshotResult(c, 0) == 0;
+    c->next_turn = 0;
+    World_End(platform);
+    return MP_BeginMatchWorld(platform, &c->start) == 0;
+}
+
+int MP_SnapshotRejected(void) {
+    TAK_NetClient *c = NetSession_Client();
+    if (mp_snap_rejected && c && c->resync) mp_snap_rejected = 0;
+    return mp_snap_rejected;
+}
+
+int MP_RebuiltFromSnapshot(void) { return mp_snap_used; }
+
 /* Build it. Returns 0, or -1 when this install cannot, which is worth
  * a message and a way back rather than a screen that never finishes. */
 int MP_BeginMatchWorld(TAK_Platform *platform, const TAK_MsgStartGame *sg) {
     if (!sg->map_name[0]) return -1;
+    if (mp_rules_refused(sg)) return -1;
+    /* A snapshot left over belongs to no world built from the start. */
+    TAK_SaveGame *stale = NetSession_TakeSnapshot(NULL);
+    if (stale) Save_ReadClose(stale);
     BattleConfig cfg;
     mp_config_from_start(sg, &cfg);
     char kingdom[32];
     mp_map_kingdom(sg->map_name, kingdom, sizeof kingdom);
     if (World_BeginLoad(platform, &cfg, sg->map_name, kingdom) != 0) return -1;
-    /* Seats count from zero on the wire and players from one in the
-     * simulation. Without this every client plays the first seat: same
-     * world, same fog, same sidebar, and one army nobody is driving. */
-    if (sg->your_seat < TAK_NET_SEATS) {
-        Units_SetLocalPlayer((int)sg->your_seat + 1);
-        return 0;
-    }
-    /* A watcher plays no seat. It sees the whole map, and the sidebar is
-     * the first player's until it looks through a seat of its own
-     * choosing. */
-    Units_SetLocalPlayer(MP_WatchFirstSeat(sg) + 1);
-    Fog_SetSeeAll(1);
+    /* Without this every client plays the first seat: same world, same
+     * fog, same sidebar, and one army nobody is driving. */
+    mp_local_seat(sg);
+    /* Models from the archives alone, so a player whose game folder has
+     * loose ones plays the same battle as one whose folder has none. */
+    Obj3D_SetGameFolderModels(0);
     return 0;
 }
 
@@ -900,6 +1122,18 @@ int MP_WatchFirstSeat(const TAK_MsgStartGame *sg) {
     for (int i = 0; i < TAK_NET_SEATS; i++)
         if (sg->slot[i].kind == TAK_NSLOT_COMPUTER) return i;
     return 0;
+}
+
+/* The room's map on its way to whoever lacks it, and what it says. */
+static void mp_map_transfer(uint64_t now_ms) {
+    static unsigned shown;
+    MapTransfer_Tick(NetSession_Client(), now_ms);
+    if (MapTransfer_TextSerial() != shown) {
+        shown = MapTransfer_TextSerial();
+        if (MapTransfer_Text()[0]) mp_say(MapTransfer_Text());
+    }
+    char said[192];
+    while (MapTransfer_TakeLine(said, sizeof said)) mp_chat_push(NULL, said);
 }
 
 /* What the session did since the last frame. The room is a view of the
@@ -925,6 +1159,12 @@ static int mp_take_events(TAK_Platform *platform) {
              * with a seat not ready, a map someone lacks, everyone on
              * one team: each has words, and the strip is where they go.
              * Silence here is what made Go look broken. */
+            if (c->reject.reason == TAK_REJECT_MAP_MISSING) {
+                char why[256];
+                MapTransfer_WhyNotStart(&c->room, why, sizeof why);
+                mp_say(why);
+                break;
+            }
             mp_say(c->reject.text[0] ? c->reject.text : "The server said no.");
             break;
         case TAK_NC_EV_CHAT:
@@ -944,6 +1184,7 @@ static int mp_take_events(TAK_Platform *platform) {
                 fprintf(stderr,
                         "Multiplayer: no world could be built for %s\n",
                         c->start.map_name);
+                if (mp_refusal[0]) SelectGame_SetStatus(mp_refusal);
                 WebStats_Error("a multiplayer battle could not be built here");
                 (void)TAK_NetClient_LeaveRoom(c);
                 next = GAMESTATE_SELECT_GAME;
@@ -959,6 +1200,8 @@ static int mp_take_events(TAK_Platform *platform) {
             break;
         }
     }
+    /* Here, so it goes on under any dialog over the room. */
+    if (next == GAMESTATE_MULTIPLAYER) mp_map_transfer(SDL_GetTicks64());
     return next;
 }
 
@@ -966,12 +1209,11 @@ static int mp_take_events(TAK_Platform *platform) {
  * appears under the last line and Enter sends it (legacy:136856). Text
  * input is on for the whole of the room so a player can just type. */
 static void mp_chat_keys(TAK_Platform *platform) {
-    static int prev_enter, prev_back;
     const Uint8 *keys = SDL_GetKeyboardState(NULL);
     int focus = platform && platform->has_focus;
     int enter = focus && (keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER]);
     int back  = focus && keys[SDL_SCANCODE_BACKSPACE];
-    if ((back && !prev_back) || (focus && platform->pressed_backspace)) {
+    if ((back && !mp_prev_back) || (focus && platform->pressed_backspace)) {
         size_t n = strlen(mp_chat.typing);
         if (n) mp_chat.typing[n - 1] = '\0';
     }
@@ -983,9 +1225,9 @@ static void mp_chat_keys(TAK_Platform *platform) {
             mp_chat.typing[n + 1] = '\0';
         }
     }
-    if ((enter && !prev_enter) || (focus && platform->pressed_enter)) mp_chat_send();
-    prev_enter = enter;
-    prev_back = back;
+    if ((enter && !mp_prev_enter) || (focus && platform->pressed_enter)) mp_chat_send();
+    mp_prev_enter = enter;
+    mp_prev_back = back;
 }
 
 static void mp_draw_chat(SimpleScreen *s) {
@@ -1003,11 +1245,81 @@ static void mp_draw_chat(SimpleScreen *s) {
     snprintf(typed, sizeof typed, "%s_", mp_chat.typing);
     Font_DrawString(mp_font, off, x, y, typed);
     y -= lh;
+    /* A long line, such as the server's word on who could not join,
+     * wraps at the box's edge, its last row lowest. */
+    int width = r.w - 32;   /* clear of the scroll bar */
     for (int i = mp_chat.count - 1; i >= 0 && y >= r.y; i--) {
         const char *line = mp_chat.lines[(mp_chat.head + i) % MP_CHAT_LINES];
-        Font_DrawString(mp_font, off, x, y, line);
-        y -= lh;
+        char rows[8][sizeof mp_chat.lines[0]];
+        int nrows = 0;
+        const char *p = line;
+        while (*p && nrows < 8) {
+            size_t len = strlen(p), cut = len, fit = 0;
+            char *row = rows[nrows];
+            for (size_t k = 1; k <= len; k++) {
+                if (p[k] != ' ' && p[k] != '\0') continue;
+                memcpy(row, p, k);
+                row[k] = '\0';
+                if (fit && Font_MeasureString(mp_font, row) > width) break;
+                fit = k;
+            }
+            if (fit && fit < len) cut = fit;
+            memcpy(row, p, cut);
+            row[cut] = '\0';
+            nrows++;
+            p += cut;
+            while (*p == ' ') p++;
+        }
+        for (int k = nrows - 1; k >= 0 && y >= r.y; k--) {
+            Font_DrawString(mp_font, off, x, y, rows[k]);
+            y -= lh;
+        }
     }
+}
+
+/* A dialog over the room closed. The keys that closed it are still down
+ * for a few frames and are not the room's presses. */
+static void mp_dialog_closed(void) {
+    mp_esc_held = 1;
+    mp_prev_enter = mp_prev_back = 1;
+}
+
+/* Options over the room as it stands, which the events above keep live. */
+static int mp_options_tick(TAK_Platform *platform) {
+    SDL_Surface *off = UI_Offscreen();
+    if (off) {
+        SDL_Rect full = { 0, 0, 640, 480 };
+        SDL_FillRect(off, &full, SDL_MapRGBA(off->format, 12, 12, 18, 255));
+    }
+    GUIRuntime_Render(mp.rt);
+    mp_draw_button_text(&mp);
+    if (Options_Tick(platform, 0.0f) != GAMESTATE_OPTIONS) {
+        Options_Shutdown();
+        mp_options_open = 0;
+        mp_dialog_closed();
+    }
+    return GAMESTATE_MULTIPLAYER;
+}
+
+/* The Enhancements dialog over the room. The host's Ok sends the room's
+ * options with the new enhancements, and the room's word comes back in
+ * the next snapshot like any other edit. */
+static int mp_rules_tick(TAK_Platform *platform) {
+    GUIRuntime_Render(mp.rt);
+    mp_draw_button_text(&mp);
+    int up = RulesDialog_Tick(platform);
+    UI_Present(platform);
+    if (up) return GAMESTATE_MULTIPLAYER;
+    mp_rules_open = 0;
+    mp_dialog_closed();
+    uint32_t mask = 0;
+    TAK_NetClient *c = NetSession_Client();
+    if (RulesDialog_Kept(&mask) && c && mp_is_host() && !TAK_Rules_HostLocked()) {
+        uint32_t options = (c->room.options & ~TAK_Rules_RoomBits()) |
+                           TAK_Rules_ToRoomOptions(mask);
+        if (options != c->room.options) mp_edit_room(TAK_EDIT_OPTIONS, options);
+    }
+    return GAMESTATE_MULTIPLAYER;
 }
 
 int Multiplayer_Tick(TAK_Platform *platform, float frame_dt) {
@@ -1015,14 +1327,34 @@ int Multiplayer_Tick(TAK_Platform *platform, float frame_dt) {
     NetSession_Tick(SDL_GetTicks64());
     int next = mp_take_events(platform);
     if (next != GAMESTATE_MULTIPLAYER) return next;
+    if (!SDL_GetKeyboardState(NULL)[SDL_SCANCODE_ESCAPE]) mp_esc_held = 0;
+    if (mp_options_open) return mp_options_tick(platform);
+    if (mp_rules_open) return mp_rules_tick(platform);
     if (Multiplayer_MapChooserOpen()) {
-        return Multiplayer_MapChooserTick(platform, frame_dt);
+        next = Multiplayer_MapChooserTick(platform, frame_dt);
+        if (!Multiplayer_MapChooserOpen()) mp_dialog_closed();
+        return next;
     }
     mp_chat_keys(platform);
-    return SimpleScreen_Tick(&mp, platform, frame_dt);
+    next = SimpleScreen_Tick(&mp, platform, frame_dt);
+    /* The screen leaves while Escape is down, and this Escape closed a dialog. */
+    if (mp_esc_held && next == mp.default_return) next = GAMESTATE_MULTIPLAYER;
+    return next;
 }
 
+int Multiplayer_OptionsOpen(void) { return mp_options_open; }
+int Multiplayer_RulesOpen(void) { return mp_rules_open; }
+
 void Multiplayer_Shutdown(void) {
+    /* A launch or a lost room takes the player on from under Options,
+     * which is put away as Cancel would, so only Ok keeps a change. */
+    if (mp_options_open) {
+        (void)Options_ClickWidget("Cancel");
+        Options_Shutdown();
+    }
+    mp_options_open = 0;
+    if (mp_rules_open) RulesDialog_Close();
+    mp_rules_open = 0;
     SDL_StopTextInput();
     Multiplayer_CloseMapChooser();
     mp_free_logos();
@@ -1340,6 +1672,9 @@ int Multiplayer_MapChooserWidgetHidden(const char *name) {
     return (mc.open && mc.rt) ? GUIRuntime_WidgetHidden(mc.rt, name) : 0;
 }
 int         Multiplayer_MapChooserRowCount(void)  { return mc.browser.shown_count; }
+int         Multiplayer_MapChooserSelected(void)  {
+    return mc.open ? MapBrowser_ShownAt(&mc.browser, mc.selected) : -1;
+}
 const char *Multiplayer_MapChooserRowKey(int row) {
     return (row >= 0 && row < mc.browser.shown_count)
            ? mc.browser.rows[mc.browser.shown[row]].key : NULL;
@@ -1645,14 +1980,25 @@ int Multiplayer_MapChooserTick(TAK_Platform *platform, float dt) {
         mc.prev_back = back;
     }
 
-    /* The wheel over the list or its bar scrolls it. */
-    SDL_Event ev;
-    while (SDL_PeepEvents(&ev, 1, SDL_GETEVENT, SDL_MOUSEWHEEL, SDL_MOUSEWHEEL) > 0) {
+    /* The wheel over the list or its bar scrolls it. The pump has the wheel. */
+    if (platform && platform->wheel_dy) {
         SDL_Rect lr = mc_list_rect(), track = { 0, 0, 0, 0 };
         if (mc.idx_track >= 0) mc_draw_rect(mc.idx_track, &track);
         SDL_Point pt = { mx, my };
         if (SDL_PointInRect(&pt, &lr) || SDL_PointInRect(&pt, &track)) {
-            mc.scroll -= ev.wheel.y;
+            mc.scroll -= platform->wheel_dy;
+            mc_clamp_scroll();
+        }
+    }
+    /* The list keys move the selection as a click on a row does. */
+    if (mc.idx_list >= 0) {
+        int top = mc.scroll;
+        int at = MapBrowser_ListKeys(&mc.browser, platform,
+                                     MapBrowser_ShownAt(&mc.browser, mc.selected),
+                                     mc_rows_visible(), &top);
+        if (at >= 0) {
+            Multiplayer_MapChooserSelect(at);
+            mc.scroll = top;
             mc_clamp_scroll();
         }
     }

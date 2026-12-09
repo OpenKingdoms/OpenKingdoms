@@ -44,10 +44,25 @@ enum {
     TAK_AI_COUNT_HELD, TAK_AI_COUNT_STRAGGLERS, TAK_AI_COUNT_REINFORCED,
     TAK_AI_COUNT_SQUAD_WAITS, TAK_AI_COUNT_SWEEPS, TAK_AI_COUNT_FIRE_STEPS,
     TAK_AI_COUNT_ESCORTS, TAK_AI_COUNT_PRESSED, TAK_AI_COUNT_HOLDS,
-    TAK_AI_COUNT_REGROUPED,
-    TAK_AI_COUNT_KINDS
+    TAK_AI_COUNT_REGROUPED, TAK_AI_COUNT_FERRIES, TAK_AI_COUNT_LANDINGS,
+    TAK_AI_COUNT_RIDES, TAK_AI_COUNT_ASHORE, TAK_AI_COUNT_MONARCH_HOME,
+    TAK_AI_COUNT_ARMED_SECONDARY, TAK_AI_COUNT_ARMED_SPECIAL,
+    TAK_AI_COUNT_FERRIES_SUNK, TAK_AI_COUNT_UPGRADES, TAK_AI_COUNT_UPGRADES_DROPPED,
+    TAK_AI_COUNT_UPGRADERS_LOST, TAK_AI_COUNT_KINDS
 };
 int  TAK_AI_DebugCount(int player_id, int kind);
+/* Where a seat's ferry stands: 0 none, 1 gathering at the shore, 2
+ * loading, 3 sailing, 4 setting down. And the tick the seat's first
+ * wave went ashore over water, -1 before it has. */
+int  TAK_AI_DebugFerryStage(int player_id);
+int  TAK_AI_DebugFirstLanding(int player_id);
+/* The unit a seat cut off by water would ferry a wave to, -1 when not. */
+int  TAK_AI_DebugFerryAim(int player_id);
+/* Where the seat's first ferry under way sets its wave down, 0 for none. */
+int  TAK_AI_DebugFerryLanding(int player_id, int32_t *x, int32_t *y);
+/* Whether a walker stands on ground that walks to (ex, ey) and not to
+ * (hx, hy), its own class asked: over the water from home. */
+int  TAK_AI_DebugOverWater(int handle, int32_t hx, int32_t hy, int32_t ex, int32_t ey);
 /* The method the seat's army was last planned by, "" before any. */
 const char *TAK_AI_DebugWaveReason(int player_id);
 /* Which of the army's behaviours of A-007 a seat uses, for measuring
@@ -59,11 +74,36 @@ const char *TAK_AI_DebugWaveReason(int player_id);
 #define TAK_AI_TACTIC_SQUAD     8   /* march in step (A-010) */
 #define TAK_AI_TACTIC_SWEEP     16  /* sweep the rubble a unit is stuck at (A-011) */
 #define TAK_AI_TACTIC_FIRE      32  /* step out of a fire that hurts (A-011) */
-#define TAK_AI_TACTIC_MIX       64  /* a varied build (A-012) */
+#define TAK_AI_TACTIC_MIX       64  /* unused: weights are the original's (A-012) */
 #define TAK_AI_TACTIC_EXPAND    128 /* settle every free pad, escorted (A-012) */
 #define TAK_AI_TACTIC_HOLD      256 /* press on or hold the ground (A-012) */
-#define TAK_AI_TACTIC_ALL       511
+#define TAK_AI_TACTIC_NAVAL     512 /* carry the army over water (A-013) */
+#define TAK_AI_TACTIC_SPACING   1024 /* the original's build grid (A-014) */
+#define TAK_AI_TACTIC_CONVOY    2048 /* more than one ferry at a time (A-013) */
+#define TAK_AI_TACTIC_FLEET     4096 /* warships a cut off seat needs, at sea (A-015) */
+#define TAK_AI_TACTIC_RIDE      8192 /* a builder rides to a hard pad (A-016) */
+#define TAK_AI_TACTIC_MONARCH   16384 /* a monarch the game rides on keeps home (A-017) */
+#define TAK_AI_TACTIC_WEAPONS   32768 /* the original's choice of attack (legacy:19008) */
+#define TAK_AI_TACTIC_LANDING   65536 /* a crossing that lands in force (A-019) */
+#define TAK_AI_TACTIC_UPGRADE   131072 /* a better lodestone on a home pad (A-020) */
+#define TAK_AI_TACTIC_ALL       262143
 void TAK_AI_DebugSetTactics(int player_id, int mask);
+/* The attack choice a computer's unit makes, run for one unit whatever
+ * seat owns it, for a measuring run. */
+void TAK_AI_DebugPickArms(int handle);
+/* Where a seat's lodestone upgrade stands (A-020): 0 none, 1 its builder
+ * walking to the pad, 2 the old lodestone going, 3 the new one going up. */
+int  TAK_AI_DebugUpgradeStage(int player_id);
+/* The bytes of the state before the upgrade's part, which an older
+ * build never wrote. */
+unsigned int TAK_AI_DebugStateBytesBeforeUpgrade(void);
+/* Ferries under way for a seat, and the bytes of the state before the
+ * part a build with one ferry a seat never wrote. */
+int  TAK_AI_DebugFerries(int player_id);
+unsigned int TAK_AI_DebugStateBytesBeforeSea(void);
+/* A seat's build grid in cells, or a floating type's (A-014). */
+void TAK_AI_DebugBuildGrid(int player_id, int floats, int *pitch_x, int *pitch_y,
+                           int *shift_x, int *shift_y, int *margin);
 /* Every computer seat thinks on the same tick of the second, as
  * before the seats were spread, for tests written against that. */
 void TAK_AI_DebugSetStagger(int on);

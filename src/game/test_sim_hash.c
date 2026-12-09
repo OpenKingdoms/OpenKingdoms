@@ -12,6 +12,7 @@
 #include "tak_cob.h"
 #include "tak_cob_vm.h"
 #include "tak_economy.h"
+#include "tak_rules.h"
 #include "tak_sim_hash.h"
 #include "tak_sim_rand.h"
 #include "tak_unit.h"
@@ -67,6 +68,7 @@ const Projectile *Units_GetProjectiles(int *out_count) {
 uint32_t TAK_SimHash_AI(uint32_t h) { return TAK_HashU32(h, g_ai_state); }
 /* No mission runs here. */
 uint32_t TAK_SimHash_Mission(uint32_t h) { return h; }
+uint32_t TAK_SimHash_Scenario(uint32_t h) { return h; }
 
 /* ── fixture ──────────────────────────────────────────────────────── */
 
@@ -368,6 +370,9 @@ static int test_every_subsystem_contributes(void) {
              g_world->cfg.players[1].kind = was == TAK_SLOT_AI ? TAK_SLOT_HUMAN : TAK_SLOT_AI,
              g_world->cfg.players[1].kind = was);
     }
+    POKE("the battle's enhancements",
+         g_world->cfg.enhancements = TAK_Rules_KnownMask(),
+         g_world->cfg.enhancements = 0);
 
     POKE("unit count",
          g_unit_count = FIX_UNITS - 1,
@@ -424,6 +429,10 @@ static int test_every_subsystem_contributes(void) {
          g_units[0].air_mode = 0);
     POKE("move ring", g_units[0].air_band = 6, g_units[0].air_band = 0);
     POKE("frames held", g_units[0].air_hold = 3, g_units[0].air_hold = 0);
+    POKE("floor flown over", g_units[0].air_floor = 9, g_units[0].air_floor = 0);
+    g_units[0].flying = 1;
+    POKE("a flyer's course", g_units[0].course = 0x1234, g_units[0].course = 0);
+    g_units[0].flying = 0;
     g_units[0].air_mode = UNIT_AIR_SPOT;
     POKE("air leg reach", g_units[0].air_reach = 8, g_units[0].air_reach = 0);
     POKE("air leg point", g_units[0].air_x = 77, g_units[0].air_x = 0);
@@ -458,18 +467,14 @@ static int test_every_subsystem_contributes(void) {
     POKE("cloaked", g_units[0].cloaked = 1, g_units[0].cloaked = 0);
     POKE("cloak wait", g_units[0].cloak_wait = 90, g_units[0].cloak_wait = 0);
     g_units[0].build_held = 1;
-    POKE("build walked to out of sight", g_units[0].build_unseen = 1,
-         g_units[0].build_unseen = 0);
-    g_units[0].build_unseen = 1;
-    POKE("unseen build facing", g_units[0].build_facing = 2,
+    POKE("held build facing", g_units[0].build_facing = 2,
          g_units[0].build_facing = 0);
-    g_units[0].build_unseen = 0;
     g_units[0].build_held = 0;
     POKE("hit by", g_units[0].hit_by = 77, g_units[0].hit_by = 0);
     g_units[0].hit_by = 77;
     POKE("hit tick", g_units[0].hit_tick = 300, g_units[0].hit_tick = 0);
     g_units[0].hit_by = 0;
-    POKE("summons held for units on its spot",
+    POKE("build held until its builder arrives",
          g_units[0].build_held = 1, g_units[0].build_held = 0);
     g_units[0].build_held = 1;
     POKE("held summons def", g_units[0].build_def = 6, g_units[0].build_def = 0);

@@ -200,7 +200,7 @@ static struct {
     int       clear_dirty;      /* features changed tiles cx0..cx1 by cy0..cy1 */
     int       cx0, cy0, cx1, cy1;
     int       tw, th;
-    int16_t  *cellh;      /* terrain height at each cell centre */
+    uint8_t  *cellbad;    /* per cell: half the surcharge of bad ground */
     int32_t  *field[PATH_FIELD_MARKS];  /* cost to a mark, -1 out of reach */
     int       mark[PATH_FIELD_MARKS];
     int32_t  *seed_dist;  /* cost to the cell nearest the middle */
@@ -226,27 +226,31 @@ typedef struct PlanBuffers {
     int      cells;        /* cells each per cell array holds */
     int      heap_cap;
     int     *g, *f, *parent, *heap;
-    uint8_t *closed, *pinched, *pmask, *cross;
+    uint8_t *closed, *pmask;
     int     *px, *py;      /* the laid route's points, scratch */
-    /* Cells the last plan wrote: search state, and pmask or cross. */
+    /* Cells the last plan wrote: search state, and pmask. */
     int     *dirty, *dirty_memo;
     int      dirty_n, dirty_memo_n;
 } PlanBuffers;
 
 static PlanBuffers g_pbuf;
 
+/* Most starts a walk out of a trapped start hands the search. */
+#define ESC_SEEDS 256
+
 /* At most eight pushes per expanded cell and fewer than four per cell
- * of map, and after the search the heap holds the route, a cell each. */
+ * of map, plus the starts, and after the search the heap holds the
+ * route, a cell each. */
 static int plan_heap_cap(int cells) {
     int expand = cells < PATH_MAX_EXPANDED + 1 ? cells : PATH_MAX_EXPANDED + 1;
     int cap = expand * 8;
-    return cap > cells ? cap : cells;
+    return (cap > cells ? cap : cells) + ESC_SEEDS;
 }
 
 static void plan_buffers_free(void) {
     void *held[] = { g_pbuf.g, g_pbuf.f, g_pbuf.parent, g_pbuf.heap,
-                     g_pbuf.closed, g_pbuf.pinched, g_pbuf.pmask,
-                     g_pbuf.cross, g_pbuf.px, g_pbuf.py, g_pbuf.dirty,
+                     g_pbuf.closed, g_pbuf.pmask,
+                     g_pbuf.px, g_pbuf.py, g_pbuf.dirty,
                      g_pbuf.dirty_memo };
     for (size_t i = 0; i < sizeof(held) / sizeof(held[0]); i++) {
         if (held[i]) tak_free(held[i]);
@@ -263,16 +267,14 @@ static int plan_buffers_grow(int cells) {
     g_pbuf.parent = (int *)tak_malloc(n * sizeof(int));
     g_pbuf.heap = (int *)tak_malloc((size_t)heap_cap * sizeof(int));
     g_pbuf.closed = (uint8_t *)tak_malloc(n);
-    g_pbuf.pinched = (uint8_t *)tak_malloc(n);
     g_pbuf.pmask = (uint8_t *)tak_malloc(n);
-    g_pbuf.cross = (uint8_t *)tak_malloc(n);
     g_pbuf.px = (int *)tak_malloc(n * sizeof(int));
     g_pbuf.py = (int *)tak_malloc(n * sizeof(int));
     g_pbuf.dirty = (int *)tak_malloc(n * sizeof(int));
     g_pbuf.dirty_memo = (int *)tak_malloc(n * sizeof(int));
     if (!g_pbuf.g || !g_pbuf.f || !g_pbuf.parent || !g_pbuf.heap ||
-        !g_pbuf.closed || !g_pbuf.pinched || !g_pbuf.pmask ||
-        !g_pbuf.cross || !g_pbuf.px || !g_pbuf.py || !g_pbuf.dirty ||
+        !g_pbuf.closed || !g_pbuf.pmask ||
+        !g_pbuf.px || !g_pbuf.py || !g_pbuf.dirty ||
         !g_pbuf.dirty_memo) {
         plan_buffers_free();
         return 0;
@@ -283,9 +285,7 @@ static int plan_buffers_grow(int cells) {
         g_pbuf.parent[i] = -1;
     }
     memset(g_pbuf.closed, 0, n);
-    memset(g_pbuf.pinched, 0, n);
     memset(g_pbuf.pmask, PMASK_UNASKED, n);
-    memset(g_pbuf.cross, 0, n);
     g_pbuf.cells = cells;
     g_pbuf.heap_cap = heap_cap;
     return 1;
@@ -302,12 +302,10 @@ static PlanBuffers *plan_buffers_begin(int cells) {
         b->f[i] = PATH_G_UNSET;
         b->parent[i] = -1;
         b->closed[i] = 0;
-        b->pinched[i] = 0;
     }
     for (int k = 0; k < b->dirty_memo_n; k++) {
         int i = b->dirty_memo[k];
         b->pmask[i] = PMASK_UNASKED;
-        b->cross[i] = 0;
     }
     b->dirty_n = 0;
     b->dirty_memo_n = 0;
@@ -338,8 +336,8 @@ void TAK_PathDebugGetCounters(TAK_PathDebugCounters *out) {
         if (g_pcache[i].clear) {
             bytes += (uint32_t)(g_pcache[i].tw * g_pcache[i].th);
         }
-        if (g_pcache[i].cellh) {
-            bytes += (uint32_t)(g_pcache[i].cw * g_pcache[i].ch * 2);
+        if (g_pcache[i].cellbad) {
+            bytes += (uint32_t)(g_pcache[i].cw * g_pcache[i].ch);
         }
         bytes += (uint32_t)(g_pcache[i].field_n * g_pcache[i].cw *
                             g_pcache[i].ch * 4);
@@ -358,7 +356,7 @@ void TAK_PathCacheReset(void) {
         tak_free(g_pcache[i].bits);
         if (g_pcache[i].plain) tak_free(g_pcache[i].plain);
         if (g_pcache[i].clear) tak_free(g_pcache[i].clear);
-        if (g_pcache[i].cellh) tak_free(g_pcache[i].cellh);
+        if (g_pcache[i].cellbad) tak_free(g_pcache[i].cellbad);
         for (int m = 0; m < PATH_FIELD_MARKS; m++) {
             if (g_pcache[i].field[m]) tak_free(g_pcache[i].field[m]);
         }
@@ -412,6 +410,143 @@ static uint8_t cell_bits(const uint8_t *plain, int tw, int th,
     return (uint8_t)mask;
 }
 
+/* Bad ground costs 48 to the original's 24 on a step of 16
+ * (legacy:22210-22222, legacy:22988-22990, legacy:23535-23543). On our
+ * step of ten that is six, three at each end so it costs the same both ways. */
+#define PATH_BAD_HALF 3
+
+/* Whether tile (tx, ty) is ground the class crosses, and crosses at full
+ * pace: inside its slope and depths and inside its bad slope and bad
+ * depths (legacy:219720-219743). Off the map it is neither. */
+static void tile_ground(const struct GameWorld *world, const MoveClassDef *mc,
+                        int slope, int tw, int th, int tx, int ty,
+                        int *walk, int *good) {
+    *walk = *good = 0;
+    if (tx < 0 || ty < 0 || tx >= tw || ty >= th) return;
+    if (slope <= 0) slope = 12;
+    int span = 0;
+    const TNTFile *t = &world->tnt;
+    if (t->heightmap && t->height_w > 1 && t->height_h > 1) {
+        int hx = tx >= t->height_w - 1 ? t->height_w - 2 : tx;
+        int hz = ty >= t->height_h - 1 ? t->height_h - 2 : ty;
+        const uint8_t *row = t->heightmap + (size_t)hz * t->height_w + hx;
+        int a = row[0], b = row[1], c = row[t->height_w], d = row[t->height_w + 1];
+        int lo = a < b ? a : b, hi = a < b ? b : a;
+        if (c < lo) lo = c;
+        if (c > hi) hi = c;
+        if (d < lo) lo = d;
+        if (d > hi) hi = d;
+        span = hi - lo;
+    }
+    if (span > slope) return;
+    int depth = 0, wet = 0;
+    if (world->water_height > 0) {
+        depth = world->water_height -
+                Terrain_SampleHeight(world, tile_to_world(tx), tile_to_world(ty));
+        wet = depth > 0;
+        if (depth < 0) depth = 0;
+        if (mc && (depth > mc->max_water_depth ||
+                   (mc->min_water_depth > 0 && depth < mc->min_water_depth)))
+            return;
+    }
+    *walk = 1;
+    int bad = mc ? (wet ? mc->bad_water_slope : mc->bad_slope) : slope / 2;
+    if (span > bad) return;
+    if (mc && world->water_height > 0 &&
+        (depth > mc->bad_max_water_depth ||
+         (mc->bad_min_water_depth > 0 && depth < mc->bad_min_water_depth)))
+        return;
+    *good = 1;
+}
+
+/* Bad ground at one path cell: every placement it has stands on or
+ * beside a tile not crossed at full pace (the ring at
+ * legacy:219761-219791). Half the step surcharge, or 0. */
+static int cell_bad_direct(const struct GameWorld *world, const MoveClassDef *mc,
+                           int slope, int fx, int fz, int cx, int cy) {
+    int tw = (world->map_pixels_w + TAK_OCC_TILE_PX - 1) / TAK_OCC_TILE_PX;
+    int th = (world->map_pixels_h + TAK_OCC_TILE_PX - 1) / TAK_OCC_TILE_PX;
+    int ptx[FP_PLACEMENTS], pty[FP_PLACEMENTS];
+    cell_fp_placements(cx, cy, fx, fz, ptx, pty);
+    int open = 0;
+    for (int p = 0; p < FP_PLACEMENTS; p++) {
+        int ok = 1, fine = 1, walk, good;
+        for (int y = pty[p] - 1; y <= pty[p] + fz && ok; y++) {
+            for (int x = ptx[p] - 1; x <= ptx[p] + fx; x++) {
+                tile_ground(world, mc, slope, tw, th, x, y, &walk, &good);
+                int inside = x >= ptx[p] && x < ptx[p] + fx &&
+                             y >= pty[p] && y < pty[p] + fz;
+                if (inside && !walk) { ok = 0; break; }
+                if (!good) fine = 0;
+            }
+        }
+        if (!ok) continue;
+        if (fine) return 0;
+        open = 1;
+    }
+    return open ? PATH_BAD_HALF : 0;
+}
+
+/* Tiles of [x0, x1] by [y0, y1] set in a prefix sum of tw by th, any
+ * tile off the map counting as set. */
+static int prefix_any(const int32_t *ps, int tw, int th,
+                      int x0, int y0, int x1, int y1) {
+    if (x0 < 0 || y0 < 0 || x1 >= tw || y1 >= th) return 1;
+    int w = tw + 1;
+    return ps[(y1 + 1) * w + x1 + 1] - ps[y0 * w + x1 + 1] -
+           ps[(y1 + 1) * w + x0] + ps[y0 * w + x0] != 0;
+}
+
+/* cell_bad_direct for every cell, read off prefix sums of the tiles. */
+static void cell_bad_fill(const struct GameWorld *world, const MoveClassDef *mc,
+                          int fallback_slope, int fx, int fz, int cw, int ch,
+                          uint8_t *out) {
+    int slope = movement_max_slope(mc, fallback_slope);
+    int tw = (world->map_pixels_w + TAK_OCC_TILE_PX - 1) / TAK_OCC_TILE_PX;
+    int th = (world->map_pixels_h + TAK_OCC_TILE_PX - 1) / TAK_OCC_TILE_PX;
+    size_t pn = (size_t)(tw > 0 ? tw + 1 : 1) * (size_t)(th > 0 ? th + 1 : 1);
+    int32_t *nwalk = (int32_t *)tak_malloc(pn * sizeof(int32_t));
+    int32_t *ngood = (int32_t *)tak_malloc(pn * sizeof(int32_t));
+    if (!nwalk || !ngood || tw <= 0 || th <= 0) {
+        if (nwalk) tak_free(nwalk);
+        if (ngood) tak_free(ngood);
+        for (int cy = 0; cy < ch; cy++)
+            for (int cx = 0; cx < cw; cx++)
+                out[cy * cw + cx] = (uint8_t)cell_bad_direct(world, mc, slope,
+                                                             fx, fz, cx, cy);
+        return;
+    }
+    memset(nwalk, 0, pn * sizeof(int32_t));
+    memset(ngood, 0, pn * sizeof(int32_t));
+    int w = tw + 1;
+    for (int ty = 0; ty < th; ty++) {
+        for (int tx = 0; tx < tw; tx++) {
+            int walk, good;
+            tile_ground(world, mc, slope, tw, th, tx, ty, &walk, &good);
+            int i = (ty + 1) * w + tx + 1;
+            nwalk[i] = nwalk[i - 1] + nwalk[i - w] - nwalk[i - w - 1] + !walk;
+            ngood[i] = ngood[i - 1] + ngood[i - w] - ngood[i - w - 1] + !good;
+        }
+    }
+    for (int cy = 0; cy < ch; cy++) {
+        for (int cx = 0; cx < cw; cx++) {
+            int ptx[FP_PLACEMENTS], pty[FP_PLACEMENTS];
+            cell_fp_placements(cx, cy, fx, fz, ptx, pty);
+            int open = 0, fine = 0;
+            for (int p = 0; p < FP_PLACEMENTS && !fine; p++) {
+                int x0 = ptx[p], y0 = pty[p];
+                if (prefix_any(nwalk, tw, th, x0, y0, x0 + fx - 1, y0 + fz - 1))
+                    continue;
+                open = 1;
+                fine = !prefix_any(ngood, tw, th, x0 - 1, y0 - 1, x0 + fx, y0 + fz);
+            }
+            out[cy * cw + cx] = (uint8_t)(open && !fine ? PATH_BAD_HALF : 0);
+        }
+    }
+    tak_free(nwalk);
+    tak_free(ngood);
+}
+
 /* The mask is a set of footprint placements, so the footprint the
  * caller resolved is part of the key. A query may name one of its own
  * and a def whose move class carries none falls back to the def, so
@@ -456,18 +591,8 @@ static int pcache_find(const struct GameWorld *world, int cw, int ch,
                 bits[y * cw + x] = (uint8_t)cell_fp_mask_slow(
                     world, x, y, cw, ch, mc, fallback_slope, fx, fz);
     }
-    /* Height at every cell centre, sampled once. The search read it
-     * nine times per expanded cell and the distance field would read
-     * it again. */
-    int16_t *cellh = (int16_t *)tak_malloc((size_t)cw * ch * sizeof(int16_t));
-    if (cellh) {
-        for (int y = 0; y < ch; y++) {
-            for (int x = 0; x < cw; x++) {
-                cellh[y * cw + x] = (int16_t)Terrain_SampleHeight(
-                    world, cell_to_world(x), cell_to_world(y));
-            }
-        }
-    }
+    uint8_t *cellbad = (uint8_t *)tak_malloc((size_t)cw * ch);
+    if (cellbad) cell_bad_fill(world, mc, fallback_slope, fx, fz, cw, ch, cellbad);
     g_dbg_rebuilds++;
     g_dbg_rebuild_clock += dbg_now() - build_t0;
     int i = g_pcache_n++;
@@ -486,7 +611,7 @@ static int pcache_find(const struct GameWorld *world, int cw, int ch,
     g_pcache[i].comp = NULL;
     g_pcache[i].tw = plain ? tw : 0;
     g_pcache[i].th = plain ? th : 0;
-    g_pcache[i].cellh = cellh;
+    g_pcache[i].cellbad = cellbad;
     return i;
 }
 
@@ -603,12 +728,13 @@ static const uint8_t *clearance_get(int ci) {
  * dropped with it, so a destroyed blocking feature takes it too.
  *
  * Steps cost what the search charges: ten straight, fourteen
- * diagonal, twice the height step, and no cutting a blocked corner. */
+ * diagonal, more onto or off bad ground, and no cutting a blocked
+ * corner. */
 
-/* The dearest step the sweep charges: fourteen plus twice the largest
- * height step a byte heightmap can hold. Capping a dearer step only
- * lowers a measured distance, which keeps it under the live one. */
-#define PATH_FIELD_MAX_EDGE 525
+/* The dearest step the sweep charges: a diagonal between two cells of
+ * bad ground. Capping a dearer step only lowers a measured distance,
+ * which keeps it under the live one. */
+#define PATH_FIELD_MAX_EDGE (14 + 2 * PATH_BAD_HALF)
 /* Below this many cells of straight line, a plan is short enough that
  * the flat search opens few cells and the field is not worth it. */
 #define PATH_FIELD_MIN_CELLS 32
@@ -711,7 +837,7 @@ static const int g_fdirs[8][3] = {
 
 /* The cost of the step from (x, y) in direction di, or -1 off the map,
  * onto closed ground or past a blocked corner. Same both ways. */
-static int field_step(const uint8_t *bits, const int16_t *cellh,
+static int field_step(const uint8_t *bits, const uint8_t *cellbad,
                       int cw, int ch, int x, int y, int di, int *out_n) {
     int nx = x + g_fdirs[di][0], ny = y + g_fdirs[di][1];
     if (nx < 0 || ny < 0 || nx >= cw || ny >= ch) return -1;
@@ -720,9 +846,7 @@ static int field_step(const uint8_t *bits, const int16_t *cellh,
     if (g_fdirs[di][0] && g_fdirs[di][1]) {
         if (!bits[y * cw + nx] || !bits[ny * cw + x]) return -1;
     }
-    int dh = cellh[ni] - cellh[y * cw + x];
-    if (dh < 0) dh = -dh;
-    int w = g_fdirs[di][2] + dh * 2;
+    int w = g_fdirs[di][2] + cellbad[ni] + cellbad[y * cw + x];
     if (w > PATH_FIELD_MAX_EDGE) w = PATH_FIELD_MAX_EDGE;
     *out_n = ni;
     return w;
@@ -741,7 +865,7 @@ static int field_far(const int32_t *dist, int cells, int src) {
  * bitmap. Fills dist with -1 where the cell cannot be reached, and
  * returns the reached cell that is furthest away, lowest index first,
  * which is the next mark to measure from, or -1 out of scratch. */
-static int field_sweep(const uint8_t *bits, const int16_t *cellh,
+static int field_sweep(const uint8_t *bits, const uint8_t *cellbad,
                        int cw, int ch, int src, int32_t *dist) {
     int cells = cw * ch;
     for (int i = 0; i < cells; i++) dist[i] = -1;
@@ -763,7 +887,7 @@ static int field_sweep(const uint8_t *bits, const int16_t *cellh,
             int cx = cur % cw, cy = cur / cw;
             for (int di = 0; di < 8; di++) {
                 int ni;
-                int w = field_step(bits, cellh, cw, ch, cx, cy, di, &ni);
+                int w = field_step(bits, cellbad, cw, ch, cx, cy, di, &ni);
                 if (w < 0) continue;
                 int32_t nd = d + w;
                 if (dist[ni] >= 0 && nd >= dist[ni]) continue;
@@ -781,7 +905,7 @@ static int field_sweep(const uint8_t *bits, const int16_t *cellh,
 }
 
 /* Settle what a patch pushed, over the whole bitmap. */
-static void field_settle(const uint8_t *bits, const int16_t *cellh,
+static void field_settle(const uint8_t *bits, const uint8_t *cellbad,
                          int cw, int ch, int32_t *dist) {
     FieldHeap *h = &g_fs.heap;
     while (h->n > 0) {
@@ -791,7 +915,7 @@ static void field_settle(const uint8_t *bits, const int16_t *cellh,
         int cx = cur % cw, cy = cur / cw;
         for (int di = 0; di < 8; di++) {
             int ni;
-            int w = field_step(bits, cellh, cw, ch, cx, cy, di, &ni);
+            int w = field_step(bits, cellbad, cw, ch, cx, cy, di, &ni);
             if (w < 0) continue;
             int32_t nd = d + w;
             if (dist[ni] >= 0 && nd >= dist[ni]) continue;
@@ -803,14 +927,14 @@ static void field_settle(const uint8_t *bits, const int16_t *cellh,
 
 /* The cheapest way into open cell v from a reached neighbour that is
  * not skipped, or -1. */
-static int32_t field_best_in(const uint8_t *bits, const int16_t *cellh,
+static int32_t field_best_in(const uint8_t *bits, const uint8_t *cellbad,
                              int cw, int ch, const int32_t *dist, int v,
                              const uint8_t *skip) {
     int vx = v % cw, vy = v / cw;
     int32_t best = -1;
     for (int di = 0; di < 8; di++) {
         int u;
-        int w = field_step(bits, cellh, cw, ch, vx, vy, di, &u);
+        int w = field_step(bits, cellbad, cw, ch, vx, vy, di, &u);
         if (w < 0 || dist[u] < 0 || (skip && skip[u])) continue;
         int32_t d = dist[u] + w;
         if (best < 0 || d < best) best = d;
@@ -820,7 +944,7 @@ static int32_t field_best_in(const uint8_t *bits, const int16_t *cellh,
 
 /* A sweep brought up to date after cells closed: a cell no neighbour
  * still gives its distance is measured again. 0 when out of scratch. */
-static int field_patch_closed(const uint8_t *bits, const int16_t *cellh,
+static int field_patch_closed(const uint8_t *bits, const uint8_t *cellbad,
                               int cw, int ch, int src, int32_t *dist,
                               const int *closed, int nclosed) {
     uint8_t *orphan = g_fs.flag;
@@ -844,7 +968,7 @@ static int field_patch_closed(const uint8_t *bits, const int16_t *cellh,
         int vx = v % cw, vy = v / cw, held = 0;
         for (int di = 0; di < 8 && !held; di++) {
             int u;
-            int w = field_step(bits, cellh, cw, ch, vx, vy, di, &u);
+            int w = field_step(bits, cellbad, cw, ch, vx, vy, di, &u);
             if (w < 0 || dist[u] < 0 || orphan[u]) continue;
             if (dist[u] + w == dist[v]) held = 1;
         }
@@ -869,18 +993,18 @@ static int field_patch_closed(const uint8_t *bits, const int16_t *cellh,
     g_fs.heap.n = 0;
     for (int k = 0; k < nlist; k++) {
         int v = list[k];
-        int32_t best = field_best_in(bits, cellh, cw, ch, dist, v, orphan);
+        int32_t best = field_best_in(bits, cellbad, cw, ch, dist, v, orphan);
         if (best < 0) continue;
         dist[v] = best;
         fheap_push(&g_fs.heap, best, v);
     }
     for (int k = 0; k < nlist; k++) orphan[list[k]] = 0;
-    field_settle(bits, cellh, cw, ch, dist);
+    field_settle(bits, cellbad, cw, ch, dist);
     return 1;
 }
 
 /* The same after cells opened: what a new step improves spreads. */
-static void field_patch_opened(const uint8_t *bits, const int16_t *cellh,
+static void field_patch_opened(const uint8_t *bits, const uint8_t *cellbad,
                                int cw, int ch, int32_t *dist,
                                const int *opened, int nopened) {
     g_fs.heap.n = 0;
@@ -893,13 +1017,13 @@ static void field_patch_opened(const uint8_t *bits, const int16_t *cellh,
             if (nx < 0 || ny < 0 || nx >= cw || ny >= ch) continue;
             int v = ny * cw + nx;
             if (!bits[v]) continue;
-            int32_t best = field_best_in(bits, cellh, cw, ch, dist, v, NULL);
+            int32_t best = field_best_in(bits, cellbad, cw, ch, dist, v, NULL);
             if (best < 0 || (dist[v] >= 0 && best >= dist[v])) continue;
             dist[v] = best;
             fheap_push(&g_fs.heap, best, v);
         }
     }
-    field_settle(bits, cellh, cw, ch, dist);
+    field_settle(bits, cellbad, cw, ch, dist);
 }
 
 /* Seed at the open cell nearest the middle. */
@@ -954,11 +1078,11 @@ static void field_drop(int ci) {
  * sweep from the middle is kept for patching. */
 static int field_build(int ci) {
     const uint8_t *bits = g_pcache[ci].bits;
-    const int16_t *cellh = g_pcache[ci].cellh;
+    const uint8_t *cellbad = g_pcache[ci].cellbad;
     int cw = g_pcache[ci].cw, ch = g_pcache[ci].ch;
     int cells = cw * ch;
     g_pcache[ci].field_tried = 1;
-    if (!bits || !cellh || cells <= 0) return 0;
+    if (!bits || !cellbad || cells <= 0) return 0;
 
     int seed = field_seed(bits, cw, ch);
     if (seed < 0) return 0;
@@ -975,12 +1099,12 @@ static int field_build(int ci) {
     if (g_pcache[ci].fsnap)
         for (int i = 0; i < cells; i++) g_pcache[ci].fsnap[i] = bits[i] != 0;
     g_pcache[ci].fpend_n = 0;
-    int mark = field_sweep(bits, cellh, cw, ch, seed, seed_dist);
+    int mark = field_sweep(bits, cellbad, cw, ch, seed, seed_dist);
     int kept = 0;
     for (int m = 0; m < PATH_FIELD_MARKS && mark >= 0; m++) {
         int32_t *f = (int32_t *)tak_malloc((size_t)cells * sizeof(int32_t));
         if (!f) break;
-        int next = field_sweep(bits, cellh, cw, ch, mark, f);
+        int next = field_sweep(bits, cellbad, cw, ch, mark, f);
         g_pcache[ci].mark[kept] = mark;
         g_pcache[ci].field[kept++] = f;
         if (next < 0) { mark = -1; break; }
@@ -1005,16 +1129,16 @@ static int field_refresh(int ci, int32_t *dist, int old_src, int src,
                          const uint8_t *mid, const int *closed, int nclosed,
                          const int *opened, int nopened) {
     const uint8_t *bits = g_pcache[ci].bits;
-    const int16_t *cellh = g_pcache[ci].cellh;
+    const uint8_t *cellbad = g_pcache[ci].cellbad;
     int cw = g_pcache[ci].cw, ch = g_pcache[ci].ch;
     /* Closing runs on mid, the ground open before and after, so the
      * closing and the opening each patch a sweep that was exact. */
     if (src != old_src ||
-        (nclosed > 0 && !field_patch_closed(mid ? mid : bits, cellh, cw, ch,
+        (nclosed > 0 && !field_patch_closed(mid ? mid : bits, cellbad, cw, ch,
                                             src, dist, closed, nclosed)))
-        return field_sweep(bits, cellh, cw, ch, src, dist);
+        return field_sweep(bits, cellbad, cw, ch, src, dist);
     if (nopened > 0)
-        field_patch_opened(bits, cellh, cw, ch, dist, opened, nopened);
+        field_patch_opened(bits, cellbad, cw, ch, dist, opened, nopened);
     return field_far(dist, cw * ch, src);
 }
 
@@ -1383,6 +1507,35 @@ int TAK_PathClearanceAt(const struct GameWorld *world,
     return c[tile_y * g_pcache[ci].tw + tile_x];
 }
 
+int TAK_PathBodyBad(const struct GameWorld *world,
+                    const struct MoveClassDef *move_class,
+                    int fallback_max_slope, int fx, int fz,
+                    int tx0, int ty0) {
+    if (!world || world->map_pixels_w <= 0 || world->map_pixels_h <= 0)
+        return 0;
+    if (fx <= 0 || fz <= 0) class_footprint(move_class, &fx, &fz);
+    int cw = (world->map_pixels_w + PATH_CELL_PX - 1) / PATH_CELL_PX;
+    int ch = (world->map_pixels_h + PATH_CELL_PX - 1) / PATH_CELL_PX;
+    int slope = movement_max_slope(move_class, fallback_max_slope);
+    int ci = pcache_find(world, cw, ch, move_class, slope, fx, fz);
+    const uint8_t *plain = ci >= 0 ? g_pcache[ci].plain : NULL;
+    int tw = ci >= 0 ? g_pcache[ci].tw : 0, th = ci >= 0 ? g_pcache[ci].th : 0;
+    int mtw = world->map_pixels_w / TAK_OCC_TILE_PX;
+    int mth = world->map_pixels_h / TAK_OCC_TILE_PX;
+    int bad = 0;
+    for (int y = ty0; y < ty0 + fz; y++) {
+        for (int x = tx0; x < tx0 + fx; x++) {
+            int ok;
+            if (x < 0 || y < 0 || x >= mtw || y >= mth) ok = 0;
+            else if (plain) ok = x < tw && y < th && plain[y * tw + x];
+            else ok = Terrain_IsWalkable(world, tile_to_world(x), tile_to_world(y), slope) &&
+                      water_ok(world, move_class, tile_to_world(x), tile_to_world(y));
+            if (!ok) bad++;
+        }
+    }
+    return bad;
+}
+
 /* Debug view of the two cached structures a plan judges ground with:
  * the per cell placement mask and the clearance map, each asked
  * whether any placement in this path cell is open to this class.
@@ -1442,38 +1595,34 @@ typedef struct PlanCtx {
     int cw, ch;
     int mtw, mth;        /* map extent in tiles, for placement bounds */
     const uint8_t *bits;
-    const uint8_t *plain;    /* per tile ground, for the crossing test */
+    const uint8_t *plain;    /* per tile ground, for the walk out of a trapped start */
     const uint8_t *clear;
     int tw, th;
     /* Set when the unit's own cell is not a cell a route may start
-     * from. The search may then also cross ground the unit can walk
-     * but not plan on, at a heavy cost, so the route it hands back
-     * begins under the unit's feet instead of across a bay. */
+     * from. The search then starts where a walk out of it at the
+     * step's resolution reaches planned ground, so the route it hands
+     * back begins under the unit's feet instead of across a bay. */
     int allow_pinch;
     /* Set for a flow field: ground and what is built, and no one parked
      * on it, since a group's own members stand all over its start. */
     int ignore_live;
-    /* One byte per cell, 0 not asked yet, 1 no, 2 yes. Crossability
-     * costs a terrain sample and four occupancy reads, and a pinched
-     * search asks about the same cell from several neighbours. */
-    uint8_t *cross_memo;
     /* One byte per cell: PMASK_UNASKED, or which placements are legal
      * there with the live layer on, after mask_connected(). */
     uint8_t *pmask;
     /* Cells whose pmask this plan filled, for the next plan to reset. */
     int *memo_dirty;
     int *memo_dirty_n;
-    /* Height at each cell centre, and the long route field: the marks
-     * this plan may use and each mark's distance to the goal cell. */
-    const int16_t *cellh;
+    /* Bad ground per cell, and the long route field: the marks this
+     * plan may use and each mark's distance to the goal cell. */
+    const uint8_t *cellbad;
     const int32_t *field[PATH_FIELD_MARKS];
     int32_t field_goal[PATH_FIELD_MARKS];
     int field_n;
 } PlanCtx;
 
-/* What a cell of that kind costs. Ten is one cell of open ground, so
- * this is a hundred cells of detour: a route uses a pinch only when
- * there is really nothing else. */
+/* What walking a cell of ground no route may stand on costs. Ten is
+ * one cell of open ground, so this is a hundred cells of detour: a
+ * route walks it only when there is really nothing else. */
 #define PATH_PINCH_COST 1000
 
 /* The first legal placement of the footprint inside this cell, or -1.
@@ -1665,98 +1814,395 @@ static void cell_waypoint(const PlanCtx *c, int cell,
     *wy = placement_centre(ty, c->fz);
 }
 
-/* Ground the unit can physically cross, footprint or no footprint:
- * the single point terrain and water test the mover applies per step,
- * plus nothing else standing on the cell. A unit wedged on a spit its
- * footprint does not fit still walks along it, and this is the ground
- * a pinched search is allowed to use. */
-static int cell_crossable(const PlanCtx *c, int x, int y) {
-    if (x < 0 || y < 0 || x >= c->cw || y >= c->ch) return 0;
-    /* TERRAIN is what a crossing relaxes, and only terrain. One
-     * walkable tile in the cell is enough: the unit walks a line
-     * through it, not a footprint on its centre, and a cell holds two
-     * tiles per axis so a 16 px band lies on one of them. */
-    int tx0 = x * OCC_PER_PATH_CELL, ty0 = y * OCC_PER_PATH_CELL;
-    int any = 0;
-    for (int dy = 0; dy < OCC_PER_PATH_CELL && !any; dy++) {
-        for (int dx = 0; dx < OCC_PER_PATH_CELL; dx++) {
-            int tx = tx0 + dx, ty = ty0 + dy;
-            if (c->plain) {
-                if (tx < c->tw && ty < c->th && c->plain[ty * c->tw + tx]) {
-                    any = 1;
-                    break;
-                }
-            } else {
-                int32_t px = tile_to_world(tx), py = tile_to_world(ty);
-                if (Terrain_IsWalkable(c->world, px, py, c->slope) &&
-                    water_ok(c->world, c->mc, px, py)) {
-                    any = 1;
-                    break;
-                }
-            }
-        }
-    }
-    if (!any) return 0;
+/* ── The way out of a trapped start ─────────────────────────────────
+ * A unit whose body fits no placement of its cell walks out by the
+ * step's own rule, 16 px tiles under its centre, to tiles that centre
+ * a legal placement. Each is a start for the cell search. */
+#define ESC_R 128                       /* tiles each way from the unit */
+#define ESC_W (2 * ESC_R + 1)
+#define ESC_TILES (ESC_W * ESC_W)
+#define ESC_SETTLE_MAX 4096
+#define ESC_HEAP (ESC_SETTLE_MAX * 8 + 8)
+/* A tile in its own cell or in a cell a route may stand in costs what
+ * open ground does. One in a cell with no placement costs, a cell of
+ * it, PATH_PINCH_COST more, the price the cell crossings had. */
+#define ESC_NEAR 5
+#define ESC_NEAR_DIAG 7
+#define ESC_FAR ((PATH_PINCH_COST + 10) / 2)
+#define ESC_FAR_DIAG ((PATH_PINCH_COST + 14) / 2)
+/* A search that runs out within this many cells, shut in by ground, is
+ * a pocket, walked out of the way a trapped start is. */
+#define PATH_POCKET_CELLS 64
+
+typedef struct EscSeed { int cell, bit, tile, cost; } EscSeed;
+
+static const int g_esc_d8[8][2] = {
+    { 1, 0 }, {-1, 0 }, { 0, 1 }, { 0,-1 },
+    { 1, 1 }, {-1, 1 }, { 1,-1 }, {-1,-1 }
+};
+#define ESC_NONE 0xFF
+
+static struct {
+    int ox, oy;                         /* the window's top left tile */
+    int32_t ux, uy;                     /* where the unit stands */
+    int settled;
+    int32_t dist[ESC_TILES];
+    uint8_t from[ESC_TILES];            /* the step that reached it */
+    uint8_t seen[ESC_TILES];            /* 1 queued, 2 settled */
+    uint8_t bad[ESC_TILES];             /* body counts, 0xFF not yet */
+    int32_t hkey[ESC_HEAP], hnode[ESC_HEAP];
+    int hn;
+    EscSeed seed[ESC_SEEDS];
+    int nseed;
+    int chain[ESC_SETTLE_MAX + 1];
+} g_esc;
+
+/* Terrain and water at the tile, as the placement mask reads them. */
+static int esc_ground(const PlanCtx *c, int tx, int ty) {
+    if (tx < 0 || ty < 0 || tx >= c->mtw || ty >= c->mth) return 0;
+    if (c->plain) return tx < c->tw && ty < c->th && c->plain[ty * c->tw + tx];
+    int32_t px = tile_to_world(tx), py = tile_to_world(ty);
+    return Terrain_IsWalkable(c->world, px, py, c->slope) &&
+           water_ok(c->world, c->mc, px, py);
+}
+
+/* The walk's node for a tile is the point a body stands on there: the
+ * tile's centre for an odd footprint, its top left corner for an even
+ * one, where the body is the placement this tile centres. */
+static int32_t esc_pos(int t, int fp) {
+    return (int32_t)t * TAK_OCC_TILE_PX + (fp & 1) * (TAK_OCC_TILE_PX / 2);
+}
+
+/* Tiles of that body that stand on ground the class may not, as the
+ * step counts them. */
+static int esc_body_bad(const PlanCtx *c, int tx, int ty) {
+    int bx = tx - c->fx / 2, by = ty - c->fz / 2, bad = 0;
+    for (int dy = 0; dy < c->fz; dy++)
+        for (int dx = 0; dx < c->fx; dx++)
+            bad += !esc_ground(c, bx + dx, by + dy);
+    return bad;
+}
+
+/* A node's body count, counted once a walk. */
+static int esc_bad(const PlanCtx *c, int tx, int ty) {
+    uint8_t *m = &g_esc.bad[(ty - g_esc.oy) * ESC_W + (tx - g_esc.ox)];
+    if (*m == 0xFF) *m = (uint8_t)esc_body_bad(c, tx, ty);
+    return *m;
+}
+
+/* Nothing built or parked under the body of a unit centred on this
+ * tile, the tiles the step stamps (Occ_TileOf(centre - fx * 8)). */
+static int esc_body_clear(const PlanCtx *c, int tx, int ty) {
     if (!c->world->occ) return 1;
-    /* OCCUPANCY is never relaxed, and it is asked of the whole
-     * footprint, not of the cell. The mover's escape hatch relaxes
-     * slope and features so a unit can leave illegal ground and never
-     * relaxes what is built (occ_step_blocked in units.c), so a
-     * crossing that puts a four tile unit's body through a one tile
-     * gap between two buildings is a route it could never walk. The
-     * terrain test above cannot catch that: a gap can be walkable,
-     * dry and unoccupied at its own tiles and still be a gap the unit
-     * does not fit in. */
-    int fx = c->fx < OCC_PER_PATH_CELL ? OCC_PER_PATH_CELL : c->fx;
-    int fz = c->fz < OCC_PER_PATH_CELL ? OCC_PER_PATH_CELL : c->fz;
-    int bx0 = cell_fp_anchor(x, fx), by0 = cell_fp_anchor(y, fz);
-    for (int dy = 0; dy < fz; dy++) {
-        for (int dx = 0; dx < fx; dx++) {
-            if (Occ_QueryTilePlan(c->world, bx0 + dx, by0 + dy,
-                                  c->player_id, c->self_plus1) == 1) {
+    int bx = tx - c->fx / 2, by = ty - c->fz / 2;
+    for (int dy = 0; dy < c->fz; dy++)
+        for (int dx = 0; dx < c->fx; dx++)
+            if (Occ_QueryTilePlan(c->world, bx + dx, by + dy,
+                                  c->player_id, c->self_plus1) == 1)
                 return 0;
+    return 1;
+}
+
+/* Is this tile the centre tile of a legal placement, and which? That
+ * placement's centre lies in the tile, so it is one of its cell's. */
+static int esc_exit(const PlanCtx *c, int tx, int ty, int *cell, int *bit) {
+    int ax = tx - c->fx / 2, ay = ty - c->fz / 2;
+    int cx = world_to_cell(placement_centre(ax, c->fx));
+    int cy = world_to_cell(placement_centre(ay, c->fz));
+    if (ax < 0 || ay < 0 || cx < 0 || cy < 0 || cx >= c->cw || cy >= c->ch)
+        return 0;
+    int ptx[FP_PLACEMENTS], pty[FP_PLACEMENTS];
+    cell_fp_placements(cx, cy, c->fx, c->fz, ptx, pty);
+    for (int p = 0; p < FP_PLACEMENTS; p++) {
+        if (ptx[p] != ax || pty[p] != ay) continue;
+        if (!((plan_mask(c, cx, cy) >> p) & 1)) return 0;
+        *cell = cell_index(cx, cy, c->cw);
+        *bit = p;
+        return 1;
+    }
+    return 0;
+}
+
+/* Ties go to the lower tile index, so every machine settles alike. */
+static int esc_less(int ka, int na, int kb, int nb) {
+    return ka < kb || (ka == kb && na < nb);
+}
+
+static void esc_push(int key, int node) {
+    int i = g_esc.hn++;
+    while (i > 0) {
+        int up = (i - 1) / 2;
+        if (!esc_less(key, node, g_esc.hkey[up], g_esc.hnode[up])) break;
+        g_esc.hkey[i] = g_esc.hkey[up];
+        g_esc.hnode[i] = g_esc.hnode[up];
+        i = up;
+    }
+    g_esc.hkey[i] = key;
+    g_esc.hnode[i] = node;
+}
+
+static int esc_pop(int *node) {
+    if (g_esc.hn <= 0) return -1;
+    int key = g_esc.hkey[0];
+    *node = g_esc.hnode[0];
+    int lk = g_esc.hkey[--g_esc.hn], ln = g_esc.hnode[g_esc.hn];
+    int i = 0;
+    for (;;) {
+        int l = 2 * i + 1, r = l + 1, m = i;
+        int mk = lk, mn = ln;
+        if (l < g_esc.hn && esc_less(g_esc.hkey[l], g_esc.hnode[l], mk, mn)) {
+            m = l;
+            mk = g_esc.hkey[l];
+            mn = g_esc.hnode[l];
+        }
+        if (r < g_esc.hn && esc_less(g_esc.hkey[r], g_esc.hnode[r], mk, mn))
+            m = r;
+        if (m == i) break;
+        g_esc.hkey[i] = g_esc.hkey[m];
+        g_esc.hnode[i] = g_esc.hnode[m];
+        i = m;
+    }
+    g_esc.hkey[i] = lk;
+    g_esc.hnode[i] = ln;
+    return key;
+}
+
+/* Water at every pixel of the line from a to b, past a, where the step
+ * tests it at the centre. The mover never relaxes it (unit_step_refused). */
+static int esc_line_dry(const PlanCtx *c, int32_t ax, int32_t ay,
+                        int32_t bx, int32_t by) {
+    int32_t dx = bx - ax, dy = by - ay;
+    int32_t steps = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy)
+                  ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+    for (int32_t s = 1; s <= steps; s++)
+        if (!water_ok(c->world, c->mc, ax + dx * s / steps, ay + dy * s / steps))
+            return 0;
+    return 1;
+}
+
+/* A diagonal from node point to node point as the step walks it. An
+ * axis moving down its tiles turns a pixel after one moving up, so the
+ * body passes the side of the one moving up, or both sides at once. */
+static int esc_diag_ok(const PlanCtx *c, int tx, int ty, int ddx, int ddy,
+                       int bad) {
+    int sx = esc_bad(c, tx + ddx, ty), sy = esc_bad(c, tx, ty + ddy);
+    int to = esc_bad(c, tx + ddx, ty + ddy);
+    if (ddx == ddy) return sx <= bad && sy <= bad && to <= bad;
+    int side = ddx > 0 ? sx : sy;
+    return side <= bad && to <= side;
+}
+
+static int step_line_ok(const PlanCtx *c, int32_t ax, int32_t ay,
+                        int32_t bx, int32_t by);
+
+/* Walk out from the unit's tile, to no start in a skip cell, by the
+ * step's rule: water at the centre never, and never onto more bad
+ * ground under the body than it stands on, beside a diagonal too.
+ * What is built or parked is crossed only while the body already
+ * stands on some, as the mover's occ_escape allows. Gives how many
+ * starts were found, the cheapest for each cell. */
+static int esc_flood(const PlanCtx *c, int32_t x, int32_t y,
+                     const uint8_t *skip) {
+    /* The node whose body is the one the unit stands in now. */
+    int t0x = Occ_TileOf(x - c->fx * 8 + 8) + c->fx / 2;
+    int t0y = Occ_TileOf(y - c->fz * 8 + 8) + c->fz / 2;
+    g_esc.ox = t0x - ESC_R;
+    g_esc.oy = t0y - ESC_R;
+    g_esc.ux = x;
+    g_esc.uy = y;
+    g_esc.hn = 0;
+    g_esc.nseed = 0;
+    g_esc.settled = 0;
+    memset(g_esc.seen, 0, sizeof(g_esc.seen));
+    memset(g_esc.bad, 0xFF, sizeof(g_esc.bad));
+    int scx = t0x / OCC_PER_PATH_CELL, scy = t0y / OCC_PER_PATH_CELL;
+    int n0 = ESC_R * ESC_W + ESC_R;
+    g_esc.dist[n0] = 0;
+    g_esc.from[n0] = ESC_NONE;
+    g_esc.seen[n0] = 1;
+    esc_push(0, n0);
+    int node, key;
+    while (g_esc.settled < ESC_SETTLE_MAX && (key = esc_pop(&node)) >= 0) {
+        if (g_esc.seen[node] == 2 || key != g_esc.dist[node]) continue;
+        g_esc.seen[node] = 2;
+        g_esc.settled++;
+        int wx = node % ESC_W, wy = node / ESC_W;
+        int tx = g_esc.ox + wx, ty = g_esc.oy + wy;
+        int cell = 0, bit = 0;
+        if (node != n0 && esc_exit(c, tx, ty, &cell, &bit) &&
+            !(skip && skip[cell])) {
+            int dup = 0;
+            for (int i = 0; i < g_esc.nseed && !dup; i++)
+                dup = g_esc.seed[i].cell == cell;
+            if (!dup && g_esc.nseed < ESC_SEEDS) {
+                EscSeed *s = &g_esc.seed[g_esc.nseed++];
+                s->cell = cell;
+                s->bit = bit;
+                s->tile = node;
+                s->cost = key;
             }
+            continue;
+        }
+        int body_bad = esc_bad(c, tx, ty);
+        int body_clear = esc_body_clear(c, tx, ty);
+        for (int di = 0; di < 8; di++) {
+            int ddx = g_esc_d8[di][0], ddy = g_esc_d8[di][1];
+            int nwx = wx + ddx, nwy = wy + ddy;
+            if (nwx < 0 || nwy < 0 || nwx >= ESC_W || nwy >= ESC_W) continue;
+            int ni = nwy * ESC_W + nwx;
+            if (g_esc.seen[ni] == 2) continue;
+            int ntx = tx + ddx, nty = ty + ddy;
+            if (ntx < 0 || nty < 0 || ntx >= c->mtw || nty >= c->mth) continue;
+            int diag = ddx && ddy;
+            int32_t npx = esc_pos(ntx, c->fx), npy = esc_pos(nty, c->fz);
+            if (node == n0) {
+                /* Out of the start, the unit's first leg: the step's own
+                 * test from where it really stands. */
+                if (!step_line_ok(c, g_esc.ux, g_esc.uy, npx, npy)) continue;
+            } else {
+                if (!esc_line_dry(c, esc_pos(tx, c->fx), esc_pos(ty, c->fz),
+                                  npx, npy)) continue;
+                if (diag ? !esc_diag_ok(c, tx, ty, ddx, ddy, body_bad)
+                         : esc_bad(c, ntx, nty) > body_bad) continue;
+            }
+            if (body_clear) {
+                if (!esc_body_clear(c, ntx, nty)) continue;
+                if (diag && (!esc_body_clear(c, ntx, ty) ||
+                             !esc_body_clear(c, tx, nty))) continue;
+            }
+            int ncx = ntx / OCC_PER_PATH_CELL, ncy = nty / OCC_PER_PATH_CELL;
+            int near = (ncx == scx && ncy == scy) || plan_mask(c, ncx, ncy);
+            int nk = key + (near ? (diag ? ESC_NEAR_DIAG : ESC_NEAR)
+                                 : (diag ? ESC_FAR_DIAG : ESC_FAR));
+            if (g_esc.seen[ni] && g_esc.dist[ni] <= nk) continue;
+            if (g_esc.hn >= ESC_HEAP) continue;
+            g_esc.seen[ni] = 1;
+            g_esc.dist[ni] = nk;
+            g_esc.from[ni] = (uint8_t)di;
+            esc_push(nk, ni);
         }
     }
-    return 1;
+    return g_esc.nseed;
 }
 
-/* Can the search step onto this cell, and what does it cost over the
- * plain move? A cell a route may start and stand on is free.
- *
- * A cell the unit can only walk across, not plan on, is offered ONLY
- * while the search is still on the trapped ground it began in:
- * from_pinch says the cell being expanded is the start or is itself
- * one of those. That is a rule, not a price. Charging a price alone
- * and allowing the crossing anywhere meant that once a legal detour
- * ran past a hundred cells the search would rather squeeze a four
- * tile unit through a one tile gap, which is the clearance guarantee
- * inverted. The price is still there, so even inside the pinch the
- * route leaves it at the first opportunity. */
-static int cell_step_cost(PlanCtx *c, int x, int y, int from_pinch,
-                          int *extra) {
-    *extra = 0;
-    if (cell_ok(c, x, y)) return 1;
-    if (!c->allow_pinch || !from_pinch) return 0;
-    if (x < 0 || y < 0 || x >= c->cw || y >= c->ch) return 0;
-    int cross;
-    if (c->cross_memo) {
-        /* cell_ok above filled this cell's pmask, which listed the
-         * cell, so the cross entry is put back with it. */
-        uint8_t *m = &c->cross_memo[y * c->cw + x];
-        if (!*m) *m = (uint8_t)(cell_crossable(c, x, y) ? 2 : 1);
-        cross = (*m == 2);
-    } else {
-        cross = cell_crossable(c, x, y);
+static const EscSeed *esc_seed_of(int cell) {
+    for (int i = 0; i < g_esc.nseed; i++)
+        if (g_esc.seed[i].cell == cell) return &g_esc.seed[i];
+    return NULL;
+}
+
+/* The walk out to a start as raw route points: its first tile, the
+ * tiles where it turns, then the start placement's centre. Gives how
+ * many, or -1 when they do not fit in cap. */
+static int esc_lay(const PlanCtx *c, const EscSeed *s, int *px, int *py,
+                   int cap) {
+    int *chain = g_esc.chain;
+    int len = 0;
+    for (int t = s->tile;;) {
+        if (len > ESC_SETTLE_MAX) return -1;
+        chain[len++] = t;
+        int d = g_esc.from[t];
+        if (d == ESC_NONE) break;
+        t -= g_esc_d8[d][1] * ESC_W + g_esc_d8[d][0];
     }
-    if (!cross) return 0;
-    *extra = PATH_PINCH_COST;
+    /* chain runs exit first, the unit's own tile last. */
+    int n = 0;
+    for (int i = len - 2; i >= 1; i--) {
+        int prev = chain[i + 1], t = chain[i], next = chain[i - 1];
+        if (i < len - 2 && t - prev == next - t) continue;
+        if (n + 1 >= cap) return -1;
+        px[n] = esc_pos(g_esc.ox + t % ESC_W, c->fx);
+        py[n] = esc_pos(g_esc.oy + t / ESC_W, c->fz);
+        n++;
+    }
+    int ptx[FP_PLACEMENTS], pty[FP_PLACEMENTS];
+    cell_fp_placements(s->cell % c->cw, s->cell / c->cw, c->fx, c->fz, ptx, pty);
+    if (n + 1 >= cap) return -1;
+    px[n] = placement_centre(ptx[s->bit], c->fx);
+    py[n] = placement_centre(pty[s->bit], c->fz);
+    return n + 1;
+}
+
+/* Would the step walk the unit from a to b? Its centre never into
+ * water it may not enter, and its body never onto more bad ground. */
+static int step_line_ok(const PlanCtx *c, int32_t ax, int32_t ay,
+                        int32_t bx, int32_t by) {
+    int64_t dx = (int64_t)bx - ax, dy = (int64_t)by - ay;
+    int64_t adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    int64_t steps = adx > ady ? adx : ady;
+    int lx = Occ_TileOf(ax - c->fx * 8 + 8) + c->fx / 2;
+    int ly = Occ_TileOf(ay - c->fz * 8 + 8) + c->fz / 2;
+    int bad = esc_body_bad(c, lx, ly);
+    for (int64_t s = 1; s <= steps; s++) {
+        int32_t x = ax + (int32_t)(dx * s / steps);
+        int32_t y = ay + (int32_t)(dy * s / steps);
+        if (!water_ok(c->world, c->mc, x, y)) return 0;
+        int tx = Occ_TileOf(x - c->fx * 8 + 8) + c->fx / 2;
+        int ty = Occ_TileOf(y - c->fz * 8 + 8) + c->fz / 2;
+        if (tx == lx && ty == ly) continue;
+        if (tx != lx && ty != ly &&
+            (esc_body_bad(c, tx, ly) > bad || esc_body_bad(c, lx, ty) > bad))
+            return 0;
+        int b = esc_body_bad(c, tx, ty);
+        if (b > bad) return 0;
+        bad = b;
+        lx = tx;
+        ly = ty;
+    }
     return 1;
 }
 
-static int cell_steppable(PlanCtx *c, int x, int y, int from_pinch) {
-    int extra;
-    return cell_step_cost(c, x, y, from_pinch, &extra);
+/* Does the body with its top left at tile (tx, ty) stand wholly on
+ * ground the class crosses, with nothing built under it? */
+static int body_at_ok(const PlanCtx *c, int tx, int ty) {
+    if (tx < 0 || ty < 0 || tx + c->fx > c->mtw || ty + c->fz > c->mth) return 0;
+    if (c->clear)
+        return tx < c->tw && ty < c->th && c->clear[ty * c->tw + tx] >= c->need;
+    for (int r = 0; r < c->fz; r++)
+        for (int k = 0; k < c->fx; k++)
+            if (!esc_ground(c, tx + k, ty + r)) return 0;
+    return 1;
+}
+
+/* Does a body walking a to b, anchored as the step anchors it, stand
+ * wholly on that ground at every pixel and beside every corner? */
+static int body_line_ok(const PlanCtx *c, int32_t ax, int32_t ay,
+                        int32_t bx, int32_t by) {
+    int64_t dx = (int64_t)bx - ax, dy = (int64_t)by - ay;
+    int64_t adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    int64_t steps = adx > ady ? adx : ady;
+    int lx = INT_MIN, ly = INT_MIN;
+    for (int64_t s = 0; s <= steps; s++) {
+        int32_t x = steps ? ax + (int32_t)(dx * s / steps) : ax;
+        int32_t y = steps ? ay + (int32_t)(dy * s / steps) : ay;
+        int32_t bxp = x - c->fx * 8 + 8, byp = y - c->fz * 8 + 8;
+        if (bxp < 0 || byp < 0) return 0;
+        int tx = (int)(bxp / TAK_OCC_TILE_PX), ty = (int)(byp / TAK_OCC_TILE_PX);
+        if (tx == lx && ty == ly) continue;
+        if (lx != INT_MIN && tx != lx && ty != ly &&
+            (!body_at_ok(c, tx, ly) || !body_at_ok(c, lx, ty)))
+            return 0;
+        lx = tx;
+        ly = ty;
+        if (!body_at_ok(c, tx, ty)) return 0;
+    }
+    return 1;
+}
+
+/* Can a body at (x, y) step to a placement of its own cell (cx, cy)?
+ * One wedged past a corner from all of them starts as a trapped one. */
+static int start_reaches_cell(const PlanCtx *c, int cx, int cy,
+                              int32_t x, int32_t y) {
+    int legal = mask_connected(cell_legal_mask(c, cx, cy, 0));
+    int ptx[FP_PLACEMENTS], pty[FP_PLACEMENTS];
+    cell_fp_placements(cx, cy, c->fx, c->fz, ptx, pty);
+    for (int p = 0; p < FP_PLACEMENTS; p++) {
+        if (!((legal >> p) & 1)) continue;
+        if (body_line_ok(c, x, y, placement_centre(ptx[p], c->fx),
+                         placement_centre(pty[p], c->fz)))
+            return 1;
+    }
+    return 0;
 }
 
 /* Shift a goal off ground no route can end on. ignore_live skips the
@@ -1819,12 +2265,11 @@ static int plan_h(const PlanCtx *c, int cell, int gx, int gy) {
     return best;
 }
 
-/* Terrain height at a cell centre, from the cached per cell array
- * when the map was big enough to build one. */
-static int plan_height(const PlanCtx *c, int cell) {
-    if (c->cellh) return c->cellh[cell];
-    return Terrain_SampleHeight(c->world, cell_to_world(cell % c->cw),
-                                cell_to_world(cell / c->cw));
+/* Half what a step onto or off the cell adds for bad ground. */
+static int plan_bad(const PlanCtx *c, int cell) {
+    if (c->cellbad) return c->cellbad[cell];
+    return cell_bad_direct(c->world, c->mc, c->slope, c->fx, c->fz,
+                           cell % c->cw, cell / c->cw);
 }
 
 /* Keys are read from f as it stands, so a cell whose f falls while it
@@ -1909,9 +2354,11 @@ static int path_put(TAK_Path *out, const PlanCtx *c, int cell) {
  * compressed route keeps a point where the direction of that chain
  * changes and the last, as the cell route did (legacy:22488-22495,
  * legacy:22528-22535). An uncompressed one keeps the last placement
- * in each cell, a point a cell as before. A cell the route only
- * crosses has no placement, so its centre is the best there is, and
- * the chain starts again on the far side. */
+ * in each cell, a point a cell as before. The first point is judged
+ * against where the route begins, so a turn there is kept: it used to
+ * be dropped, and the line from the unit then cut across whatever the
+ * turn went round. Points laid before the chain, a walk out of a
+ * trapped start, come first in px and are judged with the rest. */
 static void lay_anchor(const PlanCtx *c, int cell, int bit, int *tx, int *ty) {
     int ptx[FP_PLACEMENTS], pty[FP_PLACEMENTS];
     cell_fp_placements(cell % c->cw, cell / c->cw, c->fx, c->fz, ptx, pty);
@@ -1919,18 +2366,24 @@ static void lay_anchor(const PlanCtx *c, int cell, int bit, int *tx, int *ty) {
     *ty = pty[bit];
 }
 
-static void route_lay(TAK_Path *out, PlanCtx *c, int start,
+static void route_lay(TAK_Path *out, PlanCtx *c, int start, int start_bit,
                       const int *chain, int chain_len,
                       int32_t unit_x, int32_t unit_y, int compress,
-                      int *px, int *py, int cap) {
-    int n = 0;                  /* raw points, in world pixels */
+                      int *px, int *py, int n0, int cap) {
+    int n = n0;                 /* raw points, in world pixels */
     int have = 0, cur = 0;      /* the placement the chain stands on */
     int prev = start;
     /* Where each cell's last raw point is, for the uncompressed form. */
-    int last_of_cell_from = 0;
+    int last_of_cell_from = n0;
+    /* Where the route begins, for judging its first point. */
+    int32_t ox = unit_x, oy = unit_y;
 
     int smask = plan_mask(c, start % c->cw, start / c->cw);
-    if (smask) {
+    if (start_bit >= 0) {
+        /* A walk out of a trapped start ends on this placement. */
+        cur = start_bit;
+        have = 1;
+    } else if (smask) {
         /* The placement nearest where the unit really stands. */
         int64_t best = -1;
         for (int p = 0; p < FP_PLACEMENTS; p++) {
@@ -1943,9 +2396,20 @@ static void route_lay(TAK_Path *out, PlanCtx *c, int start,
             if (best < 0 || d2 < best) { best = d2; cur = p; }
         }
         have = 1;
+        int tx, ty;
+        lay_anchor(c, start, cur, &tx, &ty);
+        ox = placement_centre(tx, c->fx);
+        oy = placement_centre(ty, c->fz);
     }
 
     out->count = 0;
+    if (!compress) {
+        for (int i = 0; i < n0 && out->count < TAK_PATH_MAX_WAYPOINTS; i++) {
+            out->x[out->count] = px[i];
+            out->y[out->count] = py[i];
+            out->count++;
+        }
+    }
     for (int i = 0; i < chain_len && n + 3 < cap; i++) {
         int cell = chain[i];
         int dx = cell % c->cw - prev % c->cw;
@@ -1982,7 +2446,8 @@ static void route_lay(TAK_Path *out, PlanCtx *c, int start,
             n++;
             cur = b;
         } else {
-            /* Into, out of or along a crossing. */
+            /* No slide found, which the search does not hand back:
+             * the cell's own placement, or its centre. */
             int tx = 0, ty = 0;
             int p = cell_placement(c, cell % c->cw, cell / c->cw, 1, &tx, &ty);
             if (p < 0) p = cell_placement(c, cell % c->cw, cell / c->cw, 0,
@@ -2016,14 +2481,25 @@ static void route_lay(TAK_Path *out, PlanCtx *c, int start,
     }
     if (!compress || n == 0) return;
 
-    /* Keep a point where the chain turns, and the last. */
+    /* Keep a point where the chain turns, and the last. The first is
+     * kept when skipping it would take the body off its ground, or the
+     * unit, from where it stands, where the step will not. */
+    int first = 0;
+    if (n > 1) {
+        int k = 1;
+        while (k < n - 1 && px[k] - px[k - 1] == px[k + 1] - px[k] &&
+               py[k] - py[k - 1] == py[k + 1] - py[k])
+            k++;
+        int turn = px[0] - ox != px[1] - px[0] || py[0] - oy != py[1] - py[0];
+        first = (turn && !body_line_ok(c, ox, oy, px[k], py[k])) ||
+                !step_line_ok(c, unit_x, unit_y, px[k], py[k]);
+    }
     for (int i = 0; i < n; i++) {
-        int keep = (i == n - 1);
-        if (!keep) {
-            int fx = i > 0 ? px[i] - px[i - 1] : 0;
-            int fy = i > 0 ? py[i] - py[i - 1] : 0;
+        int keep = i == n - 1 || (i == 0 && first);
+        if (!keep && i > 0) {
+            int fx = px[i] - px[i - 1], fy = py[i] - py[i - 1];
             int tx = px[i + 1] - px[i], ty = py[i + 1] - py[i];
-            keep = i > 0 && (fx != tx || fy != ty);
+            keep = fx != tx || fy != ty;
         }
         if (!keep) continue;
         if (out->count >= TAK_PATH_MAX_WAYPOINTS) break;
@@ -2063,7 +2539,7 @@ static int plan_ctx_setup(PlanCtx *c, const struct GameWorld *world,
         c->clear = clearance_get(ci);
         c->tw = g_pcache[ci].tw;
         c->th = g_pcache[ci].th;
-        c->cellh = g_pcache[ci].cellh;
+        c->cellbad = g_pcache[ci].cellbad;
     }
     return ci;
 }
@@ -2116,9 +2592,8 @@ static void plan_link_init(void) {
 
 /* One step of the search onto ni from cur, as the loop takes it. */
 static void plan_relax(PlanCtx *c, PlanBuffers *b, int cur, int gcur, int ni,
-                       int base, int ch0, int gx, int gy, int *heap_n) {
-    int nh = plan_height(c, ni);
-    int step = base + iabs32(nh - ch0) * 2;
+                       int base, int bad0, int gx, int gy, int *heap_n) {
+    int step = base + bad0 + plan_bad(c, ni);
     int ng = gcur + step;
     if (ng >= b->g[ni]) return;
     if (b->g[ni] == PATH_G_UNSET) b->dirty[b->dirty_n++] = ni;
@@ -2127,6 +2602,46 @@ static void plan_relax(PlanCtx *c, PlanBuffers *b, int cur, int gcur, int ni,
     b->f[ni] = ng + plan_h(c, ni, gx, gy);
     heap_push(b->heap, heap_n, b->f, ni);
 }
+
+/* Whether ground shuts in the cells the search closed, parked units not
+ * counted: a crowd that boxes a unit in is no pocket. */
+static int pocket_of_ground(const PlanCtx *c, const PlanBuffers *b) {
+    static const int dirs[8][2] = {
+        { 1, 0 }, {-1, 0 }, { 0, 1 }, { 0,-1 },
+        { 1, 1 }, {-1, 1 }, { 1,-1 }, {-1,-1 }
+    };
+    for (int k = 0; k < b->dirty_n; k++) {
+        int cur = b->dirty[k];
+        if (!b->closed[cur]) continue;
+        int cx = cur % c->cw, cy = cur / c->cw;
+        int A = mask_connected(cell_legal_mask(c, cx, cy, 0));
+        if (!A) continue;
+        int M[8];
+        for (int di = 0; di < 8; di++)
+            M[di] = mask_connected(cell_legal_mask(c, cx + dirs[di][0],
+                                                   cy + dirs[di][1], 0));
+        for (int di = 0; di < 8; di++) {
+            const PlanLink *lk = &g_plan_link[di];
+            int B = M[di];
+            if (!B || b->closed[cur + lk->offset_y * c->cw + dirs[di][0]]) continue;
+            if (lk->diag) {
+                if ((A & lk->a0) && (B & lk->b0) &&
+                    (M[lk->side_c] & lk->c) && (M[lk->side_d] & lk->d))
+                    return 0;
+            } else if (((A & lk->a0) && (B & lk->b0)) ||
+                       ((A & lk->a1) && (B & lk->b1))) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+static int plan_query(const struct GameWorld *world,
+                      int32_t start_x, int32_t start_y,
+                      int32_t goal_x, int32_t goal_y,
+                      const TAK_PathQuery *query,
+                      TAK_Path *out_path, int walk_out);
 
 int TAK_PathPlanQuery(const struct GameWorld *world,
                       int32_t start_x, int32_t start_y,
@@ -2138,13 +2653,23 @@ int TAK_PathPlanQuery(const struct GameWorld *world,
         world->map_pixels_h <= 0) {
         return 0;
     }
-    memset(out_path, 0, sizeof(*out_path));
     g_dbg_plans++;
     if (g_dbg_reset_every > 0 &&
         ++g_dbg_since_reset >= g_dbg_reset_every) {
         g_dbg_since_reset = 0;
         TAK_PathCacheReset();
     }
+    return plan_query(world, start_x, start_y, goal_x, goal_y, query,
+                      out_path, 0);
+}
+
+/* walk_out starts the unit as a trapped one, whatever its cell. */
+static int plan_query(const struct GameWorld *world,
+                      int32_t start_x, int32_t start_y,
+                      int32_t goal_x, int32_t goal_y,
+                      const TAK_PathQuery *query,
+                      TAK_Path *out_path, int walk_out) {
+    memset(out_path, 0, sizeof(*out_path));
     PlanCtx c;
     int ci = plan_ctx_setup(&c, world, query);
     int cells = c.cw * c.ch;
@@ -2164,7 +2689,9 @@ int TAK_PathPlanQuery(const struct GameWorld *world,
      * on the reported map that put the start 208 px away across a
      * bay: the unit pressed into the shore for two and a half
      * minutes because the route it was following began over there. */
-    c.allow_pinch = !cell_ok_live(&c, sx, sy, 0);
+    c.allow_pinch = walk_out || !cell_ok_live(&c, sx, sy, 0) ||
+                    (body_line_ok(&c, start_x, start_y, start_x, start_y) &&
+                     !start_reaches_cell(&c, sx, sy, start_x, start_y));
     if (c.allow_pinch) {
         /* The way out is ground the unit has to walk, so the route
          * starts where it really is rather than at a cell centre. */
@@ -2186,18 +2713,13 @@ int TAK_PathPlanQuery(const struct GameWorld *world,
     c.pmask = b->pmask;
     c.memo_dirty = b->dirty_memo;
     c.memo_dirty_n = &b->dirty_memo_n;
-    uint8_t *pinched = NULL;
-    if (c.allow_pinch) {
-        c.cross_memo = b->cross;
-        pinched = b->pinched;
-    }
 
     int start = cell_index(sx, sy, c.cw);
     int goal = cell_index(gx, gy, c.cw);
-    /* A long enough order gets the field. A pinched one does not: it
-     * may cross cells the field never measured, and a heuristic that
-     * jumps where it runs out would cost the route its guarantee. */
-    if (g_use_field && ci >= 0 && c.bits && !c.allow_pinch &&
+    /* A long enough order gets the field. Every cell the search opens
+     * is ground a route may stand on, a trapped start's included, so
+     * the field's estimate holds for all of them. */
+    if (g_use_field && ci >= 0 && c.bits &&
         heuristic(sx, sy, gx, gy) >= PATH_FIELD_MIN_CELLS * 10) {
         int marks = field_get(ci);
         for (int m = 0; m < marks; m++) {
@@ -2209,10 +2731,36 @@ int TAK_PathPlanQuery(const struct GameWorld *world,
         }
     }
     int heap_n = 0;
-    dirty[b->dirty_n++] = start;
-    g[start] = 0;
-    f[start] = plan_h(&c, start, gx, gy);
-    heap_push(heap, &heap_n, f, start);
+    int best = -1;
+    int best_h = INT_MAX;
+    if (c.allow_pinch) {
+        /* Walked out first. Each place the walk reaches planned ground
+         * is a start, at the price of the walk. None is no route. */
+        int seeds = esc_flood(&c, start_x, start_y, NULL);
+        if (seeds <= 0) {
+            g_dbg_work += (uint64_t)g_esc.settled;
+            g_last_work = g_esc.settled;
+            return 0;
+        }
+        for (int i = 0; i < seeds; i++) {
+            const EscSeed *s = &g_esc.seed[i];
+            /* Its half of bad ground, as any step into the cell pays. */
+            int cost = s->cost + plan_bad(&c, s->cell);
+            if (g[s->cell] == PATH_G_UNSET) dirty[b->dirty_n++] = s->cell;
+            g[s->cell] = cost;
+            f[s->cell] = cost + plan_h(&c, s->cell, gx, gy);
+            parent[s->cell] = -1;
+            heap_push(heap, &heap_n, f, s->cell);
+        }
+    } else {
+        dirty[b->dirty_n++] = start;
+        g[start] = 0;
+        f[start] = plan_h(&c, start, gx, gy);
+        parent[start] = -1;
+        heap_push(heap, &heap_n, f, start);
+        best = start;
+        best_h = plan_h(&c, start, gx, gy);
+    }
 
     static const int dirs[8][3] = {
         { 1, 0,10 }, {-1, 0,10 }, { 0, 1,10 }, { 0,-1,10 },
@@ -2228,8 +2776,8 @@ int TAK_PathPlanQuery(const struct GameWorld *world,
      * units.c bounds total cost. */
     int max_expanded = cells;
     if (max_expanded > PATH_MAX_EXPANDED) max_expanded = PATH_MAX_EXPANDED;
-    int best = start;
-    int best_h = plan_h(&c, start, gx, gy);
+    int walked = c.allow_pinch;
+    for (int pass = 0;; pass++) {
     while (heap_n > 0) {
         int cur = heap_pop(heap, &heap_n, f);
         if (closed[cur]) continue;
@@ -2247,97 +2795,111 @@ int TAK_PathPlanQuery(const struct GameWorld *world,
             best_h = cur_h;
             best = cur;
         }
-        int ch0 = plan_height(&c, cur);
-        if (!pinched) {
-            /* The loop below without crossings, each neighbour's mask
-             * asked once. */
-            int A = plan_mask_fast(&c, cx, cy);
-            int gcur = g[cur];
-            int M[8];
-            for (int di = 0; di < 8; di++)
-                M[di] = plan_mask_fast(&c, cx + dirs[di][0], cy + dirs[di][1]);
-            for (int di = 0; di < 8; di++) {
-                int B = M[di];
-                if (!B) continue;
-                const PlanLink *lk = &g_plan_link[di];
-                if (lk->diag) {
-                    int C = M[lk->side_c], D = M[lk->side_d];
-                    if (!C || !D) continue;
-                    int ni = cur + lk->offset_y * c.cw + dirs[di][0];
-                    if (closed[ni]) continue;
-                    if (A && !((A & lk->a0) && (B & lk->b0) &&
-                               (C & lk->c) && (D & lk->d))) continue;
-                    plan_relax(&c, b, cur, gcur, ni, dirs[di][2], ch0, gx, gy, &heap_n);
-                } else {
-                    int ni = cur + lk->offset_y * c.cw + dirs[di][0];
-                    if (closed[ni]) continue;
-                    if (A && !(((A & lk->a0) && (B & lk->b0)) ||
-                               ((A & lk->a1) && (B & lk->b1)))) continue;
-                    plan_relax(&c, b, cur, gcur, ni, dirs[di][2], ch0, gx, gy, &heap_n);
-                }
+        int bad0 = plan_bad(&c, cur);
+        /* Every step is a slide between placements, each neighbour's
+         * mask asked once. A cell with none links to nothing, but for a
+         * start whose cell parked units fill, which steps out freely. */
+        int A = plan_mask_fast(&c, cx, cy);
+        int free_start = !A && cur == start && !c.allow_pinch;
+        if (!A && !free_start) continue;
+        int gcur = g[cur];
+        int M[8];
+        for (int di = 0; di < 8; di++)
+            M[di] = plan_mask_fast(&c, cx + dirs[di][0], cy + dirs[di][1]);
+        for (int di = 0; di < 8; di++) {
+            int B = M[di];
+            if (!B) continue;
+            const PlanLink *lk = &g_plan_link[di];
+            int ni = cur + lk->offset_y * c.cw + dirs[di][0];
+            if (closed[ni]) continue;
+            if (lk->diag) {
+                int C = M[lk->side_c], D = M[lk->side_d];
+                if (!C || !D) continue;
+                if (!free_start && !((A & lk->a0) && (B & lk->b0) &&
+                      (C & lk->c) && (D & lk->d))) continue;
+            } else if (!free_start && !(((A & lk->a0) && (B & lk->b0)) ||
+                         ((A & lk->a1) && (B & lk->b1)))) {
+                continue;
+            }
+            plan_relax(&c, b, cur, gcur, ni, dirs[di][2], bad0, gx, gy, &heap_n);
+        }
+    }
+    if (pass == 0 && !found && !capped && !c.allow_pinch &&
+        expanded <= PATH_POCKET_CELLS && pocket_of_ground(&c, b)) {
+        /* Out of a pocket the way out of a trapped start goes. */
+        walked = 1;
+        int seeds = esc_flood(&c, start_x, start_y, closed);
+        if (seeds > 0) {
+            c.allow_pinch = 1;
+            /* Nearest the goal by this search, as a trapped start's. */
+            best = -1;
+            best_h = INT_MAX;
+            out_path->start_x = start_x;
+            out_path->start_y = start_y;
+            for (int i = 0; i < seeds; i++) {
+                const EscSeed *s = &g_esc.seed[i];
+                int cost = s->cost + plan_bad(&c, s->cell);
+                if (g[s->cell] == PATH_G_UNSET) dirty[b->dirty_n++] = s->cell;
+                g[s->cell] = cost;
+                f[s->cell] = cost + plan_h(&c, s->cell, gx, gy);
+                parent[s->cell] = -1;
+                heap_push(heap, &heap_n, f, s->cell);
             }
             continue;
         }
-        /* Still on the ground the unit is trapped on? Only then may
-         * the next step be a crossing rather than a route cell. */
-        int from_pinch = pinched && (cur == start || pinched[cur]);
-        for (int di = 0; di < 8; di++) {
-            int nx = cx + dirs[di][0];
-            int ny = cy + dirs[di][1];
-            int extra = 0;
-            if (!cell_step_cost(&c, nx, ny, from_pinch, &extra)) continue;
-            /* No corner cutting past a blocked cell. */
-            if (dirs[di][0] != 0 && dirs[di][1] != 0) {
-                if (!cell_steppable(&c, cx + dirs[di][0], cy, from_pinch))
-                    continue;
-                if (!cell_steppable(&c, cx, cy + dirs[di][1], from_pinch))
-                    continue;
-            }
-            int ni = cell_index(nx, ny, c.cw);
-            if (closed[ni]) continue;
-            /* Between two cells a route may stand in, the step has to
-             * be a slide between placements. A crossing, in or out, is
-             * the pinch's business and keeps its own rule. */
-            if (!extra && plan_mask(&c, cx, cy) &&
-                !cells_link(&c, cx, cy, dirs[di][0], dirs[di][1], -1,
-                            NULL, NULL)) continue;
-            int nh = plan_height(&c, ni);
-            int step = dirs[di][2] + iabs32(nh - ch0) * 2 + extra;
-            int ng = g[cur] + step;
-            if (ng < g[ni]) {
-                /* A cell's first route makes it this plan's to put back. */
-                if (g[ni] == PATH_G_UNSET) dirty[b->dirty_n++] = ni;
-                parent[ni] = cur;
-                g[ni] = ng;
-                f[ni] = ng + plan_h(&c, ni, gx, gy);
-                if (pinched) pinched[ni] = (uint8_t)(extra != 0);
-                heap_push(heap, &heap_n, f, ni);
-            }
-        }
+    }
+    break;
     }
 
+    /* The walk out counts against the tick's search budget too. */
+    if (walked) expanded += g_esc.settled;
     g_dbg_work += (uint64_t)expanded;
     g_last_work = expanded;
-    if (found || (capped && best != start)) {
+    if (found || (capped && best >= 0 && best != start)) {
         int end = found ? goal : best;
-        int chain_len = 0;
-        for (int p = end; p >= 0 && p != start; p = parent[p]) {
-            chain_len++;
-            if (chain_len > cells) { chain_len = 0; break; }
+        /* Back to where the search began: the start, or one of the
+         * starts the walk out reached. */
+        int root = end, chain_len = 0;
+        while (parent[root] >= 0) {
+            root = parent[root];
+            if (++chain_len > cells) return 0;
         }
-        /* The heap is free now: hold the chain in it, start first. */
-        for (int p = end, i = chain_len - 1; i >= 0 && p >= 0;
-             p = parent[p], i--) {
+        /* The heap is free now: hold the chain in it, first cell first. */
+        for (int p = end, i = chain_len - 1; i >= 0; p = parent[p], i--) {
             heap[i] = p;
         }
-        if (chain_len == 0) {
+        int n0 = 0, sbit = -1;
+        if (c.allow_pinch) {
+            const EscSeed *s = esc_seed_of(root);
+            if (!s) return 0;
+            n0 = esc_lay(&c, s, b->px, b->py, cells / 2);
+            if (n0 < 0) return 0;
+            sbit = s->bit;
+        }
+        if (chain_len == 0 && n0 == 0) {
             /* Already in the goal cell: one point, so a caller can
              * tell "here" from "no route". */
             path_put(out_path, &c, end);
         } else {
-            route_lay(out_path, &c, start, heap, chain_len, start_x,
-                      start_y, query->compress, b->px, b->py, cells);
+            route_lay(out_path, &c, root, sbit, heap, chain_len, start_x,
+                      start_y, query->compress, b->px, b->py, n0, cells);
         }
+    }
+    /* A route the step cannot start from where the unit stands begins
+     * with a walk out instead, as a trapped start's does. */
+    if (!walk_out && !c.allow_pinch && out_path->count > 0 &&
+        !step_line_ok(&c, start_x, start_y, out_path->x[0], out_path->y[0])) {
+        int work = g_last_work;
+        int n = plan_query(world, start_x, start_y, goal_x, goal_y, query,
+                           out_path, 1);
+        g_last_work += work;
+        return n;
+    }
+    /* Nor does a walk out, whose first leg was the step's own. */
+    if (c.allow_pinch && out_path->count > 0 &&
+        !step_line_ok(&c, start_x, start_y, out_path->x[0], out_path->y[0])) {
+        out_path->count = 0;
+        return 0;
     }
     return out_path->count;
 }
@@ -2400,8 +2962,8 @@ static void flow_reset_all(void) {
 
 /* Distance to the goal from every cell a route may stand on, over the
  * steps a search takes: a slide between placements, no cutting past a
- * blocked corner, ten straight, fourteen diagonal and twice the height
- * step. The walk is from the goal out, so each step is taken from the
+ * blocked corner, ten straight, fourteen diagonal and more onto or off
+ * bad ground. The walk is from the goal out, so each step is taken from the
  * far cell into the near one, which is the way a member walks it. */
 /* A frontier push that grows rather than drops, so a sweep never loses
  * an entry however it is paused. */
@@ -2449,7 +3011,7 @@ static int flow_sweep(PlanCtx *c, FlowField *f, int until) {
         f->closed[cur] = 1;
         g_dbg_flow_settled++;
         int cx = cur % c->cw, cy = cur / c->cw;
-        int hc = plan_height(c, cur);
+        int bad0 = plan_bad(c, cur);
         for (int di = 0; di < 8; di++) {
             int nx = cx + dirs[di][0], ny = cy + dirs[di][1];
             if (nx < 0 || ny < 0 || nx >= c->cw || ny >= c->ch) continue;
@@ -2462,7 +3024,7 @@ static int flow_sweep(PlanCtx *c, FlowField *f, int until) {
             }
             if (!cells_link(c, nx, ny, sx, sy, -1, NULL, NULL)) continue;
             int ni = ny * c->cw + nx;
-            int step = dirs[di][2] + iabs32(plan_height(c, ni) - hc) * 2;
+            int step = dirs[di][2] + bad0 + plan_bad(c, ni);
             int nd = d + step;
             if (dist[ni] < 0 || nd < dist[ni]) {
                 dist[ni] = nd;
@@ -2571,6 +3133,8 @@ int TAK_PathPlanFlow(const struct GameWorld *world,
     if (start == goal) {
         path_put(out_path, &c, goal);
         n = out_path->count;
+        if (n > 0 && !step_line_ok(&c, start_x, start_y, out_path->x[0], out_path->y[0]))
+            n = -1;
         goto done;
     }
     int len = 0;
@@ -2579,9 +3143,12 @@ int TAK_PathPlanFlow(const struct GameWorld *world,
         if (p == goal) break;
     }
     if (len == 0 || chain[len - 1] != goal) goto done;
-    route_lay(out_path, &c, start, chain, len, start_x, start_y,
-              query->compress, px, py, cells);
+    route_lay(out_path, &c, start, -1, chain, len, start_x, start_y,
+              query->compress, px, py, 0, cells);
     n = out_path->count > 0 ? out_path->count : -1;
+    /* One the step cannot start from where the unit stands is a search's. */
+    if (n > 0 && !step_line_ok(&c, start_x, start_y, out_path->x[0], out_path->y[0]))
+        n = -1;
 done:
     return n;
 }

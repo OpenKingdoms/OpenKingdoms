@@ -38,6 +38,7 @@
 #include "tak_ui.h"
 #include "tak_util.h"
 #include "tak_web_stats.h"
+#include "tak_rules.h"
 
 #include <SDL.h>
 #include <stdio.h>
@@ -81,10 +82,16 @@ static struct {
      * needs a different sentence from one on an address a player
      * typed. */
     int  tried_default;
+    /* A match of ours is held through the relay's countdown, so a link
+     * that fails on the way back is tried again until then. */
+    uint64_t rejoin_until_ms, rejoin_next_ms;
+    int      failure_told;   /* this failure's words are on the screen */
 
     /* Asked for a room list and waiting, so the screen can say so
      * rather than showing an empty list that looks like no games. */
     int  listing;
+    int  keep_status;   /* a refusal's words outlast the next list */
+    int  join_waits;    /* a match joined under way waits for its snapshot and GO */
     /* How many rooms the last list held. */
     int  rooms_shown;
 
@@ -187,6 +194,17 @@ static void set_status(const char *text) {
     sg.status[n] = '\0';
 }
 
+/* A line another screen leaves for this one, shown when it opens. */
+static char g_pending_status[SG_STATUS_MAX];
+
+void SelectGame_SetStatus(const char *text) {
+    snprintf(g_pending_status, sizeof g_pending_status, "%s", text ? text : "");
+    if (sg.open) {
+        set_status(g_pending_status);
+        g_pending_status[0] = '\0';
+    }
+}
+
 static void cache_indices(void) {
     sg.idx_list = sg.idx_track = sg.idx_thumb = sg.idx_inc = sg.idx_dec = -1;
     for (int i = 0; i < sg.dialog.num_children; i++) {
@@ -247,7 +265,7 @@ static void ask_for_rooms(void) {
     if (!c) return;
     if (TAK_NetClient_ListRooms(c) == 0) {
         sg.listing = 1;
-        set_status("Looking for games.");
+        if (!sg.keep_status) set_status("Looking for games.");
     }
 }
 
@@ -314,7 +332,8 @@ static const char *watch_refusal(const TAK_RoomSummary *r) {
         return advice;
     }
     if (r->compat != TAK_REJECT_GAME_CLOSED && r->compat != 0)
-        return "That game is not one this build can watch.";
+        return "That game is on another version of OpenKingdoms. Reload the page or "
+               "update the game, and have the host do the same, to watch it.";
     if (!(r->flags & TAK_ROOMF_ALLOW_WATCHING))
         return "That game is under way and its host does not allow watching.";
     if (r->watchers >= TAK_NET_WATCHERS_MAX)
@@ -332,6 +351,12 @@ void SelectGame_WatchRow(int index) {
     const char *why = r->status == TAK_ROOM_IN_PROGRESS ? watch_refusal(r)
                     : "Only a game under way can be watched.";
     if (why) { set_status(why); return; }
+    /* A host game's lock is on playing, so only rules unknown here stop
+     * a watcher. */
+    if (TAK_Rules_Check(TAK_Rules_FromRoomOptions(r->options), NULL, 0) != 0) {
+        set_status("That game plays an enhancement this build does not have.");
+        return;
+    }
     TAK_MsgJoinRoom jr;
     memset(&jr, 0, sizeof jr);
     jr.room_id = r->room_id;
@@ -347,12 +372,16 @@ void SelectGame_WatchRow(int index) {
  * differs, so the player knows whether it is a mod, a unit file or a
  * script (docs/MULTIPLAYER.md). */
 static void say_refusal(const TAK_MsgReject *r) {
-    if (r->reason == TAK_REJECT_DATA_MISMATCH && r->detail < TAK_DATA_GROUP_COUNT) {
+    if (r->reason == TAK_REJECT_DATA_MISMATCH) {
         char line[160];
-        snprintf(line, sizeof line,
-                 "Your game data does not match that game: the %s differ. "
-                 "One of you has a mod or another release.",
-                 TAK_DataFingerprint_GroupName(r->detail));
+        if (r->detail < TAK_DATA_GROUP_COUNT)
+            snprintf(line, sizeof line,
+                     "Your game data does not match that game: the %s differ. "
+                     "One of you has a mod or another release.",
+                     TAK_DataFingerprint_GroupName(r->detail));
+        else
+            snprintf(line, sizeof line, "Your game data does not match that game. "
+                     "One of you has a mod or another release.");
         set_status(line);
         return;
     }
@@ -364,6 +393,7 @@ static void connect_to(const char *address) {
         set_status("Type the address of a server to join.");
         return;
     }
+    sg.join_waits = 0;   /* a new connection waits for its own GO */
     if (NetSession_Connect(address, SelectGame_PlayerName()) != 0) {
         set_status(NetSession_Why());
         return;
@@ -401,9 +431,22 @@ static void join_selected(void) {
             TAK_ModSet_JoinAdvice(r->mod_name, r->mod_version, r->content_hash,
                                   line, sizeof line);
             set_status(line);
+        } else if (r->compat == TAK_REJECT_GAME_FULL) {
+            set_status("That game is full.");
+        } else if (r->compat == TAK_REJECT_NEEDS_NEWER ||
+                   r->compat == TAK_REJECT_DETERMINISM_CLASS ||
+                   r->compat == TAK_REJECT_PROTOCOL_VERSION) {
+            set_status("That game is on another version of OpenKingdoms. Everyone needs "
+                       "the same one: reload the page or update the game, and have the "
+                       "host do the same.");
         } else {
-            set_status("That game is not one this build can join.");
+            set_status(TAK_Net_RejectText(r->compat));
         }
+        return;
+    }
+    char rules[SG_STATUS_MAX];
+    if (TAK_Rules_RoomRefusal(r->options, rules, sizeof rules) != 0) {
+        set_status(rules);
         return;
     }
     TAK_MsgJoinRoom jr;
@@ -461,9 +504,9 @@ static void host_game(void) {
     cr.flags = TAK_ROOMF_LISTED | TAK_ROOMF_ALLOW_WATCHING |
                TAK_ROOMF_AI_TAKES_OVER | TAK_ROOMF_DROP_IN;
     cr.max_players = TAK_NET_SEATS;
-    /* A dropped player's seat is held as long as the original allows,
-     * so a closed tab has time to reload and rejoin (#293). */
-    cr.timeout_secs = TAK_ROOM_TIMEOUT_MAX;
+    /* A dropped player's seat is held a minute, time for a closed tab to
+     * reload and rejoin (#293) without the others waiting long. */
+    cr.timeout_secs = TAK_ROOM_TIMEOUT_DEFAULT;
     /* The rules this build plays a skirmish under. Sending nothing
      * reads as every rule off, which is not a default anybody chose:
      * line of sight alone is a different battle. */
@@ -479,7 +522,11 @@ static void host_game(void) {
         (defaults.power_codes            ? TAK_ROOMOPT_POWER_CODES      : 0u) |
         (defaults.slow_game              ? TAK_ROOMOPT_SLOW_GAME        : 0u) |
         (defaults.crusades_balance       ? TAK_ROOMOPT_CRUSADES_BALANCE : 0u) |
-        (defaults.remastered             ? TAK_ROOMOPT_REMASTERED       : 0u);
+        /* On, as the original turns it on for a scripted map
+         * (legacy:138696). It changes nothing on any other. */
+        TAK_ROOMOPT_MAP_SCRIPT |
+        /* The remastered battlefield rides on its old bit among them. */
+        TAK_Rules_ToRoomOptions(defaults.enhancements);
     if (first_map(cr.map_name, sizeof cr.map_name, cr.map_fingerprint) != 0) {
         /* Without a map the server would take the room and then refuse
          * every attempt to start it, which is a worse answer than this. */
@@ -629,7 +676,27 @@ static void draw_status(void) {
     if (!off || !help) return;
     int tw = Font_MeasureString(sg.font_help, line);
     SDL_Rect r = help->rect;
-    Font_DrawString(sg.font_help, off, r.x + (r.w - tw) / 2, r.y + 2, line);
+    if (tw <= r.w - 8) {
+        Font_DrawString(sg.font_help, off, r.x + (r.w - tw) / 2, r.y + 2, line);
+        return;
+    }
+    /* Longer than the strip: it runs through it, again and again, drawn
+     * on a copy of the strip so nothing spills past its ends. */
+    SDL_Surface *tmp = SDL_CreateRGBSurfaceWithFormat(0, r.w, r.h, 32, off->format->format);
+    if (!tmp) return;
+    SDL_BlendMode mode;
+    SDL_GetSurfaceBlendMode(off, &mode);
+    SDL_SetSurfaceBlendMode(off, SDL_BLENDMODE_NONE);
+    SDL_SetSurfaceBlendMode(tmp, SDL_BLENDMODE_NONE);
+    SDL_BlitSurface(off, &r, tmp, NULL);
+    int period = tw + r.w / 2;
+    int shift = (int)((SDL_GetTicks() / 16u) % (uint32_t)period) - r.w / 3;
+    if (shift < 0) shift = 0;
+    Font_DrawString(sg.font_help, tmp, 4 - shift, 2, line);
+    Font_DrawString(sg.font_help, tmp, 4 - shift + period, 2, line);
+    SDL_BlitSurface(tmp, NULL, off, &r);
+    SDL_SetSurfaceBlendMode(off, mode);
+    SDL_FreeSurface(tmp);
 }
 
 /* ── the screen ────────────────────────────────────────────────────── */
@@ -659,6 +726,10 @@ int SelectGame_Init(TAK_Platform *platform) {
 
     NetSession_DefaultAddress(sg.address, sizeof sg.address);
     if (!sg.address[0]) load_address();
+    /* The longest any room holds a seat, since a reloaded page no longer
+     * knows its room's. The relay hands a match back after that too. */
+    if (Settings_GetStr("RejoinMatch", "")[0])
+        sg.rejoin_until_ms = SDL_GetTicks64() + (uint64_t)TAK_ROOM_TIMEOUT_MAX * 1000u;
     if (sg.address[0]) {
         /* A browser came from somewhere, so there is an address to try
          * and the player never has to know its name. Whether anything
@@ -668,6 +739,10 @@ int SelectGame_Init(TAK_Platform *platform) {
         connect_to(sg.address);
     } else {
         set_status("Type the address of a server to join.");
+    }
+    if (g_pending_status[0]) {
+        set_status(g_pending_status);
+        g_pending_status[0] = '\0';
     }
     sg.open = 1;
     return 0;
@@ -749,9 +824,21 @@ static void fill_info(void) {
         snprintf(line, sizeof line, "That game plays %s, the same as you.",
                  want[0] ? want : TAK_ModSet_ActiveName());
         set_status(line);
-    } else if (r && r->compat == 0 && (r->options & TAK_ROOMOPT_REMASTERED)) {
-        set_status("That game plays the remastered battlefield rules.");
+    } else if (r && r->compat == 0 && TAK_Rules_FromRoomOptions(r->options)) {
+        uint32_t enh = TAK_Rules_FromRoomOptions(r->options);
+        const char *preset = TAK_Rules_PresetName(
+            TAK_Rules_PresetOf(enh, TAK_Rules_ScopeMask(TAK_ENH_SIM)));
+        char line[SG_STATUS_MAX];
+        if (enh == (1u << TAK_ENH_REMASTERED))
+            snprintf(line, sizeof line, "That game plays the remastered battlefield rules.");
+        else
+            snprintf(line, sizeof line, "That game plays the %s rules.", preset);
+        set_status(line);
     }
+    /* A game this one may not play says why, over anything else. */
+    char why[SG_STATUS_MAX];
+    if (r && r->compat == 0 && TAK_Rules_RoomRefusal(r->options, why, sizeof why) != 0)
+        set_status(why);
 }
 
 int SelectGame_Scroll(void) { return sg.scroll; }
@@ -789,8 +876,15 @@ int SelectGame_RowText(int index, char *out, size_t cap) {
     char mod[TAK_NET_MOD_NAME_MAX + TAK_NET_MOD_VERSION_MAX + 2];
     TAK_ModSet_Label(s->mod_name, s->mod_version, mod, sizeof mod);
     const char *name = s->name[0] ? s->name : "(no name)";
-    /* A room on the remastered battlefield rules says so (D-036). */
-    const char *rules = (s->options & TAK_ROOMOPT_REMASTERED) ? "Remastered" : "";
+    /* A room on the remastered battlefield rules says so (D-036), and one
+     * with other enhancements names their preset. */
+    char rules[48] = "";
+    uint32_t enh = TAK_Rules_FromRoomOptions(s->options);
+    uint32_t rem = enh & (1u << TAK_ENH_REMASTERED);
+    const char *preset = (enh & ~rem) ? TAK_Rules_PresetName(
+        TAK_Rules_PresetOf(enh, TAK_Rules_ScopeMask(TAK_ENH_SIM))) : "";
+    snprintf(rules, sizeof rules, "%s%s%s", rem ? "Remastered" : "",
+             rem && preset[0] ? ", " : "", preset);
     if (mod[0] && rules[0]) snprintf(out, cap, "%s (%s, %s)", name, mod, rules);
     else if (mod[0]) snprintf(out, cap, "%s (%s)", name, mod);
     else if (rules[0]) snprintf(out, cap, "%s (%s)", name, rules);
@@ -832,6 +926,22 @@ void SelectGame_HandleClick(const char *name) {
 
 /* Everything the session did since the last frame, turned into the one
  * line the screen shows and the state it moves to. */
+/* GO for a match joined under way: the world is built from the
+ * snapshot's turn, or from turn 0 when none came. */
+static void join_go(TAK_Platform *platform, TAK_NetClient *c) {
+    if (!sg.join_waits) return;
+    sg.join_waits = 0;
+    if (MP_RebuildMatchWorld(platform) == 0) {
+        sg.next_state = GAMESTATE_GAME_LOADING;
+    } else {
+        set_status(MP_BuildRefusal()[0] ? MP_BuildRefusal()
+                                        : "That game could not be built here.");
+        Settings_SetStr("RejoinMatch", "");
+        Settings_Save();
+        (void)TAK_NetClient_LeaveRoom(c);
+    }
+}
+
 static void take_events(TAK_Platform *platform) {
     TAK_NetClient *c = client();
     if (!c) return;
@@ -851,6 +961,17 @@ static void take_events(TAK_Platform *platform) {
             WebStats_Starting("multiplayer", c->start.your_seat >= TAK_NET_SEATS ? "watch"
                                              : Settings_GetStr("RejoinMatch", "")[0] ? "rejoin"
                                              : "dropin");
+            /* Its world comes as a snapshot: nothing is built until GO
+             * says from which turn. */
+            sg.join_waits = 0;
+            if (c->start.flags & TAK_STARTF_SNAPSHOT) {
+                sg.join_waits = 1;
+                set_status(c->start.your_seat >= TAK_NET_SEATS
+                           ? "Catching up with the game..."
+                           : Settings_GetStr("RejoinMatch", "")[0]
+                           ? "Rejoining your game..." : "Joining the game under way...");
+                break;
+            }
             if (MP_BeginMatchWorld(platform, &c->start) == 0) {
                 set_status(c->start.your_seat >= TAK_NET_SEATS
                            ? "Catching up with the game..."
@@ -859,13 +980,17 @@ static void take_events(TAK_Platform *platform) {
                 sg.next_state = GAMESTATE_GAME_LOADING;
             } else {
                 WebStats_Error("a multiplayer battle could not be built here");
-                set_status(c->start.your_seat < TAK_NET_SEATS
+                set_status(MP_BuildRefusal()[0] ? MP_BuildRefusal()
+                           : c->start.your_seat < TAK_NET_SEATS
                            ? "Your game could not be rebuilt here."
                            : "That game could not be built here.");
                 Settings_SetStr("RejoinMatch", "");
                 Settings_Save();
                 (void)TAK_NetClient_LeaveRoom(c);
             }
+            break;
+        case TAK_NC_EV_GO:
+            join_go(platform, c);
             break;
         case TAK_NC_EV_ROOM_LIST:
             /* The server answered the list, so it had no match to give
@@ -877,12 +1002,14 @@ static void take_events(TAK_Platform *platform) {
             /* The relay also sends the list again with each heartbeat,
              * for the host pings, and that must not wipe a line the
              * player has not read yet. */
+            /* A refusal's words stay over the list that follows it. */
             if (room_count() == 0) {
-                set_status("No games yet. Host one.");
+                if (!sg.keep_status) set_status("No games yet. Host one.");
             } else {
-                if (sg.listing || sg.rooms_shown == 0) set_status("");
+                if ((sg.listing || sg.rooms_shown == 0) && !sg.keep_status) set_status("");
                 if (sg.selected >= room_count()) sg.selected = -1;
             }
+            sg.keep_status = 0;
             sg.listing = 0;
             sg.rooms_shown = room_count();
             clamp_scroll();
@@ -894,13 +1021,21 @@ static void take_events(TAK_Platform *platform) {
              * builds the world, before this snapshot or just after it.
              * The battle room is for a game that has not started. */
             if (c->state == TAK_NC_LOADING || c->state == TAK_NC_PLAYING ||
-                (c->seat == TAK_NET_SEAT_NONE &&
-                 c->room.status == TAK_ROOM_IN_PROGRESS)) break;
+                c->room.status == TAK_ROOM_IN_PROGRESS) break;
             /* In a room, so the battle room takes over from here. */
             sg.next_state = GAMESTATE_MULTIPLAYER;
             break;
         case TAK_NC_EV_REFUSED:
             say_refusal(&c->reject);
+            sg.keep_status = 1;
+            /* A match that could not bring this world in lets it go. */
+            if (sg.join_waits) {
+                sg.join_waits = 0;
+                Settings_SetStr("RejoinMatch", "");
+                Settings_Save();
+                if (c->state == TAK_NC_LOBBY) ask_for_rooms();
+                else (void)TAK_NetClient_LeaveRoom(c);
+            }
             /* A link to a game that is gone or cannot be joined leaves
              * the player on the list of the games there are. Wanting a
              * name keeps the code for when one is typed. */
@@ -911,6 +1046,7 @@ static void take_events(TAK_Platform *platform) {
             }
             break;
         case TAK_NC_EV_GONE:
+            sg.join_waits = 0;
             set_status("The connection closed.");
             break;
         default:
@@ -970,7 +1106,27 @@ int SelectGame_Tick(TAK_Platform *platform, float dt) {
     if (!sg.open || !sg.rt) return GAMESTATE_MENU;
 
     NetSession_Tick(SDL_GetTicks64());
-    if (NetSession_State() == NET_SESSION_FAILED) {
+    take_events(platform);
+    /* GO can be lost from a full event queue, and the state cannot. */
+    {
+        TAK_NetClient *jc = client();
+        if (sg.join_waits && jc && jc->state == TAK_NC_PLAYING) join_go(platform, jc);
+    }
+    /* After the events, so a failure's own words are the ones left. */
+    uint64_t now_ms = SDL_GetTicks64();
+    int failed = NetSession_State() == NET_SESSION_FAILED;
+    if (!failed) sg.failure_told = 0;
+    if (failed && sg.address[0] && now_ms < sg.rejoin_until_ms &&
+        Settings_GetStr("RejoinMatch", "")[0]) {
+        if (!sg.rejoin_next_ms) {
+            sg.rejoin_next_ms = now_ms + 3000u;
+            set_status("Reconnecting to your game...");
+        } else if (now_ms >= sg.rejoin_next_ms) {
+            sg.rejoin_next_ms = 0;
+            connect_to(sg.address);
+        }
+    } else if (failed && !sg.failure_told) {
+        sg.failure_told = 1;
         if (sg.tried_default) {
             /* The page's own origin answered nothing. That is not a
              * thing the player did, and "the connection closed" tells
@@ -984,7 +1140,6 @@ int SelectGame_Tick(TAK_Platform *platform, float dt) {
             if (why && why[0]) set_status(why);
         }
     }
-    take_events(platform);
     if (ModFetch_Changed()) set_status(ModFetch_Text());
     if (sg.next_state != GAMESTATE_SELECT_GAME) {
         int next = sg.next_state;

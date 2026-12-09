@@ -20,6 +20,9 @@ void HUD_Init(TAK_Platform *plat, GameWorld *world);
  * Terrain_Render / Units_Render and before Minimap_Draw (so the
  * minimap sits at the top of the right sidebar). */
 void HUD_Draw(TAK_Platform *plat, const GameWorld *world);
+/* The unit and the world->features index under the pointer, -1 for
+ * none, which the next HUD_Draw describes before the selection. */
+void HUD_SetPointerInfo(int unit, int feature);
 
 /* Convert a window-pixel position into "is this in the HUD?" so
  * mouse handlers can dispatch correctly between game-world clicks
@@ -50,6 +53,9 @@ typedef enum {
     HUD_CMD_UNLOAD      = 6,    /* drop transport at point          */
     HUD_CMD_HEAL        = 7,    /* repair/heal target               */
     HUD_CMD_CLEAR       = 8,    /* clear/reclaim feature            */
+    /* Raise the body under the click. A key arms it (D-057): the
+     * sidebar has no button for it. */
+    HUD_CMD_RESURRECT   = 9,
     /* Immediate (non-targeting) commands — fire on click, no cursor swap. */
     HUD_CMD_STOP        = 100,
     HUD_CMD_AGGRO_OFF   = 101,  /* set selection to UNIT_AGGRO_OFFENSIVE */
@@ -144,11 +150,21 @@ int  HUD_IsTargetingMode(int mode);
  * clicked. Returns 1 when the mode is one the HUD dispatches. */
 int  HUD_TriggerCommand(int mode);
 
+/* An order's key presses its action button as a click would. 0 and
+ * nothing done when the selection has no such button. */
+int  HUD_PressOrder(int mode);
+/* 1 when the selection can take the order, as a button would show. */
+int  HUD_OrderShown(int mode);
+
 /* Returns 1 if (win_x, win_y) hit an action button and the mode
  * was changed/issued; the caller (ingame.c click handler) should
  * treat the click as consumed. Stop is fired immediately and the
  * mode reverts to NONE. */
 int  HUD_HandleSidebarClick(int win_x, int win_y, TAK_Platform *plat);
+/* The same with the keys the click is made with given as HUD_HELD_*
+ * bits, which is how a test holds Ctrl. */
+int  HUD_HandleSidebarClickHeld(int win_x, int win_y, TAK_Platform *plat,
+                                int held);
 
 /* Active pending command, or HUD_CMD_NONE. ingame.c reads this on
  * world clicks to dispatch Move/Attack/Patrol etc. */
@@ -274,6 +290,20 @@ int  HUD_GetQueueBadgeDialogRect(int slot, SDL_Rect *out);
  * end or every one taken off, Shift five, else one (legacy:150094-150101,
  * manual section IV). */
 uint16_t HUD_BuildCountArg(void);
+/* The rank shield frame a veteran level shows, bronze 0 to gold 2, or
+ * -1 for none: levels 4 to 6 bronze, 7 to 9 silver, 10 gold. */
+int      HUD_RankShieldFrame(int level);
+/* The help line a build button gives the sidebar while the pointer
+ * rests on it: the unit's name over the cost word and its price
+ * (legacy:149796-149810, format "%s\n%s %d"). 1 when written. */
+int      HUD_BuildButtonHelp(int def_idx, char *out, size_t cap);
+/* Shift and Ctrl held, read by scancode as the order clicks read them.
+ * SDL's modifier state keeps Shift when a browser reports its release as
+ * Caps Lock (xkb shift:both_capslock_cancel). */
+#define HUD_HELD_SHIFT 1
+#define HUD_HELD_CTRL  2
+int      HUD_HeldKeys(const uint8_t *keys);
+uint16_t HUD_BuildCountFor(int held);
 /* The label on a build button: the count a factory has queued and
  * building, or +++ for the def a factory makes or a walking builder
  * summons without end (legacy:149922-149930). 0 and an empty string

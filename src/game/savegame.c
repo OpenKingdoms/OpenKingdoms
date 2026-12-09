@@ -8,7 +8,7 @@
  * opens on a 64 bit macOS or Linux build.
  *
  * Nothing here touches a platform or a window. See
- * docs/notes/2026-09-11-save-sections.md.
+ * docs/notes/saves.md.
  */
 
 #include "tak_savegame.h"
@@ -25,8 +25,10 @@
 #include "tak_economy.h"
 #include "tak_features.h"
 #include "tak_map_fingerprint.h"
+#include "tak_map_scenario.h"
 #include "tak_memory.h"
 #include "tak_occupancy.h"
+#include "tak_rules.h"
 #include "tak_savefile.h"
 #include "tak_sim_hash.h"
 #include "tak_sim_rand.h"
@@ -52,12 +54,15 @@
 #define CFGB_END           (CFGB_OPTIONS + CFGB_OPTION_COUNT * 4u)
 _Static_assert(CFGB_END == TAK_CFGB_BYTES, "CFGB layout and width disagree");
 /* Written after the record: each seat's claimed start, one byte a seat,
- * then flags, which a reader that stops at TAK_CFGB_BYTES never sees. */
+ * then flags, then the sim enhancements, which a reader that stops at
+ * TAK_CFGB_BYTES never sees. */
 #define CFGB_STARTS         CFGB_END
 #define CFGB_FLAGS          (CFGB_STARTS + TAK_MAX_PLAYERS)
-#define CFGB_WRITE_BYTES    (CFGB_FLAGS + 1u)
+#define CFGB_ENH            (CFGB_FLAGS + 1u)
+#define CFGB_WRITE_BYTES    (CFGB_ENH + 4u)
 #define CFGB_F_NUMBERED     0x01u
 #define CFGB_F_REMASTERED   0x02u
+#define CFGB_F_MAP_SCRIPT   0x04u
 _Static_assert(CFGB_WRITE_BYTES == TAK_CFGB_WRITE_BYTES, "CFGB tail and width disagree");
 
 /* WRLD, the world scalars and the per player tallies. */
@@ -110,7 +115,10 @@ _Static_assert(WRLD_END == TAK_WRLD_BYTES, "WRLD layout and width disagree");
 #define WRLD_WIND_HEADING   (WRLD_WIND_RAND + 4u)
 #define WRLD_WIND_CHANGED   (WRLD_WIND_HEADING + 2u)
 #define WRLD_FX_END         (WRLD_WIND_CHANGED + 1u)
-#define WRLD_WRITE_BYTES    WRLD_FX_END
+/* Then each condition's kill count, in the mission's condition order. */
+#define WRLD_KILLS          WRLD_FX_END
+#define WRLD_KILLS_END      (WRLD_KILLS + 4u * TAK_MISSION_MAX_CONDITIONS)
+#define WRLD_WRITE_BYTES    WRLD_KILLS_END
 _Static_assert(WRLD_WRITE_BYTES == TAK_WRLD_WRITE_BYTES, "WRLD tail and width disagree");
 
 /* The scalars, in the order they are written. */
@@ -316,7 +324,8 @@ _Static_assert(DEFS_HASH + 8u == TAK_DEFS_RECORD_BYTES,
 #define U_LEG_COUNT     (U_FOG_X + 27u)
 #define U_LEGS          (U_FOG_X + 28u)
 /* Version 5 on: sixteen legs, each any order Shift queues, its def as a
- * definition ordinal. */
+ * definition ordinal. Legs past those go at the end from version 21. */
+#define U_LEGS_V5       16
 #define U_LEG_BYTES     24u
 #define U_LEG_X          0u
 #define U_LEG_Y          4u
@@ -330,7 +339,7 @@ _Static_assert(DEFS_HASH + 8u == TAK_DEFS_RECORD_BYTES,
 #define U_LEG_TARGET    20u
 /* Version 4 on, after the formation legs: the D-025 count and the
  * target passed over. An older record reads back passing nothing over. */
-#define U_BLOCKED_SHOTS (U_LEGS + U_LEG_BYTES * UNIT_MOVE_LEGS_MAX)
+#define U_BLOCKED_SHOTS (U_LEGS + U_LEG_BYTES * U_LEGS_V5)
 #define U_BLOCKED_ID    (U_BLOCKED_SHOTS + 1u)
 #define U_SKIP_ID       (U_BLOCKED_SHOTS + 5u)
 #define U_SKIP_UNTIL    (U_BLOCKED_SHOTS + 9u)
@@ -365,10 +374,10 @@ _Static_assert(DEFS_HASH + 8u == TAK_DEFS_RECORD_BYTES,
 #define U_BUILD_WAIT    (U_BUILD_ENDLESS + 2u)
 #define U_BUILD_DEF     (U_BUILD_ENDLESS + 3u)
 #define U_LEG_ENDLESS   (U_BUILD_ENDLESS + 5u)
-/* Version 11 on: a flyer's crowd score, the air leg it flies, how near
- * its point its move ends and the frames it holds. An older record
- * reads back uncrowded, on no leg, with the ring still to draw and
- * nothing held. */
+/* Version 11 on: a flyer's crowd score, the air leg it flies, the ring
+ * its move falls back to with the bit that says it has, and the frames
+ * it holds. An older record reads back uncrowded, on no leg, with the
+ * ring still to draw and nothing held. */
 #define U_AIR_CROWD     (U_LEG_ENDLESS + 2u)
 #define U_AIR_MODE      (U_AIR_CROWD + 1u)
 #define U_AIR_REACH     (U_AIR_CROWD + 2u)
@@ -409,8 +418,39 @@ _Static_assert(DEFS_HASH + 8u == TAK_DEFS_RECORD_BYTES,
 /* Version 17 on: the ticks a paralyzer still holds the unit. An older
  * record reads back free. */
 #define U_PARALYZED     (U_CLOAK_WAIT + 2u)
-#define U_END           (U_PARALYZED + 2u)
+/* Version 18 on: a magic death's ports and the whiteout left, which the
+ * hash reads. An older record reads back an ordinary death. */
+#define U_MAGIC_DEATH   (U_PARALYZED + 2u)
+#define U_DEATH_DONE    (U_MAGIC_DEATH + 1u)
+#define U_MAGIC_FADE    (U_DEATH_DONE + 1u)
+/* Version 20 on: what a unit's weapons took on a move order, by stable
+ * id. An older record reads back nothing taken. */
+#define U_PASS_ID       (U_MAGIC_FADE + 1u)
+/* Version 21 on: what each weapon of a unit that fires them all took for
+ * itself. An older record reads back nothing taken. */
+#define U_SLOT_ID       (U_PASS_ID + 4u)
+/* Version 22 on: the legs past the first sixteen and their bits without
+ * end. An older record holds no more than sixteen. */
+#define U_LEGS_MORE     (U_SLOT_ID + 12u)
+#define U_LEG_ENDLESS_HI (U_LEGS_MORE + U_LEG_BYTES * (UNIT_MOVE_LEGS_MAX - U_LEGS_V5))
+/* Version 23 on: the heading each weapon's aim was asked for. An older
+ * record reads back 0, and an aim off it is asked again. */
+#define U_AIM_HDG       (U_LEG_ENDLESS_HI + 2u)
+/* Version 24 on: a flyer's course, with 2 in the byte before it, and the
+ * floor it last flew over. An older record reads back the unit's heading
+ * and no floor. */
+#define U_COURSE_SET    (U_AIM_HDG + 6u)
+#define U_COURSE        (U_COURSE_SET + 1u)
+#define U_AIR_FLOOR     (U_COURSE + 2u)
+#define U_END           (U_AIR_FLOOR + 1u)
 _Static_assert(U_END == TAK_UNIT_RECORD_BYTES, "UNIT layout and width disagree");
+
+/* Where leg i of a unit record starts: the first sixteen in their
+ * version 5 place, the rest at the end. */
+static size_t unit_leg_off(int i) {
+    return i < U_LEGS_V5 ? U_LEGS + (size_t)i * U_LEG_BYTES
+                         : U_LEGS_MORE + (size_t)(i - U_LEGS_V5) * U_LEG_BYTES;
+}
 
 /* PROJ, one record per pool slot. The pool recycles slots and its
  * count is a high water mark the hash covers, so every slot up to that
@@ -479,7 +519,10 @@ _Static_assert(U_END == TAK_UNIT_RECORD_BYTES, "UNIT layout and width disagree")
 #define P_WANDER_TURN   (P_WANDER + 46u)
 #define P_WANDER_EVERY  (P_WANDER + 50u)
 #define P_WANDER_ART    (P_WANDER + 54u)   /* three string indices */
-#define P_END           (P_WANDER + 60u)
+/* A guided shot's turn rate, version 5 on. An older record has 0, a
+ * shot that flies straight, which is how every shot flew then. */
+#define P_TURN_RATE     (P_WANDER + 60u)
+#define P_END           (P_TURN_RATE + 2u)
 _Static_assert(P_END == TAK_PROJ_RECORD_BYTES, "PROJ layout and width disagree");
 
 /* FEAT, one record per placed feature, corpses included. */
@@ -501,6 +544,7 @@ _Static_assert(P_END == TAK_PROJ_RECORD_BYTES, "PROJ layout and width disagree")
 #define F_FX         34u
 #define F_SPARK      35u
 #define F_ANIM_ON    36u   /* bit 0 the sequence, 1 the front flame, 2 the back */
+#define F_SWEPT      37u   /* 0 in an older record */
 #define F_ANIM_FRAME 38u
 #define F_ANIM_WAIT  40u
 #define F_FRONT_FRAME 42u
@@ -620,16 +664,19 @@ _Static_assert(CT_END == TAK_COB_THREAD_BYTES,
 
 /* The reader understands each section up to this version. */
 #define VER_DEFS 1
-#define VER_CFGB 1
+/* CFGB 2 carries enhancements. A save with none but the remastered rules,
+ * which version 1 carries as a flag, is still written as 1, so an older
+ * build reads it, and one with others is refused there. */
+#define VER_CFGB 2
 #define VER_WRLD 1
 #define VER_CAMR 1
 #define VER_THMB 1
 #define VER_STRT 1
 #define VER_SUMM 1
-#define VER_UNIT 17
+#define VER_UNIT 24
 #define VER_UPTH 1
 #define VER_UCOB 1
-#define VER_PROJ 4
+#define VER_PROJ 5
 #define VER_FEAT 3
 #define VER_FOGV 1
 #define VER_ECON 1
@@ -637,6 +684,7 @@ _Static_assert(CT_END == TAK_COB_THREAD_BYTES,
 #define VER_OCCU 1
 #define VER_CMDQ 2
 #define VER_MSCR 1
+#define VER_SCEN 1
 #define VER_BREC 1
 
 /* ── small helpers ────────────────────────────────────────────────── */
@@ -808,6 +856,12 @@ static uint64_t hash_unit_def(const UnitDef *d) {
     h = h64_i32(h, d->max_health);
     h = h64_i32(h, d->sight_distance);
     h = h64_i32(h, d->radar_distance);
+    /* The jam tags only a mod sets join only when set, so a save of an
+     * unmodded battle keeps its hashes. */
+    if (d->radar_jam_distance || d->sight_jam_distance) {
+        h = h64_i32(h, d->radar_jam_distance);
+        h = h64_i32(h, d->sight_jam_distance);
+    }
     h = h64_i32(h, d->can_fly);
     h = h64_i32(h, d->cruise_alt);
     h = h64_i32(h, d->activate_when_built);
@@ -1240,12 +1294,20 @@ static void encode_unit(uint8_t *r, const Unit *u, const DefOrdinals *o) {
                                       (u->cloaked ? 2u : 0u)));
     tak_put_u16(r + U_CLOAK_WAIT, u->cloak_wait);
     tak_put_u16(r + U_PARALYZED, u->paralyzed_ticks);
-    /* Bit 2 marks a held order on a site out of sight, bits 3-4 its
-     * facing. */
+    tak_put_u8(r + U_MAGIC_DEATH, u->magic_death);
+    tak_put_u8(r + U_DEATH_DONE, u->death_finished);
+    tak_put_u8(r + U_MAGIC_FADE, u->magic_death_fade);
+    tak_put_u32(r + U_PASS_ID, u->pass_id);
+    tak_put_u8(r + U_COURSE_SET, 2);
+    tak_put_u16(r + U_COURSE, u->course);
+    tak_put_u8(r + U_AIR_FLOOR, u->air_floor);
+    for (int s = 0; s < 3; s++)
+        tak_put_u32(r + U_SLOT_ID + 4u * (unsigned)s, u->slot_id[s]);
+    /* Bits 3-4 hold a held order's facing. */
     tak_put_u8(r + U_BUILD_ENDLESS, (uint8_t)((u->build_endless ? 1u : 0u) |
                                               (u->build_held ? 2u : 0u) |
-                                              (u->build_held && u->build_unseen
-                                                   ? 4u | ((u->build_facing & 3u) << 3)
+                                              (u->build_held
+                                                   ? (u->build_facing & 3u) << 3
                                                    : 0u)));
     tak_put_u8(r + U_BUILD_TRIES, u->build_tries);
     tak_put_u8(r + U_BUILD_WAIT, u->build_wait);
@@ -1322,6 +1384,7 @@ static void encode_unit(uint8_t *r, const Unit *u, const DefOrdinals *o) {
         tak_put_i16(ws + U_WPN_AIM_TGT, s->aim_target);
         tak_put_u8(ws + U_WPN_AIM_SLOT, (uint8_t)s->aim_thread_slot);
         tak_put_u8(ws + U_WPN_AIM_READY, s->aim_ready);
+        tak_put_i16(r + U_AIM_HDG + (size_t)w * 2u, s->aim_heading);
     }
 
     /* The live prefix only: past the length both queues hold whatever
@@ -1355,7 +1418,7 @@ static void encode_unit(uint8_t *r, const Unit *u, const DefOrdinals *o) {
     if (legs > UNIT_MOVE_LEGS_MAX) legs = UNIT_MOVE_LEGS_MAX;
     tak_put_u8(r + U_LEG_COUNT, (uint8_t)legs);
     for (int i = 0; i < legs; i++) {
-        uint8_t *l = r + U_LEGS + (size_t)i * U_LEG_BYTES;
+        uint8_t *l = r + unit_leg_off(i);
         tak_put_i32(l + U_LEG_X, u->legs[i].x);
         tak_put_i32(l + U_LEG_Y, u->legs[i].y);
         tak_put_u32(l + U_LEG_GROUP, u->legs[i].group);
@@ -1369,10 +1432,11 @@ static void encode_unit(uint8_t *r, const Unit *u, const DefOrdinals *o) {
         tak_put_i16(l + U_LEG_DEF, (int16_t)ord);
         tak_put_u32(l + U_LEG_TARGET, u->legs[i].target);
     }
-    uint16_t endless_legs = 0;
+    uint32_t endless_legs = 0;
     for (int i = 0; i < legs; i++)
-        if (u->legs[i].endless) endless_legs |= (uint16_t)(1u << i);
-    tak_put_u16(r + U_LEG_ENDLESS, endless_legs);
+        if (u->legs[i].endless) endless_legs |= 1u << i;
+    tak_put_u16(r + U_LEG_ENDLESS, (uint16_t)endless_legs);
+    tak_put_u16(r + U_LEG_ENDLESS_HI, (uint16_t)(endless_legs >> 16));
     for (int i = 0; i < queued; i++)
         tak_put_u16(r + U_PROD_MORE + (size_t)i * 2u, u->prod_more[i]);
     tak_put_u8(r + U_PROD_WAIT, u->prod_wait);
@@ -1515,11 +1579,20 @@ static int decode_unit(Unit *u, const uint8_t *r, const TAK_SaveGame *sg,
     u->cloaked = (cloak & 2u) ? 1 : 0;
     u->cloak_wait = tak_get_u16(r + U_CLOAK_WAIT);
     u->paralyzed_ticks = tak_get_u16(r + U_PARALYZED);
+    u->magic_death = tak_get_u8(r + U_MAGIC_DEATH);
+    u->death_finished = tak_get_u8(r + U_DEATH_DONE);
+    u->magic_death_fade = tak_get_u8(r + U_MAGIC_FADE);
+    u->pass_id = tak_get_u32(r + U_PASS_ID);
+    u->course = tak_get_u8(r + U_COURSE_SET) == 2
+              ? tak_get_u16(r + U_COURSE)
+              : (uint16_t)(int32_t)(u->heading * (65536.0f / 6.2831853f));
+    u->air_floor = tak_get_u8(r + U_AIR_FLOOR);
+    for (int s = 0; s < 3; s++)
+        u->slot_id[s] = tak_get_u32(r + U_SLOT_ID + 4u * (unsigned)s);
     uint8_t summons = tak_get_u8(r + U_BUILD_ENDLESS);
     u->build_endless = (summons & 1u) ? 1 : 0;
     u->build_held = (summons & 2u) ? 1 : 0;
-    u->build_unseen = (u->build_held && (summons & 4u)) ? 1 : 0;
-    u->build_facing = u->build_unseen ? (uint8_t)((summons >> 3) & 3u) : 0;
+    u->build_facing = u->build_held ? (uint8_t)((summons >> 3) & 3u) : 0;
     u->build_tries = tak_get_u8(r + U_BUILD_TRIES);
     u->build_wait = tak_get_u8(r + U_BUILD_WAIT);
     u->build_def = 0;
@@ -1610,6 +1683,7 @@ static int decode_unit(Unit *u, const uint8_t *r, const TAK_SaveGame *sg,
         s->aim_target = tak_get_i16(ws + U_WPN_AIM_TGT);
         s->aim_thread_slot = (int8_t)tak_get_u8(ws + U_WPN_AIM_SLOT);
         s->aim_ready = tak_get_u8(ws + U_WPN_AIM_READY);
+        s->aim_heading = tak_get_i16(r + U_AIM_HDG + (size_t)w * 2u);
     }
 
     if (u->load_queue_len > UNIT_LOAD_QUEUE_MAX) {
@@ -1647,7 +1721,7 @@ static int decode_unit(Unit *u, const uint8_t *r, const TAK_SaveGame *sg,
     if (u->leg_count > UNIT_MOVE_LEGS_MAX) u->leg_count = UNIT_MOVE_LEGS_MAX;
     memset(u->legs, 0, sizeof u->legs);
     for (int i = 0; i < u->leg_count; i++) {
-        const uint8_t *l = r + U_LEGS + (size_t)i * U_LEG_BYTES;
+        const uint8_t *l = r + unit_leg_off(i);
         u->legs[i].x = tak_get_i32(l + U_LEG_X);
         u->legs[i].y = tak_get_i32(l + U_LEG_Y);
         u->legs[i].group = tak_get_u32(l + U_LEG_GROUP);
@@ -1670,7 +1744,8 @@ static int decode_unit(Unit *u, const uint8_t *r, const TAK_SaveGame *sg,
             u->legs[i].def = (int16_t)idx;
         }
     }
-    uint16_t endless_legs = tak_get_u16(r + U_LEG_ENDLESS);
+    uint32_t endless_legs = (uint32_t)tak_get_u16(r + U_LEG_ENDLESS) |
+                            (uint32_t)tak_get_u16(r + U_LEG_ENDLESS_HI) << 16;
     for (int i = 0; i < u->leg_count; i++)
         u->legs[i].endless = u->legs[i].kind == UNIT_LEG_BUILD
                            ? (uint8_t)((endless_legs >> i) & 1u) : 0;
@@ -2029,6 +2104,7 @@ static int encode_projectiles(uint8_t *recs, const Projectile *pool, int count,
         tak_put_i32(r + P_WANDER_LEFT, p->wander_left);
         tak_put_i32(r + P_WANDER_TURN, p->wander_turn);
         tak_put_i32(r + P_WANDER_EVERY, p->wander_every);
+        tak_put_u16(r + P_TURN_RATE, p->turn_rate);
         for (int k = 0; k < 3; k++) {
             const char *art = p->wander ? Units_SpriteArtFile(p->wander_art[k]) : NULL;
             tak_put_u16(r + P_WANDER_ART + 2u * (unsigned)k,
@@ -2111,6 +2187,7 @@ static void decode_projectile(Projectile *p, const uint8_t *r,
     p->wander_left = tak_get_i32(r + P_WANDER_LEFT);
     p->wander_turn = tak_get_i32(r + P_WANDER_TURN);
     p->wander_every = tak_get_i32(r + P_WANDER_EVERY);
+    p->turn_rate = tak_get_u16(r + P_TURN_RATE);
     for (int k = 0; k < 3; k++) {
         const char *art = string_or_empty(t, tak_get_u16(r + P_WANDER_ART + 2u * (unsigned)k));
         p->wander_art[k] = (int16_t)(p->wander && art ? Units_SpriteArtSlot(art) : -1);
@@ -2179,6 +2256,7 @@ static void encode_feature(uint8_t *r, const struct MapFeature *f,
     tak_put_u32(r + F_FX_SERIAL, f->fx_serial);
     tak_put_u8(r + F_RUBBLE, f->rubble);
     tak_put_u8(r + F_SPARKS, f->sparks);
+    tak_put_u8(r + F_SWEPT, f->swept);
 }
 
 static void decode_feature(struct MapFeature *f, const uint8_t *r,
@@ -2214,6 +2292,7 @@ static void decode_feature(struct MapFeature *f, const uint8_t *r,
     f->fx_serial = tak_get_u32(r + F_FX_SERIAL);
     f->rubble = tak_get_u8(r + F_RUBBLE) & 1u;
     f->sparks = tak_get_u8(r + F_SPARKS);
+    f->swept = tak_get_u8(r + F_SWEPT);
 }
 
 /* ── fog ──────────────────────────────────────────────────────────── */
@@ -2668,7 +2747,13 @@ static void encode_cfgb(uint8_t *p, const BattleConfig *cfg) {
         p[CFGB_STARTS + i] = (uint8_t)(sp > 0 && sp <= 255 ? sp : 0);
     }
     p[CFGB_FLAGS] = (uint8_t)((cfg->numbered_starts ? CFGB_F_NUMBERED : 0) |
-                              (cfg->remastered ? CFGB_F_REMASTERED : 0));
+                              (TAK_Rules_On(cfg, TAK_ENH_REMASTERED) ? CFGB_F_REMASTERED : 0) |
+                              (cfg->map_script ? CFGB_F_MAP_SCRIPT : 0));
+    tak_put_u32(p + CFGB_ENH, cfg->enhancements);
+}
+
+static uint16_t cfgb_version(const BattleConfig *cfg) {
+    return (cfg->enhancements & ~(1u << TAK_ENH_REMASTERED)) ? VER_CFGB : 1;
 }
 
 static void decode_cfgb(const uint8_t *p, size_t len, BattleConfig *cfg) {
@@ -2695,11 +2780,15 @@ static void decode_cfgb(const uint8_t *p, size_t len, BattleConfig *cfg) {
     cfg->slow_game              = tak_get_i32(o + 24);
     cfg->crusades_balance       = tak_get_i32(o + 28);
     cfg->seed                   = tak_get_u32(o + 32);
-    if (len >= CFGB_WRITE_BYTES) {
+    if (len >= CFGB_FLAGS + 1u) {
         for (int i = 0; i < TAK_MAX_PLAYERS; i++)
             cfg->players[i].start_pos = p[CFGB_STARTS + i];
         cfg->numbered_starts = (p[CFGB_FLAGS] & CFGB_F_NUMBERED) ? 1 : 0;
-        cfg->remastered = (p[CFGB_FLAGS] & CFGB_F_REMASTERED) ? 1 : 0;
+        TAK_Rules_Set(cfg, TAK_ENH_REMASTERED, (p[CFGB_FLAGS] & CFGB_F_REMASTERED) != 0);
+        cfg->map_script = (p[CFGB_FLAGS] & CFGB_F_MAP_SCRIPT) ? 1 : 0;
+        /* Saved before enhancements: the original's rules, and the
+         * remastered ones when its flag says so. */
+        if (len >= CFGB_WRITE_BYTES) cfg->enhancements |= tak_get_u32(p + CFGB_ENH);
     } else {
         /* Saved before claims: the seats stand where they were dealt then. */
         cfg->numbered_starts = 1;
@@ -2783,6 +2872,16 @@ static void encode_wrld(uint8_t *p, const GameWorld *w) {
     tak_put_u32(p + WRLD_WIND_RAND, w->wind_rand);
     tak_put_u16(p + WRLD_WIND_HEADING, w->wind_heading);
     tak_put_u8(p + WRLD_WIND_CHANGED, w->wind_changed);
+    for (int i = 0; i < TAK_MISSION_MAX_CONDITIONS && i < w->mission.objective_count; i++)
+        tak_put_i32(p + WRLD_KILLS + 4u * (size_t)i, w->mission.objectives[i].kills);
+}
+
+/* The kill counts, none counted for a save from before them. The mission
+ * is read afresh before a save is applied, so its conditions are here. */
+static void apply_wrld_kills(const uint8_t *p, size_t len, GameWorld *w) {
+    if (len < WRLD_KILLS_END) return;
+    for (int i = 0; i < TAK_MISSION_MAX_CONDITIONS && i < w->mission.objective_count; i++)
+        w->mission.objectives[i].kills = tak_get_i32(p + WRLD_KILLS + 4u * (size_t)i);
 }
 
 /* The console's changes, or none for a save from before them. */
@@ -2900,16 +2999,13 @@ void Save_SetThumbnail(const uint8_t *rgb, int w, int h) {
     s_thumb_h = h;
 }
 
-int Save_Write(const char *path, char *err, size_t err_cap) {
-    if (err && err_cap) err[0] = '\0';
-    if (!path) {
-        set_err(err, err_cap, "No file name was given for the save.");
-        return -1;
-    }
+/* The battle as a container ready to finish. A save the player keeps
+ * carries the camera and the picture, a snapshot for a match neither. */
+static TAK_SaveWriter *save_compose(int keep, char *err, size_t err_cap) {
     GameWorld *w = World_Get();
     if (!w) {
         set_err(err, err_cap, "There is no battle in progress to save.");
-        return -1;
+        return NULL;
     }
     /* A world part way through the loading screen has a map name and
      * little else: no fog, no occupancy layer, no features and no
@@ -2917,7 +3013,7 @@ int Save_Write(const char *path, char *err, size_t err_cap) {
     if (!w->loaded) {
         set_err(err, err_cap, "The battle is still loading and cannot be "
                               "saved yet.");
-        return -1;
+        return NULL;
     }
 
     int slots = 0;
@@ -2958,7 +3054,7 @@ int Save_Write(const char *path, char *err, size_t err_cap) {
     if (defset_collect(&set, w) != 0 || defords_init(&ords) != 0) {
         tak_free(set.refs);
         set_err(err, err_cap, "Ran out of memory building the save.");
-        return -1;
+        return NULL;
     }
 
     TAK_StringTable *strings = StringTable_New();
@@ -2969,6 +3065,8 @@ int Save_Write(const char *path, char *err, size_t err_cap) {
     uint8_t *ai_bytes = NULL;
     uint8_t *mscr = NULL;
     unsigned mscr_len = 0;
+    uint8_t *scen = NULL;
+    unsigned scen_len = 0;
     Buf paths = { NULL, 0, 0, 0 };
     Buf cob = { NULL, 0, 0, 0 };
     Buf fog = { NULL, 0, 0, 0 };
@@ -2994,7 +3092,7 @@ int Save_Write(const char *path, char *err, size_t err_cap) {
         tak_free(set.refs);
         defords_free(&ords);
         set_err(err, err_cap, "Ran out of memory building the save.");
-        return -1;
+        return NULL;
     }
 
     int written = 0;
@@ -3040,6 +3138,12 @@ int Save_Write(const char *path, char *err, size_t err_cap) {
             if (mscr) MissionScript_SaveState(mscr);
             else oom = 1;
         }
+        scen_len = MapScenario_SaveSize();
+        if (scen_len > 0) {
+            scen = (uint8_t *)tak_malloc(scen_len);
+            if (scen) MapScenario_SaveState(scen);
+            else oom = 1;
+        }
     }
     defords_free(&ords);
 
@@ -3055,13 +3159,14 @@ int Save_Write(const char *path, char *err, size_t err_cap) {
         tak_free(feat_recs);
         tak_free(ai_bytes);
         tak_free(mscr);
+        tak_free(scen);
         buf_free(&paths);
         buf_free(&cob);
         buf_free(&fog);
         buf_free(&occ);
         buf_free(&cmdq);
         set_err(err, err_cap, "Ran out of memory building the save.");
-        return -1;
+        return NULL;
     }
 
     uint8_t cfgb[CFGB_WRITE_BYTES];
@@ -3081,7 +3186,8 @@ int Save_Write(const char *path, char *err, size_t err_cap) {
     if (rc == 0) rc = Save_AddRecords(writer, TAK_SECT_DEFS, VER_DEFS,
                                       TAK_SECT_F_REQUIRED, (uint32_t)written,
                                       TAK_DEFS_RECORD_BYTES, defs);
-    if (rc == 0) rc = Save_AddSection(writer, TAK_SECT_CFGB, VER_CFGB,
+    if (rc == 0) rc = Save_AddSection(writer, TAK_SECT_CFGB,
+                                      cfgb_version(&w->cfg),
                                       TAK_SECT_F_REQUIRED, cfgb, sizeof(cfgb));
     if (rc == 0) rc = Save_AddSection(writer, TAK_SECT_WRLD, VER_WRLD,
                                       TAK_SECT_F_REQUIRED, wrld, sizeof(wrld));
@@ -3118,6 +3224,10 @@ int Save_Write(const char *path, char *err, size_t err_cap) {
         rc = Save_AddSection(writer, TAK_SECT_MSCR, VER_MSCR,
                              TAK_SECT_F_REQUIRED, mscr, mscr_len);
     }
+    if (rc == 0 && scen_len > 0) {
+        rc = Save_AddSection(writer, TAK_SECT_SCEN, VER_SCEN,
+                             TAK_SECT_F_REQUIRED, scen, scen_len);
+    }
     /* The end screen's record. Nothing in the simulation reads it, so
      * an older reader may skip it. */
     if (rc == 0) {
@@ -3128,14 +3238,14 @@ int Save_Write(const char *path, char *err, size_t err_cap) {
         buf_free(&brec);
     }
     /* The camera is local view state, so an older reader may skip it. */
-    if (rc == 0) rc = Save_AddSection(writer, TAK_SECT_CAMR, VER_CAMR, 0,
-                                      camr, sizeof(camr));
+    if (rc == 0 && keep) rc = Save_AddSection(writer, TAK_SECT_CAMR, VER_CAMR, 0,
+                                              camr, sizeof(camr));
 
     /* And the picture of the battle, when the caller gave one. It is
      * the last thing added and the only one that may be missing: a
      * save without a picture is a save, and a battle the player cannot
      * write because no panel could be painted is not. */
-    if (rc == 0 && s_thumb && s_thumb_w > 0 && s_thumb_h > 0) {
+    if (rc == 0 && keep && s_thumb && s_thumb_w > 0 && s_thumb_h > 0) {
         size_t thmb_px = (size_t)s_thumb_w * (size_t)s_thumb_h * 3u;
         uint8_t *thmb = (uint8_t *)tak_malloc(TAK_THMB_HEADER_BYTES + thmb_px);
         if (thmb) {
@@ -3150,7 +3260,7 @@ int Save_Write(const char *path, char *err, size_t err_cap) {
         }
     }
     /* Used or not, it belongs to that save and not to the next one. */
-    Save_SetThumbnail(NULL, 0, 0);
+    if (keep) Save_SetThumbnail(NULL, 0, 0);
     tak_free(strt);
     tak_free(defs);
     tak_free(unit_recs);
@@ -3158,6 +3268,7 @@ int Save_Write(const char *path, char *err, size_t err_cap) {
     tak_free(feat_recs);
     tak_free(ai_bytes);
     tak_free(mscr);
+    tak_free(scen);
     buf_free(&paths);
     buf_free(&cob);
     buf_free(&fog);
@@ -3166,13 +3277,42 @@ int Save_Write(const char *path, char *err, size_t err_cap) {
     if (rc != 0) {
         Save_EndWrite(writer);
         set_err(err, err_cap, "Ran out of memory building the save.");
+        return NULL;
+    }
+    return writer;
+}
+
+int Save_Write(const char *path, char *err, size_t err_cap) {
+    if (err && err_cap) err[0] = '\0';
+    if (!path) {
+        set_err(err, err_cap, "No file name was given for the save.");
         return -1;
     }
-
-    rc = Save_FinishToFile(writer, path, err, err_cap);
+    TAK_SaveWriter *writer = save_compose(1, err, err_cap);
+    if (!writer) return -1;
+    int rc = Save_FinishToFile(writer, path, err, err_cap);
     Save_EndWrite(writer);
     return rc;
 }
+
+uint8_t *Save_WriteMemory(size_t *out_len, char *err, size_t err_cap) {
+    if (err && err_cap) err[0] = '\0';
+    if (out_len) *out_len = 0;
+    TAK_SaveWriter *writer = save_compose(0, err, err_cap);
+    if (!writer) return NULL;
+    size_t len = 0;
+    const uint8_t *bytes = Save_FinishToMemory(writer, &len);
+    uint8_t *copy = bytes && len ? (uint8_t *)tak_malloc(len) : NULL;
+    if (copy) memcpy(copy, bytes, len);
+    Save_EndWrite(writer);
+    if (!copy) {
+        set_err(err, err_cap, "Ran out of memory building the save.");
+        return NULL;
+    }
+    if (out_len) *out_len = len;
+    return copy;
+}
+
 
 /* ── reading ──────────────────────────────────────────────────────── */
 
@@ -3204,8 +3344,11 @@ static void declare_known(TAK_SaveReader *r) {
     Save_DeclareKnown(r, TAK_SECT_OCCU, VER_OCCU);
     Save_DeclareKnown(r, TAK_SECT_CMDQ, VER_CMDQ);
     Save_DeclareKnown(r, TAK_SECT_MSCR, VER_MSCR);
+    Save_DeclareKnown(r, TAK_SECT_SCEN, VER_SCEN);
     Save_DeclareKnown(r, TAK_SECT_BREC, VER_BREC);
 }
+
+static TAK_SaveGame *save_open(TAK_SaveReader *r, char *err, size_t err_cap);
 
 TAK_SaveGame *Save_Read(const char *path, char *err, size_t err_cap) {
     if (err && err_cap) err[0] = '\0';
@@ -3213,10 +3356,19 @@ TAK_SaveGame *Save_Read(const char *path, char *err, size_t err_cap) {
         set_err(err, err_cap, "No file name was given for the save.");
         return NULL;
     }
-
     TAK_SaveReader *r = Save_OpenFile(path, err, err_cap);
-    if (!r) return NULL;
+    return r ? save_open(r, err, err_cap) : NULL;
+}
 
+TAK_SaveGame *Save_ReadMemory(const void *bytes, size_t len, char *err, size_t err_cap) {
+    if (err && err_cap) err[0] = '\0';
+    TAK_SaveReader *r = bytes && len ? Save_OpenMemory(bytes, len, err, err_cap) : NULL;
+    if (!r && err && err_cap && !err[0]) set_err(err, err_cap, "The save is empty.");
+    return r ? save_open(r, err, err_cap) : NULL;
+}
+
+/* Validate an opened container and decode its light state. */
+static TAK_SaveGame *save_open(TAK_SaveReader *r, char *err, size_t err_cap) {
     declare_known(r);
     if (Save_Validate(r, err, err_cap) != 0) {
         Save_Close(r);
@@ -3252,6 +3404,13 @@ TAK_SaveGame *Save_Read(const char *path, char *err, size_t err_cap) {
     const uint8_t *wrld = (const uint8_t *)Save_Section(r, TAK_SECT_WRLD, NULL, &len);
     if (!wrld || len < TAK_WRLD_BYTES) {
         set_err(err, err_cap, "This save is missing the state of its world.");
+        Save_Close(r);
+        return NULL;
+    }
+    BattleConfig rules;
+    decode_cfgb(cfgb, cfgb_len, &rules);
+    if (TAK_Rules_Check(rules.enhancements, NULL, 0) != 0) {
+        set_err(err, err_cap, "This save plays an enhancement this build does not have.");
         Save_Close(r);
         return NULL;
     }
@@ -3413,9 +3572,9 @@ static int check_defs(TAK_SaveGame *sg, char *err, size_t err_cap) {
  * simulation holds pointing at the same thing it did. */
 static int apply_units(TAK_SaveGame *sg, char *err, size_t err_cap) {
     uint32_t count = 0;
-    uint16_t stored = 0;
+    uint16_t stored = 0, ver = 0;
     const uint8_t *recs = (const uint8_t *)Save_Records(sg->reader, TAK_SECT_UNIT,
-                                                        NULL, &count, &stored);
+                                                        &ver, &count, &stored);
     if (count != 0 && (!recs || stored == 0)) {
         set_err(err, err_cap, "This save is missing the units it was played with.");
         return -1;
@@ -3444,6 +3603,19 @@ static int apply_units(TAK_SaveGame *sg, char *err, size_t err_cap) {
                     "and this installation gives it none.",
                     d && d->unitname[0] ? d->unitname : "A unit");
             return -1;
+        }
+    }
+
+    /* Before 19 a hover attacker kept its point off its target unit. */
+    if (ver < 19) {
+        int n = 0;
+        Unit *all = (Unit *)Units_GetActive(&n);
+        for (int i = 0; i < n; i++) {
+            Unit *u = &all[i];
+            if (u->alive != UNIT_ALIVE_ACTIVE || u->hover_state == UNIT_HOVER_NONE ||
+                u->target < 0 || u->target >= n) continue;
+            u->hover_x += all[u->target].world_x;
+            u->hover_y += all[u->target].world_y;
         }
     }
 
@@ -3574,6 +3746,7 @@ int Save_Apply(TAK_SaveGame *sg, char *err, size_t err_cap) {
     w->cfg = sg->info.cfg;
     apply_wrld(wrld, w);
     apply_wrld_console(wrld, len, w);
+    apply_wrld_kills(wrld, len, w);
     if (sg->info.has_camera) {
         w->cam_x = sg->info.cam_x;
         w->cam_y = sg->info.cam_y;
@@ -3650,6 +3823,19 @@ int Save_Apply(TAK_SaveGame *sg, char *err, size_t err_cap) {
         }
     } else if (MissionScript_Active()) {
         MissionScript_End();
+    }
+    /* A scripted map's rules the same way: the file's are read again by
+     * the loading screen, where they had got to comes from the save. */
+    const uint8_t *scen = (const uint8_t *)Save_Section(sg->reader, TAK_SECT_SCEN,
+                                                        NULL, &len);
+    if (scen) {
+        if (MapScenario_LoadState(scen, (unsigned int)len) != 0) {
+            set_err(err, err_cap, "This save is missing what its map's "
+                                  "script was doing.");
+            return apply_refused(w);
+        }
+    } else if (MapScenario_Active()) {
+        MapScenario_End();
     }
 
     /* Last, because the spatial grid reads every restored unit's final

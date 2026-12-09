@@ -7,22 +7,26 @@
  */
 
 #include "tak_ingame.h"
+#include "tak_savegame.h"
 #include "tak_settings.h"
 #include "tak_gameloop.h"
 #include "tak_game_speed.h"
 #include "tak_ingame_debug.h"
 #include "tak_ingame_keys.h"
+#include "tak_keybinds.h"
 #include "tak_translate.h"
 #include "tak_world.h"
 #include "tak_ai.h"
 #include "tak_terrain.h"
 #include "tak_unit.h"
+#include "tak_tex_atlas.h"
 #include "tak_minimap.h"
 #include "tak_message_box.h"
 #include "tak_camera.h"
 #include "tak_ui.h"
 #include "tak_debug_panel.h"
 #include "tak_hud.h"
+#include "tak_hud_cursor.h"
 #include "tak_click_map.h"
 #include "tak_command_emit.h"
 #include "tak_command_queue.h"
@@ -31,6 +35,7 @@
 #include "tak_net_match.h"
 #include "tak_replay_session.h"
 #include "tak_fog.h"
+#include "tak_features.h"
 #include "tak_font.h"
 #include "tak_hud_text.h"
 #include "tak_game_sound.h"
@@ -46,9 +51,11 @@
 #include "tak_view3d.h"
 #include "tak_view_shake.h"
 #include "tak_mission_script.h"
+#include "tak_map_scenario.h"
 #include "tak_briefing.h"
 #include "tak_music.h"
 #include "tak_order_overlay.h"
+#include "tak_build_line.h"
 #include "tak_story.h"
 #include <SDL.h>
 #include <stdio.h>
@@ -73,6 +80,7 @@ static struct {
     uint8_t drag_active;
     int     drag_start_wx, drag_start_wy;     /* window coords, threshold test */
     int32_t drag_world_x, drag_world_y;       /* world-space anchor corner */
+    uint8_t drag_no_monarch;                  /* M was down on some frame of it */
     /* Load kept armed by an order given with Shift held, until Shift
      * is let go (legacy:243768-243771). */
     uint8_t shift_hold;
@@ -80,11 +88,20 @@ static struct {
     uint8_t mm_look;
     /* A dialog is up and the clock has stopped. */
     uint8_t paused;
+    /* What the briefing found when F2 raised it, to leave as it was. */
+    uint8_t brief_resume_paused;
+    /* Camera bookmarks, F5 to F8. They last the battle and are not saved. */
+    struct { int32_t x, y; uint8_t set; } bookmark[4];
     /* Ctrl+D's question is up, and whether the clock ran before it. */
     uint8_t sd_ask;
     uint8_t sd_was_paused;
     uint8_t sd_prev_enter, sd_prev_esc;
     uint8_t catching_up;   /* this frame ran extra ticks to catch the match up */
+    /* Rebuilt by a resync and replaying behind a plate, at least to the
+     * tick the old world had reached. */
+    uint8_t rejoining;
+    uint32_t rejoin_until;
+    uint32_t seat_gone_ticks;
     /* Who played each seat at the last tick, and the line that says a
      * seat changed hands, with the tick it changed on. */
     uint8_t  seat_kind[TAK_MAX_PLAYERS];
@@ -98,6 +115,12 @@ static struct {
     char  banner_defeat[32];
     /* A skirmish the local seat lost, played on for it to watch. */
     uint8_t play_on;
+    /* The local seat was beaten and watches the battle run on, from
+     * this tick. */
+    uint8_t beaten;
+    int beaten_tick;
+    /* The seat this machine plays, whichever view Tab shows. */
+    int own_seat;
     /* Each player had units on the map at the last look, for the line
      * that says they have fallen. */
     uint8_t had_units[TAK_MAX_PLAYERS + 1];
@@ -110,10 +133,63 @@ static struct {
      * how long it is readable. */
     uint32_t view3d_notice_until;
     TAK_Platform *platform;
+    /* The play area the last frame had, 0 before the first. */
+    int32_t last_view_w, last_view_h;
 } ig;
 
 /* A battle asked to open in the 3D view (the --view3d flag). */
 static int g_request_view3d;
+
+/* InGame_Tick left the battle for a resync, not for good. */
+static int ig_resync;
+
+int InGame_TakeResync(void) {
+    int r = ig_resync;
+    ig_resync = 0;
+    return r;
+}
+
+/* InGame_Tick left the battle because the link to the relay went. */
+static int ig_reconnect;
+/* This frame runs because animation frames stopped. */
+static int ig_frames_stalled;
+
+void InGame_SetFramesStalled(int on) { ig_frames_stalled = on; }
+
+int InGame_TakeReconnect(void) {
+    int r = ig_reconnect;
+    ig_reconnect = 0;
+    return r;
+}
+
+/* The link went under a battle still being played, not one the server
+ * refused, halted or saw out. */
+static int ig_link_lost(const GameWorld *world) {
+    const TAK_NetClient *c = NetSession_Client();
+    if (!c || NetSession_State() != NET_SESSION_FAILED) return 0;
+    if (c->state == TAK_NC_REFUSED || c->pace.reason == TAK_PACE_DESYNC_HALT) return 0;
+    return !world->skirmish_game_over && !world->skirmish_stats_open;
+}
+
+/* A link that keeps going is not chased forever: three times in five
+ * minutes, then the battle says the connection was lost. */
+#define IG_RECONNECTS     3
+#define IG_RECONNECT_MS   (5u * 60u * 1000u)
+static uint64_t ig_reconnected_ms[IG_RECONNECTS];
+
+static int ig_may_reconnect(uint64_t now_ms) {
+    uint64_t oldest = ig_reconnected_ms[0];
+    if (oldest && now_ms - oldest < IG_RECONNECT_MS) return 0;
+    memmove(ig_reconnected_ms, ig_reconnected_ms + 1,
+            (IG_RECONNECTS - 1) * sizeof ig_reconnected_ms[0]);
+    ig_reconnected_ms[IG_RECONNECTS - 1] = now_ms ? now_ms : 1;
+    return 1;
+}
+
+void InGame_SetRejoining(uint32_t until_tick) {
+    ig.rejoining = 1;
+    ig.rejoin_until = until_tick;
+}
 
 static const TAK_View *ig_view(void) {
     if (!ig.view) ig.view = View_Classic();
@@ -180,8 +256,8 @@ static void ig_play_order_ack(const GameWorld *world, const char *action) {
     (void)Units_GetSelection(&n);
     if (n <= 0 || !world) return;
     const UnitDef *def = Units_GetSelectedDef();
-    if (!def || !def->soundcategory[0]) return;
-    GameSound_UnitVoice(def->soundcategory, action);
+    if (!def || !def->soundclass[0]) return;
+    GameSound_UnitVoice(def->soundclass, action);
 }
 
 /* A box select voices the last unit it took (legacy:237800-237806). */
@@ -194,8 +270,8 @@ static void ig_play_box_select_ack(void) {
     int h = sel[n - 1];
     if (h < 0 || h >= count) return;
     const UnitDef *def = Units_GetDef(units[h].def_idx);
-    if (!def || !def->soundcategory[0]) return;
-    GameSound_UnitVoice(def->soundcategory, "select");
+    if (!def || !def->soundclass[0]) return;
+    GameSound_UnitVoice(def->soundclass, "select");
 }
 
 /* The FBI commander flag (legacy:163074), the same test the original's
@@ -247,6 +323,20 @@ static int InGame_CalledResult(const GameWorld *world, int seat, int losses) {
     return 0;
 }
 
+/* Beaten while the battle runs on: watch the whole of it as a watcher
+ * does (#357), with Tab through the players' views, and give no
+ * further order. Presentation only. */
+static void ig_watch_beaten(int tick) {
+    if (ig.beaten) return;
+    ig.beaten = 1;
+    ig.beaten_tick = tick;
+    TAK_Match_SetBeaten();
+    Fog_SetSeeAll(1);
+    Units_SelectSingle(-1);
+}
+
+static int ig_spectating(void) { return TAK_Match_IsWatching() || ig.beaten; }
+
 /* How the local seat reads the verdict (legacy:206655-206662): defeat
  * once it built something and has nothing left (legacy:240018-240028),
  * victory when the battle ends with it standing (legacy:239992-240013).
@@ -270,6 +360,8 @@ static void InGame_ReadVerdict(GameWorld *world, const int *present) {
     fprintf(stderr, "Skirmish: %s for seat %d at tick %d\n",
             world->skirmish_end_reason, local,
             world->skirmish_elapsed_ticks);
+    if (result < 0 && TAK_Match_IsLive() && !world->skirmish_game_over)
+        ig_watch_beaten(world->skirmish_elapsed_ticks);
 }
 
 /* In a match the verdict goes to the server for the leaderboard: the
@@ -277,6 +369,9 @@ static void InGame_ReadVerdict(GameWorld *world, const int *present) {
  * `present` is by player, 1 to TAK_MAX_PLAYERS, zero for a resigned one. */
 void InGame_ReportMatchResult(GameWorld *world, const int *present) {
     if (!world || !TAK_Match_IsLive() || TAK_Match_Reported()) return;
+    /* Decided: a reload goes to the lobby, not back into this battle. */
+    Settings_SetStr("RejoinMatch", "");
+    Settings_Save();
     TAK_MsgMatchResult m;
     memset(&m, 0, sizeof m);
     m.end_tick = (uint32_t)world->skirmish_end_tick;
@@ -329,6 +424,9 @@ static void InGame_AnnounceFallen(const GameWorld *world, int player_id) {
                      name, at + 2);
     else snprintf(line, sizeof line, "%s", form);
     Chat_Push(line, CHAT_TYPE_MINE, player_id, SDL_GetTicks());
+    /* Every fall is heard, our own cue (D-043), but not the old ones a
+     * catch up replays. */
+    if (TAK_Match_TicksBehind() <= SIM_TICKS_PER_SECOND) GameSound_PlayFallen();
 }
 
 /* The verdict belongs to the simulation and is the same on every
@@ -352,15 +450,21 @@ static int InGame_StandingAtWar(const int *standing, int n_standing) {
     return 0;
 }
 
+/* A match's rules, live or in its replay. */
+static int ig_in_match(void) {
+    const TAK_ReplayHeader *h = Replay_IsPlaying() ? Replay_Header() : NULL;
+    return TAK_Match_IsLive() || (h && h->turn_ticks != 0);
+}
+
 /* A lost skirmish goes on while two seats still standing are at war, for
- * the player to watch (D-034). The first end keeps its verdict and cue. */
-int InGame_PlayOn(void) {
-    GameWorld *world = World_Get();
+ * the player to watch with the fog lifted (D-034). The first end keeps
+ * its verdict and cue. */
+static int ig_play_on(GameWorld *world) {
     if (ig.play_on) return 1;
     if (!world || !world->loaded || !world->skirmish_game_over) return 0;
     if (world->skirmish_local_result >= 0) return 0;
     if (world->mission.objective_count > 0 || world->mission.placement_count > 0) return 0;
-    if (TAK_Match_IsLive() || Replay_IsPlaying()) return 0;
+    if (ig_in_match()) return 0;
     int unit_count = 0;
     const Unit *units = Units_GetActive(&unit_count);
     int standing[TAK_MAX_PLAYERS];
@@ -373,7 +477,13 @@ int InGame_PlayOn(void) {
     world->skirmish_game_over = 0;
     world->skirmish_stats_open = 0;
     ig.play_on = 1;
+    ig_watch_beaten(world->skirmish_end_tick);
     return 1;
+}
+
+int InGame_PlayOn(void) {
+    if (Replay_IsPlaying()) return ig.play_on;
+    return ig_play_on(World_Get());
 }
 
 int InGame_PlayingOn(void) { return ig.play_on; }
@@ -391,33 +501,70 @@ static void InGame_StampStanding(GameWorld *world, int tick) {
     }
 }
 
+/* Under a scripted map a seat stands until its rules or an enemy's win
+ * call it, whatever it has left: the original skips its own checks
+ * while the map's script runs (legacy:206645). */
+static int scenario_standing(const GameWorld *world, int p) {
+    if (!player_slot_active(world, p) || world->stats[p].eliminated) return 0;
+    if (world->console.called[p] < 0) return 0;
+    for (int q = 1; q <= TAK_MAX_PLAYERS; q++)
+        if (world->console.called[q] > 0 && Units_PlayersAreEnemies(p, q)) return 0;
+    return 1;
+}
+
 static void InGame_EvaluateSkirmishRules(GameWorld *world) {
-    if (!world || world->skirmish_game_over) return;
+    if (!world) return;
     if (world->mission.objective_count > 0 ||
         world->mission.placement_count > 0) {
         return;
     }
+    int unit_count = 0;
+    const Unit *units = Units_GetActive(&unit_count);
+    int have[TAK_MAX_PLAYERS + 1] = { 0 };
+    /* A player is named the tick their army goes, whatever the battle's
+     * state. */
+    for (int p = 1; p <= TAK_MAX_PLAYERS; p++) {
+        have[p] = MapScenario_Active() ? scenario_standing(world, p)
+                                       : player_units_present(world, p, units, unit_count);
+        if (ig.had_units[p] && have[p] <= 0) InGame_AnnounceFallen(world, p);
+        ig.had_units[p] = (uint8_t)(have[p] > 0);
+    }
+    /* The relay gave this seat to the computer after its world kept
+     * parting from the others. Held five seconds, since a seat coming
+     * back after a drop is the computer's for a turn or two. */
+    int gone = TAK_Match_IsLive() && !ig.beaten && !ig.rejoining &&
+               ig.own_seat >= 1 && ig.own_seat <= TAK_MAX_PLAYERS &&
+               TAK_Match_TicksBehind() <= SIM_TICKS_PER_SECOND &&
+               (world->resigned[ig.own_seat] ||
+                world->cfg.players[ig.own_seat - 1].kind == TAK_SLOT_AI);
+    ig.seat_gone_ticks = gone ? ig.seat_gone_ticks + 1 : 0;
+    if (ig.seat_gone_ticks > 5u * SIM_TICKS_PER_SECOND) {
+        ig_watch_beaten(world->skirmish_elapsed_ticks);
+        Chat_Push("Your battle kept going out of step, so the computer plays your "
+                  "army and you watch.", CHAT_TYPE_NOTICE, CHAT_OWNER_SYSTEM,
+                  SDL_GetTicks());
+    }
+    if (world->skirmish_game_over) return;
     int built = 0;
     for (int p = 1; p <= TAK_MAX_PLAYERS; p++) {
         built += world->stats[p].units_built;
     }
     if (built <= 0) return;
 
-    int unit_count = 0;
-    const Unit *units = Units_GetActive(&unit_count);
     int present[TAK_MAX_PLAYERS + 1] = { 0 };
     int standing[TAK_MAX_PLAYERS];
     int n_standing = 0, human_standing = 0;
     for (int p = 1; p <= TAK_MAX_PLAYERS; p++) {
-        int have = player_units_present(world, p, units, unit_count);
-        if (ig.had_units[p] && have <= 0) InGame_AnnounceFallen(world, p);
-        ig.had_units[p] = (uint8_t)(have > 0);
-        present[p] = world->resigned[p] ? 0 : have;
+        present[p] = world->resigned[p] ? 0 : have[p];
         if (present[p] <= 0) continue;
         /* The stamp the end screen prints as Time (legacy:206617). */
         world->stats[p].last_alive_tick = world->skirmish_elapsed_ticks;
         standing[n_standing++] = p;
-        if (world->cfg.players[p - 1].kind == TAK_SLOT_HUMAN) {
+        /* Outside a match the seat this machine plays counts though +AI
+         * gave it to the computer, which only changes who plays it
+         * (legacy:36211-36215). */
+        if (world->cfg.players[p - 1].kind == TAK_SLOT_HUMAN ||
+            (!ig_in_match() && p == Units_LocalPlayer())) {
             human_standing = 1;
         }
     }
@@ -499,32 +646,37 @@ static void InGame_EvaluateMissionObjectives(GameWorld *world) {
         snapshots[i].player = (int)u->player_id;
         snapshots[i].x = u->world_x / 16;
         snapshots[i].z = u->world_y / 16;
-        snapshots[i].alive = (u->alive == 1);
+        snapshots[i].alive = u->alive == UNIT_ALIVE_ACTIVE ||
+                             u->alive == UNIT_ALIVE_TRANSPORTED;
+        snapshots[i].carried = u->alive == UNIT_ALIVE_TRANSPORTED;
         snapshots[i].mobile = (def && def->max_velocity > 0.0f) ? 1 : 0;
         snapshots[i].commander = unit_is_commander_def(def);
     }
 
+    uint8_t held[TAK_MISSION_MAX_CONDITIONS];
+    memset(held, 0, sizeof(held));
     for (int i = 0; i < world->mission.objective_count; i++) {
         const MissionObjective *obj = &world->mission.objectives[i];
         int met = Mission_ObjectiveSatisfied(obj, snapshots, unit_count, 1,
                                              world->mission_elapsed_seconds);
-        if (met && obj->role == MISSION_ROLE_VICTORY) satisfied++;
+        if (i >= TAK_MISSION_MAX_CONDITIONS) continue;
         /* Met once stays met, and the line goes out once. */
-        if (met && i < TAK_MISSION_MAX_CONDITIONS) {
+        if (met) {
             world->mission_cond_met[i] = 1;
             if (!world->mission_cond_celebrated[i]) {
                 world->mission_cond_celebrated[i] = 1;
                 fprintf(stderr, "Mission condition met: %s\n", obj->key);
             }
         }
+        held[i] = (uint8_t)(met || (world->mission_cond_met[i] &&
+                                    Mission_ConditionLatches(obj->type)));
+        if (held[i] && obj->role == MISSION_ROLE_VICTORY) satisfied++;
     }
     world->mission_objectives_satisfied = satisfied;
-    world->mission_victory =
-        Mission_VictoryMet(&world->mission, snapshots, unit_count, 1,
-                           world->mission_elapsed_seconds);
-    world->mission_defeat =
-        Mission_DefeatMet(&world->mission, snapshots, unit_count, 1,
-                          world->mission_elapsed_seconds);
+    world->mission_victory = Mission_RoleHeld(&world->mission, held,
+                                              MISSION_ROLE_VICTORY);
+    world->mission_defeat = Mission_RoleHeld(&world->mission, held,
+                                             MISSION_ROLE_DEFEAT);
     free(snapshots);
     InGame_ReadMissionVerdict(world, world->mission_victory,
                               world->mission_defeat, world->mission_elapsed_ticks);
@@ -548,6 +700,9 @@ static double prof_now_ms(void) {
 static void InGame_OpenStatsAfterBanner(GameWorld *world, int elapsed) {
     if (!world->skirmish_game_over || world->skirmish_stats_open) return;
     if (elapsed - world->skirmish_end_tick >= IG_BANNER_TICKS) {
+        /* A skirmish the player lost plays on while two sides still
+         * fight, and the statistics wait for its end (D-034). */
+        if (ig_play_on(world)) return;
         world->skirmish_stats_open = 1;
     }
 }
@@ -589,6 +744,36 @@ const char *InGame_SeatNotice(void) {
     /* Five seconds of battle, on the battle's own clock. */
     if (TAK_CmdQueue_Tick() - ig.seat_notice_tick > 5u * SIM_TICKS_PER_SECOND) return NULL;
     return ig.seat_notice;
+}
+
+static void ig_mouse_away(const TAK_Platform *platform);
+
+/* The battle hidden while it rejoins the others. */
+static void ig_rejoin_plate(TAK_Platform *platform, SDL_Surface *off) {
+    if (off) SDL_FillRect(off, NULL, SDL_MapRGBA(off->format, 0, 0, 0, 255));
+    HUD_DrawMessageLine(platform, "Rejoining the battle...");
+    UI_Present(platform);
+    memcpy(ig.prev_keys, SDL_GetKeyboardState(NULL), sizeof(ig.prev_keys));
+    ig_mouse_away(platform);
+}
+
+/* The relay asked for this world to rebuild one that parted. It goes
+ * between two ticks on a hashed one, the way a save is taken. */
+static void ig_give_snapshot(int stalled) {
+    if (!TAK_Match_SnapshotAsked()) return;
+    uint32_t tick = TAK_CmdQueue_Tick();
+    /* A battle waiting for its next turn, as a paused match's does, gives
+     * it where it stands, which is always a turn's end. */
+    if (tick % TAK_NET_HASH_TICKS != 0 && !(stalled && tick == TAK_Match_TickLimit()))
+        return;
+    char err[160];
+    size_t len = 0;
+    double t0 = prof_now_ms();
+    uint8_t *bytes = Save_WriteMemory(&len, err, sizeof err);
+    if (!bytes) fprintf(stderr, "Match: no snapshot of this world: %s\n", err);
+    else fprintf(stderr, "Match: snapshot of tick %u, %u bytes in %.1f ms\n",
+                 (unsigned)tick, (unsigned)len, prof_now_ms() - t0);
+    TAK_Match_SnapshotGive(bytes, (uint32_t)len, tick);
 }
 
 static void InGame_SimulationStep(GameWorld *world) {
@@ -634,6 +819,9 @@ static void InGame_SimulationStep(GameWorld *world) {
      * original sums its players' units at the top of its frame
      * (legacy:235842). */
     Units_RecomputeEconomy(world);
+    /* A scripted map's second, on the pool just summed: a held income
+     * stays held for everything that reads it this tick. */
+    MapScenario_Tick();
     double t0 = prof_now_ms();
     TAK_AI_TickSkirmish(world);
     double t1 = prof_now_ms();
@@ -695,6 +883,7 @@ static void InGame_SimulationStep(GameWorld *world) {
      * as it ends and changes nothing. */
     BattleRecord_Tick(world);
     PerfProbe_AfterTick(world, prof_now_ms() - t0);
+    ig_give_snapshot(0);
 }
 
 void InGame_DebugRunSimTicks(int ticks) {
@@ -723,6 +912,15 @@ int InGame_Init(TAK_Platform *platform) {
     memset(&ig, 0, sizeof(ig));
     ig.platform = platform;
     ig.view = View_Classic();
+    ig.own_seat = TAK_Match_IsWatching() ? 0 : Units_LocalPlayer();
+    /* Who stands as the battle opens, so a fall before its first tick is
+     * named too, and one a saved battle already holds is not. */
+    if (World_Get()) {
+        int n = 0;
+        const Unit *u = Units_GetActive(&n);
+        for (int p = 1; p <= TAK_MAX_PLAYERS; p++)
+            ig.had_units[p] = (uint8_t)(player_units_present(World_Get(), p, u, n) > 0);
+    }
     /* A battle starts in the classic view, where buildings never turn and
      * the classic preview draws the ghost. */
     HUD_SetBuildTurning(0);
@@ -733,6 +931,7 @@ int InGame_Init(TAK_Platform *platform) {
     Units_SetHealthBarsOn(Settings_GetInt("DisplayDamageBars", 0));
     /* Visual Options: Shadows (legacy:197182), on unless turned off. */
     Units_SetShadowsOn(Settings_GetInt("DrawShadows", 1));
+    View_ClassicSetMist(Settings_GetInt(TAK_SETTING_FOG_MIST, 1));
     ConsoleCmd_ApplySettings();
 
     GameWorld *world = World_Get();
@@ -809,7 +1008,15 @@ int InGame_Init(TAK_Platform *platform) {
             cw->cfg.players[me - 1].name[0]) {
             who = cw->cfg.players[me - 1].name;
         }
-        Chat_SetLocalPlayer(me, who);
+        /* A watcher holds no seat and speaks as one. */
+        if (TAK_Match_IsWatching()) {
+            const char *self = Settings_GetStr("PlayerName", "");
+            Chat_SetLocalPlayer(CHAT_OWNER_SYSTEM, self && self[0] ? self : "Player");
+        } else {
+            Chat_SetLocalPlayer(me, who);
+        }
+        /* A match carries the lines, beside its turns and never in them. */
+        Chat_SetSender(TAK_Match_IsLive() ? TAK_Match_SendChat : NULL, NULL);
     }
 
     /* The banner dialogs are one label each in font48
@@ -845,12 +1052,16 @@ int InGame_Init(TAK_Platform *platform) {
     return 0;
 }
 
+static int ig_build_line_shown(void);
+
 /* Marquee rectangle. Legacy draws a plain white outline box (four
  * quads off the solid-white texture, caller alpha — the legacy reference
  * :125401-125540); one SDL outline rect matches that look. */
 static void InGame_DrawMarquee(TAK_Platform *platform,
                                const GameWorld *world) {
     if (!ig.drag_active || !platform || !platform->renderer || !world) return;
+    /* A line of buildings shows its ghosts in place of the box. */
+    if (ig_build_line_shown()) return;
     int mx = 0, my = 0;
     SDL_GetMouseState(&mx, &my);
     int ax = (int)(ig.drag_world_x - world->cam_x);
@@ -873,6 +1084,10 @@ static void InGame_DrawMarquee(TAK_Platform *platform,
 static void InGame_DrawSkirmishBanner(const GameWorld *world) {
     if (!world || world->skirmish_stats_open) return;
     if (!world->skirmish_game_over && world->skirmish_local_result >= 0) return;
+    /* A beaten seat sees its defeat for as long as an end would show
+     * it, then the battle it is watching. */
+    if (!world->skirmish_game_over && ig_spectating() &&
+        world->skirmish_elapsed_ticks - ig.beaten_tick >= IG_BANNER_TICKS) return;
     if (!ig.banner_font) return;
     SDL_Surface *off = UI_Offscreen();
     if (!off) return;
@@ -906,7 +1121,7 @@ static void ig_watch_next(const GameWorld *world) {
 
 /* What a watcher is looking at, over the play area. */
 static int ig_watch_line(const GameWorld *world, char *out, size_t cap) {
-    if (!TAK_Match_IsWatching()) return 0;
+    if (!ig_spectating()) return 0;
     if (Fog_SeesAll()) {
         snprintf(out, cap, "Watching the whole map. Tab shows each player's view.");
         return 1;
@@ -930,12 +1145,105 @@ static void InGame_DrawView3DNotice(TAK_Platform *platform) {
     HUD_DrawMessageLine(platform, g_view3d_notice_text);
 }
 
+/* ── A line of buildings: a Shift drag with one armed lays copies end
+ * to end. */
+
+/* The armed building a drag lays in a line, or -1. */
+static int ig_build_line_def(int shift_held) {
+    return shift_held ? HUD_GetBuildPlacementDefIdx() : -1;
+}
+
+/* The build centres a drag from (x0, y0) to (x1, y1) lays at the default
+ * facing, on the ground under each end and snapped as a click's site is. */
+static int ig_build_line_spots(int bdef, int32_t x0, int32_t y0,
+                               int32_t x1, int32_t y1, BuildLineCell *out) {
+    int fx = 0, fz = 0;
+    Units_BuildSiteCells(bdef, 0, &fx, &fz);
+    if (fx <= 0 || fz <= 0) return 0;
+    Units_GroundUnderPoint(x0, y0, &x0, &y0);
+    Units_GroundUnderPoint(x1, y1, &x1, &y1);
+    Units_SnapBuildSiteFacing(bdef, 0, &x0, &y0);
+    Units_SnapBuildSiteFacing(bdef, 0, &x1, &y1);
+    /* A summons without end lays the press end alone, as a Shift click
+     * does, since nothing queues behind it (legacy:39208-39219). */
+    int max = HUD_BuildPlacementRepeats() ? 1 : BUILD_LINE_MAX;
+    /* The snap puts a centre at cell * 16 + footprint * 8. */
+    int n = BuildLine_Cells((x0 - fx * 8) / 16, (y0 - fz * 8) / 16,
+                            (x1 - fx * 8) / 16, (y1 - fz * 8) / 16,
+                            fx, fz, out, max);
+    for (int i = 0; i < n; i++) {
+        out[i].x = out[i].x * 16 + fx * 8;
+        out[i].y = out[i].y * 16 + fz * 8;
+    }
+    return n;
+}
+
+/* Each spot the cursor's test passes is sent in order from the press, a
+ * blocked one passed over, and with Ctrl too each goes in front, so the
+ * release end is built first. 0 when the drag lays no line. */
+static int ig_build_line_drag(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                              int mods) {
+    int bdef = ig_build_line_def((mods & IG_CLICK_SHIFT) != 0);
+    if (bdef < 0) return 0;
+    int repeat = HUD_BuildPlacementRepeats();
+    int front = (mods & IG_CLICK_CTRL) != 0;
+    BuildLineCell spots[BUILD_LINE_MAX];
+    int n = ig_build_line_spots(bdef, x0, y0, x1, y1, spots);
+    int placed = 0;
+    for (int i = 0; i < n; i++) {
+        if (!Units_IsBuildSiteClearSeen(bdef, spots[i].x, spots[i].y, 0, Fog_Viewer()))
+            continue;
+        if (TAK_Cmd_EmitSelection(TAK_CMD_BUILD, spots[i].x, spots[i].y, -1,
+                                  (uint16_t)bdef, BuildLine_OrderArg(front, repeat)) != 0)
+            break;
+        placed++;
+    }
+    GameSound_PlayUI(placed > 0 ? "oktobuild" : "notoktobuild");
+    fprintf(stderr, "Build line: def=%d, %d of %d spots ordered\n", bdef, placed, n);
+    /* As after a Shift click: armed while Shift is down, and a summons
+     * without end is placed once (legacy:242531-242540). */
+    if (repeat) HUD_ClearCommandMode();
+    else ig.shift_hold = 1;
+    return 1;
+}
+
+/* A drag in hand that lays a line of buildings on its release. */
+static int ig_build_line_shown(void) {
+    const Uint8 *ks = SDL_GetKeyboardState(NULL);
+    int shift = ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT];
+    return ig.drag_active && ig_build_line_def(shift) >= 0;
+}
+
+/* The line's ghosts in the classic view, from the press to the pointer at
+ * (x1, y1), snapped where they will be placed and judged as the cursor's. */
+static void ig_draw_build_line(TAK_Platform *platform, const GameWorld *world,
+                               int32_t x1, int32_t y1) {
+    if (ig.view3d || !ig_build_line_shown()) return;
+    int bdef = HUD_GetBuildPlacementDefIdx();
+    BuildLineCell spots[BUILD_LINE_MAX];
+    int n = ig_build_line_spots(bdef, ig.drag_world_x, ig.drag_world_y, x1, y1, spots);
+    /* The builder's colours, as the cursor's ghost takes them. */
+    int color_idx = 0, n_sel = 0;
+    const int *sel = Units_GetSelection(&n_sel);
+    const Unit *active = Units_GetActive(NULL);
+    if (sel && n_sel > 0 && active) color_idx = active[sel[0]].team_color_idx;
+    for (int i = 0; i < n; i++) {
+        int valid = Units_IsBuildSiteClearSeen(bdef, spots[i].x, spots[i].y, 0,
+                                               Fog_Viewer());
+        Units_RenderBuildGhostFacing(platform, world, bdef, color_idx,
+                                     spots[i].x, spots[i].y, 140, valid, 0);
+    }
+}
+
 /* A released drag box: with Load armed and one transport selected, a
  * pickup of every unit in it (legacy:238654-238692), else a box select. */
 void InGame_WorldDrag(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
-                      int shift_held) {
+                      int mods) {
+    int shift_held = (mods & IG_CLICK_SHIFT) != 0;
     GameWorld *world = World_Get();
     if (!world || !world->loaded) return;
+    /* With a building armed a Shift drag lays a line of it. */
+    if (ig_build_line_drag(x0, y0, x1, y1, mods)) return;
     if (HUD_GetCommandMode() == HUD_CMD_LOAD &&
         TAK_Cmd_EmitLoadInRect(x0, y0, x1, y1, shift_held) >= 0) {
         if (shift_held) ig.shift_hold = 1;
@@ -951,7 +1259,9 @@ void InGame_WorldDrag(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
         int hw = (abs(bx - ax) / 2 + 15) / 16, hh = (abs(by - ay) / 2 + 15) / 16;
         if (hw > 255) hw = 255;
         if (hh > 255) hh = 255;
-        uint16_t q = shift_held ? (uint16_t)TAK_CMD_ARG_QUEUE : 0;
+        uint16_t q = !shift_held ? 0
+                   : (mods & IG_CLICK_CTRL) ? (uint16_t)TAK_CMD_ARG_FRONT
+                   : (uint16_t)TAK_CMD_ARG_QUEUE;
         if (TAK_Cmd_EmitSelection(TAK_CMD_RECLAIM_FEATURE, (ax + bx) / 2,
                                   (ay + by) / 2, -1,
                                   (uint16_t)(hw << 8 | hh),
@@ -961,81 +1271,92 @@ void InGame_WorldDrag(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
             return;
         }
     }
-    int n = Units_SelectInRect(x0, y0, x1, y1, shift_held);
+    /* M held on the drag leaves out what Ctrl+M would take. Its press
+     * also armed Move, which a box drag has no use for. */
+    if ((mods & IG_DRAG_NO_MONARCH) && HUD_GetCommandMode() == HUD_CMD_MOVE)
+        HUD_ClearCommandMode();
+    int n = Units_SelectInRectExcept(x0, y0, x1, y1, shift_held,
+                                     (mods & IG_DRAG_NO_MONARCH) ? "MONARCH" : NULL);
     /* Shift adds to the selection without a voice (legacy:237803). */
     if (n > 0 && !shift_held) ig_play_box_select_ack();
     fprintf(stderr, "Marquee select: %d units\n", n);
 }
 
-/* The cursor the world shows under a point with no command armed
- * (legacy manual §IV.2): resume-build over your own frame with a
- * builder selected, attack over an enemy one of your selected units can
- * hit, the select hand over any other unit, revive over a body the
- * selection can raise, and the pointer otherwise. */
+/* Whether a unit of the player's own in the selection can move. */
+static int ig_selection_walks(void) {
+    int n = 0, count = 0;
+    const int *sel = Units_GetSelection(&n);
+    const Unit *units = Units_GetActive(&count);
+    for (int i = 0; sel && units && i < n; i++)
+        if (sel[i] >= 0 && sel[i] < count &&
+            units[sel[i]].alive == UNIT_ALIVE_ACTIVE &&
+            g_units_get_player(sel[i]) == Units_LocalPlayer() &&
+            Units_CanWalk(sel[i]))
+            return 1;
+    return 0;
+}
+
+/* What the cursor pick reads: the selection, the unit under the pointer
+ * and the ground under it. An armed order reads only what it needs. */
+static void ig_cursor_facts(int mode, int hit, int32_t world_x, int32_t world_y,
+                            HUDCursorFacts *f) {
+    memset(f, 0, sizeof *f);
+    f->armed = mode;
+    f->own_selected = Units_SelectionOwnedCount() > 0;
+    f->own_walker = mode == HUD_CMD_NONE && f->own_selected && ig_selection_walks();
+    f->unit = hit >= 0;
+    if (f->unit) {
+        f->selectable = Units_IsSelectable(hit);
+        f->enemy = Units_PlayersAreEnemies(Units_LocalPlayer(),
+                                           g_units_get_player(hit));
+        if (mode == HUD_CMD_NONE) f->mend = Units_SelectionCanRepair(hit);
+        /* The best any one unit answers (legacy:238791-238838). */
+        if (f->enemy && f->own_selected &&
+            (mode == HUD_CMD_NONE || mode == HUD_CMD_ATTACK))
+            f->weapons_take = Units_SelectionCanAttack(hit, &f->weapons);
+        if (mode == HUD_CMD_LOAD) {
+            int carrier = Units_SelectedTransport();
+            f->load_refused = carrier >= 0 && !Units_CanCarry(carrier, hit);
+        }
+    }
+    if (mode != HUD_CMD_NONE && mode != HUD_CMD_CLEAR) return;
+    /* Bodies are looked up on the ground under the pointer, which the
+     * terrain lift puts further down the map than the flat reading. */
+    int32_t gx = world_x, gy = world_y;
+    Units_GroundUnderPoint(world_x, world_y, &gx, &gy);
+    f->raise = Units_SelectionRaiseModeAt(gx, gy) >= 0;
+    if (mode == HUD_CMD_NONE) f->sweep = Units_SelectionCanReclaimAt(gx, gy);
+}
+
+/* The cursor the world shows under a point with no command armed: the
+ * order a click there gives (HUD_PickCursor). */
+int InGame_HoverCursorOn(int hover, int32_t world_x, int32_t world_y) {
+    HUDCursorFacts f;
+    ig_cursor_facts(HUD_CMD_NONE, hover, world_x, world_y, &f);
+    return HUD_PickCursor(&f);
+}
+
 int InGame_HoverCursorAt(int32_t world_x, int32_t world_y) {
     return InGame_HoverCursorOn(Units_PickAt(world_x, world_y, 0),
                                 world_x, world_y);
 }
 
-/* An enemy under the pointer, for the selection: the best any one unit
- * answers (legacy:238791-238838). Attack when a weapon in hand can take
- * it, too far when the armed ones all cannot, and with nobody armed the
- * click is on the ground there (legacy:186135-186330). */
-static int ig_enemy_cursor(int hover) {
-    int armed = 0;
-    if (Units_SelectionCanAttack(hover, &armed) > 0) return HUD_CMD_ATTACK;
-    return armed > 0 ? HUD_CUR_TOOFAR : -1;
-}
-
-int InGame_HoverCursorOn(int hover, int32_t world_x, int32_t world_y) {
-    if (hover >= 0) {
-        /* The hammer over your own frame when a selected unit could
-         * help build it (legacy:186541-186545). */
-        if (g_units_get_player(hover) == Units_LocalPlayer() &&
-            Units_IsUnderConstruction(hover) &&
-            Units_SelectionCanHelpBuild(hover))
-            return HUD_CMD_HEAL;
-        /* Only an enemy is something to attack. An ally's unit takes
-         * no order from us, and the sword over it said otherwise. */
-        int enemy = Units_PlayersAreEnemies(Units_LocalPlayer(),
-                                            g_units_get_player(hover));
-        /* A frame is never selected, so one nobody can help is the
-         * ground under it, as its click is (legacy:186553, 186603). */
-        if (!enemy && !Units_IsSelectable(hover)) {
-            hover = -1;
-        } else {
-            if (!enemy || Units_SelectionOwnedCount() == 0) return HUD_CUR_SELECT;
-            int cur = ig_enemy_cursor(hover);
-            if (cur >= 0) return cur;
-        }
-    }
-    /* Bodies are looked up on the ground under the pointer, which the
-     * terrain lift puts further down the map than the flat reading. */
-    int32_t gx = world_x, gy = world_y;
-    Units_GroundUnderPoint(world_x, world_y, &gx, &gy);
-    if (Units_SelectionRaiseModeAt(gx, gy) >= 0)
-        return HUD_CUR_REVIVE;
-    return HUD_CUR_NORMAL;
-}
-
-/* The cursor an armed command shows: the sweep cursor turns to revive
- * over a body the selection would raise instead of sweep. */
+/* The cursor an armed command shows over a point. */
 int InGame_CommandCursorAt(int mode, int32_t world_x, int32_t world_y) {
     return InGame_CommandCursorOn(mode, Units_PickAt(world_x, world_y, 0),
                                   world_x, world_y);
 }
 
 int InGame_CommandCursorOn(int mode, int hit, int32_t world_x, int32_t world_y) {
-    int32_t gx = world_x, gy = world_y;
-    Units_GroundUnderPoint(world_x, world_y, &gx, &gy);
-    if (mode == HUD_CMD_CLEAR && Units_SelectionRaiseModeAt(gx, gy) >= 0)
-        return HUD_CUR_REVIVE;
-    /* An armed attack on an enemy no weapon in hand can take. */
-    if (mode == HUD_CMD_ATTACK && hit >= 0 &&
-        Units_PlayersAreEnemies(Units_LocalPlayer(), g_units_get_player(hit)) &&
-        ig_enemy_cursor(hit) == HUD_CUR_TOOFAR)
-        return HUD_CUR_TOOFAR;
-    return mode;
+    HUDCursorFacts f;
+    ig_cursor_facts(mode, hit, world_x, world_y, &f);
+    return HUD_PickCursor(&f);
+}
+
+int InGame_MapCursorOn(int mode, int hit, int32_t map_x, int32_t map_y) {
+    HUDCursorFacts f;
+    ig_cursor_facts(mode, hit, map_x, map_y, &f);
+    return HUD_PickMapCursor(&f);
 }
 
 /* One left click on the game world, in world coordinates. The tick
@@ -1189,18 +1510,24 @@ static void ig_battle_keys(int has_focus, const GameWorld *world,
 /* The direction the held keys ask the camera to move, one step an axis.
  * The tick scales it by the frame's scroll distance. */
 static void ig_scroll_dir(const Uint8 *keys, int *out_dx, int *out_dy) {
-    int dx = 0, dy = 0;
-    /* With Ctrl down W, A, S and D are select keys, not the camera. */
-    int wasd = !keys[SDL_SCANCODE_LCTRL] && !keys[SDL_SCANCODE_RCTRL];
-    if (keys[SDL_SCANCODE_LEFT]  || (wasd && keys[SDL_SCANCODE_A])) dx -= 1;
-    if (keys[SDL_SCANCODE_RIGHT] || (wasd && keys[SDL_SCANCODE_D])) dx += 1;
-    if (keys[SDL_SCANCODE_UP]    || (wasd && keys[SDL_SCANCODE_W])) dy -= 1;
-    if (keys[SDL_SCANCODE_DOWN]  || (wasd && keys[SDL_SCANCODE_S])) dy += 1;
-    *out_dx = dx;
-    *out_dy = dy;
+    InGame_PanKeys(keys, out_dx, out_dy);
 }
 
 /* Move the camera through the active view, which keeps it on the map. */
+/* A play area grown by a Resolution step or a resized window keeps the
+ * view inside the far edges, where every scroll keeps it. */
+static void ig_keep_view_on_map(GameWorld *world) {
+    int grew = ig.last_view_w && (world->viewport_w > ig.last_view_w ||
+                                  world->viewport_h > ig.last_view_h);
+    ig.last_view_w = world->viewport_w;
+    ig.last_view_h = world->viewport_h;
+    if (!grew) return;
+    int32_t max_x = World_CamMaxX(world);
+    int32_t max_y = World_CamMaxY(world);
+    if (max_x >= 0 && world->cam_x > max_x) world->cam_x = max_x;
+    if (max_y >= 0 && world->cam_y > max_y) world->cam_y = max_y;
+}
+
 static void ig_move_camera(GameWorld *world, int32_t dx, int32_t dy) {
     if (!world || (!dx && !dy)) return;
     ig_view()->scroll(world, dx, dy);
@@ -1248,7 +1575,7 @@ int  InGame_IsPaused(void) { return ig.paused; }
 
 void InGame_DebugToggleMenu(void) {
     if (InGameMenu_IsOpen()) InGameMenu_Close();
-    else (void)InGameMenu_Open();
+    else (void)InGameMenu_Open(ig.platform);
 }
 
 void InGame_DebugEscape(int down) {
@@ -1288,6 +1615,17 @@ void InGame_DebugMouse(int on, int win_x, int win_y, uint32_t buttons) {
     g_dbg_mouse_buttons = buttons;
 }
 
+/* A frame a dialog or a plate takes. Its buttons are no press on the
+ * battle, and a drag in flight is cancelled, as a release elsewhere is. */
+static void ig_mouse_away(const TAK_Platform *platform) {
+    uint32_t b = (platform && platform->has_focus) ? SDL_GetMouseState(NULL, NULL) : 0u;
+    if (g_dbg_mouse_on) b = g_dbg_mouse_buttons;
+    ig.prev_left  = (uint8_t)((b & SDL_BUTTON_LMASK) != 0);
+    ig.prev_right = (uint8_t)((b & SDL_BUTTON_RMASK) != 0);
+    ig.drag_tracking = 0;
+    ig.drag_active   = 0;
+}
+
 void InGame_DebugKeyFrame(int scancode, const char *text_in) {
     static uint8_t frame_keys[SDL_NUM_SCANCODES];
     memset(frame_keys, 0, sizeof(frame_keys));
@@ -1317,7 +1655,7 @@ static void ig_debug_keys(const uint8_t *frame_keys, const char *text_in) {
     if (Briefing_IsOpen()) {
         if (ig_briefing_keys(1, frame_keys)) {
             Briefing_Close();
-            InGame_SetPaused(0);
+            InGame_SetPaused(ig.brief_resume_paused);
         }
         memcpy(ig.prev_keys, frame_keys, sizeof(ig.prev_keys));
         return;
@@ -1358,10 +1696,13 @@ void InGame_WorldClickOn(int32_t world_x, int32_t world_y, int hit, int mods) {
     if (!world || !world->loaded) return;
     int cmd = HUD_GetCommandMode();
     int shift_held = (mods & IG_CLICK_SHIFT) != 0;
-    /* Shift puts the order behind the ones the units hold, and Ctrl
-     * changes the one in hand and keeps those (manual section IV). */
-    const uint16_t q = shift_held ? (uint16_t)TAK_CMD_ARG_QUEUE
-                     : (mods & IG_CLICK_CTRL) ? (uint16_t)TAK_CMD_ARG_KEEP : 0;
+    /* Shift puts the order behind the ones the units hold, Ctrl changes
+     * the one in hand and keeps those (manual section IV), and Ctrl+Shift
+     * puts it ahead of them all (legacy:181685-181689). */
+    int ctrl_held = (mods & IG_CLICK_CTRL) != 0;
+    const uint16_t q = shift_held && ctrl_held ? (uint16_t)TAK_CMD_ARG_FRONT
+                     : shift_held ? (uint16_t)TAK_CMD_ARG_QUEUE
+                     : ctrl_held ? (uint16_t)TAK_CMD_ARG_KEEP : 0;
     int repeat = cmd == HUD_CMD_PLACE_BUILD && HUD_BuildPlacementRepeats();
     /* Every order on the ground takes the cell under the pointer, the
      * one that projects there (legacy:212277). Units draw lifted by
@@ -1418,6 +1759,13 @@ void InGame_WorldClickOn(int32_t world_x, int32_t world_y, int hit, int mods) {
                 TAK_Cmd_EmitSelection(TAK_CMD_RECLAIM_FEATURE,
                                       gx, gy, hit, 0, q);
                 break;
+            case HUD_CMD_RESURRECT:
+                /* The order a plain click on a body gives, and nothing
+                 * where there is no body to raise. */
+                if (Units_SelectionRaiseModeAt(gx, gy) >= 0)
+                    TAK_Cmd_EmitSelection(TAK_CMD_RESURRECT_FEATURE,
+                                          gx, gy, -1, 0, q);
+                break;
             case HUD_CMD_GUARD:
                 if (hit >= 0 && g_units_get_player(hit) == Units_LocalPlayer())
                     TAK_Cmd_EmitSelection(TAK_CMD_GUARD, world_x, world_y,
@@ -1427,11 +1775,10 @@ void InGame_WorldClickOn(int32_t world_x, int32_t world_y, int hit, int mods) {
                 TAK_Cmd_EmitSelection(TAK_CMD_UNLOAD, gx, gy, -1, 0, q);
                 break;
             case HUD_CMD_PLACE_BUILD: {
-                /* Building placement: spawn the building at
-                 * 1 HP and issue the selected builder a BUILD
-                 * order. The TickCombat MOVING handler walks
-                 * the builder to the site and adds HP per
-                 * tick (1.0/workertime of max, legacy:162905). */
+                /* Building placement: issue the selected builder
+                 * a BUILD order. It walks to the site, the frame
+                 * goes up there at 1 HP and it adds HP per tick
+                 * (1.0/workertime of max, legacy:162905). */
                 int bdef = HUD_GetBuildPlacementDefIdx();
                 if (bdef >= 0) {
                     /* Same cell snap the ghost drew at, so the
@@ -1489,35 +1836,40 @@ void InGame_WorldClickOn(int32_t world_x, int32_t world_y, int hit, int mods) {
          * summons without end is placed once (legacy:242531-242540). */
         if (shift_held && !repeat) ig.shift_hold = 1;
         else HUD_ClearCommandMode();
-    } else if (hit >= 0 && g_units_get_player(hit) == Units_LocalPlayer() &&
-               Units_IsUnderConstruction(hit) &&
-               Units_SelectionCanHelpBuild(hit)) {
+    } else if (Units_SelectionCanRepair(hit)) {
         /* Each unit answers for itself (legacy:238458-238660): one that
          * can help joins the work (HelpBuild) and a walker that cannot
          * goes to the ground there. Shift queues both. */
-        TAK_Cmd_EmitSelectionWhere(TAK_CMD_REPAIR, world_x, world_y, hit, 0, q,
-                                   Units_CanHelpBuild);
-        ig_click_frame = hit;
-        TAK_Cmd_EmitSelectionWhere(TAK_CMD_MOVE, gx, gy, -1, 0, q,
-                                   ig_walker_not_helper);
-        ig_click_frame = -1;
+        if (hit >= 0 && Units_IsUnderConstruction(hit)) {
+            TAK_Cmd_EmitSelectionWhere(TAK_CMD_REPAIR, world_x, world_y, hit, 0, q,
+                                       Units_CanHelpBuild);
+            ig_click_frame = hit;
+            TAK_Cmd_EmitSelectionWhere(TAK_CMD_MOVE, gx, gy, -1, 0, q,
+                                       ig_walker_not_helper);
+            ig_click_frame = -1;
+        } else {
+            TAK_Cmd_EmitSelection(TAK_CMD_REPAIR, world_x, world_y, hit, 0, q);
+        }
         ig_play_order_ack(world, "default");
     } else {
         ig_world_click_rest(world, world_x, world_y, gx, gy, hit, shift_held, q);
     }
 }
 
-/* Centre the view on a map point, kept on the map (legacy:120800-120815,
- * legacy:120384-120400). The 3D view follows the classic camera. */
-static void ig_center_camera(GameWorld *world, int32_t x, int32_t y) {
-    int32_t cx = x - world->viewport_w / 2;
-    int32_t cy = y - world->viewport_h / 2;
+/* Centre the view on a map point, kept on the play area
+ * (legacy:120800-120815, legacy:120384-120400). The 3D view follows the
+ * classic camera. */
+static void ig_set_camera(GameWorld *world, int32_t cx, int32_t cy) {
     if (cx < 0) cx = 0;
     if (cy < 0) cy = 0;
-    if (cx > world->map_pixels_w - world->viewport_w) cx = world->map_pixels_w - world->viewport_w;
-    if (cy > world->map_pixels_h - world->viewport_h) cy = world->map_pixels_h - world->viewport_h;
+    if (cx > World_CamMaxX(world)) cx = World_CamMaxX(world);
+    if (cy > World_CamMaxY(world)) cy = World_CamMaxY(world);
     world->cam_x = cx;
     world->cam_y = cy;
+}
+
+static void ig_center_camera(GameWorld *world, int32_t x, int32_t y) {
+    ig_set_camera(world, x - world->viewport_w / 2, y - world->viewport_h / 2);
 }
 
 /* The minimap under the original's left click interface. The right
@@ -1556,8 +1908,9 @@ static int ig_minimap(GameWorld *world, TAK_Platform *platform, int wx, int wy,
         ig.mm_look = SDL_BUTTON_LEFT;
     } else {
         /* The point walks to the ground as a field point does
-         * (legacy:243979), and the unit there is the target. */
-        InGame_WorldClickOn(px, py, Units_PickAt(px, py, 0), mods);
+         * (legacy:243979), and the unit whose blip is there, radar's
+         * among them, is the target (legacy:238386-238401). */
+        InGame_WorldClickOn(px, py, Minimap_UnitAt(platform, wx, wy), mods);
         return 1;
     }
     ig_center_camera(world, px, py);
@@ -1567,6 +1920,16 @@ static int ig_minimap(GameWorld *world, TAK_Platform *platform, int wx, int wy,
 static int ig_unarmed_walker(int handle, int target) {
     (void)target;
     return !Units_IsArmed(handle) && Units_CanWalk(handle);
+}
+
+static int ig_sweeper(int handle, int target) {
+    (void)target;
+    return Units_CanSweep(handle);
+}
+
+static int ig_walker_not_sweeper(int handle, int target) {
+    (void)target;
+    return Units_CanWalk(handle) && !Units_CanSweep(handle);
 }
 
 /* A click with nothing armed that resumes no frame. A frame not an
@@ -1626,10 +1989,84 @@ static void ig_world_click_rest(GameWorld *world, int32_t world_x, int32_t world
                                   gx, gy, -1, 0, q);
             ig_play_order_ack(world, "default");
             fprintf(stderr, "Raise -> (%d,%d)\n", gx, gy);
+        } else if (Units_SelectionCanReclaimAt(gx, gy)) {
+            /* The sweepers sweep and the rest walk there, as a click
+             * on a frame splits them. */
+            TAK_Cmd_EmitSelectionWhere(TAK_CMD_RECLAIM_FEATURE, gx, gy, -1, 0, q,
+                                       ig_sweeper);
+            TAK_Cmd_EmitSelectionWhere(TAK_CMD_MOVE, gx, gy, -1, 0, q,
+                                       ig_walker_not_sweeper);
+            ig_play_order_ack(world, "default");
         } else {
             TAK_Cmd_EmitSelection(TAK_CMD_MOVE, gx, gy, -1, 0, q);
             ig_play_order_ack(world, "Move");
             fprintf(stderr, "Move -> (%d,%d)\n", gx, gy);
+        }
+    }
+}
+
+/* An order letter presses its sidebar button, so a key and a click cannot
+ * differ. O presses whichever of the gate pair is not lit, as K does. */
+static void ig_order_key(InGameOrderKey k) {
+    int mode = HUD_CMD_NONE;
+    switch (k) {
+    case IG_ORDER_MOVE:   mode = HUD_CMD_MOVE;   break;
+    case IG_ORDER_ATTACK: mode = HUD_CMD_ATTACK; break;
+    case IG_ORDER_GUARD:  mode = HUD_CMD_GUARD;  break;
+    case IG_ORDER_PATROL: mode = HUD_CMD_PATROL; break;
+    case IG_ORDER_LOAD:   mode = HUD_CMD_LOAD;   break;
+    case IG_ORDER_UNLOAD: mode = HUD_CMD_UNLOAD; break;
+    case IG_ORDER_HEAL:   mode = HUD_CMD_HEAL;   break;
+    case IG_ORDER_CLEAR:  mode = HUD_CMD_CLEAR;  break;
+    case IG_ORDER_RESURRECT: mode = HUD_CMD_RESURRECT; break;
+    case IG_ORDER_STOP:   mode = HUD_CMD_STOP;   break;
+    case IG_ORDER_GATE:
+        mode = Units_SelectedOnOffState() == 1 ? HUD_CMD_DEACTIVATE : HUD_CMD_ACTIVATE;
+        break;
+    case IG_ORDER_NONE:
+    default: return;
+    }
+    (void)HUD_PressOrder(mode);
+}
+
+/* Keys.TDF's other keys. Pause is not bound in a live match (N-004), and
+ * a replay keeps its own. */
+static void ig_fn_keys(const GameWorld *world, const Uint8 *keys) {
+    int live = TAK_Match_IsLive();
+    switch (InGame_FnKey(keys, ig.prev_keys)) {
+    case IG_FN_PAUSE:
+        if (!live && !Replay_IsPlaying()) InGame_SetPaused(!InGame_IsPaused());
+        break;
+    case IG_FN_BRIEFING:
+        if (!live && !Briefing_IsOpen()) {
+            ig.brief_resume_paused = (uint8_t)InGame_IsPaused();
+            InGame_OpenBriefing(world);
+        }
+        break;
+    case IG_FN_CLEAR_CHAT:
+        Chat_Reset();
+        break;
+    case IG_FN_SAVE:
+        (void)InGameMenu_OpenBrowser(0);
+        break;
+    case IG_FN_LOAD:
+        (void)InGameMenu_OpenBrowser(1);
+        break;
+    case IG_FN_NONE:
+    default: break;
+    }
+    int w = InGame_WeaponKey(keys, ig.prev_keys);
+    if (w >= 0) (void)HUD_PressOrder(HUD_CMD_W_PRIMARY + w);
+    int store = 0;
+    int b = InGame_BookmarkKey(keys, ig.prev_keys, &store);
+    if (b >= 0 && b < 4) {
+        GameWorld *mw = World_Get();
+        if (store) {
+            ig.bookmark[b].x = mw->cam_x;
+            ig.bookmark[b].y = mw->cam_y;
+            ig.bookmark[b].set = 1;
+        } else if (ig.bookmark[b].set) {
+            ig_set_camera(mw, ig.bookmark[b].x, ig.bookmark[b].y);
         }
     }
 }
@@ -1649,7 +2086,7 @@ static void ig_battle_keys(int has_focus, const GameWorld *world,
     /* Keys.TDF binds Tab to fsr, the full screen radar, which toggles
      * (legacy:208746-208770). A watcher's Tab walks the views. */
     if (has_focus && InGame_WatchKey(keys, ig.prev_keys)) {
-        if (TAK_Match_IsWatching()) ig_watch_next(world);
+        if (ig_spectating()) ig_watch_next(world);
         else Minimap_SetLarge(!Minimap_IsLarge());
     }
 
@@ -1669,17 +2106,22 @@ static void ig_battle_keys(int has_focus, const GameWorld *world,
 
     /* V switches between the classic view and the 3D view. The
      * original binds nothing to V (keys.tdf LOWER_V is empty). */
-    if (has_focus && !ig_alt && IG_PRESSED(SDL_SCANCODE_V)) {
+    if (has_focus && InGame_ViewKey(keys, ig.prev_keys)) {
         (void)InGame_SetView3D(!ig.view3d);
     }
 
     /* Toggle per-unit health bars on/off (keys.tdf SYMBOL_60 and
      * SYMBOL_7E, ToggleDamageBars, and manual section IV.2). */
-    if (IG_PRESSED(SDL_SCANCODE_GRAVE)) {
+    if (InGame_DamageBarsKey(keys, ig.prev_keys)) {
         Units_ToggleHealthBars();
         Settings_SetInt("DisplayDamageBars", Units_GetHealthBarsOn());
         Settings_Save();
     }
+
+    /* Backslash runs the last console line again, where the pointer is
+     * now (keys.tdf SYMBOL_5C, DebugRepeatLast). */
+    if (has_focus && InGame_RepeatCommandKey(keys, ig.prev_keys))
+        (void)Chat_RepeatCommand(SDL_GetTicks());
 
     /* Development tools. The decoder is compiled out of a shipped build
      * (tak_ingame_debug.h), so in a normal build this whole block is
@@ -1786,8 +2228,48 @@ static void ig_battle_keys(int has_focus, const GameWorld *world,
             if (cloak >= 0)
                 HUD_TriggerCommand(cloak == 1 ? HUD_CMD_CLOAK_OFF : HUD_CMD_CLOAK_ON);
         }
+        ig_order_key(InGame_OrderKey(keys, ig.prev_keys));
+        ig_fn_keys(world, keys);
     }
 #undef IG_PRESSED
+}
+
+/* The unit drawn under the pointer over the world, -1 for none, and 1
+ * when the pointer is over the world at all, at (x, y). */
+static int ig_pointer_unit(TAK_Platform *platform, GameWorld *world,
+                           int *unit, int32_t *x, int32_t *y) {
+    int mx = 0, my = 0;
+    *unit = -1;
+    if (platform->has_focus) SDL_GetMouseState(&mx, &my);
+    if (g_dbg_mouse_on) { mx = g_dbg_mouse_x; my = g_dbg_mouse_y; }
+    if (!platform->has_focus || Minimap_IsLarge() || InGameMenu_IsOpen() ||
+        Briefing_IsOpen() || ig.sd_ask || HUD_HitTest(mx, my, platform) ||
+        !ig_view()->pointer_to_world(world, platform, mx, my, x, y))
+        return 0;
+    *unit = ig_view()->pointer_to_unit(world, platform, mx, my);
+    return 1;
+}
+
+/* The unit, else the shown feature, under the pointer over the world,
+ * for the info panel. A feature is named only where it is drawn. */
+static void ig_info_pointer(TAK_Platform *platform, GameWorld *world) {
+    int unit = -1, feature = -1;
+    int32_t x = 0, y = 0;
+    if (ig_pointer_unit(platform, world, &unit, &x, &y)) {
+        /* A wall under the pointer is passed over (reported from play). */
+        int n = 0;
+        const Unit *units = Units_GetActive(&n);
+        const UnitDef *d = (unit >= 0 && unit < n) ? Units_GetDef(units[unit].def_idx) : NULL;
+        if (d && d->is_feature) unit = -1;
+        if (unit < 0) {
+            int32_t gx = x, gy = y;
+            Units_GroundUnderPoint(x, y, &gx, &gy);
+            feature = Features_InfoAt(world, gx, gy);
+            if (feature >= 0 && !Features_InstanceShown(world, feature))
+                feature = -1;
+        }
+    }
+    HUD_SetPointerInfo(unit, feature);
 }
 
 int InGame_Tick(TAK_Platform *platform, Timer *timer) {
@@ -1825,12 +2307,45 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
     /* HUD reserves the right sidebar + bottom strip; viewport_w/h
      * shrink to the visible game area for camera bounds + math. */
     HUD_Init(platform, world);
+    ig_keep_view_on_map(world);
 
     /* A match hears the wire before it runs a tick: the turns that
      * arrived this frame are what the next ticks are allowed to be.
      * Outside a match both calls do nothing. */
     NetSession_Tick(SDL_GetTicks64());
+    /* The server restarts a world that parted from the others from its
+     * turn log: the battle is built again and replays to the present. */
+    {
+        TAK_NetClient *rc = NetSession_Client();
+        if (TAK_Match_IsLive() && rc && rc->resync) {
+            ig_resync = 1;
+            return GAMESTATE_GAME_LOADING;
+        }
+    }
+    /* The link went. Select Game connects again and the relay hands the
+     * match back, as it does to a reloaded page, rather than the battle
+     * standing still. */
+    if (TAK_Match_IsLive() && ig_link_lost(world) && ig_may_reconnect(SDL_GetTicks64())) {
+        ig_reconnect = 1;
+        return GAMESTATE_SELECT_GAME;
+    }
+    /* Gone after the verdict, the banner would wait for ticks that never
+     * come. The statistics need none. */
+    if (TAK_Match_IsLive() && NetSession_State() == NET_SESSION_FAILED &&
+        world->skirmish_game_over && !world->skirmish_stats_open && !ig_play_on(world))
+        world->skirmish_stats_open = 1;
+    /* A snapshot is coming to replace this world, which stops behind the
+     * plate until the GO that brings it. */
+    if (TAK_Match_IsLive() && NetSession_SnapshotPending()) {
+        ig_rejoin_plate(platform, off);
+        return GAMESTATE_IN_GAME;
+    }
     TAK_Match_Pump();
+    /* The other players' chat, shown as it comes and never simulated. */
+    {
+        TAK_MsgChat said;
+        while (TAK_Match_TakeChat(&said)) Chat_OnMessage(&said, SDL_GetTicks());
+    }
     /* Whoever began or stopped watching, as a system line. */
     {
         const char *self = Settings_GetStr("PlayerName", "");
@@ -1850,9 +2365,12 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
      * frame spends its budget catching up rather than the four ticks a
      * frame the clock allows. */
     ig.catching_up = 0;
-    if (TAK_Match_IsLive() && TAK_Match_TicksBehind() > SIM_TICKS_PER_SECOND) {
-        ig.catching_up = 1;
-        uint64_t until = SDL_GetTicks64() + 12;
+    int far_behind = TAK_Match_TicksBehind() > SIM_TICKS_PER_SECOND;
+    /* A frame the browser held back catches up whatever it holds. */
+    if (TAK_Match_IsLive() && (ig.rejoining || far_behind ||
+                               (ig_frames_stalled && TAK_Match_TicksBehind() > 0))) {
+        ig.catching_up = ig.rejoining || far_behind;
+        uint64_t until = SDL_GetTicks64() + (ig.rejoining ? 50 : 12);
         while (SDL_GetTicks64() < until) {
             /* The queue takes 128 turns at a time. */
             if (!TAK_Match_CanAdvance() && TAK_Match_Pump() == 0) break;
@@ -1860,6 +2378,7 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
             sim_ticks++;
         }
     }
+    if (TAK_Match_IsLive() && !TAK_Match_CanAdvance()) ig_give_snapshot(1);
     PerfProbe_FrameTicks(sim_ticks, timer->max_ticks_per_frame);
     /* A frame that spent its whole budget threw simulation time away.
      * A run of them means the machine cannot hold the speed the player
@@ -1868,10 +2387,26 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
     GameSpeed_NoteFrame(sim_ticks, timer->max_ticks_per_frame);
     GameSpeed_AgeMessage(Timer_GetFrameDT(timer));
 
+    /* After a resync the replay runs behind a plate, not on the screen,
+     * until the battle is back at the present. */
+    if (ig.rejoining) {
+        if (TAK_CmdQueue_Tick() >= ig.rejoin_until &&
+            TAK_Match_TicksBehind() <= SIM_TICKS_PER_SECOND) {
+            ig.rejoining = 0;
+        } else {
+            ig_rejoin_plate(platform, off);
+            return GAMESTATE_IN_GAME;
+        }
+    }
+
     /* The statistics screen replaces the battle view and owns the
      * input until one of its buttons leaves (legacy:244079-244086).
      * main.c releases the world on the way out. */
     if (world->skirmish_stats_open) {
+        /* The end is told from the player's own seat, whichever view
+         * Tab left up. */
+        if (!EndScreen_IsOpen() && ig.own_seat && Units_LocalPlayer() != ig.own_seat)
+            Units_SetLocalPlayer(ig.own_seat);
         if (!EndScreen_IsOpen() && EndScreen_Open(platform, world) != 0) {
             return GAMESTATE_MENU;
         }
@@ -1904,18 +2439,29 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
      * never while a chat line is being typed. */
     {
         const Uint8 *ks = SDL_GetKeyboardState(NULL);
-        OrderOverlay_SetShift(platform->has_focus && !Chat_IsOpen() &&
-                              (ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT]));
+        int shift = platform->has_focus && !Chat_IsOpen() &&
+                    (ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT]);
+        OrderOverlay_SetShift(shift);
+        /* The unit under the pointer is in focus too (legacy:238326).
+         * Only the classic view draws the overlay. */
+        int hover = -1;
+        int32_t hx = 0, hy = 0;
+        if (shift && !ig.view3d) (void)ig_pointer_unit(platform, world, &hover, &hx, &hy);
+        OrderOverlay_SetHover(hover);
     }
     int32_t shake_x = 0, shake_y = 0;
     ViewShake_Step(&shake_x, &shake_y);
     world->cam_x += shake_x;
     world->cam_y += shake_y;
+    /* Model textures play by the game clock, in the original's 30 Hz
+     * frames, so every display rate shows the same picture. */
+    TexAtlas_Animate(Units_ViewFrame());
     ig_view()->render(world, platform, have_clip ? &world_clip : NULL);
     world->cam_x -= shake_x;
     world->cam_y -= shake_y;
     if (have_clip) SDL_RenderSetClipRect(platform->renderer, NULL);
 
+    ig_info_pointer(platform, world);
     HUD_Draw(platform, world);
     Minimap_Draw(platform);
     InGame_DrawMarquee(platform, world);
@@ -1954,7 +2500,7 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
         Chat_Expire(SDL_GetTicks());
         Chat_Draw(chat_off);
         Chat_DrawInput(chat_off);
-        if (ConsoleCmd_ClockOn()) {
+        if (ConsoleCmd_ClockOn() || MapScenario_ClockShown()) {
             char clock[48];
             ConsoleCmd_ClockText(clock, sizeof(clock), Units_SimTick());
             Chat_DrawClock(chat_off, clock);
@@ -1966,26 +2512,29 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
      * the battle stays drawn behind it and every key and click goes to
      * the dialog (legacy:154694-154752). */
     const Uint8 *keys = SDL_GetKeyboardState(NULL);
-    /* Ctrl+D's question takes Enter, which would open a chat line. */
-    int console_keys = ig.sd_ask ? 0 : ig_console_keys(platform->has_focus, keys,
-                                                       platform->text_in);
-    if (platform->has_focus && !console_keys && keys[SDL_SCANCODE_F1] &&
-        !ig.prev_keys[SDL_SCANCODE_F1] && !InGameMenu_IsOpen() && !ig.sd_ask) {
-        (void)InGameMenu_Open();
-    }
     /* A campaign mission opens under its briefing, and the clock waits
-     * for the player to put it away (legacy:153077). */
+     * for the player to put it away (legacy:153077). It owns the keys
+     * before the console and F1, as in ig_debug_keys. */
     if (Briefing_IsOpen()) {
         int bmx = 0, bmy = 0;
         uint32_t bbuttons = platform->has_focus ? SDL_GetMouseState(&bmx, &bmy) : 0u;
+        if (g_dbg_mouse_on) { bmx = g_dbg_mouse_x; bmy = g_dbg_mouse_y; bbuttons = g_dbg_mouse_buttons; }
         int dismiss = ig_briefing_keys(platform->has_focus, keys);
         if (Briefing_Tick(bmx, bmy, (bbuttons & SDL_BUTTON_LMASK) != 0, dismiss)) {
-            InGame_SetPaused(0);
+            InGame_SetPaused(ig.brief_resume_paused);
         }
+        ig_mouse_away(platform);
         SDL_ShowCursor(SDL_ENABLE);
         UI_Present(platform);
         memcpy(ig.prev_keys, keys, sizeof(ig.prev_keys));
         return GAMESTATE_IN_GAME;
+    }
+    /* Ctrl+D's question takes Enter, which would open a chat line. */
+    int console_keys = ig.sd_ask ? 0 : ig_console_keys(platform->has_focus, keys,
+                                                       platform->text_in);
+    if (platform->has_focus && !console_keys && InGame_MenuKey(keys, ig.prev_keys) &&
+        !InGameMenu_IsOpen() && !ig.sd_ask) {
+        (void)InGameMenu_Open(platform);
     }
     if (InGameMenu_IsOpen()) {
         int next = InGameMenu_Tick(platform);
@@ -1994,6 +2543,7 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
         DebugPanel_Draw();
         UI_Present(platform);
         memcpy(ig.prev_keys, keys, sizeof(ig.prev_keys));
+        ig_mouse_away(platform);
         return next;
     }
     /* Ctrl+D's question owns the keys and the mouse while it stands,
@@ -2003,6 +2553,7 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
         SDL_ShowCursor(SDL_ENABLE);
         UI_Present(platform);
         memcpy(ig.prev_keys, keys, sizeof(ig.prev_keys));
+        ig_mouse_away(platform);
         return GAMESTATE_IN_GAME;
     }
 
@@ -2023,25 +2574,42 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
          * view knows: a flyer up at its height in either view. */
         int hover_unit = over_world
                        ? ig_view()->pointer_to_unit(world, platform, mx, my) : -1;
+        /* A typed command that acts at a place acts under the pointer. */
+        ConsoleCmd_SetPointer(over_world, hover_x, hover_y);
         if (over_world && HUD_GetCommandMode() != 0) {
             int mode = HUD_GetCommandMode();
             int cid = InGame_CommandCursorOn(mode, hover_unit, hover_x, hover_y);
             if (cid != mode)
                 drew_cursor = HUD_DrawCursorById(platform, cid, mx, my);
             if (!drew_cursor) {
+                ig_draw_build_line(platform, world, hover_x, hover_y);
                 HUD_DrawCommandCursor(platform, mx, my, hover_x, hover_y);
                 drew_cursor = 1;
             }
         } else if (over_world) {
             int cur_id = InGame_HoverCursorOn(hover_unit, hover_x, hover_y);
             drew_cursor = HUD_DrawCursorById(platform, cur_id, mx, my);
+        } else if (platform->has_focus &&
+                   Minimap_PointToWorld(platform, mx, my, 0, &hover_x, &hover_y)) {
+            /* The minimap and the Tab map show what a press there gives,
+             * on the blip ig_minimap hands that press. */
+            int cur_id = InGame_MapCursorOn(HUD_GetCommandMode(),
+                                            Minimap_UnitAt(platform, mx, my),
+                                            hover_x, hover_y);
+            drew_cursor = HUD_DrawCursorById(platform, cur_id, mx, my);
         }
         SDL_ShowCursor(drew_cursor ? SDL_DISABLE : SDL_ENABLE);
     }
 
-    /* Debug overlay paints onto UI canvas before UI_Present uploads. */
+    /* Debug overlay paints onto UI canvas before UI_Present uploads. It
+     * covers the game's own cursor, so over it the system's shows. */
     DebugPanel_TickFPS((float)Timer_GetFrameDT(timer));
     DebugPanel_Draw();
+    if (platform->has_focus) {
+        int pmx = 0, pmy = 0;
+        SDL_GetMouseState(&pmx, &pmy);
+        if (DebugPanel_Covers(platform, pmx, pmy)) SDL_ShowCursor(SDL_ENABLE);
+    }
 
     UI_Present(platform);
 
@@ -2088,7 +2656,13 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
 
     /* The free camera's own controls, only while the 3D view is up. */
     if (ig.view3d && platform->has_focus && !console_keys) {
-        View3D_Input(world, platform, keys, ig.prev_keys,
+        /* A selection that can raise has the Resurrect key, which the
+         * camera shares in two schemes (D-057). */
+        uint8_t cam_keys[SDL_NUM_SCANCODES];
+        memcpy(cam_keys, keys, sizeof(cam_keys));
+        if (HUD_OrderShown(HUD_CMD_RESURRECT))
+            Keybinds_ReleaseHeld(KA_ORDER_RESURRECT, cam_keys);
+        View3D_Input(world, platform, cam_keys, ig.prev_keys,
                      (float)Timer_GetFrameDT(timer), wx, wy,
                      (buttons & SDL_BUTTON(SDL_BUTTON_MIDDLE)) != 0,
                      platform->wheel_dy);
@@ -2148,6 +2722,10 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
      *     on terrain = move (legacy default-cursor behaviour).
      *   - Right-click: cancel command mode if active, else deselect. */
     int32_t world_click_x = 0, world_click_y = 0;
+    /* M on any frame of a box drag, release included, keeps the monarch
+     * out of it. A chat line being typed owns the M. */
+    int m_box = platform->has_focus && !console_keys && InGame_BoxSkipsMonarchKey(keys);
+    if (ig.drag_tracking && m_box) ig.drag_no_monarch = 1;
     /* The large radar covers the battle, and takes its clicks above. */
     if (platform->has_focus && !dp_active && !Minimap_IsLarge() &&
         !HUD_HitTest(wx, wy, platform) &&
@@ -2166,6 +2744,7 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
             ig.drag_start_wy = wy;
             ig.drag_world_x  = world_click_x;
             ig.drag_world_y  = world_click_y;
+            ig.drag_no_monarch = (uint8_t)m_box;
         }
         if (ig.drag_tracking && left &&
             (abs(wx - ig.drag_start_wx) > 4 || abs(wy - ig.drag_start_wy) > 4)) {
@@ -2173,7 +2752,11 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
         }
         if (left_released && ig.drag_tracking && ig.drag_active) {
             InGame_WorldDrag(ig.drag_world_x, ig.drag_world_y,
-                             world_click_x, world_click_y, shift_held);
+                             world_click_x, world_click_y,
+                             (shift_held ? IG_CLICK_SHIFT : 0) |
+                             ((keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL])
+                                  ? IG_CLICK_CTRL : 0) |
+                             (ig.drag_no_monarch ? IG_DRAG_NO_MONARCH : 0));
             ig.drag_tracking = 0;
             ig.drag_active   = 0;
         } else if (left_released && ig.drag_tracking) {
@@ -2234,12 +2817,14 @@ void InGame_Shutdown(void) {
     Ambient_Reset();
     /* Back to the interface's own music (legacy:241870). */
     TAK_Music_UseInterfaceList();
-    /* The 3D view's GPU resources go while the renderer is still up. */
+    /* The views' GPU resources go while the renderer is still up. */
+    View_Classic()->shutdown(ig.platform);
     if (View3D_IsReady()) View_3D()->shutdown(ig.platform);
     /* The 3D view's ghost hook goes with it, or the next battle, which
      * starts in 2D, would hand its ghost to a view that is not up. */
     HUD_SetBuildGhostHook(NULL);
     OrderOverlay_SetShift(0);
+    OrderOverlay_SetHover(-1);
     g_request_view3d = 0;
     Translate_Free(&g_death_lines);
     /* A test's mouse goes with the battle it drove. */

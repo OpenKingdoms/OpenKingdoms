@@ -37,9 +37,21 @@
  * way lists a data mismatch as one. 6: a seated JOIN_ROOM may take a
  * computer seat in a match under way when the room has
  * TAK_ROOMF_DROP_IN, and the turn stream carries TAK_SYS_SEAT_TAKEOVER.
- * 2 to 6 share a room. The relay speaks every version and writes each
- * client the one it said hello with. */
-#define TAK_NET_PROTOCOL_VERSION      6
+ * 7: a GO in the middle of a match restarts the client from the log,
+ * and it rebuilds its world, so two worlds that part are resynced
+ * rather than halted. 8: HELLO and the room list carry the models in
+ * the game folder's objects3d, so a lobby can say that folder is what
+ * differs. 9: a world that parts is rebuilt from another client's
+ * snapshot (SNAP_REQUEST, SNAP_DATA, SNAP_RESULT) and the turns after it,
+ * not from turn 0. 10: a client joining a match under way, to rejoin,
+ * drop in or watch, takes a snapshot and the turns after it when
+ * START_GAME carries TAK_STARTF_SNAPSHOT, so the relay keeps only a
+ * window of the log. 11: a player without the room's map asks the
+ * host for it through the relay (MAP_REQUEST, MAP_DATA), the room
+ * says whether the host's map may be sent, and each seat says how
+ * much of it has come. 2 to 11 share a room. The relay speaks every
+ * version and writes each client the one it said hello with. */
+#define TAK_NET_PROTOCOL_VERSION      11
 #define TAK_NET_PROTOCOL_MIN          1
 
 /* The simulation a client plays, sent as engine_build_id. A room holds
@@ -146,8 +158,95 @@
  * computer settles every free pad under cover, holds or presses on
  * after a win, and weighs a troop its profile leaves out like its peers.
  * 50: an aim its script never answers fires after 120 ticks with the
- * unit stopped in reach. */
-#define TAK_ENGINE_BUILD_ID           50
+ * unit stopped in reach. 51: a skirmish the player lost plays on after
+ * the Defeat banner while two sides still fight, and its statistics
+ * wait for the end. 52: a world that parts is rebuilt from another
+ * player's snapshot, which every player in the room has to be able to
+ * give and take, so an older build is told to reload or update. 53: a
+ * match reads its models from the archives alone, never the game
+ * folder's objects3d. 54: a hover attacker holds the point it picked and
+ * backs off only at a creep, and a flying builder steps out of crowded
+ * air and builds on. 55: a shot drawn at an attack-ground point leaves at
+ * the script's release, and is called off when the order's point moves
+ * out of reach. 56: a mod's sight jammer puts the fog back over the
+ * ground round it for its enemies. 57: the Sea Fort and the Floating
+ * Tower float, and a sea yard clears its pad and launches ship after ship.
+ * 58: any switched unit takes the on and off order, not a gate alone.
+ * 59: healing, armour and attack auras work round the units that carry
+ * them. 60: a computer cut off by water builds a transport and carries
+ * its army over. 61: a building goes up only once its builder stands at
+ * the site, and a site nobody has begun holds no cell. 62: a factory
+ * opens its yard before it trains and shuts it after, so a unit on its
+ * pad can be hit. 63: units aboard a transport stay in the battle, pay
+ * into the pool and die with it. 64: a ranged unit walks to where its
+ * shots land, a blade takes what walks past, and water and roads set a
+ * unit's speed. 65: the computer spaces its base by the original's grid,
+ * and a seat on an island keeps crossing. 66: a computer cut off by water
+ * fights at sea, sends more boats for a large army, lets a builder ride,
+ * and sends no walker at a target it cannot reach by ground. 67: a mod's
+ * sight jammer lays a haze on its ground, and one with no script comes on
+ * when built. 68: a tick's orders read the ships the last tick left, as
+ * a world loaded from its snapshot does. 69: on a move order a unit's
+ * weapons take what they pass and fire as it walks. 70: a computer's
+ * monarch keeps home when its fall ends the game, and its units switch
+ * to the attack that serves the fight. 71: a mission's seats take their
+ * own colours, its animals are left alone, its roster bars other units,
+ * and its kill keys count down from their number. 72: a unit without
+ * weaponswitching fires every weapon at a target of its own, and routes
+ * go over a hill they can climb and round bad ground. 73: a unit's queue
+ * holds 32 orders, and the Rictus rides the sea surface. 74: a computer's
+ * castles train cheap troops when its mana runs short, its units give up
+ * a fight at their leash, and Zhon's beast producers are paced. 75: a
+ * flyer without hoverattack attacks in runs, a dropped shot falls onto its
+ * aim, a flyer on patrol keeps its speed, and a shot waits for its aim. 76:
+ * a unit wedged at a ridge or in a pocket is routed out, a tower fires once
+ * its turret is on the target, a landing flyer keeps its pose, and a unit's
+ * step tests its whole body. 77: a Sea Fort on tight water launches its
+ * queue, ships caught bow to bow get past each other, a unit turns onto its
+ * work at its own rate, and a Repair Skiff mends a ship hull to hull. 78: a
+ * unit script's sleep lasts the original's frames and ends on the tick it
+ * runs out. 79: a unit whose script runs its own walk gets no second walk
+ * from the engine. 80: a mission's order lists run patrols, attacks on a
+ * place, standing orders and placed angles as the original's do. 81: a Shift
+ * drag lays a line of buildings, and a summons without end refuses Shift
+ * orders. 82: Ctrl+Shift puts an order in front of the queue. 83: a unit
+ * stays cloaked by a neutral seat's units. 84: a build frame's Create sees
+ * it is a frame, so the frame holds the pose Create gives it. 85: height
+ * buys sight, up to twice sightdistance. 86: the computer plays a
+ * mission's strategic second seat once order lists let its units go. 87:
+ * a scripted map in a match plays its start units and rules. 88: every
+ * builder of a group told to build takes the order. 89: a computer cut
+ * off by water crosses past waders, with its fleet and safer flights.
+ * 90: a type's totalallowed and a mission's maxunits cap the units made.
+ * 91: a switch to a different weapon starts that weapon's reload. 92: a
+ * flame's harm is a front at weaponvelocity that meets what is in its way
+ * and dies out when its emittime is spent. 93: a Guided shot turns after
+ * its target at its weapon's turnrate. 94: every shot with a flight leads
+ * a moving target, unless its weapon sets dontleadtargets. 95: the
+ * +UNITNAME and +AI power codes. 96: a computer cut off by water raises
+ * its first transport and saves for it, and builds where it can. 97: a
+ * Guided shot turns its whole line at its weapon's turnrate and keeps its
+ * speed along it. 98: a veteran pays its weapon's manapershot over its
+ * veteran multiplier. 99: a sweep takes a frame for each energy the
+ * feature holds, and the feature whites out on its cells before it goes.
+ * 100: every self destruct whites out and runs neither Killed nor Dying,
+ * and a mission's d order is a self destruct. 101: a flyer in the air
+ * flies a course of its own and hooks round onto its point, a guard takes
+ * an enemy near it, flyers ordered together take slots, and a flyer
+ * climbs and lands 0.5 px a tick. 102: a blade between two ships reaches
+ * once their hulls come within half a cell, and a walker closing with a
+ * blade does not settle behind a stopped friend. 103: on a mission map a
+ * profile weight multiplies the 100 a type starts at, an order list runs
+ * to 8191 characters, and a wall hits no map script trigger. 104: every
+ * computer weighs by that rule, builds with a builder it captures, and
+ * may upgrade a home lodestone. 105: walkers and build sites keep out of
+ * the map's border, flyers are held only by the map's edge, and a flyer
+ * climbs at a quarter of its speed. 106: a room's enhancements ride in
+ * the high half of its options word, so a build that would ignore them is
+ * kept out. 107: sight runs in the original's picture rows and shows a
+ * unit by the corners of its box, and true 3D sight can be turned on.
+ * 108: the map.whole_area enhancement opens the map's border. */
+#define TAK_ENGINE_BUILD_ID           108
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
@@ -216,6 +315,11 @@ typedef enum TAK_NetMsg {
     TAK_MSG_ROOM_STATE      = 22,
     TAK_MSG_CHAT            = 23,
     TAK_MSG_START           = 24,
+    /* Protocol 11: a player missing the room's map asks the host for it
+     * a piece at a time. The relay passes each request to the host and
+     * each piece only to the player who asked for it. */
+    TAK_MSG_MAP_REQUEST     = 25,
+    TAK_MSG_MAP_DATA        = 26,
 
     TAK_MSG_START_GAME      = 32,
     TAK_MSG_LOAD_PROGRESS   = 33,
@@ -228,6 +332,12 @@ typedef enum TAK_NetMsg {
     TAK_MSG_ACK             = 50,
     TAK_MSG_PACE            = 51,
     TAK_MSG_PLAYER_STATUS   = 52,
+    /* Protocol 9: the relay asks a sound client for its world, the
+     * client sends it a piece at a time, the relay passes it on to the
+     * one that parted, and that one says whether it could take it. */
+    TAK_MSG_SNAP_REQUEST    = 53,
+    TAK_MSG_SNAP_DATA       = 54,
+    TAK_MSG_SNAP_RESULT     = 55,
 
     /* The leaderboard. A client reports the end screen's tallies when
      * the verdict fires. */
@@ -254,7 +364,7 @@ typedef enum TAK_NetReject {
     TAK_REJECT_NO_WATCHING       = 9,
     TAK_REJECT_CREATOR_LEFT      = 10,
 
-    TAK_REJECT_DATA_MISMATCH     = 16,
+    TAK_REJECT_DATA_MISMATCH     = 16,   /* detail: the group, or below */
     TAK_REJECT_ENGINE_VERSION    = 17,
     TAK_REJECT_SERVER_PASSWORD   = 18,
     TAK_REJECT_BANNED            = 19,
@@ -273,6 +383,10 @@ typedef enum TAK_NetReject {
     TAK_REJECT_REMOVED_BY_HOST   = 30
 } TAK_NetReject;
 
+/* The detail of a GAME_CLOSED sent to a client in a match: the relay let
+ * it go, its world beyond what the log or a snapshot could bring back. */
+#define TAK_REJECT_DETAIL_LET_GO 1u
+
 /* Which hash group differed, carried in a reject's detail byte. */
 typedef enum TAK_NetHashGroup {
     TAK_HASH_UNITS = 0,
@@ -285,7 +399,7 @@ typedef enum TAK_NetHashGroup {
 /* A room's determinism class. Only clients of the same class share a
  * room, and every build that carries the engine's own trigonometry is
  * in one class, so Windows, macOS, Linux and the browser play together
- * (docs/notes/2026-09-14-float-determinism.md). */
+ * (docs/notes/2026-09-04-multiplayer-hapinet.md). */
 typedef enum TAK_NetClass {
     TAK_CLASS_UNKNOWN  = 0,
     TAK_CLASS_BROWSER  = 1,   /* retired, a browser build that used libm */
@@ -365,6 +479,14 @@ typedef enum TAK_NetPaceReason {
  * like any other, and the engine build a room needs keeps a build
  * without them out. */
 #define TAK_ROOMOPT_REMASTERED        0x0080u
+/* Use Map Script: a scripted map plays its .crt (legacy:139234). On
+ * when a room opens, as the original sets it for such a map. */
+#define TAK_ROOMOPT_MAP_SCRIPT        0x0100u
+/* The enhancements a room plays, its sim scope bits by id (tak_rules.h),
+ * in the high half. The relay passes them on like any other bit, and the
+ * engine build a room needs keeps a build that reads them otherwise out. */
+#define TAK_ROOMOPT_ENH_SHIFT         16
+#define TAK_ROOMOPT_ENH_MASK          0xffff0000u
 
 /* HELLO flag bits. */
 #define TAK_HELLOF_IRON_PLAGUE    0x01u
@@ -373,7 +495,8 @@ typedef enum TAK_NetPaceReason {
 /* ── Fields a ROOM_EDIT may change ──────────────────────────────────── */
 typedef enum TAK_NetEditField {
     TAK_EDIT_NONE = 0,
-    /* Your own row. Each of these clears your ready. */
+    /* Your own row. Each of these clears your ready. The host may send
+     * side, colour or team for a computer seat, which clears everyone's. */
     TAK_EDIT_SIDE,
     TAK_EDIT_COLOUR,        /* a request, the server picks the next free */
     TAK_EDIT_TEAM,
@@ -387,6 +510,9 @@ typedef enum TAK_NetEditField {
     /* value is the start to take, 0 based, refused while another seat
      * holds it, or -1 to give yours back. Clears your ready. */
     TAK_EDIT_START,
+    /* Protocol 11. value is how much of the room's map has come to you,
+     * 1 to 100, a TAK_MAPSTATE_* code, or 0. Leaves ready alone. */
+    TAK_EDIT_MAP_STATE,
     /* The host's. Map, options and the cap clear everyone's ready. */
     TAK_EDIT_MAP = 32,
     TAK_EDIT_OPTIONS,
@@ -400,8 +526,31 @@ typedef enum TAK_NetEditField {
     TAK_EDIT_KICK,
     /* seat's start becomes value, swapping with the seat that holds it,
      * or -1 frees it. A map change frees every start. */
-    TAK_EDIT_MOVE_START
+    TAK_EDIT_MOVE_START,
+    /* Protocol 11. value is a TAK_NetMapShare for the map whose
+     * fingerprint rides with it, and is dropped for any other map. */
+    TAK_EDIT_MAP_SHARE
 } TAK_NetEditField;
+
+/* What the host's client says of the room's map, protocol 11. Only a map
+ * a player made is sent, and for a map the original's releases ship the
+ * room names what a player without it needs. */
+typedef enum TAK_NetMapShare {
+    TAK_MAPSHARE_UNKNOWN = 0,   /* not said yet, or a host before 11 */
+    TAK_MAPSHARE_OFFERED,       /* sent to anyone who asks */
+    TAK_MAPSHARE_GAME,          /* ships with the game */
+    TAK_MAPSHARE_EXPANSION,     /* ships with The Iron Plague */
+    TAK_MAPSHARE_MAP_PACK,      /* one of Cavedog's own map packs */
+    TAK_MAPSHARE_TOO_BIG,       /* over TAK_NET_MAP_MAX as sent */
+    TAK_MAPSHARE_UNREADABLE,    /* the host's own copy would not read */
+    TAK_MAPSHARE_SHIPPED_NAME,  /* named as a map the original ships */
+    TAK_MAPSHARE_COUNT
+} TAK_NetMapShare;
+
+/* A seat's word on the room's map, protocol 11: 0 for nothing to say,
+ * 1 to 100 for how much has come, or one of these. */
+#define TAK_MAPSTATE_FAILED   255u  /* what came would not check or keep */
+#define TAK_MAPSTATE_CONFLICT 254u  /* holds another map of that name */
 
 /* ── System commands the relay injects into the turn stream ───────────
  * They ride on TAK_NET_SEAT_SERVER so every simulation applies them on
@@ -438,6 +587,11 @@ typedef struct TAK_MsgHello {
      * decide who plays whom. Sent when protocol_version is 4 or more. */
     char     mod_name[TAK_NET_MOD_NAME_MAX];
     char     mod_version[TAK_NET_MOD_VERSION_MAX];
+    /* The models in the game folder's objects3d and their hash, 0 for
+     * none. Protocol 8 on. Engine build 53 on sends 0, since a match
+     * reads no such model. */
+    uint16_t loose_models;
+    uint64_t loose_hash;
 } TAK_MsgHello;
 
 typedef struct TAK_MsgWelcome {
@@ -497,6 +651,9 @@ typedef struct TAK_RoomSummary {
     char     mod_name[TAK_NET_MOD_NAME_MAX];
     char     mod_version[TAK_NET_MOD_VERSION_MAX];
     uint64_t content_hash;
+    /* The host's game folder models, as its hello said. Protocol 8 on. */
+    uint16_t loose_models;
+    uint64_t loose_hash;
 } TAK_RoomSummary;
 
 typedef struct TAK_MsgRoomList {
@@ -550,6 +707,8 @@ typedef struct TAK_NetSlot {
     char     name[TAK_NET_NAME_MAX];
     /* The claimed start: 0 any, n the map's nth. Protocol 2 on. */
     uint8_t  start_pos;
+    /* TAK_EDIT_MAP_STATE's value. Protocol 11 on. */
+    uint8_t  map_state;
 } TAK_NetSlot;
 #define TAK_SLOTF_LOADED  0x01u
 #define TAK_SLOTF_HAS_MAP 0x02u   /* reported the room's map fingerprint */
@@ -573,6 +732,8 @@ typedef struct TAK_MsgRoomState {
     /* Who is watching, `watchers` of them, after the starts. Protocol 5
      * on, and empty from an older sender. */
     char        watcher_name[TAK_NET_WATCHERS_MAX][TAK_NET_NAME_MAX];
+    /* TAK_NetMapShare, after each seat's map_state. Protocol 11 on. */
+    uint8_t     map_share;
 } TAK_MsgRoomState;
 
 typedef enum TAK_NetChatScope {
@@ -592,6 +753,10 @@ typedef struct TAK_MsgChat {
     char     name[TAK_NET_NAME_MAX];
     char     text[TAK_NET_CHAT_MAX];
 } TAK_MsgChat;
+
+/* START_GAME flags. A match under way whose world comes as a snapshot
+ * before GO, so the client builds nothing until GO says from where. */
+#define TAK_STARTF_SNAPSHOT 0x01u
 
 typedef struct TAK_MsgStartGame {
     uint32_t match_id;
@@ -633,6 +798,61 @@ typedef struct TAK_MsgLoaded {
 typedef struct TAK_MsgGo {
     uint32_t first_turn;
 } TAK_MsgGo;
+
+/* A map goes as one compressed bundle of its files, in pieces of
+ * TAK_NET_MAP_CHUNK, each asked for by its offset. */
+#define TAK_NET_MAP_CHUNK   16384u
+#define TAK_NET_MAP_MAX     (4u << 20)
+
+/* client_id is the player asking. A client sends 0 and the relay
+ * writes the asker's own before it passes the request to the host.
+ * offset is a whole number of pieces. */
+typedef struct TAK_MsgMapRequest {
+    uint32_t client_id;
+    uint8_t  fingerprint[TAK_NET_FINGERPRINT_BYTES];
+    uint32_t offset;
+} TAK_MsgMapRequest;
+
+/* The host's answer to one request, for client_id: the whole piece at
+ * offset, or a total of 0 for a map it cannot send. Decode points `data`
+ * into the caller's frame and copies nothing. */
+typedef struct TAK_MsgMapData {
+    uint32_t       client_id;
+    uint8_t        fingerprint[TAK_NET_FINGERPRINT_BYTES];
+    uint32_t       total;
+    uint32_t       offset;
+    uint16_t       len;
+    const uint8_t *data;
+} TAK_MsgMapData;
+
+/* A snapshot is a save of the whole world in memory, taken between two
+ * ticks at a tick the hash is reported on, and the turns after it. */
+#define TAK_NET_SNAP_CHUNK  16384u
+#define TAK_NET_SNAP_MAX    (32u << 20)
+
+/* To a donor, wait 0: give your world. To the world that parted, wait
+ * 1: stop, your world is being replaced. */
+typedef struct TAK_MsgSnapRequest {
+    uint32_t snap_id;
+    uint8_t  wait;
+} TAK_MsgSnapRequest;
+
+/* One piece. `tick` is the queue tick the world was saved at, a whole
+ * number of turns. A total of 0 is a donor saying it cannot. Decode
+ * points `data` into the caller's frame and copies nothing. */
+typedef struct TAK_MsgSnapData {
+    uint32_t       snap_id;
+    uint32_t       tick;
+    uint32_t       total;
+    uint32_t       offset;
+    uint16_t       len;
+    const uint8_t *data;
+} TAK_MsgSnapData;
+
+typedef struct TAK_MsgSnapResult {
+    uint32_t snap_id;
+    uint8_t  ok;
+} TAK_MsgSnapResult;
 
 /* A command as it crosses this layer: bytes we do not interpret. Decode
  * points into the caller's frame buffer and copies nothing, so the blobs
@@ -784,9 +1004,10 @@ size_t TAK_Msg_RoomEditEncode(const TAK_MsgRoomEdit *m, void *out, size_t cap);
 int    TAK_Msg_RoomEditDecode(TAK_MsgRoomEdit *m, const void *p, size_t len);
 
 /* The room state and START_GAME in a given protocol version: 1 leaves
- * the starts out, and a room state before 5 leaves the watchers' names
- * out. The plain encoders write the newest. The decoders take any and
- * leave what an older sender left out at 0. */
+ * the starts out, a room state before 5 leaves the watchers' names out,
+ * and one before 11 the map's share and each seat's map state. The plain
+ * encoders write the newest. The decoders take any and leave what an
+ * older sender left out at 0. */
 size_t TAK_Msg_RoomStateEncode(const TAK_MsgRoomState *m, void *out, size_t cap);
 size_t TAK_Msg_RoomStateEncodeV(const TAK_MsgRoomState *m, uint16_t version,
                                 void *out, size_t cap);
@@ -813,6 +1034,16 @@ int    TAK_Msg_LoadedDecode(TAK_MsgLoaded *m, const void *p, size_t len);
 
 size_t TAK_Msg_GoEncode(const TAK_MsgGo *m, void *out, size_t cap);
 int    TAK_Msg_GoDecode(TAK_MsgGo *m, const void *p, size_t len);
+size_t TAK_Msg_MapRequestEncode(const TAK_MsgMapRequest *m, void *out, size_t cap);
+int    TAK_Msg_MapRequestDecode(TAK_MsgMapRequest *m, const void *p, size_t len);
+size_t TAK_Msg_MapDataEncode(const TAK_MsgMapData *m, void *out, size_t cap);
+int    TAK_Msg_MapDataDecode(TAK_MsgMapData *m, const void *p, size_t len);
+size_t TAK_Msg_SnapRequestEncode(const TAK_MsgSnapRequest *m, void *out, size_t cap);
+int    TAK_Msg_SnapRequestDecode(TAK_MsgSnapRequest *m, const void *p, size_t len);
+size_t TAK_Msg_SnapDataEncode(const TAK_MsgSnapData *m, void *out, size_t cap);
+int    TAK_Msg_SnapDataDecode(TAK_MsgSnapData *m, const void *p, size_t len);
+size_t TAK_Msg_SnapResultEncode(const TAK_MsgSnapResult *m, void *out, size_t cap);
+int    TAK_Msg_SnapResultDecode(TAK_MsgSnapResult *m, const void *p, size_t len);
 
 size_t TAK_Msg_CmdEncode(const TAK_MsgCmd *m, void *out, size_t cap);
 int    TAK_Msg_CmdDecode(TAK_MsgCmd *m, const void *p, size_t len);
@@ -858,8 +1089,20 @@ typedef struct TAK_SysCmd {
 } TAK_SysCmd;
 int TAK_Sys_Decode(TAK_SysCmd *out, const void *p, size_t len);
 
+/* A data mismatch's detail when the game folder models differ: this
+ * bit and the host's count of them, at most 127. Only builds before 53
+ * are ever told it. */
+#define TAK_REJECT_DETAIL_MODELS 0x80u
+
 /* Reject text the client shows. Never NULL. */
 const char *TAK_Net_RejectText(uint8_t reason);
+
+/* Why two players whose game folder models differ cannot play, naming
+ * the folder and the count. For the joiner, joiner is NULL and mine and
+ * theirs are its count and the host's. For the host, joiner names who
+ * was turned away, mine is the host's count and theirs the joiner's. */
+void TAK_Net_ModelFolderAdvice(char *out, size_t cap, const char *joiner,
+                               int mine, int theirs);
 
 /* Compare two secrets held in fixed width fields, a room password or a
  * server key, taking the same time however much of them matches. */

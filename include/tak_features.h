@@ -18,6 +18,10 @@
 
 typedef struct FeatureDef {
     char     name[40];          /* section name e.g. "AraHenge01"     */
+    /* The name the info panel shows, and nodisplayinfo's low bit, which
+     * keeps the feature out of it (legacy:127365, 152056-152060). */
+    char     description[40];
+    uint8_t  no_display_info;
     char     world[16];         /* "Aramon" / "Taros" / "Veruna" / "Zhon" / "All Worlds" */
     char     category[24];      /* "mana" / "rocks" / "trees" / etc.  */
     char     filename[40];      /* GAF stem for sprite                */
@@ -28,6 +32,7 @@ typedef struct FeatureDef {
     char     seqname_shad[40];
     int      shadtrans;
     int      no_shadow;
+    int      no_draw_under_gray;
     /* `object` names a 3DO instead of a GAF sequence. Corpses are
      * models, not sprites, and the two keys are exclusive: the loader
      * reads `object` first and only falls back to filename/seqname
@@ -118,9 +123,26 @@ struct GameWorld;
 int  Features_FindReclaimableAt(const struct GameWorld *world,
                                 int32_t world_x, int32_t world_y);
 
+/* Index into world->features of the instance the info panel names at
+ * (world_x, world_y): its footprint covers the point and its def does
+ * not carry nodisplayinfo. Nearest centre wins. -1 for none. */
+int  Features_InfoAt(const struct GameWorld *world,
+                     int32_t world_x, int32_t world_y);
+/* What instance `idx` can still take of a blast and what it took new,
+ * by the rule a hit uses. 0 when it has no health to show: no blast can
+ * break it, or its def gives it none. */
+int  Features_InstanceHealth(const struct GameWorld *world, int idx,
+                             int *out_hp, int *out_max);
+
 /* Centre of instance `idx` in world pixels. Returns 0 on success. */
 int  Features_InstanceCentre(const struct GameWorld *world, int idx,
                              int32_t *out_x, int32_t *out_y);
+
+/* Whether instance `idx` draws whole: in sight and not swept. */
+int  Features_InstanceShown(const struct GameWorld *world, int idx);
+/* Whether the fog lets instance `idx` be drawn, by its footprint on the
+ * height of its first cell, swept or not. */
+int  Features_InstanceInSight(const struct GameWorld *world, int idx);
 
 /* Index into world->features of the resurrectable (or animatable)
  * instance whose footprint covers (world_x, world_y), or -1. The
@@ -136,8 +158,16 @@ int  Features_FindAnimatableAt(const struct GameWorld *world,
  * shift down by one and the cell stops blocking movement and drawing
  * from the next query on. Returns 0 on success. */
 int  Features_RemoveInstance(struct GameWorld *world, int idx);
-/* Features_RemoveInstance for a builder that swept the instance away. */
+/* A finished sweep whites the feature out where it stood, a unit
+ * whiteout's fade. It keeps its cells and takes no orders through it,
+ * then goes. The work takes one of the original's frames an `energy`. */
+#define FEATURE_SWEPT_TICKS 68
+#define FEATURE_SWEEP_TICKS_PER_ENERGY 2
+int  Features_BeginSweep(struct GameWorld *world, int idx);
+/* Features_RemoveInstance for a sweep's whiteout that has ended. */
 int  Features_SweepInstance(struct GameWorld *world, int idx);
+/* Ticks left of instance `idx`'s sweep whiteout, 0 when it has none. */
+int  Features_InstanceSwept(const struct GameWorld *world, int idx);
 
 /* What happens to a placed feature, told to a host that draws more than
  * the original. idx is the instance when it happened. A dead or burnt
@@ -162,7 +192,7 @@ void Features_SetEventHook(FeatureEventHook hook);
 /* Moves on whenever a sacred site joins or leaves a feature list, or a
  * list is replaced whole, so an index of the sites knows to rebuild. */
 uint32_t Features_SacredGeneration(void);
-void     Features_NoteListReplaced(void);
+void     Features_NoteListReplaced(void);  /* also drops the walkable grid */
 
 /* Place a feature instance with its footprint's top-left corner on
  * cell (cell_x, cell_z), its model at (world_x, world_y) facing
@@ -191,8 +221,8 @@ void Features_InstanceFootprint(const struct GameWorld *world, int idx,
 /* Test hook: replace the feature registry with synthetic defs. */
 int  Features_DebugSetDefs(const FeatureDef *defs, int count);
 
-/* Anything that writes world->features says so here, so the per cell
- * feature heights shots read are rebuilt before their next use. */
+/* Anything that writes world->features says so here, so the shot
+ * heights and the walkable grid are rebuilt before their next use. */
 void Features_MarkChanged(struct GameWorld *world);
 
 /* What stands on the 16 px cell (cell_x, cell_z) for a shot: 0 for no

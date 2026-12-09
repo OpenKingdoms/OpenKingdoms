@@ -12,6 +12,7 @@
 #include "tak_obj3d.h"
 #include "tak_hpi.h"
 #include "tak_memory.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -188,6 +189,14 @@ TEST(a_loose_model_in_the_game_folder_beats_the_archived_one) {
     int rc = Obj3D_Load(&mine, "objects3d/araking.3do");
     int mine_verts = (rc == 0 && mine && mine->root) ? (int)mine->root->num_vertices : -1;
     if (mine) Obj3D_Close(mine);
+    /* A match never takes the folder's. This install's one archive has
+     * no araking, so nothing loads at all. */
+    Obj3D_SetGameFolderModels(0);
+    Obj3DFile *match = NULL;
+    int match_rc = Obj3D_Load(&match, "objects3d/araking.3do");
+    int match_verts = (match_rc == 0 && match && match->root) ? (int)match->root->num_vertices : -1;
+    if (match) Obj3D_Close(match);
+    Obj3D_SetGameFolderModels(1);
     VFS_Shutdown();
     remove("obj3d_probe/objects3d/araking.3do");
     remove("obj3d_probe/boneyards2.hpi");
@@ -198,6 +207,7 @@ TEST(a_loose_model_in_the_game_folder_beats_the_archived_one) {
     ASSERT_EQ_INT(0, rc);
     ASSERT_EQ_INT(3, mine_verts);
     ASSERT(mine_verts != shipped_verts);
+    ASSERT(match_rc != 0 || match_verts != mine_verts);
 }
 
 TEST(load_returns_negative_on_missing_file) {
@@ -279,6 +289,63 @@ TEST(every_shipped_3do_loads) {
     ASSERT(fail <= n / 100);
 }
 
+/* ── ship hulls, from the screen suite (#545) ── */
+
+/* A model's drawn extents across (b[0], b[1]) and along (b[2], b[3]) in
+ * model units, each piece at its offset and its selection mesh left out,
+ * which is how a ship's hull is read off its 3DO. */
+static void hull_extents(const Obj3DNode *n, float ax, float az, float *b) {
+    float nx = ax + (float)n->offset_x, nz = az + (float)n->offset_z;
+    int p0 = n->selection_marker != 0xFFFFFFFFu ? 1 : 0;
+    for (int p = p0; p < n->num_primitives; p++) {
+        const Obj3DPrimitive *prim = &n->primitives[p];
+        if (prim->num_vert_indices < 3) continue;
+        for (int k = 0; k < prim->num_vert_indices; k++) {
+            int vi = prim->vert_indices[k];
+            if (vi < 0 || vi >= n->num_vertices) continue;
+            float x = n->vertices[vi].x + nx, z = n->vertices[vi].z + nz;
+            if (x < b[0]) b[0] = x;
+            if (x > b[1]) b[1] = x;
+            if (z < b[2]) b[2] = z;
+            if (z > b[3]) b[3] = z;
+        }
+    }
+    for (const Obj3DNode *c = n->first_child; c; c = c->next_sibling)
+        hull_extents(c, nx, nz, b);
+}
+
+static int px_out(float v) { return (int)ceilf(v / 65536.0f); }
+
+/* Hulls come from the shipped 3DOs (docs/notes/pathing.md, Ship hulls):
+ * bow ahead of the centre, stern behind and half the beam, in whole px
+ * rounded out. These are the hulls test_movement's ships carry. */
+TEST(ship_hulls_come_from_their_models) {
+    ensure_vfs();
+    static const struct { const char *name; int fore, aft, half; } hulls[] = {
+        { "arawar", 75, 75, 25 },   { "verman", 100, 76, 34 },
+        { "vertre", 70, 75, 79 },   { "verscout", 51, 62, 41 },
+        { "zonkrak", 79, 56, 39 },  { "tarcship", 59, 75, 51 },
+        { "creiron", 73, 73, 15 },  { "aratrans", 94, 77, 54 },
+    };
+    int found = 0;
+    for (size_t i = 0; i < sizeof hulls / sizeof hulls[0]; i++) {
+        char path[64];
+        snprintf(path, sizeof path, "objects3d/%s.3do", hulls[i].name);
+        Obj3DFile *obj = NULL;
+        if (Obj3D_Load(&obj, path) != 0 || !obj || !obj->root) continue;
+        found++;
+        float b[4] = { 1e30f, -1e30f, 1e30f, -1e30f };
+        hull_extents(obj->root, 0.0f, 0.0f, b);
+        Obj3D_Close(obj);
+        int half = px_out(-b[0] > b[1] ? -b[0] : b[1]);
+        ASSERT_EQ_INT(hulls[i].fore, px_out(-b[2]));
+        ASSERT_EQ_INT(hulls[i].aft, px_out(b[3]));
+        ASSERT_EQ_INT(hulls[i].half, half);
+    }
+    printf("(%d of 8 ships' models) ", found);
+    ASSERT(found >= 5);
+}
+
 /* ── main ─────────────────────────────────────────────────────────── */
 
 int main(int argc, char **argv) {
@@ -301,6 +368,7 @@ int main(int argc, char **argv) {
 
     TEST_SUITE("Obj3D — fleet load");
     RUN(every_shipped_3do_loads);
+    RUN(ship_hulls_come_from_their_models);
 
     if (g_vfs_ready) VFS_Shutdown();
     tak_mem_shutdown();

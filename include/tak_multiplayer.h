@@ -37,6 +37,11 @@ int  Multiplayer_HostSide(void);
  * mouse would have to be. Returns 1 when the room consumed it. */
 int  Multiplayer_HandleClick(const char *name, int widget_index);
 
+/* The Options dialog is up over the room. */
+int  Multiplayer_OptionsOpen(void);
+/* 1 while the Enhancements dialog is up over the room. */
+int  Multiplayer_RulesOpen(void);
+
 /* The map chooser, choosemap.gui for the host and viewmap.gui for
  * everyone else (legacy:136832-136851). It sits over the room, takes
  * the frame while it is up, and OK on the host's tells the server the
@@ -74,6 +79,8 @@ void        Multiplayer_StartPointer(int x, int y, int down);
 /* For the tests: the rows and the selection, and OK by name. */
 int         Multiplayer_MapChooserRowCount(void);
 const char *Multiplayer_MapChooserRowKey(int row);
+/* The selection's row, -1 when the query hides it. */
+int         Multiplayer_MapChooserSelected(void);
 void        Multiplayer_MapChooserSelect(int row);
 void        Multiplayer_MapChooserPress(const char *name);
 /* Test seams for the chooser's list and its bar: the top row showing,
@@ -91,6 +98,24 @@ int         Multiplayer_MapChooserWidgetHidden(const char *name);
  * rejoining or watching. A watcher sees the whole map. 0 on success. */
 struct TAK_MsgStartGame;
 int MP_BeginMatchWorld(TAK_Platform *platform, const struct TAK_MsgStartGame *sg);
+/* The match world again after a resync: from the snapshot the session
+ * holds when the GO names its turn, else from the START_GAME and the
+ * whole log. The battle and its world must already be ended. */
+int MP_RebuildMatchWorld(TAK_Platform *platform);
+/* Why the last of those two refused for the rules, or "" when it did not. */
+const char *MP_BuildRefusal(void);
+/* After a world rebuilt from a snapshot is loaded: checks it hashes as
+ * the one sent, and asks the relay for the whole log when it does not. */
+void MP_SnapshotApplied(void);
+/* Whether the last rebuild came from a snapshot. */
+int  MP_RebuiltFromSnapshot(void);
+/* A snapshot that would not apply: the relay is told, and the world is
+ * built again as the match began. 1 when the loading screen has a new
+ * world to load, 0 when this was no snapshot. */
+int  MP_SnapshotApplyFailed(TAK_Platform *platform);
+/* The world loaded is not the one the relay will send turns for, until
+ * the GO that restarts it from the log. */
+int  MP_SnapshotRejected(void);
 
 /* The seat whose sidebar a watcher starts on, 0 based: the first human,
  * else the first computer player. */

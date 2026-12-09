@@ -24,12 +24,14 @@
  */
 
 #include "SDL.h"
+#include "tak_rules.h"
 #include "tak_unit.h"
 #include "tak_sides.h"
 #include "tak_sim_rand.h"
 #include "tak_sim_hash.h"
 #include "tak_trig.h"
 #include "tak_obj3d.h"
+#include "tak_model_store.h"
 #include "tak_tdf.h"
 #include "tak_hpi.h"
 #include "tak_features.h"
@@ -45,6 +47,7 @@
 #include "tak_sound.h"
 #include "tak_battle_config.h"  /* TAK_MAX_PLAYERS */
 #include "tak_ai.h"
+#include "tak_mission_script.h"
 #include "tak_terrain.h"
 #include "tak_click_map.h"
 #include "tak_fog.h"
@@ -53,6 +56,8 @@
 #include "tak_palette.h"
 #include "tak_ui.h"
 #include "tak_view_shake.h"
+#include "tak_map_scenario.h"
+#include "tak_gl3d.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,6 +98,21 @@ static float   g_proj_shake_sec[TAK_MAX_PROJECTILES];
  * the store like the shake, so neither saved nor hashed. */
 static int16_t g_proj_def[TAK_MAX_PROJECTILES];
 static int8_t  g_proj_wslot[TAK_MAX_PROJECTILES];
+/* How far a turning flyer's course may lead its facing toward its point:
+ * 15 degrees, so a slight correction flies at the point and a turn is
+ * flown as a hook, forward and round. */
+#define FLYER_LEAD_RAD 0.2617994f
+/* A flyer's bank into its turn, radians (bank_tick). Drawn only, so
+ * neither saved nor hashed. */
+static float   g_bank[TAK_MAX_UNITS];
+static float   g_bank_pace[TAK_MAX_UNITS];    /* its best share of top speed in a turn */
+/* A breath's caster by stable id, 0 when not known. Drawing only,
+ * neither saved nor hashed. */
+static uint32_t g_proj_sid[TAK_MAX_PROJECTILES];
+static int32_t  g_proj_piece[TAK_MAX_PROJECTILES];   /* its firing piece, or < 0 */
+/* Where a breath is aimed, or where its front met what stepped into its
+ * way: the flames run out there. */
+static int32_t  g_flame_stop[TAK_MAX_PROJECTILES][3];   /* x, y and height */
 static UnitsBlastHook g_blast_hook = NULL;
 
 static int slot_of_projectile(const Projectile *p) {
@@ -210,10 +230,12 @@ static int unit_reach_ok(const Unit *u, const UnitWeapon *wp, const Unit *t) {
 
 /* A unit that cannot move, or one holding position, fights only what
  * it reaches. On patrol every stance with fire closes in on what the
- * search finds (legacy:10843-10851, legacy:181879-181947). */
+ * search finds (legacy:10843-10851, legacy:181879-181947), and on a
+ * move order the weapons look alike in every stance (legacy:19247). */
 static int unit_holds(const Unit *u, const UnitDef *d) {
     if (d && d->max_velocity <= 0.0f) return 1;
-    return u->aggro_mode == UNIT_AGGRO_DEFENSIVE && u->cmd_kind != UNIT_CMD_PATROL;
+    return u->aggro_mode == UNIT_AGGRO_DEFENSIVE && u->cmd_kind != UNIT_CMD_PATROL &&
+           u->cmd_kind != UNIT_CMD_MOVE;
 }
 
 /* D-025: a unit passes over what it skipped only while neither it nor
@@ -225,10 +247,15 @@ static int unit_stayed(int32_t x, int32_t y, int32_t x0, int32_t y0) {
     return dx * dx + dy * dy <= (int64_t)UNIT_SKIP_STAY_PX * UNIT_SKIP_STAY_PX;
 }
 
+/* In skip_x: a walker's own moves do not end its skip, it has somewhere
+ * to walk back to. */
+#define UNIT_SKIP_ANYWHERE INT32_MIN
+
 /* D-025: u passes t over for now, its shots having stopped short. */
 static int unit_skips(const Unit *u, const Unit *t) {
     return g_sim_tick < u->skip_until && t->stable_id == u->skip_id &&
-           unit_stayed(u->world_x, u->world_y, u->skip_x, u->skip_y) &&
+           (u->skip_x == UNIT_SKIP_ANYWHERE ||
+            unit_stayed(u->world_x, u->world_y, u->skip_x, u->skip_y)) &&
            unit_stayed(t->world_x, t->world_y, u->skip_tx, u->skip_ty);
 }
 
@@ -239,6 +266,8 @@ static int weapon_scan_skips(const UnitWeapon *wp, const Unit *t) {
     const UnitDef *td = Units_GetDef(t->def_idx);
     return t->paralyzed_ticks != 0 || (td && td->immune_to_paralyzer);
 }
+
+static int weapon_damage_for_category(const UnitWeapon *wp, const char *category);
 
 /* Nearest visible enemy of u within radius, or -1. wp non-NULL makes it
  * a target search: what the weapon can take, not set aside (D-025), and
@@ -260,7 +289,8 @@ static int ugrid_nearest_enemy(const Unit *u, int self_idx, int64_t radius,
             for (int j = g_ugrid_head[c]; j >= 0; j = g_ugrid_next[j]) {
                 const Unit *t = &g_units[j];
                 if (j == self_idx || t->alive != 1) continue;
-                if (!unit_players_are_enemies(u->player_id, t->player_id))
+                if (!unit_players_are_enemies(u->player_id, t->player_id) ||
+                    Units_HoldsFireOn(u->player_id, t->player_id))
                     continue;
                 /* A wall is made carrying the flag that keeps a unit out
                  * of every scan (legacy:39435-39437, legacy:233996). Only
@@ -275,6 +305,13 @@ static int ugrid_nearest_enemy(const Unit *u, int self_idx, int64_t radius,
                 if (wp && (unit_skips(u, t) ||
                            (holds && !unit_reach_ok(u, wp, t))))
                     continue;
+                /* What the weapon cannot hurt is no target at all
+                 * (legacy:21165-21167). */
+                if (wp) {
+                    const UnitDef *dd = Units_GetDef(t->def_idx);
+                    if (weapon_damage_for_category(wp, dd ? dd->damage_category : "") <= 0)
+                        continue;
+                }
                 int64_t dx = (int64_t)(t->world_x - u->world_x);
                 int64_t dy = (int64_t)(t->world_y - u->world_y);
                 int64_t d2 = dx * dx + dy * dy;
@@ -288,8 +325,6 @@ static int ugrid_nearest_enemy(const Unit *u, int self_idx, int64_t radius,
     }
     return best;
 }
-
-static int weapon_damage_for_category(const UnitWeapon *wp, const char *category);
 
 /* The same search for a unit with fireatwillrandom (legacy:21060-21251):
  * up to fifty of the candidates are drawn from the simulation's
@@ -316,7 +351,8 @@ static int ugrid_random_enemy(const Unit *u, int self_idx, int64_t radius,
             for (int j = g_ugrid_head[c]; j >= 0; j = g_ugrid_next[j]) {
                 const Unit *t = &g_units[j];
                 if (j == self_idx || t->alive != 1) continue;
-                if (!unit_players_are_enemies(u->player_id, t->player_id))
+                if (!unit_players_are_enemies(u->player_id, t->player_id) ||
+                    Units_HoldsFireOn(u->player_id, t->player_id))
                     continue;
                 const UnitDef *td = Units_GetDef(t->def_idx);
                 if (td && td->is_feature) continue;
@@ -384,11 +420,18 @@ static void credit_kill(int shooter_handle, int killer_player, const Unit *victi
 static float build_heading_for_def(const UnitDef *d);
 /* Forwards for the capture hand over, which sits with the shots. */
 static void unit_remove_now(int handle);
+static int unit_def_barred(int def_idx);
+static void unit_riders_die(Unit *t, int t_idx);
+static int unit_holds_commander(const Unit *t, int t_idx);
+static void unit_check_commander_death(const Unit *t, int t_idx);
 static void occ_lift(int handle);
+static void selection_forget(int handle);
 static void occ_refresh(int handle);
 static void occ_sync_mobile(int handle);
 static int  unit_spawn_facing(int def_idx, int player_id, int color_idx,
                               int32_t x, int32_t y, int facing);
+/* Set around one call that makes a build frame, so its Create sees one. */
+static int  g_spawn_frame;
 static void unit_half_extent(const Unit *u, const UnitDef *d, int dflt,
                              int *hx, int *hz);
 
@@ -398,6 +441,9 @@ static void unit_half_extent(const Unit *u, const UnitDef *d, int dflt,
 static int unit_factory_build_spot(Unit *f, int32_t *out_x, int32_t *out_y);
 static int unit_weapon_muzzle(Unit *u, int slot, float *out_dx,
                               float *out_dy, float *out_up);
+static int unit_weapon_piece(Unit *u, int slot, int32_t *out_piece);
+static int unit_piece_offset(Unit *u, int32_t piece, float *out_dx,
+                             float *out_dy, float *out_up);
 static int unit_sweet_spot_up(Unit *u, float *out_up);
 static void def_body_span(int def_idx, int *lo, int *hi);
 static const UnitDef *def_hull(int def_idx);
@@ -410,6 +456,14 @@ static int ship_hull_blocked(const UnitDef *d, int self, float margin,
                              float heading, int32_t x, int32_t y,
                              int has_from, float from_heading,
                              int32_t from_x, int32_t from_y);
+static int ship_hulls_apart(const UnitDef *d, int32_t x, int32_t y,
+                            float heading, const UnitDef *e, int32_t ex,
+                            int32_t ey, float eheading, float margin);
+static void ships_rebuild(void);
+static int ship_clear_pad(const Unit *f, int32_t pad_x, int32_t pad_y,
+                          const UnitDef *pd);
+static int ship_lane_clear(const UnitDef *d, int self, int32_t x0, int32_t y0,
+                           float h0, int32_t x1, int32_t y1);
 static int unit_start_script(Unit *u, const char *name,
                              const int32_t *args, int n_args);
 
@@ -445,12 +499,43 @@ static int unit_seat_is_human(int player_id) {
     return w->cfg.players[player_id - 1].kind == TAK_SLOT_HUMAN;
 }
 
+/* A mission seat its PlayerN line makes, or NULL (seats 9 and 10 lie
+ * past the lobby's eight). */
+static const MissionSeat *unit_mission_seat(const GameWorld *w, int p) {
+    if (!w || !w->mission.path[0] || p < 2 || p >= TAK_MISSION_PLAYER_LINES)
+        return NULL;
+    const MissionSeat *s = &w->mission.seats[p];
+    return s->present ? s : NULL;
+}
+
+/* A seat its line calls strategic rather than passive (legacy:177742). */
+static int unit_mission_seat_plans(int p) {
+    const MissionSeat *s = unit_mission_seat(World_Get(), p);
+    return s && s->strategic;
+}
+
+/* An ally seat and the player are allies both ways (legacy:177736-177741). */
+static int unit_mission_allied(const GameWorld *w, int a, int b) {
+    const MissionSeat *sa = unit_mission_seat(w, a), *sb = unit_mission_seat(w, b);
+    return (b == 1 && sa && sa->relation == MISSION_SEAT_ALLY) ||
+           (a == 1 && sb && sb->relation == MISSION_SEAT_ALLY);
+}
+
+/* Every seat's search passes a neutral seat over, while the neutral seat
+ * looks on everyone as fair game and orders still reach it
+ * (legacy:177727-177734, legacy:19267). */
+int Units_HoldsFireOn(int attacker, int target) {
+    const MissionSeat *s = attacker != target ? unit_mission_seat(World_Get(), target) : NULL;
+    return s && s->relation == MISSION_SEAT_NEUTRAL;
+}
+
 static int unit_players_are_enemies(int a, int b) {
     if (a == b) return 0;
     /* An alliance struck in the battle overrides the lobby's teams,
      * and it takes both sides: one player declaring peace cannot stop
      * the other's army. */
     const GameWorld *dw = World_Get();
+    if (dw && unit_mission_allied(dw, a, b)) return 0;
     if (dw && a >= 1 && a <= TAK_MAX_PLAYERS && b >= 1 && b <= TAK_MAX_PLAYERS &&
         dw->allied[a][b] && dw->allied[b][a]) {
         return 0;
@@ -489,8 +574,14 @@ int Units_PlayerSide(int player_id) {
 
 int Units_PlayerColorIndex(int player_id) {
     const GameWorld *w = World_Get();
-    if (!w || player_id < 1 || player_id > TAK_MAX_PLAYERS) return 0;
-    return w->cfg.players[player_id - 1].color;
+    if (!w || player_id < 1) return 0;
+    if (player_id <= TAK_MAX_PLAYERS) return w->cfg.players[player_id - 1].color;
+    /* A mission seat past the lobby's takes its logo, or else its own
+     * number counted from nought (legacy:177743-177749). */
+    if (player_id >= TAK_MISSION_PLAYER_LINES) return 0;
+    const MissionSeat *seat = unit_mission_seat(w, player_id);
+    int logo = seat ? seat->logo : -1;
+    return logo >= 0 ? logo : player_id - 1;
 }
 
 int Units_PlayersAreEnemies(int a, int b) {
@@ -534,13 +625,121 @@ int Units_IsVisibleToLocalPlayer(const Unit *u) {
     return unit_visible_to_local_player(World_Get(), u);
 }
 
+/* ── Radar ────────────────────────────────────────────────────────────
+ * Each tick the original marks, for the local viewer, every other
+ * player's unit within radardistance of a finished unit of the
+ * viewer's own, cloaked ones apart, and only the minimap draws the mark
+ * (legacy:208642-208655, legacy:208580-208590). The circle is flat, on
+ * world positions (legacy:220374-220455). radardistancejam is ours, for
+ * mods: what stands within an enemy jammer's radius stays off it. */
+static uint8_t  g_radar_bits[(TAK_MAX_UNITS + 7) / 8];
+static int      g_radar_jam[TAK_MAX_UNITS];
+static int      g_radar_cand[TAK_MAX_UNITS];
+static uint32_t g_radar_tick;
+static int      g_radar_viewer;
+static int      g_radar_built;
+/* Marked five times a second, as the fog is, rather than every tick: a
+ * crowd under many radars is costly to mark and the mark only draws. */
+#define RADAR_EVERY_TICKS 12u
+
+static int within_px(const Unit *a, const Unit *b, int64_t r) {
+    int64_t dx = (int64_t)a->world_x - b->world_x;
+    int64_t dy = (int64_t)a->world_y - b->world_y;
+    return dx * dx + dy * dy <= r * r;
+}
+
+static void radar_build(int viewer) {
+    memset(g_radar_bits, 0, sizeof g_radar_bits);
+    g_radar_tick = g_sim_tick;
+    g_radar_viewer = viewer;
+    g_radar_built = 1;
+    if (viewer < 1 || viewer > TAK_MAX_PLAYERS) return;
+    int nj = 0;
+    for (int i = 0; i < g_unit_count; i++) {
+        const Unit *j = &g_units[i];
+        const UnitDef *d = Units_GetDef(j->def_idx);
+        if (d && d->radar_jam_distance > 0 && Unit_JamsNow(j, d) &&
+            unit_players_are_enemies(viewer, j->player_id))
+            g_radar_jam[nj++] = i;
+    }
+    for (int i = 0; i < g_unit_count; i++) {
+        const Unit *s = &g_units[i];
+        if (s->player_id != viewer || s->alive != UNIT_ALIVE_ACTIVE ||
+            s->under_construction) continue;
+        const UnitDef *d = Units_GetDef(s->def_idx);
+        if (!d || d->radar_distance <= 0) continue;
+        int64_t r = d->radar_distance;
+        int n = ugrid_candidates((int32_t)(s->world_x - r), (int32_t)(s->world_y - r),
+                                 (int32_t)(s->world_x + r), (int32_t)(s->world_y + r),
+                                 g_radar_cand, TAK_MAX_UNITS);
+        int scan = n < 0;
+        int m = scan ? g_unit_count : n;
+        for (int k = 0; k < m; k++) {
+            int ti = scan ? k : g_radar_cand[k];
+            const Unit *t = &g_units[ti];
+            if (t->alive != UNIT_ALIVE_ACTIVE || t->player_id == viewer ||
+                t->cloaked || (g_radar_bits[ti >> 3] & (1u << (ti & 7))) ||
+                !within_px(s, t, r)) continue;
+            int jammed = 0;
+            for (int q = 0; q < nj && !jammed; q++) {
+                const Unit *j = &g_units[g_radar_jam[q]];
+                jammed = within_px(j, t, Units_GetDef(j->def_idx)->radar_jam_distance);
+            }
+            if (!jammed) g_radar_bits[ti >> 3] |= (uint8_t)(1u << (ti & 7));
+        }
+    }
+}
+
+int Units_RadarShowsToLocalPlayer(const Unit *u) {
+    if (!u) return 0;
+    int h = (int)(u - g_units);
+    if (h < 0 || h >= g_unit_count) return 0;
+    int viewer = Fog_Viewer();
+    if (!g_radar_built || g_radar_viewer != viewer || g_sim_tick < g_radar_tick ||
+        g_sim_tick - g_radar_tick >= RADAR_EVERY_TICKS)
+        radar_build(viewer);
+    return (g_radar_bits[h >> 3] >> (h & 7)) & 1;
+}
+
+static int effect_is_sparkle(const ProjectileEffect *e);
+
+/* The original draws a unit's flames, puffs and wakes with the unit
+ * itself (legacy:197494-197500, legacy:210545-210596), so they go when it
+ * does, a cloaked one too. */
+int Units_EffectShows(const GameWorld *world, const ProjectileEffect *e) {
+    if (!e) return 0;
+    /* A sparkle shows exactly when the unit it plays for does, under the
+     * fog or not, as in the original. */
+    if (effect_is_sparkle(e) && e->owner >= 0 && e->owner < g_unit_count &&
+        g_units[e->owner].stable_id == e->ring_owner_id)
+        return unit_visible_to_local_player(world, &g_units[e->owner]);
+    /* A wake point has no sight test of its own (legacy:215190-215228). */
+    if (!e->wake_owner_id && !Fog_ShowsPoint(world, e->world_x, e->world_y, e->height))
+        return 0;
+    uint32_t id = e->damage_owner_id ? e->damage_owner_id :
+                  e->puff_owner_id ? e->puff_owner_id : e->wake_owner_id;
+    if (!id || e->owner < 0 || e->owner >= g_unit_count) return 1;
+    const Unit *u = &g_units[e->owner];
+    return u->stable_id != id || unit_visible_to_local_player(world, u);
+}
+
 /* Shots take the same gate (legacy:246721-246738). */
 static int projectile_visible_to_local_player(const GameWorld *world,
                                               const Projectile *p) {
     if (!p) return 0;
     if (!world) return 1;
     if (p->player_id == g_local_player) return 1;
-    return Fog_ShowsAt(world, p->world_x, p->world_y);
+    if (p->is_beam) {
+        /* Ours (D-053): a beam goes with its shooter or either end. The far
+         * end is unverified against the original. */
+        if (p->shooter >= 0 && p->shooter < g_unit_count) {
+            const Unit *s = &g_units[p->shooter];
+            if (s->alive == UNIT_ALIVE_ACTIVE && s->player_id == p->player_id &&
+                unit_visible_to_local_player(world, s)) return 1;
+        }
+        if (Fog_ShowsPoint(world, p->src_x, p->src_y, p->src_height)) return 1;
+    }
+    return Fog_ShowsPoint(world, p->world_x, p->world_y, (int32_t)floorf(p->height));
 }
 
 static uint8_t weapon_visual_kind(const UnitWeapon *wp);
@@ -550,6 +749,7 @@ static void lowercase_into(char *dst, size_t cap, const char *src);
 static void proj_model_drop_meshes(void);
 static void corpse_art_drop_meshes(void);
 static void corpse_art_reset(void);
+static void feature_sprites_free(void);
 static void proj_art_release_textures(void);
 static void shadow_mask_release(void);
 static void mass_release(void);
@@ -639,6 +839,12 @@ static int unit_can_carry_target(const Unit *carrier, const Unit *target) {
     return 1;
 }
 
+int Units_CanCarry(int carrier, int rider) {
+    if (carrier < 0 || carrier >= g_unit_count || rider < 0 || rider >= g_unit_count)
+        return 0;
+    return unit_can_carry_target(&g_units[carrier], &g_units[rider]);
+}
+
 /* 15 frames of hold before a pickup or a drop (legacy:14457, :14554). */
 #define TRANSPORT_HOLD_TICKS 30
 
@@ -647,16 +853,16 @@ static int unit_can_carry_target(const Unit *carrier, const Unit *target) {
 static void play_transport_sound(const char *wav, int32_t x, int32_t y) {
     const GameWorld *world = World_Get();
     if (!world) return;
-    if (world->cfg.line_of_sight && !Fog_IsVisible(world, x, y)) return;
+    if (world->cfg.line_of_sight && !Fog_ShowsGround(world, x, y)) return;
     GameSound_PlayWorldWav(wav, 4, x, y, world->cam_x, world->cam_y,
                            world->viewport_w, world->viewport_h);
 }
 
-static int unit_load_into_transport(Unit *carrier, int carrier_idx,
-                                    Unit *target, int target_idx) {
-    if (!unit_can_carry_target(carrier, target)) return 0;
-    const UnitDef *td = Units_GetDef(target->def_idx);
-    int size = unit_transport_size(td);
+/* The attach itself. A rider leaves the selection (legacy:234588) and
+ * keeps its place in any numbered group. */
+static void unit_put_aboard(Unit *carrier, int carrier_idx,
+                            Unit *target, int target_idx) {
+    int size = unit_transport_size(Units_GetDef(target->def_idx));
     target->alive = UNIT_ALIVE_TRANSPORTED;
     target->carried_by = (int16_t)carrier_idx;
     /* Boarding order: the chain is pushed at its head (legacy:234563). */
@@ -669,8 +875,29 @@ static int unit_load_into_transport(Unit *carrier, int carrier_idx,
     unit_clear_path(target);
     carrier->cargo_count++;
     carrier->cargo_size_used += (int16_t)size;
+    selection_forget(target_idx);
     fprintf(stderr, "Transport: loaded unit %d into %d\n",
             target_idx, carrier_idx);
+}
+
+static int unit_load_into_transport(Unit *carrier, int carrier_idx,
+                                    Unit *target, int target_idx) {
+    if (!unit_can_carry_target(carrier, target)) return 0;
+    unit_put_aboard(carrier, carrier_idx, target, target_idx);
+    return 1;
+}
+
+/* legacy:234446-234449 asks only that both live, that neither is the
+ * other, that the rider carries nobody and that the transport is not
+ * itself aboard. */
+int Units_BoardAtOnce(int rider, int carrier) {
+    if (rider < 0 || rider >= g_unit_count || carrier < 0 ||
+        carrier >= g_unit_count || rider == carrier) return 0;
+    Unit *r = &g_units[rider];
+    Unit *c = &g_units[carrier];
+    if (r->alive != UNIT_ALIVE_ACTIVE || c->alive != UNIT_ALIVE_ACTIVE ||
+        r->cargo_count > 0) return 0;
+    unit_put_aboard(c, carrier, r, rider);
     return 1;
 }
 
@@ -725,6 +952,7 @@ static int unit_queue_pickup(int carrier, int rider, int queued) {
     order_fresh(r);
     r->cmd_kind = UNIT_CMD_BOARD;
     r->target = (int16_t)carrier;
+    r->build_target = -1;   /* detach from any nanoframe */
     r->cmd_x = c->world_x;
     r->cmd_y = c->world_y;
     unit_clear_path(r);
@@ -748,22 +976,49 @@ static int unit_can_see_target(const Unit *viewer, const Unit *target) {
     return 1;
 }
 
-/* The original's one visibility test (legacy:206797): a seat sees a
- * unit when any corner of its box stands on ground the seat sees, by
- * Fog_SeatSeesAt. The footprint stands in for the model's box. */
+static void unit_occ_fp(const Unit *u, int *fx, int *fz);
+
+/* The unit's height and its type's model top, for sight. */
+static void unit_fog_body(const Unit *u, int32_t *y16, int32_t *top16) {
+    int lo, hi;
+    def_body_span(u->def_idx, &lo, &hi);
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    /* Its height as drawn: a floater at its waterline (legacy:234290-234308). */
+    const GameWorld *w = World_Get();
+    float y = w ? (float)Terrain_SampleHeight(w, u->world_x, u->world_y) + Units_DrawnAlt(w, u)
+                : 0.0f;
+    if (y16) *y16 = (int32_t)floorf(y * 65536.0f);
+    if (top16) *top16 = d ? d->model_top16 : 32 * 65536;
+}
+
+/* The box sight reads of a unit (legacy:163494-163507): its footprint,
+ * the movement class's or else its own (legacy:163181-163195), from its
+ * base to its model's top. A building turned on its side (D-022) turns
+ * it, which the original never needs. */
+static void unit_fog_box(const Unit *t, FogBox *b) {
+    const UnitDef *d = Units_GetDef(t->def_idx);
+    int fx = 0, fz = 0;
+    if (d && d->movement_class[0]) {
+        unit_occ_fp(t, &fx, &fz);
+    } else if (d) {
+        fx = d->footprint_x > 0 ? d->footprint_x : 0;
+        fz = d->footprint_z > 0 ? d->footprint_z : 0;
+    }
+    if (t->facing & 1) { int k = fx; fx = fz; fz = k; }
+    b->x = t->world_x;
+    b->z = t->world_y;
+    b->hx = fx * 8;
+    b->hz = fz * 8;
+    unit_fog_body(t, &b->y16, &b->top16);
+}
+
+/* The original's one visibility test (legacy:206797), which the
+ * battle's sight rule answers in src/game/fog.c. */
 static int unit_seat_sees(const GameWorld *w, int seat, const Unit *t) {
     if (!w) return 1;
-    const UnitDef *td = Units_GetDef(t->def_idx);
-    int hx = 0, hz = 0;
-    unit_half_extent(t, td, 0, &hx, &hz);
-    static const int8_t k[5][2] = {{0,0},{-1,-1},{1,-1},{-1,1},{1,1}};
-    int points = (hx || hz) ? 5 : 1;
-    for (int i = 0; i < points; i++) {
-        if (Fog_SeatSeesAt(w, seat, t->world_x + k[i][0] * hx,
-                           t->world_y + k[i][1] * hz))
-            return 1;
-    }
-    return 0;
+    FogBox b;
+    unit_fog_box(t, &b);
+    return Fog_SeatSeesBox(w, seat, &b);
 }
 
 /* The idle search takes only enemies the shooter's side sees: the
@@ -777,7 +1032,7 @@ static int unit_side_sees(int player_id, const Unit *t) {
     if (t->cloaked) return 0;
     const GameWorld *w = World_Get();
     /* With Line of Sight off the side's sight map is full
-     * (legacy:167211-167219). See docs/notes/2026-09-15-line-of-sight-off.md
+     * (legacy:167211-167219). See docs/notes/fog.md, Line of Sight off,
      * for the explored map read this leaves out. */
     if (!w || !w->cfg.line_of_sight) return 1;
     return unit_seat_sees(w, player_id, t);
@@ -841,12 +1096,16 @@ typedef struct ProjSpriteArt {
     int           cell_w, cell_h;
     int          *fw, *fh, *ox, *oy;
     uint32_t     *pixels;       /* decoded strip, kept for re-upload */
-    SDL_Texture  *strip;        /* GPU copy, one upload per renderer */
+    GPU_Texture  *strip;        /* GPU copy, one upload per renderer */
     SDL_Renderer *owner;        /* renderer that owns `strip`        */
     uint32_t      owner_gen;    /* which renderer that was           */
     uint32_t      epoch;        /* art epoch `strip` was made in     */
     uint8_t       tried;        /* 1 once a decode was attempted     */
     uint8_t       fx_palette;   /* paletted art takes fx.pcx         */
+    uint8_t       fx_light;     /* that art is fire or magic         */
+    uint8_t       alpha;        /* constant alpha it is drawn at     */
+    uint8_t       add;          /* drawn added rather than blended   */
+    uint8_t       sparkle;      /* a side's build or raise sparkles  */
     int           probe_frames; /* header frame count, -1 for none   */
     int           probe_time;   /* first frame's time, 30 Hz frames, -1 none */
     /* What a wandering shot's timing reads: the sequence's picture
@@ -870,10 +1129,27 @@ static uint32_t g_live_renderer_gen;
 static ProjSpriteArt g_proj_sprites[TAK_PROJ_SPRITE_MAX];
 static int           g_proj_sprite_count = 0;
 
-/* Impact effects: explosionclass sprite played once where a shot lands. */
-#define TAK_MAX_PROJ_EFFECTS 512
+/* A build or raise sparkle, told by its art. */
+static int effect_is_sparkle(const ProjectileEffect *e) {
+    return e->sprite_idx >= 0 && e->sprite_idx < g_proj_sprite_count &&
+           g_proj_sprites[e->sprite_idx].sparkle;
+}
+
+/* Paletted effect sheets carry no alpha. Black smoke, the one that is not
+ * light, lies over faint, as in the original. Picked by eye, not measured. */
+#define FX_PALETTED_ALPHA 80
+
+/* Impact effects, sparkles and every unit's flames and puffs. Units keep
+ * theirs within their own counts, so the pool holds about forty burning
+ * keeps. */
+#define TAK_MAX_PROJ_EFFECTS 2048
 static ProjectileEffect g_proj_effects[TAK_MAX_PROJ_EFFECTS];
 static int              g_proj_effect_count = 0;
+/* Lightning bolts as drawn: a copy of the beam at fire with its own age,
+ * so the picture can outlive the sim's hold. Neither saved nor hashed. */
+#define TAK_BOLTS_MAX 128
+static struct { Projectile p; int16_t age, life; } g_bolts[TAK_BOLTS_MAX];
+static int              g_bolt_count = 0;
 
 /* Nimbuses lit by casts. A cast takes a dead entry before a new one. */
 #define TAK_MAX_NIMBUS 64
@@ -894,15 +1170,52 @@ typedef struct ExplosionClassDef {
     char    name[40];
     int     variant_count;
     int16_t sprite[TAK_EXPL_VARIANT_MAX];
+    uint8_t light;   /* fire or magic rather than smoke, dust, blood or water */
 } ExplosionClassDef;
 static ExplosionClassDef g_expl_classes[TAK_EXPL_CLASS_MAX];
 static int               g_expl_class_count = 0;
 static int               g_expl_loaded = 0;
+/* The scripts' EXPLODE names the file's first nine classes by number, its
+ * bit 256 << k the k-th (explosions.tdf's own header). -1 has no picture. */
+#define TAK_EXPL_NUMBERED 9
+static int16_t           g_expl_numbered[TAK_EXPL_NUMBERED];
 static int g_damage_flames_loaded;
-static int g_damage_flame_sprites[3];
+/* Each flame size's anims, from every file in gamedata/damageflames. */
+#define DAMAGE_FLAME_ANIMS_MAX 32
+static int g_damage_flame_anims[3][DAMAGE_FLAME_ANIMS_MAX];
+static int g_damage_flame_anim_count[3];
 static int g_smoke_loaded;
-static int g_smoke_sprites[2];   /* [0]=white (0x101), [1]=black (0x102) */
+static int g_smoke_sprites[3];   /* white (0x101), black (0x102), steam (0x109) */
 static void tick_attached_flames(void);
+static void tick_puff(ProjectileEffect *e);
+static void tick_wake(ProjectileEffect *e);
+
+/* The C library's rand() the original draws unit effects with, scaled
+ * rand() * n / 0x8000 (legacy:201861, 201957, 202459). The simulation
+ * never reads it, so a peer that draws more or less stays in step. */
+static uint32_t g_fx_crand = 1;
+static int fx_rand(int n) {
+    g_fx_crand = g_fx_crand * 214013u + 2531011u;
+    int64_t r = (int64_t)((g_fx_crand >> 16) & 0x7fffu);
+    return (int)(r * n / 0x8000);
+}
+
+static int sheet_picture(int sprite, int age);
+static int proj_sprite_pics(int idx);
+
+int Units_EffectPicture(const ProjectileEffect *e) {
+    if (!e) return 0;
+    if (e->puff_owner_id) return e->pic;
+    if (e->sheet_timed) return sheet_picture(e->sprite_idx, e->age_ticks);
+    /* Over its flight: the first picture on its first tick, the last on
+     * its last, however short. */
+    if (e->sheet_ticks)
+        return e->sheet_ticks < 2 ? 0
+             : (int)((uint32_t)e->age_ticks *
+                     (uint32_t)(proj_sprite_pics(e->sprite_idx) - 1) /
+                     (uint32_t)(e->sheet_ticks - 1));
+    return e->age_ticks / (e->ticks_per_frame ? e->ticks_per_frame : 2);
+}
 
 const ProjectileEffect *Units_GetProjectileEffects(int *out_count) {
     if (out_count) *out_count = g_proj_effect_count;
@@ -919,8 +1232,7 @@ int Units_GetEffectInfo(int i, const char **out_file, const char **out_seq,
     if (out_seq) *out_seq = g_proj_sprites[e->sprite_idx].seq;
     if (out_frame) {
         int frames = g_proj_sprites[e->sprite_idx].num_frames;
-        int frame = e->age_ticks /
-                    (e->ticks_per_frame ? e->ticks_per_frame : 2);
+        int frame = Units_EffectPicture(e);
         if (e->loops && frames > 0) frame %= frames;
         *out_frame = frame;
     }
@@ -961,12 +1273,35 @@ static int proj_sprite_index(const char *file, const char *seq) {
     return g_proj_sprite_count++;
 }
 
+/* Fire for a burst's order and bloom: every class but these, whose art is
+ * smoke, dust, blood or water. The blend is the sheet's own. */
+static uint8_t explosion_class_light(const char *name) {
+    static const char *const matter[] = {
+        "blood explosion", "small smoke explosion", "medium smoke explosion",
+        "large smoke explosion", "xlarge smoke explosion",
+        "small water explosion", "medium water explosion",
+        "large water explosion", "water splash", "small dust puff",
+        "medium dust puff", "large dust puff"
+    };
+    for (size_t k = 0; k < sizeof(matter) / sizeof(matter[0]); k++)
+        if (tak_stricmp(name, matter[k]) == 0) return 0;
+    return 1;
+}
+
+/* An engine effect sheet, paletted in fx.pcx. `light` for fire and magic. */
+static void fx_sheet(int si, int light) {
+    if (si < 0) return;
+    g_proj_sprites[si].fx_palette = 1;
+    g_proj_sprites[si].fx_light = (uint8_t)light;
+}
+
 /* Parse gamedata/explosions/explosions.tdf once. Each [class] holds
  * numbered subsections with `gaf` + `anim`; legacy picks one variant
  * per impact. */
 static void load_explosion_classes(void) {
     if (g_expl_loaded) return;
     g_expl_loaded = 1;
+    for (int k = 0; k < TAK_EXPL_NUMBERED; k++) g_expl_numbered[k] = -1;
     TDFFile *tdf = TDF_Open("gamedata/explosions/explosions.tdf");
     if (!tdf || TDF_Load(tdf) != 0) {
         if (tdf) TDF_Close(tdf);
@@ -1003,12 +1338,44 @@ static void load_explosion_classes(void) {
             }
             TDF_PopSection(tdf);
         }
+        ec->light = explosion_class_light(ec->name);
+        if (ni < TAK_EXPL_NUMBERED && ec->variant_count > 0)
+            g_expl_numbered[ni] = (int16_t)g_expl_class_count;
         if (ec->variant_count > 0) g_expl_class_count++;
         TDF_PopSection(tdf);
     }
     TDF_Close(tdf);
     fprintf(stderr, "Projectiles: %d explosion classes loaded\n",
             g_expl_class_count);
+}
+
+/* 1 when a beam's effects.tdf system says `translucent`, as every shipped
+ * one does: their ramps start at black, which only fades out added. */
+#define HWEFFECT_MAX 32
+static int g_hweffect_count = -1;   /* -1 until read, again with new defs */
+static uint8_t hweffect_translucent(const char *name) {
+    static char names[HWEFFECT_MAX][40];
+    static uint8_t translucent[HWEFFECT_MAX];
+    int count = g_hweffect_count;
+    if (count < 0) {
+        count = 0;
+        TDFFile *tdf = TDF_Open("gamedata/effects/effects.tdf");
+        if (tdf && TDF_Load(tdf) == 0) {
+            for (const char *sec = TDF_GetFirstSection(tdf);
+                 sec && count < HWEFFECT_MAX; sec = TDF_GetNextSection(tdf))
+                snprintf(names[count++], sizeof(names[0]), "%s", sec);
+            for (int k = 0; k < count; k++) {
+                if (TDF_PushSectionAt(tdf, k) != 0) continue;
+                translucent[k] = TDF_ReadInt(tdf, "translucent", 0) ? 1 : 0;
+                TDF_PopSection(tdf);
+            }
+        }
+        if (tdf) TDF_Close(tdf);
+        g_hweffect_count = count;
+    }
+    for (int k = 0; name && k < count; k++)
+        if (tak_stricmp(names[k], name) == 0) return translucent[k];
+    return 0;
 }
 
 static int explosion_class_index(const char *name) {
@@ -1142,11 +1509,9 @@ static int proj_sprite_pics(int idx) {
             uint32_t off = (uint32_t)seq_off;
             int nf = off + 2u <= gaf->data_size
                    ? *(const uint16_t *)(gaf->data + off) : 0;
-            for (int k = 0; k < nf && k < 64; k++) {
-                uint32_t at = off + 40u + (uint32_t)k * 8u + 4u;
-                ps->hold[k] = at + 2u <= gaf->data_size
-                            ? *(const uint16_t *)(gaf->data + at) : 2;
-            }
+            if (nf > 64) nf = 64;
+            for (int k = 0; k < nf; k++)
+                ps->hold[k] = (uint16_t)GAF_FrameHold(gaf, off, k);
             ps->seq_pics = nf;
             GAF_Close(gaf);
         }
@@ -1156,23 +1521,119 @@ static int proj_sprite_pics(int idx) {
 
 static int proj_sprite_hold(int idx, int pic) {
     if (proj_sprite_pics(idx) <= 0 || pic < 0) return 0xffff;
-    return g_proj_sprites[idx].hold[pic < 64 ? pic : 63];
+    return g_proj_sprites[idx].hold[pic < g_proj_sprites[idx].seq_pics ? pic
+                                    : g_proj_sprites[idx].seq_pics - 1];
 }
+
+/* A drop's head from its first picture's origin: half its width up from the
+ * lowest opaque row, at that row's middle (D-054). A GAF takes its box. */
+static void proj_sprite_drop_head(int idx, int *out_x, int *out_y) {
+    *out_x = *out_y = 0;
+    if (idx < 0 || idx >= g_proj_sprite_count) return;
+    GAFFile *gaf = NULL;
+    int is_taf = 0;
+    int seq_off = proj_sprite_open(&g_proj_sprites[idx], &gaf, &is_taf);
+    if (seq_off < 0) return;
+    FrameHeader *fh = NULL;
+    if (GAF_GetFrameInfo(gaf, (uint32_t)seq_off, 0, &fh) == 0 && fh) {
+        int w = fh->width, bottom = fh->height - 1, sum = 0, n = 0;
+        uint32_t *px = is_taf ? TAF_DecodeFrameRGBA(gaf, fh) : NULL;
+        if (px) {
+            for (; bottom >= 0; bottom--) {
+                int x = 0;
+                while (x < w && (px[bottom * w + x] >> 24) < 0x40u) x++;
+                if (x < w) break;
+            }
+            for (int y = bottom - w / 2; y <= bottom; y++)
+                for (int x = 0; y >= 0 && x < w; x++)
+                    if ((px[y * w + x] >> 24) >= 0x40u) { sum += x; n++; }
+            tak_free(px);
+        }
+        int head = bottom - fh->offset_y - w / 2;
+        *out_y = head > 0 ? head : 0;
+        *out_x = (n ? (2 * sum + n) / (2 * n) : w / 2) - fh->offset_x;
+    }
+    GAF_Close(gaf);
+}
+
+/* Across from its origin, the middle of a burst's first eight pictures,
+ * as it is struck (D-054). */
+static int proj_sprite_burst_mid_x(int idx) {
+    if (idx < 0 || idx >= g_proj_sprite_count) return 0;
+    GAFFile *gaf = NULL;
+    int is_taf = 0;
+    int seq_off = proj_sprite_open(&g_proj_sprites[idx], &gaf, &is_taf);
+    if (seq_off < 0) return 0;
+    int nf = *(const uint16_t *)(gaf->data + seq_off), sum = 0, n = 0;
+    for (int k = 0; k < nf && k < 8; k++) {
+        FrameHeader *fh = NULL;
+        if (GAF_GetFrameInfo(gaf, (uint32_t)seq_off, k, &fh) != 0 || !fh) continue;
+        sum += fh->width - 2 * fh->offset_x;
+        n++;
+    }
+    GAF_Close(gaf);
+    return n ? (sum + n) / (2 * n) : 0;
+}
+
+/* Our ticks to one original frame: the simulation runs at 60 Hz. */
+#define FX_TICKS_PER_ORIG_FRAME 2
+
+/* Ticks a sheet's picture holds, at least one. */
+static int sheet_hold_ticks(int sprite, int pic) {
+    int hold = proj_sprite_hold(sprite, pic);
+    return (hold > 0 ? hold : 1) * FX_TICKS_PER_ORIG_FRAME;
+}
+
+static int sheet_ticks(int sprite);
+
+/* The picture a sheet shows `age` ticks in, each held for its own
+ * frames (legacy:255756-255795). The picture count once played out. */
+static int sheet_picture(int sprite, int age) {
+    int n = proj_sprite_pics(sprite);
+    if (age < 0) return 0;
+    if (age >= sheet_ticks(sprite)) return n;
+    return GAF_LoopPicture(g_proj_sprites[sprite].hold, n,
+                           (uint32_t)age / FX_TICKS_PER_ORIG_FRAME);
+}
+
+/* Ticks a sheet takes to play once. */
+static int sheet_ticks(int sprite) {
+    int n = proj_sprite_pics(sprite), total = 0;
+    for (int k = 0; k < n; k++) total += sheet_hold_ticks(sprite, k);
+    return total;
+}
+
+/* Units' own flames and puffs leave the last slots to impacts and
+ * sparkles, so those still play round a city on fire. */
+#define TAK_PROJ_EFFECTS_KEPT 512
+static int g_fx_unit_emit;
 
 /* A cleared slot, so nothing of the effect that last used it carries
  * over. */
 static ProjectileEffect *proj_effect_slot(void) {
+    int cap = g_fx_unit_emit ? TAK_MAX_PROJ_EFFECTS - TAK_PROJ_EFFECTS_KEPT
+                             : TAK_MAX_PROJ_EFFECTS;
     ProjectileEffect *e = NULL;
-    for (int i = 0; i < g_proj_effect_count && !e; i++)
+    for (int i = 0; i < g_proj_effect_count && i < cap && !e; i++)
         if (!g_proj_effects[i].alive) e = &g_proj_effects[i];
     if (!e) {
-        if (g_proj_effect_count >= TAK_MAX_PROJ_EFFECTS) return NULL;
+        if (g_proj_effect_count >= cap) return NULL;
         e = &g_proj_effects[g_proj_effect_count++];
     }
     memset(e, 0, sizeof(*e));
     e->owner = -1;
     e->land_explosion = -1;
     return e;
+}
+
+/* Slots proj_effect_slot could still hand out now. */
+static int proj_effect_free(void) {
+    int cap = g_fx_unit_emit ? TAK_MAX_PROJ_EFFECTS - TAK_PROJ_EFFECTS_KEPT
+                             : TAK_MAX_PROJ_EFFECTS;
+    int n = 0;
+    for (int i = 0; i < g_proj_effect_count && i < cap; i++)
+        if (!g_proj_effects[i].alive) n++;
+    return n + (cap > g_proj_effect_count ? cap - g_proj_effect_count : 0);
 }
 
 /* One-shot engine effect, 2 frames a picture (legacy:255140-255150,
@@ -1203,17 +1664,30 @@ static void spawn_unit_fx(int sprite, int32_t x, int32_t y, int32_t height) {
 }
 
 static void flame_particle(const Projectile *p, int idx);
+
+static void bolt_note(const Projectile *b, const UnitWeapon *wp) {
+    if (g_bolt_count >= TAK_BOLTS_MAX) return;
+    g_bolts[g_bolt_count].p = *b;
+    g_bolts[g_bolt_count].age = 0;
+    g_bolts[g_bolt_count].life = wp->bolt_ticks;
+    g_bolt_count++;
+}
+
+static void bolts_tick(void) {
+    int n = 0;
+    for (int i = 0; i < g_bolt_count; i++)
+        if (++g_bolts[i].age < g_bolts[i].life) g_bolts[n++] = g_bolts[i];
+    g_bolt_count = n;
+}
 static void spell_effects_at(const UnitWeapon *wp, int shot, int32_t x, int32_t y,
                              uint32_t seed);
 
-/* Queue the weapon's explosionclass sprite at the impact point. */
-static ProjectileEffect *spawn_impact_effect(int explosion_idx, int32_t x, int32_t y,
-                                             int32_t height, uint32_t seed) {
-    if (explosion_idx < 0 || explosion_idx >= g_expl_class_count) return NULL;
-    const ExplosionClassDef *ec = &g_expl_classes[explosion_idx];
-    if (ec->variant_count <= 0) return NULL;
-    uint32_t n = unit_deterministic_noise((uint32_t)x, (uint32_t)y, seed);
-    int16_t sprite = ec->sprite[n % (uint32_t)ec->variant_count];
+/* One picture of an explosion class where it stands, played once by its
+ * sheet's holds. */
+static ProjectileEffect *spawn_class_picture(int16_t sprite, int32_t x, int32_t y,
+                                             int32_t height) {
+    int ticks = sheet_ticks(sprite);
+    if (ticks <= 0) return NULL;
     ProjectileEffect *e = proj_effect_slot();
     if (!e) return NULL;
     e->world_x    = x;
@@ -1221,10 +1695,181 @@ static ProjectileEffect *spawn_impact_effect(int explosion_idx, int32_t x, int32
     e->height     = height;
     e->sprite_idx = sprite;
     e->age_ticks  = 0;
-    e->life_ticks = 60;
-    e->ticks_per_frame = 2;
+    e->life_ticks = (uint16_t)(ticks < 0xffff ? ticks : 0xffff);
+    e->sheet_timed = 1;
     e->alive      = 1;
     return e;
+}
+
+/* The explosionclass picture at the impact point. The variant goes by where
+ * and when it lands, so shots on one spot differ as the original's do. */
+static ProjectileEffect *spawn_impact_effect(int explosion_idx, int32_t x, int32_t y,
+                                             int32_t height) {
+    if (explosion_idx < 0 || explosion_idx >= g_expl_class_count) return NULL;
+    const ExplosionClassDef *ec = &g_expl_classes[explosion_idx];
+    if (ec->variant_count <= 0) return NULL;
+    uint32_t n = unit_deterministic_noise((uint32_t)x, (uint32_t)y, g_sim_tick);
+    return spawn_class_picture(ec->sprite[n % (uint32_t)ec->variant_count], x, y, height);
+}
+
+/* Provisional: the white flash of a Wisp's strike and some deaths, fitted to
+ * a capture of the original's Wisp flash, in the original's frames. */
+#define FX_GLOW_PEAK      182   /* halo lift at its middle, frame 1 */
+#define FX_GLOW_FIRST     152   /* the same on frame 0 */
+#define FX_GLOW_PEAK_LAST 124   /* the same on FX_GLOW_HOLD_F */
+#define FX_GLOW_HOLD_F    14    /* frames it falls slowly over */
+#define FX_GLOW_END_F     24    /* the frame it is gone, assumed */
+#define FX_GLOW_DRAW_X256 10    /* its 10% reach across draws in, 256ths a frame */
+#define FX_GLOW_DRAW_Y256 8     /* and down */
+#define FX_GLOW_MARGIN    0     /* how far a body's bloom reaches past it, px */
+#define FX_GLOW_TICKS     (FX_GLOW_END_F * 2)
+#define FX_GLOW_ASPECT16  13    /* the Wisp's reach down over across */
+#define FX_GLOW_REACH_X   52    /* the Wisp's 10% reach across, px */
+/* Sizes in 16ths of the Wisp's, by lightmap and by EXPLODE fire class. Large
+ * lightmap fitted to the original's grabs, medium and small set from runs near
+ * these sizes. Fire classes fitted to the Wisp and VERPILL, the rest provisional. */
+static const uint8_t k_glow_lightmap16[4] = { 0, 8, 16, 27 };
+/* A lightmap flash's lift in 16ths of the Wisp's: a large one reaches
+ * further but is dimmer than a fire burst of its size. */
+static const uint8_t k_glow_lightmap_root16[4] = { 0, 14, 15, 13 };
+static const uint8_t k_glow_class16[4] = { 12, 16, 21, 28 };
+/* The halo is laid over the ground toward white: the original's flash
+ * lifts sand a quarter as much as grass, as a blend to white does. */
+#define FX_GLOW_GROUND    45    /* the fitted grass's brightness */
+
+/* A body's bloom: FX_BLOOM_RISE px over its outline's middle, to the outline
+ * up to VERPILL's size, wider and flatter past it as ARACASTL's (captures). */
+#define FX_BLOOM_RISE      22
+#define FX_BLOOM_FIT_W     40
+#define FX_BLOOM_FIT_H     41
+#define FX_BLOOM_WIDEN16   26
+#define FX_BLOOM_TALLEN16  6
+/* No larger than ARACASTL's, the largest body measured. */
+#define FX_BLOOM_MAX_W     117
+#define FX_BLOOM_MAX_H     101
+
+static int32_t unit_fx_height(const GameWorld *w, int32_t x, int32_t y, float alt);
+
+static int lightmap_glow(const char *v) {
+    if (!v) return UNIT_GLOW_NONE;
+    if (tak_stricmp(v, "small") == 0) return UNIT_GLOW_SMALL;
+    if (tak_stricmp(v, "medium") == 0) return UNIT_GLOW_MEDIUM;
+    if (tak_stricmp(v, "large") == 0) return UNIT_GLOW_LARGE;
+    return UNIT_GLOW_NONE;
+}
+
+/* The halo's middle lift `age` ticks in, `root16` sixteenths of the
+ * Wisp's. */
+static int glow_alpha(int age, int root16) {
+    const int f = age / 2;
+    if (age < 0 || f >= FX_GLOW_END_F) return 0;
+    int lift;
+    if (f == 0) lift = FX_GLOW_FIRST;
+    else if (f <= FX_GLOW_HOLD_F)
+        lift = FX_GLOW_PEAK - (FX_GLOW_PEAK - FX_GLOW_PEAK_LAST) * (f - 1) / (FX_GLOW_HOLD_F - 1);
+    else lift = FX_GLOW_PEAK_LAST * (FX_GLOW_END_F - f) / (FX_GLOW_END_F - FX_GLOW_HOLD_F);
+    return lift * root16 / 16;
+}
+
+/* Its 10% reach `age` ticks in, 256ths of frame 1's, across (axis 0) or
+ * down: wider on frame 0, then drawing in, across faster, as the Wisp's. */
+static int glow_reach256(int age, int axis) {
+    const int f = age / 2;
+    if (f == 0) return axis ? 268 : 276;
+    const int k = 256 - (f > 0 ? f - 1 : 0) * (axis ? FX_GLOW_DRAW_Y256 : FX_GLOW_DRAW_X256);
+    return k > 80 ? k : 80;
+}
+
+/* The halo's falloff: a bell, e to the -2.3026 r2, 0.1 at r = 1, the 10%
+ * reach. A short series of a 16th of it, raised to the 16th, so no libm. */
+static float glow_falloff(float r2) {
+    const float y = 2.3026f * r2 / 16.0f;
+    float v = 1.0f - y + y * y * 0.5f - y * y * y / 6.0f;
+    if (!(v > 0.0f)) return 0.0f;
+    v *= v; v *= v; v *= v; v *= v;
+    return v;
+}
+
+/* A flash's lift for a size of size16 sixteenths of the Wisp's, brighter
+ * by the root of the size, as VERPILL's against the Wisp's. */
+static int glow_root16(int size16) {
+    return (int)(4.0f * sqrtf((float)size16) + 0.5f);
+}
+
+/* A flash with a 10% reach of half_w by half_h px and a lift of root16
+ * sixteenths of the Wisp's. */
+static ProjectileEffect *spawn_glow(int half_w, int half_h, int root16, int flat,
+                                    int32_t x, int32_t y, int32_t height) {
+    if (half_w <= 0 || half_h <= 0 || root16 <= 0) return NULL;
+    ProjectileEffect *e = proj_effect_slot();
+    if (!e) return NULL;
+    e->world_x = x;
+    e->world_y = y;
+    e->height = height;
+    e->sprite_idx = -1;
+    e->life_ticks = FX_GLOW_TICKS;
+    e->glow_w = (uint8_t)(half_w < 255 ? half_w : 255);
+    e->glow_h = (uint8_t)(half_h < 255 ? half_h : 255);
+    e->glow_root16 = (uint8_t)(root16 < 255 ? root16 : 255);
+    e->glow_flat = (uint8_t)flat;
+    e->alive = 1;
+    return e;
+}
+
+/* A lit weapon's flash, on the ground or the sea under the burst, or at
+ * the burst's height when in_air: the unit struck or dying has flight_alt. */
+static void spawn_lightmap_glow(int size, int32_t x, int32_t y, int in_air,
+                                int32_t air_height) {
+    if (size <= UNIT_GLOW_NONE || size > UNIT_GLOW_LARGE) return;
+    const int w = FX_GLOW_REACH_X * k_glow_lightmap16[size] / 16;
+    ProjectileEffect *e =
+        spawn_glow(w, w * FX_GLOW_ASPECT16 / 16, k_glow_lightmap_root16[size], 0, x, y,
+                   in_air ? air_height : unit_fx_height(World_Get(), x, y, 0.0f));
+    /* Under the burst's picture, which shows whole over it in the original. */
+    if (e) e->under = 1;
+}
+
+/* Fitted to captures of the original's TARHEL casting: added at full
+ * strength, the sheet's own size. */
+#define NIMBUS_SCALE16 16   /* the sheet's own size */
+#define NIMBUS_ADD     1    /* light, drawn added */
+#define NIMBUS_ALPHA   255
+
+/* A nimbus weapon's cast plays the caster's side sheet once, by its
+ * holds, lying on the ground by its hot spot under the caster. */
+static void spawn_nimbus(const Unit *u, const UnitWeapon *wp) {
+    if (!u || !wp || !wp->nimbus) return;
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    const TakSideInfo *side = d ? Sides_Get(Sides_FindByPrefix(d->side)) : NULL;
+    if (!side || !side->nimbus[0]) return;
+    int sprite = proj_sprite_index(side->nimbus, side->nimbus);
+    int ticks = sprite >= 0 ? sheet_ticks(sprite) : 0;
+    if (ticks <= 0) return;
+    ProjectileEffect *e = proj_effect_slot();
+    if (!e) return;
+    e->world_x = u->world_x;
+    e->world_y = u->world_y;
+    e->height = unit_fx_height(World_Get(), u->world_x, u->world_y, 0.0f);
+    e->sprite_idx = (int16_t)sprite;
+    e->life_ticks = (uint16_t)(ticks < 0xffff ? ticks : 0xffff);
+    e->sheet_timed = 1;
+    e->ground = 1;
+    e->owner = (int16_t)(u - g_units);
+    e->follow_id = u->stable_id;
+    e->alive = 1;
+}
+
+/* The circle follows its caster's ground point, as in the original. A
+ * caster gone or dying leaves it where it last stood (inferred). */
+static void nimbus_follow(ProjectileEffect *e) {
+    const Unit *u = e->owner >= 0 && e->owner < g_unit_count ? &g_units[e->owner] : NULL;
+    if (!u || u->stable_id != e->follow_id || u->alive != UNIT_ALIVE_ACTIVE) {
+        e->follow_id = 0;
+        return;
+    }
+    e->world_x = u->world_x;
+    e->world_y = u->world_y;
+    e->height = unit_fx_height(World_Get(), u->world_x, u->world_y, 0.0f);
 }
 
 /* Engine gravity is 0x1fdb in 16.16 per legacy tick (legacy:224904);
@@ -1250,15 +1895,24 @@ static float projectile_launch_pitch(float speed_ppt, float run,
     return tak_atanf(lob_preferred ? (k + root) : (k - root));
 }
 
-/* Where a unit stands: the ground, the sea over it for a floater or a
- * flyer, and its altitude on top. The original keeps this on the unit
- * (unit+0x6c), and holds a flyer cruisealt over the higher of the
- * ground and the sea (legacy:190499-190507). */
+/* A floater, or a building whose yard has no ground cell, which the
+ * original puts up at its waterline (legacy:218971-218975, called at
+ * creation from legacy:219464-219481). */
+static int def_rides_sea(const UnitDef *d) {
+    return d && (d->floater || d->yard_floats);
+}
+
+/* Where a unit stands: the ground, the sea over it for a floater, a
+ * flyer or a hover that is not upright, and its altitude on top. The
+ * original keeps this on the unit (unit+0x6c), and holds a flyer cruisealt
+ * over the higher of the ground and the sea (legacy:190499-190507,
+ * legacy:234194-234212). */
 static float unit_base_height(const GameWorld *w, const Unit *v) {
     if (!w || !v) return 0.0f;
     float g = (float)Terrain_SampleHeight(w, v->world_x, v->world_y);
     const UnitDef *d = Units_GetDef(v->def_idx);
-    if (d && (d->floater || d->can_fly) && (float)w->water_height > g)
+    if (d && (def_rides_sea(d) || d->can_fly || (d->can_hover && !d->upright)) &&
+        (float)w->water_height > g)
         g = (float)w->water_height;
     return g + v->flight_alt;
 }
@@ -1275,21 +1929,70 @@ static float unit_air_alt(const GameWorld *w, const Unit *u) {
     return u->flight_alt + lift;
 }
 
-/* A floater, or an upright unit that hovers, rides its waterline under
- * the sea and never under the ground (legacy:234287-234330,
- * legacy:184112-184122). Drawing only. */
-static float unit_float_lift(const GameWorld *w, const Unit *u) {
-    const UnitDef *d = Units_GetDef(u->def_idx);
+/* How far a def at (x, y) rides over the ground: its waterline under
+ * the sea, or the surface for a hover neither upright nor a floater,
+ * never under the ground (legacy:234194-234330, legacy:184112-184122). */
+static float def_float_lift(const GameWorld *w, const UnitDef *d,
+                            int32_t x, int32_t y) {
     if (!w || !d || w->water_height <= 0) return 0.0f;
-    if (!(d->upright ? d->can_hover : d->floater)) return 0.0f;
-    int g = Terrain_SampleHeight(w, u->world_x, u->world_y);
-    int line = w->water_height - (int)d->waterline;
+    int line;
+    if (d->upright ? d->can_hover : def_rides_sea(d))
+        line = w->water_height - (int)d->waterline;
+    else if (d->can_hover && !d->can_fly)
+        line = w->water_height;
+    else
+        return 0.0f;
+    int g = Terrain_SampleHeight(w, x, y);
     return line > g ? (float)(line - g) : 0.0f;
 }
 
 float Units_DrawnAlt(const GameWorld *w, const Unit *u) {
     if (!u) return 0.0f;
-    return unit_air_alt(w, u) + unit_float_lift(w, u);
+    return unit_air_alt(w, u) +
+           def_float_lift(w, Units_GetDef(u->def_idx), u->world_x, u->world_y);
+}
+
+static void unit_occ_fp(const Unit *u, int *fx, int *fz);
+
+/* A unit on the ground with every cell of its footprint on a road, the
+ * map's mark in the feature layer (legacy:220207-220234, legacy:225027). */
+static int unit_on_road(const GameWorld *w, const Unit *u) {
+    const TNTFile *t = w ? &w->tnt : NULL;
+    if (!t || !t->feature_layer || u->flying) return 0;
+    int fx, fz;
+    unit_occ_fp(u, &fx, &fz);
+    int x0 = Occ_TileOf(u->world_x - fx * 8), z0 = Occ_TileOf(u->world_y - fz * 8);
+    if (x0 < 0 || z0 < 0 || x0 + fx > t->width_tiles || z0 + fz > t->height_tiles)
+        return 0;
+    for (int z = z0; z < z0 + fz; z++)
+        for (int x = x0; x < x0 + fx; x++)
+            if (t->feature_layer[z * t->width_tiles + x] != TNT_CELL_ROAD) return 0;
+    return 1;
+}
+
+/* A unit standing lower than the sea (legacy:185197-185206). */
+static int unit_below_sea(const GameWorld *w, const Unit *u) {
+    if (!w || w->water_height <= 0) return 0;
+    float y = (float)Terrain_SampleHeight(w, u->world_x, u->world_y) +
+              Units_DrawnAlt(w, u);
+    return y < (float)w->water_height;
+}
+
+/* What the ground does to a walker's speed, acceleration, braking and
+ * turning: roadmultiplier on a road, else watermultiplier below the sea
+ * (legacy:183206-183224, legacy:183053-183160). */
+static float unit_ground_scale(const GameWorld *w, const Unit *u, const UnitDef *d) {
+    if (!w || !d || d->can_fly) return 1.0f;
+    float m = unit_on_road(w, u) ? d->road_multiplier
+            : unit_below_sea(w, u) ? d->water_multiplier : 1.0f;
+    return m > 0.0f ? m : 1.0f;
+}
+
+float Units_SiteHeight(const GameWorld *w, int def_idx, int32_t x, int32_t y) {
+    if (!w) return 0.0f;
+    const UnitDef *d = Units_GetDef(def_idx);
+    float g = (float)Terrain_SampleHeight(w, x, y);
+    return d && d->yard_floats ? g + def_float_lift(w, d, x, y) : g;
 }
 
 /* A ghost and a cloaked unit both draw in the original's translucent
@@ -1326,10 +2029,9 @@ static float shot_aim_height(const GameWorld *w, int32_t tx, int32_t ty,
 }
 
 /* Every shot but a remote effect or a wandering one meets what it
- * flies into (legacy:245377-245476). Dropped ordnance still hugs the
- * ground until its own fall lands (legacy:246794). */
+ * flies into (legacy:245377-245476). */
 static uint8_t weapon_path_flags(const UnitWeapon *w) {
-    if (!w || w->path_free || w->dropped) return 0;
+    if (!w || w->path_free) return 0;
     uint8_t f = UNIT_PROJ_PATH_TESTED;
     if (w->units_only)       f |= TAK_SHOT_UNITS_ONLY;
     if (w->ground_bounce)    f |= TAK_SHOT_GROUND_BOUNCE;
@@ -1342,6 +2044,7 @@ static void proj_note_source(int slot, const Unit *shooter, const UnitWeapon *wp
     const UnitDef *d = shooter ? Units_GetDef(shooter->def_idx) : NULL;
     g_proj_def[slot] = (int16_t)(d ? shooter->def_idx : -1);
     g_proj_wslot[slot] = -1;
+    g_proj_sid[slot] = shooter ? shooter->stable_id : 0;
     for (int k = 0; d && wp && k < 3; k++)
         if (wp == &d->weapons[k]) g_proj_wslot[slot] = (int8_t)k;
 }
@@ -1370,6 +2073,8 @@ static int spawn_projectile(int32_t x, int32_t y,
         slot = g_projectile_count++;
     }
     Projectile *p = &g_projectiles[slot];
+    int drop_frames = 0;
+    float line_ticks = -1.0f;   /* a shot sent along its 3D line: its time there */
     p->world_x = x;
     p->world_y = y;
     float dx = (float)(tx - x);
@@ -1426,12 +2131,15 @@ static int spawn_projectile(int32_t x, int32_t y,
     p->wander_seed = 0;
     p->wander_left = p->wander_turn = p->wander_every = 0;
     for (int k = 0; k < 3; k++) p->wander_art[k] = -1;
+    p->turn_rate = 0;
     p->path_flags = weapon_path_flags(source_weapon);
     p->blast_flags = 0;
     if (source_weapon && source_weapon->units_only) p->blast_flags |= UNIT_BLAST_UNITS_ONLY;
     if (source_weapon && source_weapon->fire_starter) p->blast_flags |= UNIT_BLAST_FIRE_STARTER;
     if (source_weapon && source_weapon->paralyzer) p->blast_flags |= UNIT_BLAST_PARALYZER;
     int meets = (p->path_flags & UNIT_PROJ_PATH_TESTED) != 0;
+    /* Only a Guided weapon's file gives one (parse_fbi). */
+    if (source_weapon) p->turn_rate = source_weapon->turn_rate;
 
     /* ── Art, arc and orientation ──────────────────────────────────
      * Legacy decomposes the launch velocity into a vertical term plus
@@ -1464,6 +2172,7 @@ static int spawn_projectile(int32_t x, int32_t y,
     p->height = (float)p->src_height + MUZZLE_H;
     Unit *shooter = (shooter_handle >= 0 && shooter_handle < g_unit_count)
                   ? &g_units[shooter_handle] : NULL;
+    g_proj_piece[slot] = -1;
     /* A shot leaves the QueryWeapon piece, a ballistic shell's arc is
      * solved from there (legacy:246594-246598, :249230-249245) and a
      * straight shot's line runs from there (legacy:246868-246881). A
@@ -1474,10 +2183,13 @@ static int spawn_projectile(int32_t x, int32_t y,
                      source_weapon < sd->weapons + sd->num_weapons)
                   ? (int)(source_weapon - sd->weapons) : 0;
         float mdx = 0.0f, mdy = 0.0f, mup = 0.0f;
-        if (unit_weapon_muzzle(shooter, wslot, &mdx, &mdy, &mup)) {
+        int32_t pc = -1;
+        if (unit_weapon_piece(shooter, wslot, &pc) &&
+            unit_piece_offset(shooter, pc, &mdx, &mdy, &mup)) {
             p->from_piece = 1;
+            g_proj_piece[slot] = pc;
             float base = (float)p->src_height;
-            if (sd && (sd->floater || sd->can_fly) &&
+            if (sd && (def_rides_sea(sd) || sd->can_fly) &&
                 lw->water_height > p->src_height)
                 base = (float)lw->water_height;
             float fx = (float)x + mdx, fy = (float)y + mdy;
@@ -1525,36 +2237,50 @@ static int spawn_projectile(int32_t x, int32_t y,
         p->spin_pitch   = (float)source_weapon->spin_pitch   * SPIN_TO_RAD;
         p->spin_heading = (float)source_weapon->spin_heading * SPIN_TO_RAD;
         p->spin_roll    = (float)source_weapon->spin_roll    * SPIN_TO_RAD;
-        if (source_weapon->is_gravity && p->speed_ppt > 0.0f) {
+        if (source_weapon->dropped && lw) {
+            /* Dropped ordnance leaves level, nose down, and falls. Its
+             * run across the ground is set so the fall ends on its aim,
+             * whatever its weaponvelocity (legacy:246799-246829). */
+            p->gravity_ppt2 =
+                projectile_gravity_ppt2(source_weapon->gravity_adjust);
+            float fall = p->height - shot_aim_height(lw, tx, ty, target_handle);
+            drop_frames = fall > 0.0f
+                        ? (int)sqrtf(fall / (2.0f * p->gravity_ppt2)) : 0;
+            if (drop_frames < 1) drop_frames = 1;
+            p->speed_ppt = len / (float)(2 * drop_frames);
+            p->vel_up_ppt = 0.0f;
+            p->pitch = -1.57079633f;
+        } else if (source_weapon->is_gravity && p->speed_ppt > 0.0f) {
             p->gravity_ppt2 =
                 projectile_gravity_ppt2(source_weapon->gravity_adjust);
             float rise = 0.0f;
             if (lw) rise = shot_aim_height(lw, tx, ty, target_handle) - p->height;
-            if (source_weapon->dropped) {
-                /* Dropped ordnance keeps the carrier's horizontal run
-                 * and simply falls (legacy:246794). */
-                p->pitch = 0.0f;
-            } else {
-                p->pitch = projectile_launch_pitch(p->speed_ppt, len, rise,
-                                                   p->gravity_ppt2,
-                                                   source_weapon->lob_preferred);
-                float cp = tak_cosf(p->pitch);
-                p->vel_up_ppt = p->speed_ppt * tak_sinf(p->pitch);
-                /* The horizontal term shrinks with pitch, which is what
-                 * stretches a lobbed shot's flight time. */
-                p->speed_ppt  = p->speed_ppt * (cp > 0.05f ? cp : 0.05f);
-            }
-        } else if (meets && lw && p->speed_ppt > 0.0f && len >= 1.0f) {
+            p->pitch = projectile_launch_pitch(p->speed_ppt, len, rise,
+                                               p->gravity_ppt2,
+                                               source_weapon->lob_preferred);
+            float cp = tak_cosf(p->pitch);
+            p->vel_up_ppt = p->speed_ppt * tak_sinf(p->pitch);
+            /* The horizontal term shrinks with pitch, which is what
+             * stretches a lobbed shot's flight time. */
+            p->speed_ppt  = p->speed_ppt * (cp > 0.05f ? cp : 0.05f);
+        } else if (meets && lw && p->speed_ppt > 0.0f &&
+                   (len >= 1.0f || source_weapon->los_kind == 2 ||
+                    p->turn_rate)) {
             /* Any other shot flies straight from the muzzle to the point
              * it aims at (legacy:246851-246866). */
             float rise = shot_aim_height(lw, tx, ty, target_handle) - p->height;
-            if (p->mind_control) {
+            float line = sqrtf(len * len + rise * rise);
+            if ((p->mind_control || source_weapon->los_kind == 2 ||
+                 p->turn_rate) && line >= 1.0f) {
                 /* weaponvelocity along the line, so a steep shot crosses
-                 * the ground slower (legacy:246885-246892). */
-                float line = sqrtf(len * len + rise * rise);
+                 * the ground slower (legacy:246885-246892). A flame's
+                 * front too, which may fall straight down. */
+                /* A guided shot leaves along its line too, straight up or
+                 * down at a target overhead. */
+                line_ticks = line / p->speed_ppt;
                 p->vel_up_ppt = rise * p->speed_ppt / line;
                 p->speed_ppt  = p->speed_ppt * len / line;
-            } else {
+            } else if (len >= 1.0f) {
                 p->vel_up_ppt = rise * p->speed_ppt / len;
             }
             if (p->spin_pitch == 0.0f && p->spin_heading == 0.0f &&
@@ -1565,9 +2291,12 @@ static int spawn_projectile(int32_t x, int32_t y,
 
     /* TTL = 1.5× the time to traverse the initial distance, so a
      * projectile whose target dodges out of the way still despawns. */
-    int ttl = (int)(len / (p->speed_ppt > 0 ? p->speed_ppt : 1) * 1.5f);
+    int ttl = (int)((line_ticks >= 0.0f ? line_ticks
+                     : len / (p->speed_ppt > 0 ? p->speed_ppt : 1)) * 1.5f);
     if (ttl < 30) ttl = 30;
     if (ttl > 1200) ttl = 1200;   /* slow weapons at long range */
+    /* A dropped shot lives through its fall, however short its run. */
+    if (ttl < 3 * drop_frames) ttl = 3 * drop_frames;
     if (p->mind_control && source_weapon && p->speed_ppt > 0.0f) {
         /* Its range over its speed across the ground in 30 Hz frames,
          * and one more, each frame two ticks (legacy:246919-246922). */
@@ -1620,18 +2349,11 @@ static int projectile_base_damage_for_unit(const Projectile *p,
  * player recorded on the victim and the unit through its own pointer,
  * so a shot still in the air when its archer fell pays its player
  * (legacy:227300-227327). */
-static void credit_kill(int shooter_handle, int killer_player, const Unit *victim) {
-    if (!victim) return;
-    if (killer_player < 1 || killer_player > TAK_MAX_PLAYERS) return;
+static void credit_kill_tally(Unit *shooter, int killer_player, const Unit *victim) {
     if (victim->player_id == killer_player) return;
-    Unit *shooter = NULL;
-    if (shooter_handle >= 0 && shooter_handle < g_unit_count &&
-        g_units[shooter_handle].alive == 1 &&
-        g_units[shooter_handle].player_id == killer_player)
-        shooter = &g_units[shooter_handle];
-    if (shooter) TAK_AI_NotifyDamage((int)(victim - g_units), shooter_handle);
     const UnitDef *vdef = Units_GetDef(victim->def_idx);
     if (!vdef) return;
+    MapScenario_NoteKill(killer_player, victim->def_idx);
     /* An unfinished victim earns nothing: no rank, no tally, and no
      * kill, score or bounty for the player (legacy:227307-227326). */
     if (victim->under_construction) return;
@@ -1649,6 +2371,27 @@ static void credit_kill(int shooter_handle, int killer_player, const Unit *victi
     BattleRecord_Kill(killer_player, shooter, victim);
     if (vdef->mogrium_bounty > 0.0f)
         Economy_EarnBounty(&world->economy, killer_player, vdef->mogrium_bounty);
+}
+
+static void credit_kill(int shooter_handle, int killer_player, const Unit *victim) {
+    if (!victim) return;
+    if (killer_player < 1 || killer_player > TAK_MAX_PLAYERS) return;
+    if (victim->player_id == killer_player) return;
+    Unit *shooter = NULL;
+    if (shooter_handle >= 0 && shooter_handle < g_unit_count &&
+        g_units[shooter_handle].alive == 1 &&
+        g_units[shooter_handle].player_id == killer_player)
+        shooter = &g_units[shooter_handle];
+    if (shooter) TAK_AI_NotifyDamage((int)(victim - g_units), shooter_handle);
+    credit_kill_tally(shooter, killer_player, victim);
+    /* Whoever sinks a transport has killed what it carries, the death
+     * passing the killer on (legacy:227218-227224, legacy:227300-227327). */
+    int v = (int)(victim - g_units);
+    for (int i = 0; victim->cargo_count > 0 && i < g_unit_count; i++) {
+        const Unit *c = &g_units[i];
+        if (c->alive == UNIT_ALIVE_TRANSPORTED && c->carried_by == v)
+            credit_kill_tally(shooter, killer_player, c);
+    }
 }
 
 static void unit_post_take(Unit *u, const UnitDef *d);
@@ -1706,6 +2449,250 @@ int Units_CanAnswer(int victim, int shooter) {
     return unit_would_answer(v, s);
 }
 
+/* An attack or a patrol's pick, on an enemy. */
+static int unit_in_fight(const Unit *u) {
+    return u->target >= 0 && u->target < g_unit_count &&
+           (u->cmd_kind == UNIT_CMD_ATTACK || u->cmd_kind == UNIT_CMD_PATROL) &&
+           unit_players_are_enemies(u->player_id, g_units[u->target].player_id);
+}
+
+/* What the weapon in hand took for itself, or -1: on a move order
+ * (legacy:10354-10356, legacy:19247-19285), or in a fight while its
+ * target is out of reach and something hits it (legacy:15187-15215). */
+static int unit_pass_target(const Unit *u) {
+    if (u->pass_id == 0 || (u->cmd_kind != UNIT_CMD_MOVE && !unit_in_fight(u)))
+        return -1;
+    return Units_FindByStableId(u->pass_id);
+}
+
+/* What the weapon in hand fires at: what it took for itself, or the
+ * unit's own target. */
+static int unit_fire_target(const Unit *u) {
+    int pt = unit_pass_target(u);
+    return pt >= 0 ? pt : u->target;
+}
+
+static int unit_pass_slot(const Unit *u, const UnitDef *d) {
+    int slot = u->weapon_slot;
+    return slot >= 0 && slot < d->num_weapons ? slot : 0;
+}
+
+/* A weapon keeps what it took while it can still take it, in reach
+ * or not (legacy:19262-19284). */
+static int unit_slot_holds(const Unit *u, const UnitDef *d, int slot,
+                           const Unit *t) {
+    const UnitWeapon *wp = &d->weapons[slot];
+    if (t->alive != UNIT_ALIVE_ACTIVE ||
+        !unit_players_are_enemies(u->player_id, t->player_id) ||
+        Units_HoldsFireOn(u->player_id, t->player_id) ||
+        !weapon_can_target_unit(wp, t) || weapon_scan_skips(wp, t) ||
+        !unit_can_see_target(u, t))
+        return 0;
+    const UnitDef *td = Units_GetDef(t->def_idx);
+    return weapon_damage_for_category(wp, td ? td->damage_category : "") > 0;
+}
+
+static int unit_pass_holds(const Unit *u, const UnitDef *d, const Unit *t) {
+    return unit_slot_holds(u, d, unit_pass_slot(u, d), t);
+}
+
+/* Live built units per side, counted at the top of the combat tick. */
+static int g_side_live[TAK_MAX_PLAYERS + 1];
+
+/* The original visits units_per_side / 30 + 1 of a side's units a
+ * frame, round and round, so a small side looks every frame
+ * (legacy:18985-18996). */
+static int unit_pass_turn(const Unit *u) {
+    /* The seat's limit, a mission's maxunits included: the original
+     * reads the one field both set (legacy:131549, legacy:168656). */
+    int cap = Units_SeatUnitCap();
+    if (cap <= 0) cap = TAK_UNITS_PER_SIDE_DEFAULT;
+    int per_frame = cap / 30 + 1;
+    int live = u->player_id <= TAK_MAX_PLAYERS ? g_side_live[u->player_id] : 0;
+    uint32_t frames = live > per_frame ? (uint32_t)((live + per_frame - 1) / per_frame) : 1u;
+    return (g_sim_tick + u->stable_id) % (2u * frames) == 0u;
+}
+
+/* A ranged weapon takes only what it reaches, a blade anything inside
+ * its range key (legacy:21113-21118, legacy:21141-21144). */
+static int unit_slot_search(const Unit *u, int i, const UnitDef *d, int slot) {
+    const UnitWeapon *wp = &d->weapons[slot];
+    int64_t radius = weapon_is_melee(wp) ? wp->range : weapon_effective_range(wp);
+    return d->fire_at_will_random ? ugrid_random_enemy(u, i, radius, wp)
+                                  : ugrid_nearest_enemy(u, i, radius, wp);
+}
+
+/* With fire on, a weapon with nothing it holds looks once on its turn.
+ * Hold fire drops what it held (legacy:9820-9846). */
+static void unit_pass_tick(Unit *u, int i, const UnitDef *d) {
+    int fight = unit_in_fight(u);
+    if ((u->cmd_kind != UNIT_CMD_MOVE && !fight) || d->num_weapons <= 0 ||
+        u->aggro_mode == UNIT_AGGRO_PASSIVE) {
+        u->pass_id = 0;
+        return;
+    }
+    int t = unit_pass_target(u);
+    if (t < 0 || !unit_pass_holds(u, d, &g_units[t])) u->pass_id = 0;
+    /* The fight takes its weapon back once its target is in reach
+     * (legacy:11137-11141). */
+    if (fight) {
+        if (u->pass_id &&
+            unit_weapon_reaches(u, d, unit_pass_slot(u, d), &g_units[u->target]))
+            u->pass_id = 0;
+        return;
+    }
+    if (u->pass_id != 0 || u->target >= 0) return;
+    if (d->weapons[unit_pass_slot(u, d)].drop_key || !unit_pass_turn(u)) return;
+    int pick = unit_slot_search(u, i, d, unit_pass_slot(u, d));
+    if (pick >= 0) u->pass_id = g_units[pick].stable_id;
+}
+
+/* Without weaponswitching a unit fires every weapon, each at a target of
+ * its own. With it only the weapon picked fires (legacy:226586-226598,
+ * legacy:233882-233896). */
+static int unit_fires_all(const UnitDef *d) {
+    return d->num_weapons > 1 && !(d->cap_flags & UNIT_CAP_W_SWITCH);
+}
+
+/* What weapon slot fires at: the one in hand at the unit's target or
+ * what it took on the way, any other at what it took for itself. */
+static int unit_slot_target(const Unit *u, const UnitDef *d, int slot) {
+    if (slot == unit_pass_slot(u, d)) return unit_fire_target(u);
+    if (slot < 0 || slot >= 3 || !u->slot_id[slot] || !unit_fires_all(d))
+        return -1;
+    return Units_FindByStableId(u->slot_id[slot]);
+}
+
+/* The other weapons keep what they took and look on the unit's turn
+ * with fire on, a dropped one never (legacy:19247-19285, hold fire
+ * legacy:9820-9846). A structure's attack arms them all (legacy:9141-9158). */
+static void unit_slots_tick(Unit *u, int i, const UnitDef *d) {
+    int hand = unit_pass_slot(u, d);
+    /* A structure's attack takes no heed of the fire order (legacy:9092-9158). */
+    int armed = d->bmcode == 0 && u->cmd_kind == UNIT_CMD_ATTACK &&
+                u->target >= 0 && u->target < g_unit_count;
+    int all = unit_fires_all(d) &&
+              (u->aggro_mode != UNIT_AGGRO_PASSIVE || (armed && u->attack_explicit));
+    /* Standing by, building, or a structure in its attack, a weapon lets go
+     * of what it no longer reaches (legacy:9166-9213, callers at legacy:9135,
+     * 9228, 9312, 9855), there every 7 to 22 frames, here every 30 ticks. */
+    int idle = (u->cmd_kind == UNIT_CMD_NONE || u->cmd_kind == UNIT_CMD_BUILD ||
+                u->cmd_kind == UNIT_CMD_REPAIR || u->cmd_kind == UNIT_CMD_RECLAIM ||
+                d->bmcode == 0) &&
+               (g_sim_tick + u->stable_id) % 30u == 0u;
+    int turn = -1;
+    for (int s = 0; s < 3; s++) {
+        if (!all || s == hand || s >= d->num_weapons) {
+            u->slot_id[s] = 0;
+            continue;
+        }
+        if (u->slot_id[s]) {
+            int t = Units_FindByStableId(u->slot_id[s]);
+            if (t < 0 || !unit_slot_holds(u, d, s, &g_units[t]) ||
+                (idle && !unit_weapon_reaches(u, d, s, &g_units[t])))
+                u->slot_id[s] = 0;
+        }
+        if (armed && unit_slot_holds(u, d, s, &g_units[u->target])) {
+            u->slot_id[s] = g_units[u->target].stable_id;
+            continue;
+        }
+        if (u->aggro_mode == UNIT_AGGRO_PASSIVE) {
+            u->slot_id[s] = 0;
+            continue;
+        }
+        if (u->slot_id[s] || d->weapons[s].drop_key ||
+            u->anim_state == UNIT_ANIM_BUILDING)
+            continue;
+        if (turn < 0) turn = unit_pass_turn(u);
+        if (!turn) continue;
+        int pick = unit_slot_search(u, i, d, s);
+        if (pick >= 0) u->slot_id[s] = g_units[pick].stable_id;
+    }
+}
+
+/* Hit, each of those weapons takes the shooter if it reaches it and
+ * reaches nothing it holds (legacy:15187-15215). */
+static void unit_slots_answer(Unit *u, const Unit *shooter) {
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!d || !unit_fires_all(d) || u->aggro_mode == UNIT_AGGRO_PASSIVE) return;
+    int hand = unit_pass_slot(u, d);
+    for (int s = 0; s < d->num_weapons && s < 3; s++) {
+        if (s == hand || !unit_slot_holds(u, d, s, shooter) ||
+            !unit_weapon_reaches(u, d, s, shooter))
+            continue;
+        int t = u->slot_id[s] ? Units_FindByStableId(u->slot_id[s]) : -1;
+        if (t >= 0 && unit_slot_holds(u, d, s, &g_units[t]) &&
+            unit_weapon_reaches(u, d, s, &g_units[t]))
+            continue;
+        u->slot_id[s] = shooter->stable_id;
+    }
+}
+
+/* Hit on a move order or in a fight, the weapon in hand takes the
+ * shooter if it reaches it and reaches nothing it holds
+ * (legacy:15187-15215). */
+static void unit_pass_answer(Unit *u, const Unit *shooter) {
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!d || d->num_weapons <= 0 || u->aggro_mode == UNIT_AGGRO_PASSIVE ||
+        (u->target >= 0 && !unit_in_fight(u)))
+        return;
+    int slot = unit_pass_slot(u, d);
+    if (!weapon_can_target_unit(&d->weapons[slot], shooter) ||
+        !unit_weapon_reaches(u, d, slot, shooter))
+        return;
+    if (u->target >= 0 && unit_weapon_reaches(u, d, slot, &g_units[u->target]))
+        return;
+    int t = unit_pass_target(u);
+    if (t >= 0 && unit_pass_holds(u, d, &g_units[t]) &&
+        unit_weapon_reaches(u, d, slot, &g_units[t]))
+        return;
+    u->pass_id = shooter->stable_id;
+}
+
+static int unit_attack_own(const Unit *u);
+
+/* D-048, ours: a flyer hitting a ground unit draws the ranged units of
+ * its side and its allies near it that reach it and are in a fight of
+ * their own, which the switch makes a fight it picked. */
+#define UNIT_ALLY_ANSWER_PX 640
+static void unit_allies_answer_flyer(const Unit *victim, int shooter_handle) {
+    const Unit *shooter = &g_units[shooter_handle];
+    static int cand[512];
+    int n = ugrid_candidates(shooter->world_x - UNIT_ALLY_ANSWER_PX,
+                             shooter->world_y - UNIT_ALLY_ANSWER_PX,
+                             shooter->world_x + UNIT_ALLY_ANSWER_PX,
+                             shooter->world_y + UNIT_ALLY_ANSWER_PX,
+                             cand, (int)(sizeof(cand) / sizeof(cand[0])));
+    int all = n < 0;
+    int count = all ? g_unit_count : n;
+    for (int k = 0; k < count; k++) {
+        int j = all ? k : cand[k];
+        Unit *u = &g_units[j];
+        int64_t dx = (int64_t)u->world_x - shooter->world_x;
+        int64_t dy = (int64_t)u->world_y - shooter->world_y;
+        if (dx * dx + dy * dy > (int64_t)UNIT_ALLY_ANSWER_PX * UNIT_ALLY_ANSWER_PX)
+            continue;
+        if (u == victim || u->alive != UNIT_ALIVE_ACTIVE || u->under_construction ||
+            u->aggro_mode == UNIT_AGGRO_PASSIVE || !unit_attack_own(u) ||
+            !unit_in_fight(u) || g_units[u->target].flying || u->target == shooter_handle ||
+            unit_players_are_enemies(u->player_id, victim->player_id) ||
+            !unit_players_are_enemies(u->player_id, shooter->player_id))
+            continue;
+        const UnitDef *d = Units_GetDef(u->def_idx);
+        if (!d || d->num_weapons <= 0) continue;
+        int slot = unit_pass_slot(u, d);
+        if (weapon_is_melee(&d->weapons[slot]) ||
+            !unit_slot_holds(u, d, slot, shooter) ||
+            !unit_weapon_reaches(u, d, slot, shooter))
+            continue;
+        u->target = (int16_t)shooter_handle;
+        u->attack_explicit = 0;
+        u->pass_id = 0;
+        unit_post_take(u, d);
+        unit_clear_path(u);
+    }
+}
+
 /* Return fire: a damaged unit with no current target engages its
  * attacker (legacy on-hit acquisition, legacy:15066-15230). Passive
  * holds; explicit orders (MOVE/BUILD/attack-ground/...) are not
@@ -1727,7 +2714,20 @@ static void unit_on_damaged(Unit *victim, int shooter_handle) {
         victim->skip_until = 0;
     }
     TAK_AI_NotifyDamage((int)(victim - g_units), shooter_handle);
-    if (victim->target >= 0) return;
+    /* A strategic seat does not answer a neutral seat's blows
+     * (legacy:15101-15103, legacy:177742). */
+    if (Units_HoldsFireOn(victim->player_id, shooter->player_id) &&
+        unit_mission_seat_plans(victim->player_id)) return;
+    unit_slots_answer(victim, shooter);
+    if (shooter->flying && !victim->flying) unit_allies_answer_flyer(victim, shooter_handle);
+    if (victim->cmd_kind == UNIT_CMD_MOVE) {
+        unit_pass_answer(victim, shooter);
+        return;
+    }
+    if (victim->target >= 0) {
+        if (unit_in_fight(victim)) unit_pass_answer(victim, shooter);
+        return;
+    }
     if (victim->cmd_kind != UNIT_CMD_NONE &&
         victim->cmd_kind != UNIT_CMD_PATROL) return;
     if (!unit_would_answer(victim, shooter)) return;
@@ -1743,11 +2743,12 @@ static void unit_on_damaged(Unit *victim, int shooter_handle) {
 }
 
 /* A positional sound plays only where the local player can see: with
- * line of sight on, the cell must be lit (legacy:221160-221176). */
-static int sound_pos_audible(const GameWorld *world, int32_t x, int32_t y) {
+ * line of sight on, the cell its point projects to must be lit
+ * (legacy:221160-221176). */
+static int sound_pos_audible(const GameWorld *world, int32_t x, int32_t y, int32_t h) {
     if (!world) return 1;
     if (!world->cfg.line_of_sight) return 1;
-    return Fog_IsVisible(world, x, y);
+    return Fog_SeatSeesPoint(world, Fog_Viewer(), x, y, h);
 }
 
 /* Shots that come down on water without striking a unit take the
@@ -1766,7 +2767,8 @@ static int impact_in_water(const GameWorld *world, int32_t x, int32_t y) {
 static void play_projectile_hit_sound(const Projectile *p, const Unit *victim) {
     const GameWorld *world = World_Get();
     if (!world || !p) return;
-    if (!sound_pos_audible(world, p->world_x, p->world_y)) return;
+    if (!sound_pos_audible(world, p->world_x, p->world_y, (int32_t)floorf(p->height)))
+        return;
     if (!victim && impact_in_water(world, p->world_x, p->world_y)) {
         if (p->water_sound[0]) {
             GameSound_PlayWorldWav(p->water_sound, 4, p->world_x, p->world_y,
@@ -1788,70 +2790,37 @@ static void play_projectile_hit_sound(const Projectile *p, const Unit *victim) {
     }
 }
 
-/* Alarm cues for the local player (legacy:15218-15235). A unit of the
- * viewer hit by another player raises the kingdom's underattack_sound
- * from sidedata, held off for underattack_delay seconds after each
- * play (legacy:221298-221325). A commander raises AlarmMon instead,
- * fifteen seconds apart, selected or not (legacy:221328-221340). A
- * selected unit stays quiet: the player is looking at it. */
-static uint32_t g_sound_tick;             /* advances once per Units_TickEngines */
-static uint32_t g_alarm_next_tick;        /* side alarm may play again at this tick */
-static uint32_t g_alarm_mon_next_tick;
-static int      g_alarm_side_loaded = -1; /* TakSide the cached sidedata row is for */
-static char     g_alarm_wav[32];
-static uint32_t g_alarm_delay_ticks = 30 * 60;
+/* Alarm cues for the local player (legacy:15223-15234). A commander
+ * of the viewer hit by another player raises AlarmMon, at most once in
+ * fifteen seconds, on screen or off (legacy:221328-221340). Any other
+ * unit raises the underattack_sound of its own side's sidedata while it
+ * is off screen, at most once in that side's underattack_delay seconds
+ * (legacy:221298-221325). Both timers run on the clock, as the
+ * original's do, not on battle ticks (legacy:221306, legacy:221333). */
+static uint64_t g_alarm_next_ms;
+static uint64_t g_alarm_mon_next_ms;
 
-static void copy_bounded(char *dst, size_t cap, const char *src);
-
-static void load_side_alarm(int side) {
-    g_alarm_side_loaded = side;
-    g_alarm_wav[0] = '\0';
-    g_alarm_delay_ticks = 30 * 60;
-    static const char *const paths[] = {
-        "data/gamedata/sidedata.tdf", "gamedata/sidedata.tdf"
-    };
-    for (int p = 0; p < 2; p++) {
-        TDFFile *tdf = TDF_Open(paths[p]);
-        if (!tdf) continue;
-        if (TDF_Load(tdf) != 0) { TDF_Close(tdf); continue; }
-        char section[16];
-        snprintf(section, sizeof(section), "SIDE%d", side);
-        if (TDF_PushSection(tdf, section) == 0) {
-            copy_bounded(g_alarm_wav, sizeof(g_alarm_wav),
-                         TDF_ReadString(tdf, "underattack_sound", ""));
-            float delay = TDF_ReadFloat(tdf, "underattack_delay", 30.0f);
-            if (delay < 0.0f) delay = 0.0f;
-            g_alarm_delay_ticks = (uint32_t)(delay * 60.0f + 0.5f);
-            TDF_PopSection(tdf);
-        }
-        TDF_Close(tdf);
-        return;
-    }
-}
-
-/* Bodies follow the selection state they read. */
-static int  unit_is_selected(const Unit *u);
+static int unit_on_screen(const GameWorld *w, const Unit *u);
 static void unit_alarm_on_damage(const Unit *victim, int shooter_handle);
 
 static void unit_alarm_on_damage_impl(const Unit *victim, int shooter_handle) {
-    if (!victim || victim->player_id != 1) return;
+    if (!victim || (int)victim->player_id != Units_LocalPlayer()) return;
     if (shooter_handle < 0 || shooter_handle >= g_unit_count) return;
     if (g_units[shooter_handle].player_id == victim->player_id) return;
     const UnitDef *d = Units_GetDef(victim->def_idx);
+    const uint64_t now = SDL_GetTicks64();
     if (d && d->commander) {
-        if (g_sound_tick < g_alarm_mon_next_tick) return;
-        g_alarm_mon_next_tick = g_sound_tick + 15 * 60;
+        if (now < g_alarm_mon_next_ms) return;
+        g_alarm_mon_next_ms = now + 15000;
         GameSound_PlayUI("AlarmMon");
         return;
     }
-    if (unit_is_selected(victim)) return;
-    const GameWorld *world = World_Get();
-    int side = world ? Units_PlayerSide(Units_LocalPlayer()) : 0;
-    if (side != g_alarm_side_loaded) load_side_alarm(side);
-    if (!g_alarm_wav[0]) return;
-    if (g_sound_tick < g_alarm_next_tick) return;
-    g_alarm_next_tick = g_sound_tick + g_alarm_delay_ticks;
-    GameSound_PlayUI(g_alarm_wav);
+    if (unit_on_screen(World_Get(), victim)) return;
+    const TakSideInfo *side = d ? Sides_Get(Sides_FindByPrefix(d->side)) : NULL;
+    if (!side || !side->underattack_sound[0]) return;
+    if (now < g_alarm_next_ms) return;
+    g_alarm_next_ms = now + (uint64_t)(side->underattack_delay * 1000.0f + 0.5f);
+    GameSound_PlayUI(side->underattack_sound);
 }
 
 int Units_CaptureThreshold(int veteran_level) {
@@ -1899,8 +2868,14 @@ int Units_Capture(int handle, int player_id) {
     nu->flight_alt = flight_alt;
     if (flying) occ_sync_mobile(made);
     /* The old unit leaves with no death script and no body: the
-     * original skips Killed for this removal (legacy:227130). */
+     * original skips Killed for this removal (legacy:227130). The
+     * removal is a kill, so its riders go with it and a monarch among
+     * them is the monarch's death (legacy:228992-228998,
+     * legacy:227100-227108). */
+    int commander = unit_holds_commander(old, handle);
+    unit_riders_die(&g_units[handle], handle);
     unit_remove_now(handle);
+    if (commander) unit_check_commander_death(old, handle);
     return made;
 }
 
@@ -1917,7 +2892,8 @@ static ShotTally g_shot_tally;
 
 static void shot_tally_begin(int shooter) {
     g_shot_tally.on = shooter >= 0 && shooter < g_unit_count &&
-                      g_units[shooter].hover_state != UNIT_HOVER_NONE;
+                      g_units[shooter].hover_state != UNIT_HOVER_NONE &&
+                      g_units[shooter].hover_state < UNIT_RUN_IN;
     g_shot_tally.landed = 0;
     g_shot_tally.shooter = (int16_t)shooter;
     g_shot_tally.other = 0;
@@ -1934,7 +2910,8 @@ static void shot_tally_end(void) {
     if (g_shot_tally.on && g_shot_tally.landed &&
         g_shot_tally.other <= 2 * g_shot_tally.own) {
         Unit *s = &g_units[g_shot_tally.shooter];
-        if (s->alive == UNIT_ALIVE_ACTIVE && s->hover_state != UNIT_HOVER_NONE)
+        if (s->alive == UNIT_ALIVE_ACTIVE && s->hover_state != UNIT_HOVER_NONE &&
+            s->hover_state < UNIT_RUN_IN)
             s->hover_events |= UNIT_HOVER_EV_LANDED;
     }
     g_shot_tally.on = 0;
@@ -2077,7 +3054,8 @@ static void apply_projectile_area_damage(const Projectile *p) {
 static void blast_scenery(const Projectile *p, int struck) {
     const GameWorld *bw = World_Get();
     /* The sweeping spells reach scenery under the remastered rules (D-036). */
-    if ((p->blast_flags & UNIT_BLAST_UNITS_ONLY) && !(bw && bw->cfg.remastered)) return;
+    if ((p->blast_flags & UNIT_BLAST_UNITS_ONLY) &&
+        !(bw && TAK_Rules_On(&bw->cfg, TAK_ENH_REMASTERED))) return;
     if (struck >= 0 && p->area_of_effect < BLAST_DIRECT_BELOW) return;
     Features_Blast(World_Get(), p->world_x, p->world_y, p->height,
                    p->area_of_effect >> 1, p->damage,
@@ -2128,6 +3106,22 @@ static void projectile_impact_shake(const Projectile *p) {
     blast_shake_at(p->world_x, p->world_y, mag, sec);
 }
 
+/* Ticks a flame's front flies before it dies out, harming nothing. It
+ * moves on each frame after its first while the frame is short of its
+ * start plus emittime, so emittime less one frame (legacy:247471,
+ * legacy:247583-247598). */
+#define FLAME_FRONT_HOLD 3
+static int flame_front_life(int emit_ticks) {
+    return emit_ticks > 2 ? emit_ticks - 2 : 0;   /* two ticks a frame */
+}
+
+/* A flame's front is in flight on its beam's entry: it meets what is in
+ * its way like any shot. Ended, both speeds are 0. */
+static int flame_front_flies(const Projectile *p) {
+    return p->is_beam && p->visual_kind == UNIT_PROJECTILE_VIS_FLAME &&
+           (p->speed_ppt > 0.0f || p->vel_up_ppt != 0.0f);
+}
+
 /* Every burst comes through here, so the hook hears it: where, which
  * way, whose weapon and what it came down on. */
 static void note_blast(const Projectile *p, const Unit *victim,
@@ -2140,7 +3134,8 @@ static void note_blast(const Projectile *p, const Unit *victim,
     b.height = p->height;
     float dx = p->dir_x * p->speed_ppt, dy = p->dir_y * p->speed_ppt;
     float up = p->vel_up_ppt;
-    if (p->is_beam || p->speed_ppt <= 0.0f) {
+    if ((p->is_beam && !flame_front_flies(p)) ||
+        (p->speed_ppt <= 0.0f && p->vel_up_ppt == 0.0f)) {
         /* A beam goes from the muzzle to where its ray stopped. */
         dx = (float)(p->world_x - p->src_x);
         dy = (float)(p->world_y - p->src_y);
@@ -2174,16 +3169,34 @@ void Units_SetBlastHook(UnitsBlastHook hook) { g_blast_hook = hook; }
 /* Impact: play the hit sound for the unit struck (NULL for ground)
  * and the weapon's explosionclass sprite where legacy spawns it
  * (legacy:245025). */
-static void projectile_impact_fx(const Projectile *p, const Unit *victim,
-                                 uint32_t seed) {
+static void projectile_impact_fx(const Projectile *p, const Unit *victim) {
     if (g_shot_tally.on && p->shooter == g_shot_tally.shooter)
         g_shot_tally.landed = 1;
     projectile_note_blast(p, victim);
     play_projectile_hit_sound(p, victim);
     projectile_impact_shake(p);
-    ProjectileEffect *e = spawn_impact_effect(p->explosion_idx, p->world_x, p->world_y,
-                                              (int32_t)p->height, seed);
-    if (e) e->lightmap = p->lightmap;
+    /* On open water it bursts with the weapon's waterexplosionclass, or
+     * with nothing when that names none (legacy:244984-245012). */
+    int expl = p->explosion_idx;
+    const GameWorld *iw = World_Get();
+    const int slot = slot_of_projectile(p);
+    const UnitDef *sd = slot >= 0 && slot < TAK_MAX_PROJECTILES
+                      ? Units_GetDef(g_proj_def[slot]) : NULL;
+    const int ws = sd ? g_proj_wslot[slot] : -1;
+    const UnitWeapon *wp = ws >= 0 && ws < sd->num_weapons ? &sd->weapons[ws] : NULL;
+    if (!victim && impact_in_water(iw, p->world_x, p->world_y))
+        expl = wp ? wp->water_explosion_idx : -1;
+    /* A storm's bursts are its drops', none without a drop. */
+    if (p->hidden && wp && wp->remote_kind == 2) expl = -1;
+    ProjectileEffect *fx = spawn_impact_effect(expl, p->world_x, p->world_y,
+                                               (int32_t)p->height);
+    if (fx) fx->lightmap = p->lightmap;
+    /* Provisional: a weapon that names a lightmap flashes where it lands,
+     * in the air on a flyer by flight_alt, as one landing has flying clear. */
+    if (wp)
+        spawn_lightmap_glow(wp->lightmap, p->world_x, p->world_y,
+                            victim && victim->flight_alt > 0.0f,
+                            (int32_t)p->height);
 }
 
 static int projectile_height_inside_flyer(const Unit *v, float height);
@@ -2227,7 +3240,7 @@ static void projectile_detonate_at(Projectile *p, int idx) {
             break;
         }
     }
-    projectile_impact_fx(p, struck >= 0 ? &g_units[struck] : NULL, (uint32_t)idx);
+    projectile_impact_fx(p, struck >= 0 ? &g_units[struck] : NULL);
     if (p->area_of_effect >= BLAST_DIRECT_BELOW || struck < 0) {
         apply_projectile_area_damage(p);
     } else if (p->mind_control) {
@@ -2304,8 +3317,10 @@ static void unit_death_blast(Unit *u, int handle) {
     play_projectile_hit_sound(&b, NULL);
     blast_shake_at(b.world_x, b.world_y, wp->shake_magnitude, wp->shake_duration);
     ProjectileEffect *fx = spawn_impact_effect(b.explosion_idx, b.world_x, b.world_y,
-                                               (int32_t)b.height, (uint32_t)handle);
+                                               (int32_t)b.height);
     if (fx) fx->lightmap = wp->lightmap;
+    spawn_lightmap_glow(wp->lightmap, b.world_x, b.world_y,
+                        u->flight_alt > 0.0f, (int32_t)b.height);
     apply_projectile_area_damage(&b);
     blast_scenery(&b, -1);
 }
@@ -2347,6 +3362,25 @@ static void obj_span_node(const Obj3DNode *n, float ax, float ay, float az,
         obj_span_node(c, o[0], o[1], o[2], mn, mx);
 }
 
+/* The original's type height: over a piece and its siblings, the highest
+ * vertex at the piece's offset, every vertex counted, and each list of
+ * children from that offset, never under 0 (legacy:270822-270856). */
+static int32_t obj_top16(const Obj3DNode *n) {
+    int64_t top = 0;
+    for (; n; n = n->next_sibling) {
+        for (int v = 0; v < n->num_vertices; v++) {
+            int64_t y = (int64_t)n->vertices[v].y + n->offset_y;
+            if (y > top) top = y;
+        }
+        if (n->first_child) {
+            int64_t c = (int64_t)obj_top16(n->first_child) + n->offset_y;
+            if (c > top) top = c;
+        }
+    }
+    /* No model is near 4096 px, and the cap keeps a base plus it in range. */
+    return top > 4096 * 65536 ? 4096 * 65536 : (int32_t)top;
+}
+
 /* No model: the footprint, wound the way shipped quads are. */
 static void def_footprint_quad(UnitDef *d) {
     int32_t hx = (d->footprint_x > 0 ? d->footprint_x : 1) * 8 * 65536;
@@ -2386,6 +3420,8 @@ static void def_body_span(int def_idx, int *lo, int *hi) {
         d->body_top_px = 32;
         d->body_min_x_px = d->body_max_x_px = 0;
         d->body_min_z_px = d->body_max_z_px = 0;
+        /* No model: ours, the default span's top. */
+        d->model_top16 = 32 * 65536;
         d->body_span_set = 1;
         def_footprint_quad(d);
         char obj_lc[TAK_UNITDEF_OBJ_MAX];
@@ -2395,6 +3431,7 @@ static void def_body_span(int def_idx, int *lo, int *hi) {
         snprintf(path, sizeof(path), "objects3d/%s.3do", obj_lc);
         if (d->objectname[0] && Obj3D_Load(&obj, path) == 0 && obj && obj->root) {
             def_selection_quad(d, obj->root);
+            d->model_top16 = obj_top16(obj->root);
             float mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
             obj_span_node(obj->root, 0.0f, 0.0f, 0.0f, mn, mx);
             /* Whole model units, so the division is exact. */
@@ -2534,7 +3571,7 @@ static int shot_body_air(void *user, int32_t x, int32_t y, int h, int owner) {
  * (D-024). Leaves the shot alive: the caller ends it. */
 static void shot_strike_unit(Projectile *p, int idx, int vi) {
     Unit *v = &g_units[vi];
-    projectile_impact_fx(p, v, (uint32_t)idx);
+    projectile_impact_fx(p, v);
     if (p->area_of_effect >= BLAST_DIRECT_BELOW) {
         apply_projectile_area_damage(p);
         blast_scenery(p, vi);
@@ -2564,16 +3601,30 @@ static void shot_strike_unit(Projectile *p, int idx, int vi) {
     }
 }
 
+/* A ray fired at the ground goes off where it stopped. The cell test's
+ * unit picks the impact sound (legacy:247590-247594, legacy:246981-246985)
+ * and the damage stays the splash. */
+static void ground_ray_burst(Projectile *p) {
+    int struck = projectile_struck_unit(p);
+    projectile_impact_fx(p, struck >= 0 ? &g_units[struck] : NULL);
+    if (p->area_of_effect > 0) apply_projectile_area_damage(p);
+    blast_scenery(p, -1);
+}
+
 /* A shot that ends on a feature, the sea or the ground bursts there:
  * its splash if it has one and no other harm (legacy:245029-245036).
- * A shot fired at the ground keeps the burst it always had. Leaves the
- * shot alive. */
+ * A shot fired at the ground keeps the burst it always had, a flame's
+ * the ray's. Leaves the shot alive. */
 static void shot_burst(Projectile *p, int idx) {
+    if (p->friendly_fire && p->is_beam) {
+        ground_ray_burst(p);
+        return;
+    }
     if (p->friendly_fire) {
         projectile_detonate_at(p, idx);
         return;
     }
-    projectile_impact_fx(p, NULL, (uint32_t)idx);
+    projectile_impact_fx(p, NULL);
     if (p->area_of_effect > 0) apply_projectile_area_damage(p);
     blast_scenery(p, -1);
 }
@@ -2696,12 +3747,209 @@ static int shot_walk(const Projectile *p, int32_t x0, int32_t y0, float h0,
     return TAK_SHOT_FLY;
 }
 
+/* The state a ranged attacker keeps on the target blocked_id, packed in
+ * blocked_shots: the shots in a row stopped short of it (D-025), how far
+ * it has got in looking for a better place to shoot from (0 to 5, the
+ * original's mission counter, legacy:11103-11131), and whether it is
+ * walking there now. */
+#define CHASE_COUNT(u)  ((u)->blocked_shots & 7u)
+#define CHASE_LEVEL(u)  (((u)->blocked_shots >> 3) & 7u)
+#define CHASE_WALK      0x40u
+
+static void chase_set_level(Unit *u, int level) {
+    u->blocked_shots = (uint8_t)((u->blocked_shots & ~0x38u) | ((unsigned)level << 3));
+}
+
+static void chase_for_target(Unit *u, const Unit *t) {
+    if (u->blocked_id == t->stable_id) return;
+    u->blocked_id = t->stable_id;
+    u->blocked_shots = 0;
+}
+
+/* An attack the unit took on for itself. The computer's own orders count:
+ * the original's computer sends its groups by move orders and they take
+ * their targets by search (legacy:18487-18530). */
+static int unit_attack_own(const Unit *u) {
+    return !u->attack_explicit || u->attack_explicit == UNIT_ATTACK_FIGHT ||
+           (u->attack_explicit == UNIT_ATTACK_ORDER && !unit_seat_is_human(u->player_id));
+}
+
+/* An attack its post's leash ends: one it took itself or the computer's
+ * engage (legacy:11020). */
+static int unit_attack_leashed(const Unit *u) {
+    return !u->attack_explicit || u->attack_explicit == UNIT_ATTACK_FIGHT;
+}
+
+/* A walker with a ranged weapon in an attack, and not holding position
+ * for one it took on for itself, goes and finds a place to shoot from
+ * (legacy:10999-11075). */
+static int unit_may_relocate(const Unit *u, const UnitDef *d) {
+    if (!d || d->num_weapons <= 0 || !(d->max_velocity > 0.0f) || d->can_fly) return 0;
+    if (u->cmd_kind != UNIT_CMD_ATTACK && u->cmd_kind != UNIT_CMD_PATROL) return 0;
+    int slot = u->weapon_slot;
+    if (slot < 0 || slot >= d->num_weapons) slot = 0;
+    if (weapon_is_melee(&d->weapons[slot])) return 0;
+    return u->attack_explicit || !unit_holds(u, d);
+}
+
+/* How near its target a unit at this level walks, the middle of the
+ * original's draws (legacy:11217-11224, legacy:11243-11248), and never
+ * nearer than 40 px, where it would only push at the target. */
+static int chase_radius(const UnitWeapon *wp, int level) {
+    int range = weapon_effective_range(wp), min_r = weapon_min_range(wp);
+    int span = range - min_r;
+    int r = level == 2 ? range - span / 3 : min_r + span / 8;
+    return r < 40 ? 40 : r;
+}
+
+/* A point round the target inside the weapon's reach, within a sixth of
+ * a turn of the side the unit stands on (legacy:11262-11307). */
+static void chase_ring_point(Unit *u, const UnitWeapon *wp, const Unit *t) {
+    int range = weapon_effective_range(wp), min_r = weapon_min_range(wp);
+    uint32_t span = (uint32_t)(range - min_r);
+    float a = tak_atan2f((float)(u->world_x - t->world_x),
+                         -(float)(u->world_y - t->world_y));
+    a += ((float)World_Rand(0x5555u) - (float)0x2aaa) * (6.2831853f / 65536.0f);
+    uint32_t r;
+    if (World_Rand(2) == 0) r = World_Rand(span / 2);
+    else if (World_Rand(2) == 0) r = World_Rand(span);
+    else r = World_Rand(span / 2) + span / 2;
+    float dist = (float)r + (float)min_r;
+    int32_t x = t->world_x + (int32_t)floorf(tak_sinf(a) * dist);
+    int32_t y = t->world_y - (int32_t)floorf(tak_cosf(a) * dist);
+    const GameWorld *w = World_Get();
+    if (w) {
+        if (x < 16) x = 16;
+        if (y < 16) y = 16;
+        if (x > w->map_pixels_w - 16) x = w->map_pixels_w - 16;
+        if (y > w->map_pixels_h - 16) y = w->map_pixels_h - 16;
+    }
+    u->cmd_x = x;
+    u->cmd_y = y;
+}
+
+static int64_t unit_search_radius(const Unit *u, const UnitDef *def);
+
+/* A ranged unit at this level in a fight of its own looks for something
+ * else to shoot, the likelier the higher the level
+ * (legacy:11189-11195). Returns 1 when it took what it found. */
+static int chase_look_again(Unit *u, const UnitDef *d, int level) {
+    if (!unit_attack_own(u) || u->aggro_mode != UNIT_AGGRO_OFFENSIVE ||
+        d->sight_distance <= 0) return 0;
+    if (World_Rand((uint32_t)level + 1u) == 0u) return 0;
+    int self = (int)(u - g_units);
+    int64_t radius = unit_search_radius(u, d);
+    if (radius <= 0) return 0;
+    int pick = d->fire_at_will_random
+        ? ugrid_random_enemy(u, self, radius, &d->weapons[0])
+        : ugrid_nearest_enemy(u, self, radius, &d->weapons[0]);
+    if (pick < 0 || pick == u->target || !unit_can_answer(u, d, &g_units[pick]))
+        return 0;
+    u->target = (int16_t)pick;
+    u->attack_explicit = 0;
+    unit_clear_path(u);
+    return 1;
+}
+
+/* A shot stopped short of what the unit shoots at: up to four draws raise
+ * its level, it may look for something else, and if it stays the level
+ * says what it does about it (legacy:11113-11127, legacy:11189-11195,
+ * legacy:11198-11311). Returns 1 when it took another target. */
+static int chase_shot_wasted(Unit *s, const UnitDef *d, const Unit *t) {
+    int level = (int)CHASE_LEVEL(s);
+    if (World_Rand(2) != 0 && level < 4) level++;
+    if (World_Rand(3) != 0 && level < 4) level++;
+    if (World_Rand(3) != 0 && level < 4) level++;
+    if (World_Rand(2) != 0 && level < 4) level++;
+    chase_set_level(s, level);
+    if (chase_look_again(s, d, level)) return 1;
+    int slot = s->weapon_slot;
+    if (slot < 0 || slot >= d->num_weapons) slot = 0;
+    const UnitWeapon *wp = &d->weapons[slot];
+    int walk = 0;
+    if (level == 2 || level == 3) {
+        int64_t r = chase_radius(wp, level);
+        if (unit_reach_d2(s, t) <= r * r) {
+            if (World_Rand(3) != 0) level++;
+        } else {
+            walk = 1;
+        }
+    } else if (level == 4 && s->cmd_kind == UNIT_CMD_ATTACK) {
+        /* A patrol's cmd_x is its route, so it stays where it got to. */
+        chase_ring_point(s, wp, t);
+        level = 5;
+        walk = 1;
+    }
+    chase_set_level(s, level);
+    if (walk) {
+        s->blocked_shots |= CHASE_WALK;
+        unit_clear_path(s);
+    }
+    return 0;
+}
+
+/* The walk ended, on its point, stuck on the way or with a shot landed. */
+static void chase_walk_ends(Unit *u) {
+    if (!(u->blocked_shots & CHASE_WALK)) return;
+    u->blocked_shots &= (uint8_t)~CHASE_WALK;
+    if (CHASE_LEVEL(u) == 5) chase_set_level(u, 4);
+}
+
+/* One that hurt an enemy may bring the level back down, and the unit has
+ * no more walking to do (legacy:11105-11109). */
+static void chase_shot_struck(Unit *s, const Unit *t) {
+    chase_walk_ends(s);
+    s->blocked_shots &= (uint8_t)~7u;
+    if (s->blocked_id != t->stable_id) return;
+    int level = (int)CHASE_LEVEL(s);
+    if (level > 0 && World_Rand(2) == 0)
+        chase_set_level(s, level - (int)World_Rand((uint32_t)level + 1u));
+}
+
+/* The unit is walking for a better place while its target is in reach:
+ * where to, or 0 when it has got there. */
+static int unit_relocating(Unit *u, const UnitDef *d, const Unit *t, int64_t d2,
+                           int32_t *gx, int32_t *gy) {
+    if (!(u->blocked_shots & CHASE_WALK)) return 0;
+    if (u->blocked_id != t->stable_id || !unit_may_relocate(u, d)) {
+        chase_walk_ends(u);
+        return 0;
+    }
+    int level = (int)CHASE_LEVEL(u);
+    int slot = u->weapon_slot;
+    if (slot < 0 || slot >= d->num_weapons) slot = 0;
+    if (level == 5) {
+        /* A point its target has left out of reach is no place to shoot
+         * from, and the next short shot draws another. */
+        int64_t range = weapon_effective_range(&d->weapons[slot]);
+        int64_t dx = (int64_t)u->cmd_x - t->world_x;
+        int64_t dy = (int64_t)u->cmd_y - t->world_y;
+        if (dx * dx + dy * dy > range * range) {
+            chase_walk_ends(u);
+            return 0;
+        }
+        *gx = u->cmd_x;
+        *gy = u->cmd_y;
+        return 1;
+    }
+    int64_t r = chase_radius(&d->weapons[slot], level);
+    if ((level != 2 && level != 3) || d2 <= r * r) {
+        chase_walk_ends(u);
+        return 0;
+    }
+    *gx = t->world_x;
+    *gy = t->world_y;
+    return 1;
+}
+
 /* D-025: after this many shots in a row stop short of a target it
  * picked, a unit lets it go and passes it over for this long. An
  * attack a player or a mission script ordered keeps firing, as the
  * original's does. */
 #define SHOT_BLOCKED_GIVE_UP 3
+#define SHOT_BLOCKED_GIVE_UP_WALKER 6
 #define SHOT_SKIP_TICKS      600
+#define SHOT_SKIP_TICKS_FIXED 3600
 
 /* A shot from (sx, sy) at (ax, ay) that ended at (ex, ey) stopped
  * short of its aim, rather than passing it the way a miss does. */
@@ -2723,25 +3971,33 @@ static void shot_note_end(int shooter, int target, int kind, int struck,
     Unit *s = &g_units[shooter];
     const Unit *t = &g_units[target];
     if (s->alive != UNIT_ALIVE_ACTIVE || s->target != target) return;
-    if (s->attack_explicit == UNIT_ATTACK_HELD ||
-        (s->attack_explicit && unit_seat_is_human(s->player_id))) return;
     if (kind == TAK_SHOT_UNIT && struck >= 0 && struck < g_unit_count &&
         unit_players_are_enemies(s->player_id, g_units[struck].player_id)) {
-        s->blocked_shots = 0;
+        chase_shot_struck(s, t);
         return;
     }
     if (kind != TAK_SHOT_UNIT && kind != TAK_SHOT_FEATURE &&
         kind != TAK_SHOT_WATER && kind != TAK_SHOT_GROUND) return;
     if (!shot_fell_short(sx, sy, ax, ay, ex, ey)) return;
-    if (s->blocked_id != t->stable_id) {
-        s->blocked_id = t->stable_id;
-        s->blocked_shots = 0;
+    chase_for_target(s, t);
+    /* A walk under way is not judged till it ends (legacy:11214). */
+    if (s->blocked_shots & CHASE_WALK) return;
+    const UnitDef *sd = Units_GetDef(s->def_idx);
+    int walker = unit_may_relocate(s, sd);
+    if (walker && chase_shot_wasted(s, sd, t)) return;
+    /* A player's own attack order or a mission script's is never let go. */
+    if (!unit_attack_own(s)) return;
+    unsigned count = CHASE_COUNT(s) + 1u;
+    if (count < (walker ? SHOT_BLOCKED_GIVE_UP_WALKER : SHOT_BLOCKED_GIVE_UP)) {
+        s->blocked_shots = (uint8_t)((s->blocked_shots & ~7u) | count);
+        return;
     }
-    if (++s->blocked_shots < SHOT_BLOCKED_GIVE_UP) return;
     s->blocked_shots = 0;
     s->skip_id = t->stable_id;
-    s->skip_until = g_sim_tick + SHOT_SKIP_TICKS;
-    s->skip_x = s->world_x;
+    /* One that cannot move tries again far less often. */
+    s->skip_until = g_sim_tick + (sd && !(sd->max_velocity > 0.0f) ? SHOT_SKIP_TICKS_FIXED
+                                                                   : SHOT_SKIP_TICKS);
+    s->skip_x = walker ? UNIT_SKIP_ANYWHERE : s->world_x;
     s->skip_y = s->world_y;
     s->skip_tx = t->world_x;
     s->skip_ty = t->world_y;
@@ -2752,19 +4008,20 @@ static void shot_note_end(int shooter, int target, int kind, int struck,
 
 /* One tick of a shot that meets what it flies into. The move is made
  * whole, the test runs along it in substeps, and the first hit puts the
- * shot where it happened. */
-static void projectile_fly(Projectile *p, int idx, int32_t old_x,
-                           int32_t old_y, float old_h) {
+ * shot where it happened. Returns 1 once the shot has ended. */
+static int projectile_fly(Projectile *p, int idx, int32_t old_x,
+                          int32_t old_y, float old_h) {
     GameWorld *gw = World_Get();
     int32_t ex, ey;
     float eh;
     int struck = -1;
-    /* Only a shot fired at the ground has a fuse at its aim point. One
-     * whose target died flies on to whatever it meets. */
-    int fuse = p->friendly_fire && p->gravity_ppt2 <= 0.0f;
+    /* Only a shot fired at the ground has a fuse at its aim point, and a
+     * flame's runs on down to the ground there. One whose target died
+     * flies on to whatever it meets. */
+    int fuse = p->friendly_fire && p->gravity_ppt2 <= 0.0f && !p->is_beam;
     int kind = shot_walk(p, old_x, old_y, old_h, p->world_x, p->world_y,
                          p->height, p->target, fuse, &ex, &ey, &eh, &struck);
-    if (kind == TAK_SHOT_FLY) return;
+    if (kind == TAK_SHOT_FLY) return 0;
     shot_note_end(p->shooter, p->target, kind, struck, p->src_x, p->src_y,
                   p->dest_x, p->dest_y, ex, ey);
     p->world_x = ex;
@@ -2775,46 +4032,42 @@ static void projectile_fly(Projectile *p, int idx, int32_t old_x,
         p->world_x = p->dest_x;
         p->world_y = p->dest_y;
         shot_burst(p, idx);
-        p->alive = 0;
-        return;
+        return 1;
     case TAK_SHOT_OFFMAP:
-        p->alive = 0;
-        return;
+        return 1;
     case TAK_SHOT_UNIT:
         shot_strike_unit(p, idx, struck);
-        p->alive = 0;
-        return;
+        return 1;
     case TAK_SHOT_BOUNCE:
         /* The vertical speed turns and keeps a quarter
          * (legacy:245474-245475). */
         p->vel_up_ppt = -p->vel_up_ppt * 0.25f;
-        return;
+        return 0;
     default: {
         /* Where the map lets shots through the sea, one that ends on
          * the sea bed is gone without a burst (legacy:244975-244984). */
         int bed = 0;
         if (kind == TAK_SHOT_GROUND && gw && gw->no_sea_level_trigger &&
             ShotPath_CellFloor(gw, ex, ey, &bed) && bed < gw->water_height) {
-            p->alive = 0;
-            return;
+            return 1;
         }
         shot_burst(p, idx);
-        p->alive = 0;
-        return;
+        return 1;
     }
     }
 }
 
 /* The ray of a beam that finds the shot pool full: the same walk from
  * the shooter's muzzle as a drawn one. Returns TAK_SHOT_UNIT with
- * *struck the unit it reached, or the kind it stopped on, and where it
- * started and ended. */
+ * *struck the unit it reached, or the kind it stopped on, where it
+ * started and ended, and how far it climbed. */
 static int beam_ray_walk(Unit *u, int slot, const UnitWeapon *wp,
                          int target_handle, int *struck, int32_t *bx,
-                         int32_t *by, int32_t *ex, int32_t *ey) {
+                         int32_t *by, int32_t *ex, int32_t *ey, float *dh) {
     const GameWorld *w = World_Get();
     const Unit *t = &g_units[target_handle];
     *struck = target_handle;
+    *dh = 0.0f;
     *bx = u->world_x;
     *by = u->world_y;
     *ex = t->world_x;
@@ -2839,6 +4092,7 @@ static int beam_ray_walk(Unit *u, int slot, const UnitWeapon *wp,
     *by = y0;
     int kind = shot_walk(&ray, x0, y0, h0, t->world_x, t->world_y, aim,
                          target_handle, 0, ex, ey, &eh, struck);
+    *dh = eh - h0;
     if (kind == TAK_SHOT_FLY) {
         kind = TAK_SHOT_UNIT;
         *struck = target_handle;
@@ -3095,8 +4349,158 @@ static void wander_launch(int slot, const UnitWeapon *wp, const Unit *u,
     wander_note_heading(p);
 }
 
+/* A guided shot turns its 3D line onto its live target by at most its
+ * turn rate a frame (legacy:248046-248085), keeping its speed along that
+ * line as Total Annihilation's missiles do. */
+static void guided_steer(Projectile *p, const GameWorld *gw) {
+    if (!p->turn_rate || p->target < 0 || p->target >= g_unit_count) return;
+    if (!gw) return;
+    const Unit *t = &g_units[p->target];
+    if (t->alive != 1) return;
+    float dx = (float)t->world_x - ((float)p->world_x + p->sub_x);
+    float dy = (float)t->world_y - ((float)p->world_y + p->sub_y);
+    float dz = shot_aim_height(gw, t->world_x, t->world_y, p->target) - p->height;
+    float wl = sqrtf(dx * dx + dy * dy + dz * dz);
+    float cx = p->dir_x * p->speed_ppt, cy = p->dir_y * p->speed_ppt;
+    float cz = p->vel_up_ppt;
+    float v3 = sqrtf(cx * cx + cy * cy + cz * cz);
+    if (wl < 1.0f || v3 <= 0.0f) return;
+    cx /= v3; cy /= v3; cz /= v3;
+    float wx = dx / wl, wy = dy / wl, wz = dz / wl;
+    float dot = cx * wx + cy * wy + cz * wz;
+    float ox = wx - dot * cx, oy = wy - dot * cy, oz = wz - dot * cz;
+    float ol = sqrtf(ox * ox + oy * oy + oz * oz);
+    float step = (float)p->turn_rate * (3.14159265f / 180.0f) / 60.0f;
+    float nx = wx, ny = wy, nz = wz;
+    if (tak_atan2f(ol, dot) > step) {
+        /* Straight away, any way square to its line will do. */
+        if (ol < 1e-6f) {
+            ox = -p->dir_y;
+            oy = p->dir_x;
+            oz = 0.0f;
+            ol = sqrtf(ox * ox + oy * oy);
+        }
+        float cs = tak_cosf(step), sn = tak_sinf(step) / ol;
+        nx = cs * cx + sn * ox;
+        ny = cs * cy + sn * oy;
+        nz = cs * cz + sn * oz;
+        /* Nearly straight away, o keeps a trace along c. */
+        float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+        nx /= nl;
+        ny /= nl;
+        nz /= nl;
+    }
+    /* Straight up or down it keeps its last heading to turn on from. */
+    float nh = sqrtf(nx * nx + ny * ny);
+    if (nh > 1e-4f) {
+        p->dir_x = nx / nh;
+        p->dir_y = ny / nh;
+    }
+    p->speed_ppt = v3 * nh;
+    p->vel_up_ppt = v3 * nz;
+    if (p->spin_pitch == 0.0f && p->spin_heading == 0.0f && p->spin_roll == 0.0f) {
+        p->heading = tak_atan2f(p->dir_x, -p->dir_y);
+        p->pitch = tak_atan2f(p->vel_up_ppt, p->speed_ppt);
+    }
+}
+
+/* One step along the shot's heading. Carry the fraction of a pixel each
+ * step owes. Rounding the step to a whole pixel instead threw the shot
+ * off its line: a cast toward zero cost a shot heading up and left most
+ * of its vertical travel, so it flew past a target 500 px away about
+ * 50 px to one side and never hit anything. */
+static void shot_step_flat(Projectile *p) {
+    float sx = p->sub_x + p->dir_x * p->speed_ppt;
+    float sy = p->sub_y + p->dir_y * p->speed_ppt;
+    int32_t step_x = (int32_t)floorf(sx);
+    int32_t step_y = (int32_t)floorf(sy);
+    p->sub_x = sx - (float)step_x;
+    p->sub_y = sy - (float)step_y;
+    p->world_x += step_x;
+    p->world_y += step_y;
+}
+
+/* The drawn stream of beam `idx` runs out at (x, y, h). Flames still
+ * short of it end there, cut short before they thin out, as the
+ * original's breath is at a unit that steps in. Drawing only. */
+static void flame_stop_at(int idx, int32_t x, int32_t y, float h) {
+    g_flame_stop[idx][0] = x;
+    g_flame_stop[idx][1] = y;
+    g_flame_stop[idx][2] = (int32_t)h;
+    for (int i = 0; i < g_proj_effect_count; i++) {
+        ProjectileEffect *e = &g_proj_effects[i];
+        if (!e->alive || e->flame_beam != idx + 1) continue;
+        float vx = (float)e->vx_fp / 65536.0f, vy = (float)e->vy_fp / 65536.0f;
+        float vz = (float)e->rise / 65536.0f;
+        float v2 = vx * vx + vy * vy + vz * vz;
+        if (v2 <= 0.0f) continue;
+        float left = ((float)(x - e->world_x) * vx + (float)(y - e->world_y) * vy +
+                      (h - (float)e->height_fp / 65536.0f) * vz) / v2;
+        if (left <= 0.0f) continue;
+        float end = (float)e->age_ticks + floorf(left);
+        if (end < (float)e->life_ticks) e->life_ticks = (uint16_t)end;
+    }
+}
+
+/* A flame's harm is a front that leaves the muzzle at weaponvelocity
+ * along the line to its aim and meets what is in its way. 0 for any
+ * other beam. */
+static int flame_front_launch(Projectile *b, int idx, const UnitWeapon *wp,
+                              int target) {
+    if (wp->los_kind != 2 || wp->velocity_pps <= 0) return 0;
+    const GameWorld *w = World_Get();
+    int32_t x0 = b->world_x, y0 = b->world_y;
+    float h0 = b->height;
+    b->src_x = x0;
+    b->src_y = y0;
+    b->age_ticks = 0;
+    int32_t ex = b->dest_x, ey = b->dest_y;
+    float eh = w ? shot_aim_height(w, ex, ey, target) : h0;
+    /* The last breath in this slot keeps its flames, untouched by this
+     * one's stop. */
+    for (int i = 0; i < g_proj_effect_count; i++)
+        if (g_proj_effects[i].flame_beam == idx + 1) g_proj_effects[i].flame_beam = 0;
+    /* Drawn to the aim even past the front's reach, as the original's
+     * Sky Knight's is. What the front meets on the way cuts it there. */
+    flame_stop_at(idx, ex, ey, eh);
+    return 1;
+}
+
+/* One tick of a flame's front. It ends on what it meets, or harmless in
+ * the air once its life is out. A hover attacker closes in by its own
+ * standoff, so a spent front is not a shot that fell short (D-025). */
+static void flame_front_step(Projectile *p, int idx) {
+    /* It goes no further once its caster is not alive
+     * (legacy:247524-247531). */
+    if (!shot_caster_stands(p)) {
+        p->speed_ppt = 0.0f;
+        p->vel_up_ppt = 0.0f;
+        return;
+    }
+    /* The original starts a shot on the next frame, walks the stop there
+     * and moves the front from the frame after (legacy:246906-246907,
+     * legacy:247532-247583). Three ticks of hold line our steps up. */
+    if (++p->age_ticks <= FLAME_FRONT_HOLD) return;
+    int32_t old_x = p->world_x, old_y = p->world_y;
+    float old_h = p->height;
+    shot_step_flat(p);
+    p->height += p->vel_up_ppt;
+    if (p->target >= 0 &&
+        (p->target >= g_unit_count || g_units[p->target].alive != 1))
+        p->target = -1;
+    int ended = projectile_fly(p, idx, old_x, old_y, old_h);
+    /* While it flies, its ttl and age add up to its emittime's ticks. */
+    if (!ended && p->age_ticks - FLAME_FRONT_HOLD <
+                  flame_front_life(p->ttl_ticks + p->age_ticks)) return;
+    p->speed_ppt = 0.0f;
+    p->vel_up_ppt = 0.0f;
+    /* A front spent in the air leaves the drawing as it is. */
+    if (ended) flame_stop_at(idx, p->world_x, p->world_y, p->height);
+}
+
 /* Per-tick: advance projectiles, hit-test against target, apply damage. */
 static void tick_projectiles(void) {
+    bolts_tick();
     /* Effects are visuals only. One with a life ends at that age, a
      * sparkle ends by height, checked before it moves, and its pictures
      * loop (legacy:201340-201351). */
@@ -3104,6 +4508,15 @@ static void tick_projectiles(void) {
         ProjectileEffect *e = &g_proj_effects[i];
         if (!e->alive) continue;
         if (e->delay_ticks) { e->delay_ticks--; continue; }
+        if (e->follow_id) nimbus_follow(e);
+        if (e->wake_owner_id) {
+            tick_wake(e);
+            continue;
+        }
+        if (e->puff_owner_id) {
+            tick_puff(e);
+            if (!e->alive) continue;
+        }
         if (e->vx_fp || e->vy_fp) {
             e->x_acc += e->vx_fp; e->world_x += e->x_acc >> 16; e->x_acc &= 0xffff;
             e->y_acc += e->vy_fp; e->world_y += e->y_acc >> 16; e->y_acc &= 0xffff;
@@ -3116,7 +4529,7 @@ static void tick_projectiles(void) {
                     uint8_t lm = e->lightmap;
                     ProjectileEffect *hit = spawn_impact_effect(e->land_explosion,
                                                                 e->world_x, e->world_y,
-                                                                e->stop_fp >> 16, (uint32_t)i);
+                                                                e->stop_fp >> 16);
                     if (hit) hit->lightmap = lm;
                 }
                 e->alive = 0;
@@ -3144,14 +4557,19 @@ static void tick_projectiles(void) {
             if ((g_sim_tick & 1u) == 0) wander_frame(p);
             continue;
         }
-        if (--p->ttl_ticks <= 0) { p->alive = 0; continue; }
+        /* A flame outlasts its drawing while its front flies. */
+        int flying = flame_front_flies(p);
+        if (--p->ttl_ticks <= 0 && !flying) { p->alive = 0; continue; }
         /* A mind control shot whose caster is dead or dying takes this
          * step and is gone (legacy:247710-247713). A stone or ice shot
          * once away flies on (legacy:247803-247818). */
         int last = p->mind_control == UNIT_SPELL_MIND && !shot_caster_stands(p);
-        /* Beams already dealt their damage at fire — hold, don't move. */
+        /* Lightning dealt its damage at fire and holds. A flame's front
+         * flies on its own entry while the stream is drawn. */
         if (p->is_beam) {
-            if (p->visual_kind == UNIT_PROJECTILE_VIS_FLAME) flame_particle(p, i);
+            if (flying) flame_front_step(p, i);
+            if (p->ttl_ticks > 0 && p->visual_kind == UNIT_PROJECTILE_VIS_FLAME)
+                flame_particle(p, i);
             continue;
         }
         p->age_ticks++;
@@ -3159,19 +4577,8 @@ static void tick_projectiles(void) {
         int32_t old_y = p->world_y;
         float old_h = p->height;
         int tested = (p->path_flags & UNIT_PROJ_PATH_TESTED) != 0;
-        /* Carry the fraction of a pixel each step owes. Rounding the
-         * step to a whole pixel instead threw the shot off its line:
-         * a cast toward zero cost a shot heading up and left most of
-         * its vertical travel, so it flew past a target 500 px away
-         * about 50 px to one side and never hit anything. */
-        float sx = p->sub_x + p->dir_x * p->speed_ppt;
-        float sy = p->sub_y + p->dir_y * p->speed_ppt;
-        int32_t step_x = (int32_t)floorf(sx);
-        int32_t step_y = (int32_t)floorf(sy);
-        p->sub_x = sx - (float)step_x;
-        p->sub_y = sy - (float)step_y;
-        p->world_x += step_x;
-        p->world_y += step_y;
+        guided_steer(p, World_Get());
+        shot_step_flat(p);
         /* Gravity first, then integrate — the legacy order
          * (legacy:246654-246658). A straight shot keeps its line
          * (legacy:246927-247010). A remote effect's hidden shot hugs
@@ -3200,8 +4607,7 @@ static void tick_projectiles(void) {
             (p->target >= g_unit_count || g_units[p->target].alive != 1))
             p->target = -1;
         if (tested) {
-            projectile_fly(p, i, old_x, old_y, old_h);
-            if (last) p->alive = 0;
+            if (projectile_fly(p, i, old_x, old_y, old_h) || last) p->alive = 0;
             continue;
         }
         /* A ballistic ground shot tests the ground under it on every
@@ -3236,7 +4642,7 @@ static void tick_projectiles(void) {
                                                       old_x, old_y,
                                                       p->world_x, p->world_y);
                 if (d2 <= (int64_t)24*24) {
-                    projectile_impact_fx(p, t, (uint32_t)i);
+                    projectile_impact_fx(p, t);
                     if (p->area_of_effect >= BLAST_DIRECT_BELOW) {
                         apply_projectile_area_damage(p);
                         blast_scenery(p, p->target);
@@ -3351,29 +4757,8 @@ int   Units_GetShadowsOn(void)           { return g_shadows_on; }
 static int g_selection[UNITS_SELECTION_MAX];
 static int g_selection_count = 0;
 
-static int unit_is_selected(const Unit *u) {
-    for (int s = 0; s < g_selection_count; s++) {
-        if (g_selection[s] >= 0 && &g_units[g_selection[s]] == u) return 1;
-    }
-    return 0;
-}
-
 static void unit_alarm_on_damage(const Unit *victim, int shooter_handle) {
     unit_alarm_on_damage_impl(victim, shooter_handle);
-}
-
-const char *Units_GetSelectedName(void) {
-    if (g_selection_count == 0) return NULL;
-    int h = g_selection[0];
-    if (h < 0 || h >= g_unit_count || g_units[h].alive < 1) return NULL;
-    const UnitDef *d = Units_GetDef(g_units[h].def_idx);
-    if (!d) return NULL;
-    /* FBI's `name` field is the character's display name ("Elsin",
-     * "Lokken", "Kirenna", "Thirsha" for monarchs). Fall through
-     * to description (faction tag) then unitname as a last resort. */
-    if (d->display_name[0]) return d->display_name;
-    if (d->description[0])  return d->description;
-    return d->unitname;
 }
 
 /* A unit's mission: the key the original shows it by, from
@@ -3462,17 +4847,11 @@ uint32_t Units_PlayersWithUnits(void) {
     uint32_t mask = 0;
     for (int i = 0; i < g_unit_count; i++) {
         int p = g_units[i].player_id;
-        if (g_units[i].alive == UNIT_ALIVE_ACTIVE && p >= 1 && p < 32)
+        if ((g_units[i].alive == UNIT_ALIVE_ACTIVE ||
+             g_units[i].alive == UNIT_ALIVE_TRANSPORTED) && p >= 1 && p < 32)
             mask |= 1u << p;
     }
     return mask;
-}
-
-int Units_GetSelectedKills(void) {
-    if (g_selection_count == 0) return 0;
-    int h = g_selection[0];
-    if (h < 0 || h >= g_unit_count || g_units[h].alive < 1) return 0;
-    return g_units[h].kills;
 }
 
 int Units_GetSelectedCargoCount(void) {
@@ -3509,6 +4888,15 @@ int Units_GetVeteranLevel(int handle) {
     return lvl;
 }
 
+void Units_SetVeteranLevel(int handle, int level) {
+    if (handle < 0 || handle >= g_unit_count) return;
+    Unit *u = &g_units[handle];
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!d || d->noveteran || d->kill_xp_value <= 0) return;
+    if (level < 0) level = 0;
+    u->experience_pts = (int32_t)(((int64_t)level * 2 + 1) * d->kill_xp_value / 2);
+}
+
 void Units_DebugSetVeteranLevel(int handle, int level) {
     if (handle < 0 || handle >= g_unit_count) return;
     Unit *u = &g_units[handle];
@@ -3518,15 +4906,37 @@ void Units_DebugSetVeteranLevel(int handle, int level) {
     u->experience_pts = level * d->kill_xp_value;
 }
 
-int Units_GetSelectedVeteranLevel(void) {
-    if (g_selection_count <= 0) return 0;
-    return Units_GetVeteranLevel(g_selection[0]);
+/* A veteran pays manapershot over its veteran multiplier (legacy:250539),
+ * in tenths as the damage scale does. A player's pool pays whole mana,
+ * never less than one, so its may-fire test and its charge agree. The
+ * tenths take 64 bits, and the pool cost stops at the largest float under
+ * 2^31 so the caller's (int32_t) cast holds. */
+static float shot_mana_cost(const Unit *u, const UnitDef *def,
+                            const UnitWeapon *wp) {
+    if (wp->mana_per_shot <= 0) return 0.0f;
+    int level = Units_GetVeteranLevel((int)(u - g_units));
+    int64_t tenths = (int64_t)wp->mana_per_shot * 10;
+    if (def->max_mana > 0)
+        return (float)tenths / (float)(10 + level);
+    int64_t pool_cost = tenths / (10 + level);
+    if (pool_cost > 0x7FFFFF80) pool_cost = 0x7FFFFF80;
+    return (float)(pool_cost < 1 ? 1 : pool_cost);
+}
+
+float Units_ShotManaCost(int handle, int slot) {
+    if (handle < 0 || handle >= g_unit_count) return 0.0f;
+    const Unit *u = &g_units[handle];
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!d || slot < 0 || slot >= d->num_weapons) return 0.0f;
+    return shot_mana_cost(u, d, &d->weapons[slot]);
 }
 
 static int unit_terrain_walkable(const GameWorld *w, const UnitDef *def,
                                  int32_t x, int32_t y);
 static const MoveClassDef *unit_move_class(const GameWorld *w,
                                            const UnitDef *def);
+static int unit_body_bad(const GameWorld *w, const Unit *u,
+                         const UnitDef *def, int32_t x, int32_t y);
 
 /* Could this unit legally stand at (x,y)? Terrain/water rules only. */
 int Units_CanStandAt(int handle, int32_t world_x, int32_t world_y) {
@@ -3586,6 +4996,27 @@ static int32_t unit_drawn_y(const GameWorld *world, const Unit *u) {
     return ClickMap_DrawnY(u->world_y,
                            (float)Terrain_SampleHeight(world, u->world_x, u->world_y)
                                + Units_DrawnAlt(world, u), g_tan_tilt);
+}
+
+int32_t Units_DrawnY(const GameWorld *world, const Unit *u) {
+    return world && u ? unit_drawn_y(world, u) : 0;
+}
+
+/* Off screen: the model's box, drawn where the unit stands, misses the
+ * battle view, the test the original's on screen list is made by
+ * (legacy:237270-237333, legacy:237338-237356). */
+static int unit_on_screen(const GameWorld *w, const Unit *u) {
+    int lo, hi;
+    def_body_span(u->def_idx, &lo, &hi);
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!w || !d) return 0;
+    const int32_t ay = unit_drawn_y(w, u);
+    const int32_t x0 = u->world_x + d->body_min_x_px;
+    const int32_t x1 = u->world_x + d->body_max_x_px;
+    const int32_t y0 = ay + d->body_min_z_px - (int32_t)((float)hi * g_tan_tilt);
+    const int32_t y1 = ay + d->body_max_z_px - (int32_t)((float)lo * g_tan_tilt);
+    return x0 <= w->cam_x + w->viewport_w && x1 >= w->cam_x &&
+           y0 <= w->cam_y + w->viewport_h && y1 >= w->cam_y;
 }
 
 void Units_GroundUnderPoint(int32_t flat_x, int32_t flat_y,
@@ -3867,6 +5298,13 @@ void Units_SelectToggle(int handle) {
 
 int Units_SelectInRect(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
                        int additive) {
+    return Units_SelectInRectExcept(x0, y0, x1, y1, additive, NULL);
+}
+
+static int def_has_category(const UnitDef *d, const char *word);
+
+int Units_SelectInRectExcept(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                             int additive, const char *skip) {
     if (x1 < x0) { int32_t t = x0; x0 = x1; x1 = t; }
     if (y1 < y0) { int32_t t = y0; y0 = y1; y1 = t; }
     if (!additive) g_selection_count = 0;
@@ -3880,6 +5318,7 @@ int Units_SelectInRect(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
         int32_t uy = unit_drawn_y(world, u);
         if (u->world_x < x0 || u->world_x > x1) continue;
         if (uy < y0 || uy > y1) continue;
+        if (skip && def_has_category(Units_GetDef(u->def_idx), skip)) continue;
         Units_SelectAdd(i);
     }
     return g_selection_count;
@@ -3910,7 +5349,14 @@ static int recall_group(int group, int add) {
     int kept = 0;
     for (int s = 0; s < g_ctrl_group_count[group]; s++) {
         int h = g_ctrl_group[group][s];
-        if (h < 0 || h >= g_unit_count || g_units[h].alive != 1) continue;
+        if (h < 0 || h >= g_unit_count) continue;
+        /* A rider stays in its group and waits to be set down: selecting
+         * skips it, nothing takes it out (legacy:239065-239070). */
+        if (g_units[h].alive == UNIT_ALIVE_TRANSPORTED) {
+            g_ctrl_group[group][kept++] = h;
+            continue;
+        }
+        if (g_units[h].alive != 1) continue;
         g_ctrl_group[group][kept++] = h;
         Units_SelectAdd(h);
     }
@@ -3984,15 +5430,28 @@ const int *Units_GetSelection(int *out_count) {
     return g_selection;
 }
 
+/* A unit whose script runs its own walk is left to it. The engine's walk
+ * thread beside the script's ran the same cycle out of step. */
+static int unit_script_walks(const Unit *u) {
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    return d && d->script_walks;
+}
+
+/* The engine's walk thread still runs walk. A finished walk frees its
+ * slot, and the script may have reused it for another thread. */
+static int unit_walk_running(const Unit *u) {
+    return u->cob && Cob_ThreadRunsScript(u->cob, u->walk_thread_slot, "walk");
+}
+
 /* Start the walk cycle unless one is already running. Orders arrive in
  * bursts and each one used to stack another thread on the sixteen-slot
  * engine. Legacy never starts walk at all, its own watcher threads do
  * (docs/notes/2026-09-09-cob-entry-points.md). */
 static void unit_kick_walk(Unit *u) {
     if (!u->cob) return;
+    if (unit_script_walks(u)) return;
     if (u->under_construction) return;   /* the MOVE tick kicks it later */
-    if (u->walk_thread_slot >= 0 &&
-        Cob_IsThreadAlive(u->cob, u->walk_thread_slot)) return;
+    if (unit_walk_running(u)) return;
     u->walk_thread_slot = (int8_t)unit_start_script(u, "walk", NULL, 0);
 }
 
@@ -4024,10 +5483,19 @@ static Unit *order_target(int handle) {
  * still behind it. */
 static int g_leg_taking;
 
+/* An order given past order_fresh: a flyer's next move draws its ring
+ * and frames again and has its one try at the point (M-017). */
+static void order_air_fresh(Unit *u) {
+    u->air_band = 0;
+    u->air_hold = 0;
+}
+
 /* A new order that is not queued: the legs behind the old one, its
  * formation and the heading it was to take or hold all go. */
 static void order_fresh(Unit *u) {
     if (!g_leg_taking) u->leg_count = 0;
+    /* A new mission starts its level over (legacy:11091-11093). */
+    u->blocked_shots &= 7u;
     u->post_set = UNIT_POST_NONE;
     u->air_mode = UNIT_AIR_NONE;
     u->air_circles = 0;
@@ -4035,7 +5503,6 @@ static void order_fresh(Unit *u) {
     u->air_hold = 0;
     u->build_endless = 0;
     u->build_held = 0;
-    u->build_unseen = 0;
     u->build_facing = 0;
     u->move_group = 0;
     u->move_paced = 0;
@@ -4136,7 +5603,7 @@ static int sweep_area_take(int h, const UnitMoveLeg *leg) {
     for (int i = 0; i < w->feature_count; i++) {
         const struct MapFeature *mf = &w->features[i];
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-        if (!fd || mf->sink_ticks > 0) continue;
+        if (!fd || mf->sink_ticks > 0 || mf->swept) continue;
         if (!fd->reclaimable && !(raise && fd->resurrectable) &&
             !(animate && fd->animatable))
             continue;
@@ -4148,7 +5615,7 @@ static int sweep_area_take(int h, const UnitMoveLeg *leg) {
             continue;
         int32_t cx = x0 + fpx * 8, cy = y0 + fpz * 8;
         if (w->cfg.line_of_sight &&
-            Fog_StateAtForPlayer(w, u->player_id, cx, cy) == TAK_FOG_UNEXPLORED)
+            Fog_GroundStateAt(w, u->player_id, cx, cy) == TAK_FOG_UNEXPLORED)
             continue;
         int64_t dx = (int64_t)cx - u->world_x, dy = (int64_t)cy - u->world_y;
         if (best < 0 || dx * dx + dy * dy < best_d2) {
@@ -4274,6 +5741,60 @@ int Units_OrderMove(int handle, int32_t world_x, int32_t world_y) {
     return 1;
 }
 
+/* The order in hand as a leg that waits at the head of the queue. 0 for
+ * none, or one with no leg to wait as: a patrol, a load, a boarding. */
+static int hand_as_leg(const Unit *u, UnitMoveLeg *leg) {
+    memset(leg, 0, sizeof *leg);
+    leg->x = u->cmd_x;
+    leg->y = u->cmd_y;
+    int t = u->target;
+    uint32_t tid = t >= 0 && t < g_unit_count ? g_units[t].stable_id : 0u;
+    switch (u->cmd_kind) {
+        case UNIT_CMD_MOVE:
+            leg->kind = UNIT_LEG_MOVE;
+            leg->group = u->move_group;
+            leg->paced = u->move_paced ? 1 : 0;
+            leg->face = u->face_mode == UNIT_FACE_ARRIVE;
+            leg->heading = leg->face ? u->face_heading : 0;
+            return 1;
+        case UNIT_CMD_ATTACK:
+            if (!u->attack_explicit || !tid) return 0;
+            leg->kind = UNIT_LEG_ATTACK;
+            break;
+        case UNIT_CMD_ATTACK_GROUND: leg->kind = UNIT_LEG_ATTACK_GROUND; return 1;
+        case UNIT_CMD_GUARD:         leg->kind = UNIT_LEG_GUARD; break;
+        case UNIT_CMD_REPAIR:        leg->kind = UNIT_LEG_REPAIR; break;
+        case UNIT_CMD_RECLAIM:
+            leg->kind = tid ? UNIT_LEG_RECLAIM : UNIT_LEG_SWEEP;
+            leg->target = tid;
+            return 1;
+        case UNIT_CMD_RESURRECT:     leg->kind = UNIT_LEG_RAISE; return 1;
+        case UNIT_CMD_UNLOAD:        leg->kind = UNIT_LEG_UNLOAD; return 1;
+        case UNIT_CMD_BUILD: {
+            /* A frame already up is finished when its turn comes. A
+             * summons without end resumes on its spot, frame and all. */
+            int b = u->build_target;
+            if (!u->build_endless && b >= 0 && b < g_unit_count &&
+                g_units[b].alive == UNIT_ALIVE_ACTIVE &&
+                g_units[b].under_construction) {
+                leg->kind = UNIT_LEG_REPAIR;
+                leg->target = g_units[b].stable_id;
+                return 1;
+            }
+            if (!u->build_held && !u->build_endless) return 0;
+            leg->kind = UNIT_LEG_BUILD;
+            leg->def = u->build_def;
+            leg->facing = (uint8_t)(u->build_facing & 3u);
+            leg->endless = u->build_endless ? 1 : 0;
+            return 1;
+        }
+        default:
+            return 0;
+    }
+    leg->target = tid;
+    return tid != 0;
+}
+
 int Units_OrderLeg(int handle, const UnitMoveLeg *leg, int queued) {
     Unit *u = order_unit(handle);
     if (!u || !leg || leg->kind >= UNIT_LEG_KINDS) return 0;
@@ -4281,15 +5802,17 @@ int Units_OrderLeg(int handle, const UnitMoveLeg *leg, int queued) {
     const UnitDef *ud = Units_GetDef(u->def_idx);
     if (unit_def_is_factory(ud)) {
         if (leg->kind != UNIT_LEG_MOVE && leg->kind != UNIT_LEG_PATROL) return 0;
-        return factory_standing_order(u, leg->kind, leg->x, leg->y, queued);
+        /* Its standing orders take a front one behind, as Shift does. */
+        return factory_standing_order(u, leg->kind, leg->x, leg->y,
+                                      queued == UNIT_ORDER_FRONT ? 1 : queued);
     }
     /* A fight the unit picked for itself is no order to wait behind. */
     int busy = u->cmd_kind != UNIT_CMD_NONE &&
                !(u->cmd_kind == UNIT_CMD_ATTACK && !u->attack_explicit);
-    /* A building queued with Shift never goes behind a summons without
-     * end, which would never come to it (legacy:39208-39219). */
-    if (queued == 1 && leg->kind == UNIT_LEG_BUILD &&
-        builder_summons_of(u) >= 0)
+    /* Nothing queued with Shift goes behind a summons without end, which
+     * would never come to it: a building (legacy:39208-39219) or any other
+     * order (legacy:238562-238574). */
+    if (queued == 1 && builder_summons_of(u) >= 0)
         return 0;
     if (queued == 1 && (busy || u->leg_count > 0)) {
         if (u->leg_count >= UNIT_MOVE_LEGS_MAX) return 0;
@@ -4303,6 +5826,24 @@ int Units_OrderLeg(int handle, const UnitMoveLeg *leg, int queued) {
             l->def = 0;
             l->facing = 0;
             l->endless = 0;
+        }
+        return 1;
+    }
+    if (queued == UNIT_ORDER_FRONT) {
+        UnitMoveLeg hand;
+        int waits = hand_as_leg(u, &hand);
+        int before = u->leg_count;
+        /* A dragged sweep keeps its box as a leg ahead, so it needs room
+         * for that too, or the order in hand would be lost. */
+        int own = leg->kind == UNIT_LEG_SWEEP_AREA;
+        if (waits && before + own >= UNIT_MOVE_LEGS_MAX) return 0;
+        if (!unit_take_leg(handle, leg)) return 0;
+        int at = u->leg_count > before ? u->leg_count - before : 0;
+        if (waits && u->leg_count < UNIT_MOVE_LEGS_MAX) {
+            memmove(&u->legs[at + 1], &u->legs[at],
+                    sizeof u->legs[0] * (size_t)(u->leg_count - at));
+            u->legs[at] = hand;
+            u->leg_count++;
         }
         return 1;
     }
@@ -4417,6 +5958,7 @@ int Units_OrdersOf(int handle, UnitOrderView *out, int cap) {
                 out[0].facing = g_units[b].facing & 3;
             } else if (out && cap > 0 && (u->build_endless || u->build_held)) {
                 out[0].def = u->build_def;
+                out[0].facing = u->build_facing & 3;
             }
             break;
         }
@@ -4600,15 +6142,27 @@ static void unit_set_build_goal(Unit *u, const Unit *site) {
     unit_set_build_goal_at(u, site->def_idx, site->world_x, site->world_y);
 }
 
-int Units_OrderRepair(int handle, int target_handle) {
-    Unit *u = order_unit(handle);
-    Unit *t = order_target(target_handle);
+/* What a repair order takes (legacy:12392-12412 for a frame): a frame
+ * this unit can help build, or a unit at peace with it when it repairs.
+ * The cursor asks the same, read only. */
+static int unit_can_repair_target(int handle, int target_handle) {
+    const Unit *u = order_unit(handle);
+    const Unit *t = order_target(target_handle);
     if (!u || !t || handle == target_handle) return 0;
+    if (t->under_construction) return Units_CanHelpBuild(handle, target_handle);
+    /* A command arrives from any client, so a heal names its target
+     * by id and nothing stops that id being an enemy's but this. */
+    if (unit_players_are_enemies(u->player_id, t->player_id)) return 0;
+    return unit_def_can_repair(Units_GetDef(u->def_idx));
+}
+
+int Units_OrderRepair(int handle, int target_handle) {
+    if (!unit_can_repair_target(handle, target_handle)) return 0;
+    Unit *u = &g_units[handle];
+    Unit *t = &g_units[target_handle];
+    order_fresh(u);
     if (t->under_construction) {
-        /* Nanoframe: join the work (legacy HelpBuild), when the
-         * original's test lets this unit help (legacy:12392-12412). */
-        if (!Units_CanHelpBuild(handle, target_handle)) return 0;
-        order_fresh(u);
+        /* Nanoframe: join the work (legacy HelpBuild). */
         u->cmd_kind = UNIT_CMD_BUILD;
         u->build_target = (int16_t)target_handle;
         u->build_near_best = 0;
@@ -4619,11 +6173,6 @@ int Units_OrderRepair(int handle, int target_handle) {
         unit_clear_path(u);
         return 1;
     }
-    /* A command arrives from any client, so a heal names its target
-     * by id and nothing stops that id being an enemy's but this. */
-    if (unit_players_are_enemies(u->player_id, t->player_id)) return 0;
-    if (!unit_def_can_repair(Units_GetDef(u->def_idx))) return 0;
-    order_fresh(u);
     u->cmd_kind = UNIT_CMD_REPAIR;
     u->target = (int16_t)target_handle;
     u->cmd_x = t->world_x;
@@ -4645,11 +6194,16 @@ static int unit_may_mend(const Unit *u, const UnitDef *d, int h, int t) {
            !unit_players_are_enemies(u->player_id, m->player_id);
 }
 
+/* How far from its charge a flyer on guard flies, seen in the original. */
+#define GUARD_LEASH_PX 544
+
 /* A guard first answers what has just hit its charge with an attack,
  * whatever its own stance, then mends its charge or helps build it,
  * then joins the build or repair its charge is at. Each goes ahead of
  * the guard, which resumes once it is done (legacy:14035-14255,
- * legacy:181888-181915). */
+ * legacy:181888-181915). With none of those it takes an enemy near it
+ * as its stance lets a unit with no order, on the same leash from its
+ * charge, seen in the original. */
 static void guard_take_work(Unit *u, int h, const UnitDef *d) {
     if (u->cmd_kind != UNIT_CMD_GUARD || u->target < 0 ||
         u->target >= g_unit_count || u->leg_count >= UNIT_MOVE_LEGS_MAX)
@@ -4677,6 +6231,38 @@ static void guard_take_work(Unit *u, int h, const UnitDef *d) {
         else if (charge->cmd_kind == UNIT_CMD_REPAIR &&
                  unit_may_mend(u, d, h, charge->target))
             took = Units_OrderRepair(h, charge->target);
+    }
+    /* It looks twice a second. */
+    if (!took && d->num_weapons > 0 && d->sight_distance > 0 &&
+        u->aggro_mode != UNIT_AGGRO_PASSIVE &&
+        (g_sim_tick + u->stable_id) % 30u == 0) {
+        int64_t r = unit_search_radius(u, d);
+        int f = r <= 0 ? -1 : d->fire_at_will_random
+              ? ugrid_random_enemy(u, h, r, &d->weapons[0])
+              : ugrid_nearest_enemy(u, h, r, &d->weapons[0]);
+        /* Its post is its charge, so each fight starts its leash there. A
+         * flyer takes a post only here, on its guard's leash. */
+        int post = 0;
+        if (f >= 0) {
+            unit_post_take(u, d);
+            if (d->can_fly && d->max_velocity > 0.0f && !d->roams &&
+                u->aggro_mode == UNIT_AGGRO_OFFENSIVE) {
+                u->post_set = UNIT_POST_FIGHT;
+                u->post_leash = GUARD_LEASH_PX;
+            }
+            post = u->post_set == UNIT_POST_FIGHT;
+            if (post) {
+                u->post_x = charge->world_x;
+                u->post_y = charge->world_y;
+            }
+            if (!unit_post_may_take(u, d, &g_units[f])) f = -1;
+            u->post_set = UNIT_POST_NONE;
+        }
+        if (f >= 0 && Units_OrderAttack(h, f)) {
+            took = 1;
+            u->attack_explicit = 0;
+            if (post) u->post_set = UNIT_POST_FIGHT;
+        }
     }
     g_leg_taking = 0;
     if (!took) return;
@@ -4886,11 +6472,19 @@ int Units_OrderSetAggro(int handle, int aggro_mode) {
     if (aggro_mode < UNIT_AGGRO_PASSIVE || aggro_mode > UNIT_AGGRO_OFFENSIVE)
         return 0;
     Unit *u = order_unit(handle);
+    /* A rider takes one too, as a mission list sets its `o` when given. */
+    if (!u && handle >= 0 && handle < g_unit_count &&
+        g_units[handle].alive == UNIT_ALIVE_TRANSPORTED) u = &g_units[handle];
     if (!u) return 0;
     u->aggro_mode = (uint8_t)aggro_mode;
     /* Passive units must drop any in-flight auto-target. */
     if (aggro_mode == UNIT_AGGRO_PASSIVE && u->cmd_kind == UNIT_CMD_NONE) {
         u->target = -1;
+    }
+    /* Hold fire drops what a walker's weapons took (legacy:9820-9846). */
+    if (aggro_mode == UNIT_AGGRO_PASSIVE) {
+        u->pass_id = 0;
+        memset(u->slot_id, 0, sizeof(u->slot_id));
     }
     return 1;
 }
@@ -4902,6 +6496,23 @@ int Units_OrderSetWeaponSlot(int handle, int slot) {
     const UnitDef *d = Units_GetDef(u->def_idx);
     if (!d || slot >= d->num_weapons) return 0;
     u->weapon_slot = (uint8_t)slot;
+    return 1;
+}
+
+/* A switch to a different weapon sets its reload to the weapon's switch
+ * reload, on a unit that switches (legacy:233962-233972). */
+static void switch_reload(Unit *u, const UnitDef *d, int from) {
+    int slot = u->weapon_slot;
+    if (slot != from && d && (d->cap_flags & UNIT_CAP_W_SWITCH))
+        u->weapon_state[slot].cooldown_ticks = d->weapons[slot].switch_reload_ticks;
+}
+
+int Units_OrderSwitchWeapon(int handle, int slot) {
+    Unit *u = order_unit(handle);
+    if (!u) return 0;
+    int from = u->weapon_slot;
+    if (!Units_OrderSetWeaponSlot(handle, slot)) return 0;
+    switch_reload(u, Units_GetDef(u->def_idx), from);
     return 1;
 }
 
@@ -4925,6 +6536,15 @@ void Units_CommandMoveUnit(int handle, int32_t world_x, int32_t world_y) {
     if (handle < 0 || handle >= g_unit_count) return;
     Unit *u = &g_units[handle];
     if (u->alive != 1) return;
+    /* The computer sends the same move again and again: that is one. Sent
+     * idle to the point it was last sent to, a flyer has had its try there. */
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    int same = u->cmd_x == world_x && u->cmd_y == world_y;
+    if (same && u->cmd_kind == UNIT_CMD_NONE && d && d->can_fly) {
+        u->air_band = UNIT_AIR_BAND_RING;
+    } else if (!same || u->cmd_kind != UNIT_CMD_MOVE) {
+        order_air_fresh(u);
+    }
     u->cmd_kind = UNIT_CMD_MOVE;
     u->cmd_x = world_x;
     u->cmd_y = world_y;
@@ -4940,6 +6560,7 @@ void Units_CommandPatrolUnit(int handle, int32_t world_x, int32_t world_y) {
     if (handle < 0 || handle >= g_unit_count) return;
     Unit *u = &g_units[handle];
     if (u->alive != 1) return;
+    order_air_fresh(u);
     u->cmd_kind = UNIT_CMD_PATROL;
     u->cmd_x = world_x;
     u->cmd_y = world_y;
@@ -4983,6 +6604,7 @@ static void command_attack_unit_ex(int handle, int target_handle, int respect_fo
     if (handle == target_handle) return;
     if (!unit_players_are_enemies(u->player_id, t->player_id)) return;
     if (respect_fog && !unit_can_see_target(u, t)) return;
+    order_air_fresh(u);
     u->cmd_kind = UNIT_CMD_ATTACK;
     u->attack_explicit = UNIT_ATTACK_ORDER;
     u->target = (int16_t)target_handle;
@@ -4995,6 +6617,59 @@ void Units_CommandAttackUnit(int handle, int target_handle) {
 
 void Units_CommandAttackUnitScript(int handle, int target_handle) {
     command_attack_unit_ex(handle, target_handle, 0);
+}
+
+/* The original's computer walks an idle unit on by patrol, and a patrol
+ * takes what it finds as a fight of its own with a post, whatever the
+ * stance (legacy:17965-17972, legacy:10843-10851), which ends at the
+ * leash (legacy:11020). A fight taken walking back keeps the first post. */
+void Units_EndComputerFights(int player_id) {
+    for (int i = 0; i < g_unit_count; i++)
+        if (g_units[i].player_id == player_id &&
+            g_units[i].attack_explicit == UNIT_ATTACK_FIGHT)
+            g_units[i].attack_explicit = 0;
+}
+
+int Units_FightMayTake(int handle, int target_handle) {
+    if (handle < 0 || handle >= g_unit_count) return 0;
+    if (target_handle < 0 || target_handle >= g_unit_count) return 0;
+    const Unit *u = &g_units[handle];
+    const Unit *t = &g_units[target_handle];
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!d) return 0;
+    if (u->post_set == UNIT_POST_FIGHT) return unit_post_may_take(u, d, t);
+    /* A fresh fight on a leash takes only what its weapon would reach
+     * from the end of it. */
+    if (d->leash_length <= 0 || d->num_weapons <= 0 || d->max_velocity <= 0.0f ||
+        d->can_fly) return 1;
+    int slot = u->weapon_slot;
+    if (slot < 0 || slot >= d->num_weapons) slot = 0;
+    int64_t reach = (int64_t)d->leash_length + weapon_effective_range(&d->weapons[slot]);
+    return unit_reach_d2(u, t) <= reach * reach;
+}
+
+int Units_CommandFightUnit(int handle, int target_handle) {
+    if (handle < 0 || handle >= g_unit_count) return 0;
+    if (target_handle < 0 || target_handle >= g_unit_count) return 0;
+    Unit *u = &g_units[handle];
+    const Unit *t = &g_units[target_handle];
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (u->alive != 1 || t->alive != 1 || handle == target_handle || !d) return 0;
+    if (!unit_players_are_enemies(u->player_id, t->player_id)) return 0;
+    if (!unit_can_see_target(u, t)) return 0;
+    if (!Units_FightMayTake(handle, target_handle)) return 0;
+    if (u->post_set != UNIT_POST_FIGHT && d->max_velocity > 0.0f && !d->can_fly) {
+        u->post_set = UNIT_POST_FIGHT;
+        u->post_x = u->world_x;
+        u->post_y = u->world_y;
+        u->post_leash = (uint16_t)d->leash_length;
+    }
+    order_air_fresh(u);
+    u->cmd_kind = UNIT_CMD_ATTACK;
+    u->attack_explicit = UNIT_ATTACK_FIGHT;
+    u->target = (int16_t)target_handle;
+    unit_clear_path(u);
+    return 1;
 }
 
 void Units_SetOwner(int handle, int player_id, int team_color_idx) {
@@ -5035,6 +6710,43 @@ void Units_CommandRepairSelected(int target_handle) {
         if (!selection_owns(g_selection[s])) continue;
         Units_OrderRepair(g_selection[s], target_handle);
     }
+}
+
+/* The repair cursor's test (legacy:186541-186545): a frame a selected
+ * unit could help build, or a damaged unit at peace with us that one
+ * could mend by the original's rule (legacy:233526-233553). */
+int Units_SelectionCanRepair(int target_handle) {
+    if (target_handle < 0 || target_handle >= g_unit_count) return 0;
+    const Unit *t = &g_units[target_handle];
+    for (int s = 0; s < g_selection_count; s++) {
+        int h = g_selection[s];
+        if (!selection_owns(h)) continue;
+        if (t->under_construction) {
+            if (Units_CanHelpBuild(h, target_handle)) return 1;
+        } else if (unit_may_mend(&g_units[h], Units_GetDef(g_units[h].def_idx),
+                                 h, target_handle)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int Units_CanSweep(int handle) {
+    const Unit *u = order_unit(handle);
+    const UnitDef *d = u ? Units_GetDef(u->def_idx) : NULL;
+    return d && (d->cap_flags & UNIT_CAP_RECLAIM) && d->max_velocity > 0.0f;
+}
+
+int Units_SelectionCanReclaimAt(int32_t world_x, int32_t world_y) {
+    const GameWorld *w = World_Get();
+    if (!w || Fog_GroundStateAt(w, g_local_player, world_x, world_y) ==
+                  TAK_FOG_UNEXPLORED) return 0;
+    for (int s = 0; s < g_selection_count; s++) {
+        int h = g_selection[s];
+        if (selection_owns(h) && Units_CanSweep(h))
+            return Features_FindReclaimableAt(w, world_x, world_y) >= 0;
+    }
+    return 0;
 }
 
 /* Legacy's CLEAR order (type 0xc) only ever resolves onto a map cell:
@@ -5086,10 +6798,7 @@ static void issue_feature_order(Unit *u, const GameWorld *w, int fi,
     u->raise_mode = (uint8_t)mode;
     u->raise_left = 0;
     unit_clear_path(u);
-    if (u->cob) {
-        int slot = Cob_StartThreadByName(u->cob, "walk", NULL, 0);
-        u->walk_thread_slot = (int8_t)slot;
-    }
+    unit_kick_walk(u);
 }
 
 /* What the broom may take once the cell holds nothing: a building of
@@ -5191,18 +6900,18 @@ int Units_CommandReclaimFeatureFor(int player_id, const int *handles, int n,
 
 /* The raise the selection would make of the body under a point, the
  * choice a sweep or default click makes for each unit
- * (legacy:186695-186735), on ground player 1 has explored: 0 to
+ * (legacy:186695-186735), on ground the local player has explored: 0 to
  * resurrect, 1 to animate, -1 for none. */
 int Units_SelectionRaiseModeAt(int32_t world_x, int32_t world_y) {
     GameWorld *w = World_Get();
     if (!w) return -1;
-    if (Fog_StateAtForPlayer(w, 1, world_x, world_y) == TAK_FOG_UNEXPLORED)
+    if (Fog_GroundStateAt(w, g_local_player, world_x, world_y) == TAK_FOG_UNEXPLORED)
         return -1;
     for (int s = 0; s < g_selection_count; s++) {
         int h = g_selection[s];
         if (h < 0 || h >= g_unit_count) continue;
         const Unit *u = &g_units[h];
-        if (u->alive != 1 || u->player_id != 1) continue;
+        if (u->alive != 1 || u->under_construction || u->player_id != g_local_player) continue;
         const UnitDef *d = Units_GetDef(u->def_idx);
         if (!d || d->max_velocity <= 0.0f) continue;
         int mode = 0;
@@ -5247,8 +6956,9 @@ static int unit_reclaim_feature_idx(const Unit *u, const GameWorld *w) {
         if ((int)w->features[i].tile_x == (int)u->reclaim_tile_x &&
             (int)w->features[i].tile_z == (int)u->reclaim_tile_y) {
             /* A body that has started to rot takes no more orders
-             * (legacy:129476, 129501). */
-            return Features_InstanceSinkTicks(w, i) > 0 ? -1 : i;
+             * (legacy:129476, 129501), nor does a swept one fading. */
+            return Features_InstanceSinkTicks(w, i) > 0 ||
+                   Features_InstanceSwept(w, i) ? -1 : i;
         }
     }
     return -1;
@@ -5299,52 +7009,107 @@ static int raise_sparkle_sprite(const UnitDef *d) {
     if (d && strncmp(d->side, "TAR", 3) == 0) k = 1;
     else if (d && strncmp(d->side, "VER", 3) == 0) k = 2;
     else if (d && strncmp(d->side, "ZON", 3) == 0) k = 3;
-    if (cache[k] == -2) cache[k] = proj_sprite_index(files[k], files[k]);
+    if (cache[k] == -2) {
+        cache[k] = proj_sprite_index(files[k], files[k]);
+        if (cache[k] >= 0) g_proj_sprites[cache[k]].sparkle = 1;
+    }
     return cache[k];
 }
 
-/* The ring from the model box: radius half the diagonal in px, count
- * the radius, a quarter for bmcode 1, height the box's
- * (legacy:198540-198576). The footprint stands in with no mesh baked. */
+static void compose_node_xforms(const UnitMesh *m, const CobPiece *pieces,
+                                UnitNodeXform *out);
+
+/* The model's box at rest in model units, the pieces lying flat on its
+ * ground plane left out, as a building's pad. 0 when nothing is left. */
+static int sparkle_box(const UnitMesh *m, float lo[3], float hi[3]) {
+    static UnitNodeXform xf[UNIT_MESH_MAX_NODES];
+    static uint8_t flat[UNIT_MESH_MAX_NODES];
+    if (m->node_count > UNIT_MESH_MAX_NODES) return 0;
+    ModelStore_FlatNodes(m, flat);
+    compose_node_xforms(m, NULL, xf);
+    int any = 0;
+    for (int v = 0; v < m->vert_count; v++) {
+        const int k = m->vert_node_idx[v];
+        if (xf[k].hidden || flat[k]) continue;
+        const UnitNodeXform *x = &xf[k];
+        const float *p = &m->positions[3 * v];
+        for (int i = 0; i < 3; i++) {
+            const float c = x->rot[3 * i] * p[0] + x->rot[3 * i + 1] * p[1] +
+                            x->rot[3 * i + 2] * p[2] + x->trans[i];
+            if (!any || c < lo[i]) lo[i] = c;
+            if (!any || c > hi[i]) hi[i] = c;
+        }
+        any = 1;
+    }
+    return any;
+}
+
+/* Each model's ring box, worked out once a battle. */
+#define SPARKLE_RINGS_MAX 64
+static struct { const UnitMesh *mesh; float half[3]; } g_sparkle_rings[SPARKLE_RINGS_MAX];
+static int g_sparkle_ring_count;
+
+/* The ring and its height (legacy:198540-198576), the height the model box's
+ * less its flat pad. Its radius is the smaller half extent of the model's
+ * root piece, fitted to five buildings seen in the original. */
 static void sparkle_ring(const UnitDef *d, int *out_radius, int *out_count,
                          int *out_height) {
     const UnitMesh *m = NULL;
     for (int c = 0; c < 12 && !m; c++) m = d->mesh_per_color[c];
     float hx, hz, hy;
     if (m) {
-        hx = (m->aabb_max[0] - m->aabb_min[0]) * 0.5f * UNIT_MODEL_TO_WORLD;
-        hz = (m->aabb_max[2] - m->aabb_min[2]) * 0.5f * UNIT_MODEL_TO_WORLD;
-        hy = (m->aabb_max[1] - m->aabb_min[1]) * UNIT_MODEL_TO_WORLD;
+        int k = 0;
+        while (k < g_sparkle_ring_count && g_sparkle_rings[k].mesh != m) k++;
+        if (k == g_sparkle_ring_count) {
+            float lo[3], hi[3];
+            if (!sparkle_box(m, lo, hi))
+                for (int i = 0; i < 3; i++) { lo[i] = m->aabb_min[i]; hi[i] = m->aabb_max[i]; }
+            if (k == SPARKLE_RINGS_MAX) k = g_sparkle_ring_count = 0;
+            g_sparkle_rings[k].mesh = m;
+            /* The root piece's own extent, or the box when the root has none. */
+            const int plate = m->node_count > 0 && m->nodes[0].half_xz[0] > 0.0f &&
+                              m->nodes[0].half_xz[1] > 0.0f;
+            g_sparkle_rings[k].half[0] = (plate ? m->nodes[0].half_xz[0]
+                                                : (hi[0] - lo[0]) * 0.5f) * UNIT_MODEL_TO_WORLD;
+            g_sparkle_rings[k].half[1] = (hi[1] - lo[1]) * UNIT_MODEL_TO_WORLD;
+            g_sparkle_rings[k].half[2] = (plate ? m->nodes[0].half_xz[1]
+                                                : (hi[2] - lo[2]) * 0.5f) * UNIT_MODEL_TO_WORLD;
+            g_sparkle_ring_count++;
+        }
+        hx = g_sparkle_rings[k].half[0];
+        hy = g_sparkle_rings[k].half[1];
+        hz = g_sparkle_rings[k].half[2];
     } else {
         hx = (float)((d->footprint_x > 0 ? d->footprint_x : 1) * 8);
         hz = (float)((d->footprint_z > 0 ? d->footprint_z : 1) * 8);
         hy = 32.0f;
     }
-    int r = (int)sqrtf(hx * hx + hz * hz);
+    int r = (int)(hx < hz ? hx : hz);
     if (r < 1) r = 1;
     *out_radius = r;
     *out_count = d->bmcode == 1 ? r / 4 : r;
     *out_height = (int)hy;
 }
 
-/* How many sparkles are playing on a site now. A ring's sparkles loop,
- * the damage flames and smoke a unit also owns do not. */
+/* How many sparkles are playing on a site now, not the damage flames and
+ * smoke a unit also owns. */
 static int build_sparkles_live(int handle) {
+    if (handle < 0 || handle >= g_unit_count) return 0;
     int n = 0;
     for (int i = 0; i < g_proj_effect_count; i++) {
         const ProjectileEffect *e = &g_proj_effects[i];
-        if (e->alive && e->loops && e->owner == handle) n++;
+        if (e->alive && e->owner == handle && effect_is_sparkle(e) &&
+            e->ring_owner_id == g_units[handle].stable_id) n++;
     }
     return n;
 }
 
-/* One sparkle: a random angle, its own speed of 2 to 4 px an original
- * frame, falling from the ring's top or rising to the unit's height plus
- * the ring's (legacy:201441-201455, 201355-201374, see the note). */
+/* One sparkle on the ring's edge at a random angle and speed
+ * (legacy:201441-201455). */
 static ProjectileEffect *spawn_ring_sparkle(int sprite, int32_t cx, int32_t cy,
                                             int32_t ground, int radius,
                                             int height, int rising,
-                                            uint32_t n) {
+                                            uint32_t n, int owner) {
     float a = (float)(n & 0xffffu) * (6.2831853f / 65536.0f);
     int32_t x = cx + (int32_t)((float)radius * tak_sinf(a));
     int32_t y = cy - (int32_t)((float)radius * tak_cosf(a));
@@ -5356,6 +7121,12 @@ static ProjectileEffect *spawn_ring_sparkle(int sprite, int32_t cx, int32_t cy,
     e->life_ticks = 0;
     e->loops = 1;
     e->stop_fp = (rising ? ground + ground + height : ground) * 65536;
+    e->behind = y < cy;
+    /* The unit it plays for, by slot and stable id, or none. */
+    if (owner >= 0 && owner < g_unit_count) {
+        e->owner = (int16_t)owner;
+        e->ring_owner_id = g_units[owner].stable_id;
+    }
     return e;
 }
 
@@ -5372,11 +7143,9 @@ static void raise_sparkles(const Unit *u, int u_idx, const UnitDef *def,
     int radius, count, height;
     sparkle_ring(def, &radius, &count, &height);
     if (build_sparkles_live(u_idx) < count) {
-        ProjectileEffect *e = spawn_ring_sparkle(
-            sprite, u->world_x, u->world_y,
-            unit_fx_height(w, u->world_x, u->world_y, u->flight_alt),
-            radius, height, 0, n);
-        if (e) e->owner = (int16_t)u_idx;
+        spawn_ring_sparkle(sprite, u->world_x, u->world_y,
+                           unit_fx_height(w, u->world_x, u->world_y, u->flight_alt),
+                           radius, height, 0, n, u_idx);
     }
     const struct MapFeature *mf = &w->features[fi];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
@@ -5388,7 +7157,7 @@ static void raise_sparkles(const Unit *u, int u_idx, const UnitDef *def,
     uint32_t n2 = unit_deterministic_noise(n, 0x9e37u, u->stable_id);
     spawn_ring_sparkle(sprite, mf->world_x, mf->world_y,
                        unit_fx_height(w, mf->world_x, mf->world_y, 0.0f),
-                       br, bh, 1, n2);
+                       br, bh, 1, n2, -1);
 }
 
 /* The side's build sparkle art from sidedata, or the raise art. */
@@ -5398,29 +7167,108 @@ static int build_sparkle_sprite(const UnitDef *d) {
         int s = proj_sprite_index(side->buildsparkle,
                                   side->buildsparkle_anim[0] ? side->buildsparkle_anim
                                                              : side->buildsparkle);
-        if (s >= 0) return s;
+        if (s >= 0) {
+            g_proj_sprites[s].sparkle = 1;
+            return s;
+        }
     }
     return raise_sparkle_sprite(d);
 }
 
-/* Two a 30 Hz work frame, a faller then a riser, none while the ring
- * is full (legacy:12253-12257, 198995-198999, 201434-201436). One a
- * tick here, the two kinds in turn. */
-static void build_sparkles(Unit *bt, int bt_idx, const UnitDef *btd) {
+/* The worker's ring holds this many sixteenths of its count, fitted to
+ * a capture of the original's keep going up. */
+#define BUILD_WORKER_SHARE16 8
+
+/* From this many sixteenths built the site's ring holds fewer, set by eye
+ * against the original. */
+#define BUILD_SPARKLE_TAPER16 14
+
+/* A site's ring holds one sparkle per px of radius, a mobile unit's the
+ * reading's quarter of that, or half while it is being made, as seen in the
+ * original. */
+static int site_ring_count(const Unit *bt, const UnitDef *btd, int radius) {
+    int n = btd->bmcode != 1 ? radius
+          : bt->under_construction ? radius / 2 : radius / 4;
+    return n > 0 ? n : 1;
+}
+
+/* The site's ring holds fewer as it nears done, as in the original:
+ * whole at BUILD_SPARKLE_TAPER16 sixteenths built, none at the finish. */
+static int site_ring_taper(const Unit *bt, int count) {
+    if (!bt->under_construction || bt->max_health <= 0) return count;
+    int64_t left = (int64_t)bt->max_health - bt->health;
+    int64_t span = (int64_t)bt->max_health * (16 - BUILD_SPARKLE_TAPER16) / 16;
+    if (span > 0 && left < span) count = (int)((int64_t)count * (left > 0 ? left : 0) / span);
+    return count;
+}
+
+/* A faller on the worker's ring and a riser on the target's in turn, none
+ * while a ring is full (legacy:12253-12257, 198995-198999, a capture). A
+ * building making a unit sends no fallers, as in the original. */
+static void build_sparkles(Unit *bt, int bt_idx, const UnitDef *btd,
+                           const UnitDef *magic_def, Unit *worker,
+                           int worker_idx, const UnitDef *worker_def) {
     if (!g_build_sparkles_on) return;
-    int sprite = build_sparkle_sprite(btd);
+    int sprite = build_sparkle_sprite(magic_def);
+    if (sprite < 0) return;
+    uint32_t seq = bt->build_fx_seq++;
+    const GameWorld *w = World_Get();
+    /* A site's first work fills its ring at once, evenly round it, as in the
+     * original. Effects are not saved, so a loaded site bursts its empty
+     * ring once more, thinned as at that point. The impacts' share is kept. */
+    if (seq == 0 && bt->under_construction && build_sparkles_live(bt_idx) == 0) {
+        int radius, count, height;
+        sparkle_ring(btd, &radius, &count, &height);
+        count = site_ring_taper(bt, site_ring_count(bt, btd, radius));
+        int32_t ground = unit_fx_height(w, bt->world_x, bt->world_y, 0.0f);
+        for (int i = 0; i < count && proj_effect_free() > TAK_PROJ_EFFECTS_KEPT; i++) {
+            uint32_t n = (unit_deterministic_noise(bt->stable_id, (uint32_t)i, 0xb5a7u) & 0xffff0000u) |
+                         ((uint32_t)i * 65536u / (uint32_t)count);
+            ProjectileEffect *e = spawn_ring_sparkle(sprite, bt->world_x, bt->world_y,
+                                                     ground, radius, height, 1, n, bt_idx);
+            if (!e) break;
+            /* Each at its own picture, or the whole ring repeats one pattern. */
+            e->age_ticks = (uint16_t)(unit_deterministic_noise(n, (uint32_t)i, 0x91c7u) %
+                                      (uint32_t)(proj_sprite_frames(sprite) * UNIT_FX_TICKS_PER_FRAME));
+        }
+    }
+    if (!worker_def) worker = NULL;
+    /* Each worker keeps its own turn, so two on one site both get fallers. */
+    int rising = (int)((worker ? worker->build_fx_seq++ : seq) & 1u);
+    /* A building making a unit over itself sends none down its own ring, as
+     * in the original. */
+    if (!rising && worker && worker_def->bmcode != 1 && btd->bmcode == 1 &&
+        bt->under_construction) return;
+    const Unit *on = rising || !worker ? bt : worker;
+    int on_idx = on == bt ? bt_idx : worker_idx;
+    int radius, count, height;
+    sparkle_ring(on == bt ? btd : worker_def, &radius, &count, &height);
+    if (on == bt) count = site_ring_taper(bt, site_ring_count(bt, btd, radius));
+    else count = count * BUILD_WORKER_SHARE16 / 16 > 0
+                 ? count * BUILD_WORKER_SHARE16 / 16 : 1;
+    if (build_sparkles_live(on_idx) >= count) return;
+    uint32_t n = unit_deterministic_noise(bt->stable_id, seq, 0xb1d5u);
+    spawn_ring_sparkle(sprite, on->world_x, on->world_y,
+                       unit_fx_height(w, on->world_x, on->world_y, on == bt ? 0.0f : on->flight_alt),
+                       radius, height, rising, n, on_idx);
+}
+
+/* A sweep's sparkles: the worker's fallers as it builds, every other
+ * work tick, and none over the feature. */
+static void sweep_sparkles(Unit *u, int u_idx, const UnitDef *def) {
+    if (!g_build_sparkles_on || !def) return;
+    if (u->build_fx_seq++ & 1u) return;
+    int sprite = build_sparkle_sprite(def);
     if (sprite < 0) return;
     int radius, count, height;
-    sparkle_ring(btd, &radius, &count, &height);
-    uint32_t seq = bt->build_fx_seq++;
-    if (build_sparkles_live(bt_idx) >= count) return;
+    sparkle_ring(def, &radius, &count, &height);
+    count = count * BUILD_WORKER_SHARE16 / 16 > 0 ? count * BUILD_WORKER_SHARE16 / 16 : 1;
+    if (build_sparkles_live(u_idx) >= count) return;
     const GameWorld *w = World_Get();
-    uint32_t n = unit_deterministic_noise(bt->stable_id, seq, 0xb1d5u);
-    ProjectileEffect *e = spawn_ring_sparkle(
-        sprite, bt->world_x, bt->world_y,
-        unit_fx_height(w, bt->world_x, bt->world_y, 0.0f),
-        radius, height, (int)(seq & 1u), n);
-    if (e) e->owner = (int16_t)bt_idx;
+    uint32_t n = unit_deterministic_noise(u->stable_id, u->build_fx_seq, 0x5e3bu);
+    spawn_ring_sparkle(sprite, u->world_x, u->world_y,
+                       unit_fx_height(w, u->world_x, u->world_y, u->flight_alt),
+                       radius, height, 0, n, u_idx);
 }
 
 /* The purple flash a raised unit appears in: PurpleDeath from
@@ -5430,7 +7278,7 @@ static void raise_flash(const GameWorld *w, int32_t x, int32_t y) {
     static int sprite = -2;
     if (sprite == -2) {
         sprite = proj_sprite_index("deathmagic", "PurpleDeath");
-        if (sprite >= 0) g_proj_sprites[sprite].fx_palette = 1;
+        fx_sheet(sprite, 1);
     }
     if (sprite >= 0)
         spawn_unit_fx(sprite, x, y, unit_fx_height(w, x, y, 0.0f));
@@ -5449,6 +7297,7 @@ static int unit_tick_raise(Unit *u, const UnitDef *def) {
     const FeatureDef *ffd = (fi >= 0)
         ? Features_GetByIndex(rw->features[fi].global_idx) : NULL;
     int offers = ffd && Features_InstanceSinkTicks(rw, fi) == 0 &&
+                 !Features_InstanceSwept(rw, fi) &&
                  (u->raise_mode ? ffd->animatable : ffd->resurrectable);
     int tdef = offers ? raise_unit_def_for(u, def, ffd) : -1;
     if (tdef < 0) {
@@ -5834,6 +7683,14 @@ static void build_site_cells(const UnitDef *d, int facing, int *fx, int *fz) {
     if (facing & 1) { int t = *fx; *fx = *fz; *fz = t; }
 }
 
+void Units_BuildSiteCells(int def_idx, int facing, int *out_fx, int *out_fz) {
+    const UnitDef *d = Units_GetDef(def_idx);
+    int fx = 0, fz = 0;
+    if (d) build_site_cells(d, Units_DefFacing(def_idx, facing), &fx, &fz);
+    if (out_fx) *out_fx = fx;
+    if (out_fz) *out_fz = fz;
+}
+
 void Units_SnapBuildSiteFacing(int def_idx, int facing,
                                int32_t *world_x, int32_t *world_y) {
     const UnitDef *d = Units_GetDef(def_idx);
@@ -5847,6 +7704,19 @@ void Units_SnapBuildSiteFacing(int def_idx, int facing,
      * lands square on a 2x2 pad. */
     *world_x = floor_div16(*world_x - fx * 8 + 8) * 16 + fx * 8;
     *world_y = floor_div16(*world_y - fz * 8 + 8) * 16 + fz * 8;
+}
+
+void Units_MissionPlacePoint(int def_idx, int corner, int32_t *world_x,
+                             int32_t *world_y) {
+    const UnitDef *d = Units_GetDef(def_idx);
+    if (!d || !world_x || !world_y) return;
+    if (corner) {
+        int fx, fz;
+        build_site_cells(d, 0, &fx, &fz);
+        *world_x += fx * 8;
+        *world_y += fz * 8;
+    }
+    if (!build_def_walks(d)) Units_SnapBuildSiteFacing(def_idx, 0, world_x, world_y);
 }
 
 /* The def's water-depth window. The move class owns it when the def
@@ -5996,19 +7866,24 @@ static int ugrid_slack(void) {
 }
 
 static int g_site_near[TAK_MAX_UNITS];
+static int g_site_without = -1;   /* a unit the placement test passes over */
 static int  unit_def_is_structure(const UnitDef *d);
 static void unit_occ_fp(const Unit *u, int *fx, int *fz);
 static int  unit_is_mobile_occupant(const Unit *u, const UnitDef *d);
+
+/* The height a site is read on: its first cell's, once snapped the way
+ * the build takes it (legacy:218730-218734). */
+static int32_t site_ground_h(int def_idx, int32_t wx, int32_t wy, int facing);
 
 /* What a seat knows of a site, read at its centre: ground it never saw
  * refuses it (0), and units are looked for only where it sees now (1),
  * not under its fog (2). A viewer below 1 knows everything
  * (legacy:218741-218768, 218797-218806). */
-static int site_seen(int viewer, int32_t wx, int32_t wy) {
+static int site_seen(int viewer, int32_t wx, int32_t wy, int32_t h) {
     const GameWorld *w = World_Get();
     if (viewer < 1 || !w) return 1;
-    if (Fog_StateAtForPlayer(w, viewer, wx, wy) == TAK_FOG_UNEXPLORED) return 0;
-    return Fog_SeatSeesAt(w, viewer, wx, wy) ? 1 : 2;
+    if (Fog_StatePoint(w, viewer, wx, wy, h) == TAK_FOG_UNEXPLORED) return 0;
+    return Fog_SeatSeesPoint(w, viewer, wx, wy, h) ? 1 : 2;
 }
 
 /* The placement test at the cell the build would take. With walkers 0
@@ -6040,7 +7915,8 @@ static int build_site_test(int def_idx, int32_t wx, int32_t wy, int facing,
     if (!site_ground_clear(world, d, yard, ycells, fx, fz, d->max_slope,
                            x0, y0))
         return 0;
-    int seen = site_seen(viewer, wx, wy);
+    /* The centre, on the height of the site's first cell (legacy:218730-218734). */
+    int seen = site_seen(viewer, wx, wy, Terrain_SampleHeight(world, x0, y0));
     if (!seen) return 0;
     /* A unit holds the cells nearest its centre, its footprint snapped
      * the way a building's is (legacy:184167), and the site is refused
@@ -6054,7 +7930,7 @@ static int build_site_test(int def_idx, int32_t wx, int32_t wy, int facing,
                        : 0;
     for (int k = 0; k < (nn < 0 ? g_unit_count : nn); k++) {
         const Unit *u = &g_units[nn < 0 ? k : g_site_near[k]];
-        if (u->alive != 1) continue;
+        if (u->alive != 1 || (nn < 0 ? k : g_site_near[k]) == g_site_without) continue;
         const UnitDef *ud = Units_GetDef(u->def_idx);
         /* A flyer stamps the ground cells only once landed, and both
          * tests read those stamps (legacy:218217-218250, 218800, 219134). */
@@ -6092,6 +7968,13 @@ int Units_IsBuildSiteClear(int def_idx, int32_t wx, int32_t wy) {
 int Units_IsBuildSiteClearFacing(int def_idx, int32_t wx, int32_t wy, int facing) {
     return build_site_test(def_idx, wx, wy, facing,
                            !build_def_walks(Units_GetDef(def_idx)), 0);
+}
+
+int Units_IsBuildSiteClearWithout(int def_idx, int32_t wx, int32_t wy, int without) {
+    g_site_without = without;
+    int clear = Units_IsBuildSiteClearFacing(def_idx, wx, wy, 0);
+    g_site_without = -1;
+    return clear;
 }
 
 int Units_IsBuildSiteClearSeen(int def_idx, int32_t wx, int32_t wy, int facing,
@@ -6170,58 +8053,144 @@ int Units_CanSetDownAt(int def_idx, int32_t world_x, int32_t world_y) {
     return unit_spot_clear(Units_GetDef(def_idx), world_x, world_y, 0);
 }
 
-int Units_BeginBuilding(int building_def_idx,
-                         int32_t world_x, int32_t world_y) {
-    const UnitDef *bd = Units_GetDef(building_def_idx);
-    if (!bd) return -1;
+/* A body near enough to a free-spot search to refuse one of its spots. */
+typedef struct SpotBody {
+    int32_t x0, y0, x1, y1;
+} SpotBody;
+static SpotBody g_spot_near[TAK_MAX_UNITS];
+/* The near bodies bucketed by top-left corner, so a spot reads only those
+ * that can reach it. Any overlap refuses, so bucket order is no matter. */
+#define SPOT_GRID 256
+static int32_t g_spot_head[SPOT_GRID * SPOT_GRID];
+static int32_t g_spot_next[TAK_MAX_UNITS];
+static int16_t g_spot_ships[TAK_MAX_UNITS];
+static int32_t g_spot_ox, g_spot_oy, g_spot_maxw, g_spot_maxh;
+static int     g_spot_shift, g_spot_gw, g_spot_ships_n;
 
-    /* Block the build if another unit/building occupies the footprint. */
-    if (!Units_IsBuildSiteFree(building_def_idx, world_x, world_y)) {
-        fprintf(stderr, "Build: site blocked at (%d, %d)\n", world_x, world_y);
-        return -1;
+static int spot_bucket(int32_t v) {
+    if (v < 0) return 0;
+    v >>= g_spot_shift;
+    return v < g_spot_gw ? (int)v : g_spot_gw - 1;
+}
+
+/* Whether def d's body centred on (x, y) holds no cell a near body holds,
+ * keeps its hull off near ships, and has ground its kind stands on. */
+static int spot_free(GameWorld *world, const UnitDef *d, const UnitDef *hd,
+                     int fx, int fz, int slope, int32_t x, int32_t y) {
+    int32_t x0 = x - fx * 8, x1 = x + fx * 8;
+    int32_t y0 = y - fz * 8, y1 = y + fz * 8;
+    if (x0 < 16 || y0 < 16 ||
+        x1 > world->map_pixels_w - 16 || y1 > world->map_pixels_h - 16)
+        return 0;
+    int c0 = spot_bucket(x0 - g_spot_maxw - g_spot_ox), c1 = spot_bucket(x1 - g_spot_ox);
+    int r0 = spot_bucket(y0 - g_spot_maxh - g_spot_oy), r1 = spot_bucket(y1 - g_spot_oy);
+    for (int r = r0; r <= r1; r++)
+        for (int c = c0; c <= c1; c++)
+            for (int32_t k = g_spot_head[r * g_spot_gw + c]; k >= 0; k = g_spot_next[k]) {
+                const SpotBody *b = &g_spot_near[k];
+                if (b->x0 < x1 && b->x1 > x0 && b->y0 < y1 && b->y1 > y0) return 0;
+            }
+    /* A flyer minds no ground, as its walk does not. The ground goes
+     * before the hulls, so a ship asked for inland fails each spot fast. */
+    if (!d->can_fly && !site_ground_clear(world, d, NULL, 0, fx, fz, slope, x0 + 8, y0 + 8))
+        return 0;
+    for (int k = 0; hd && k < g_spot_ships_n; k++) {
+        const Unit *o = &g_units[g_spot_ships[k]];
+        if (!ship_hulls_apart(hd, x, y, 3.14159265f, def_hull(o->def_idx),
+                              o->world_x, o->world_y, o->heading,
+                              UNIT_HULL_MARGIN))
+            return 0;
     }
+    return 1;
+}
 
-    /* Find the first selected friendly with the BUILDER cap. */
-    int builder = -1;
-    for (int s = 0; s < g_selection_count; s++) {
-        int h = g_selection[s];
-        if (h < 0 || h >= g_unit_count) continue;
-        const Unit *u = &g_units[h];
-        if (u->alive != 1 || u->player_id != g_local_player) continue;
+int Units_NearestFreeSpot(int def_idx, int32_t x, int32_t y, int max_r,
+                          int32_t *out_x, int32_t *out_y) {
+    GameWorld *world = World_Get();
+    const UnitDef *d = Units_GetDef(def_idx);
+    if (!world || !d || max_r < 0) return 0;
+    /* A building takes its build site's test, on the cell grid: its yard,
+     * whole footprint and maxslope, and the cells units hold. */
+    int building = !build_def_walks(d), step = building ? 16 : 8;
+    /* The rings centre on the snapped site, a spot ranks by its distance
+     * from the asked point. */
+    int32_t ax = x, ay = y;
+    if (building) Units_SnapBuildSite(def_idx, &x, &y);
+    int off = abs(x - ax) > abs(y - ay) ? abs(x - ax) : abs(y - ay);
+    int fx = 1, fz = 1;
+    unit_mobile_footprint(world, d, &fx, &fz);
+    const UnitDef *hd = def_hull(def_idx);
+    int hreach = hd ? hd->hull_fore_px + hd->hull_aft_px + hd->hull_half_beam_px : 0;
+    int slope = unit_effective_max_slope(d, unit_move_class(world, d));
+    if (slope <= 0) slope = 12;
+    /* Buckets of 32 px or more, the search box at most SPOT_GRID across. */
+    int32_t span = 2 * ((int32_t)max_r + 64);
+    g_spot_ox = x - max_r - 64;
+    g_spot_oy = y - max_r - 64;
+    g_spot_shift = 5;
+    while ((span >> g_spot_shift) + 1 > SPOT_GRID) g_spot_shift++;
+    g_spot_gw = (int)(span >> g_spot_shift) + 1;
+    for (int k = 0; k < g_spot_gw * g_spot_gw; k++) g_spot_head[k] = -1;
+    g_spot_maxw = g_spot_maxh = 0;
+    g_spot_ships_n = 0;
+    /* Every body that could touch a spot in reach, in handle order. */
+    int nn = 0;
+    for (int i = 0; !building && i < g_unit_count; i++) {
+        const Unit *u = &g_units[i];
+        if (u->alive != UNIT_ALIVE_ACTIVE || u->carried_by >= 0) continue;
         const UnitDef *ud = Units_GetDef(u->def_idx);
-        if (ud && (ud->cap_flags & UNIT_CAP_BUILDER)) { builder = h; break; }
+        if (!ud || (ud->can_fly && !unit_is_mobile_occupant(u, ud))) continue;
+        int ufx = 1, ufz = 1;
+        if (unit_def_is_structure(ud)) {
+            ufx = ud->footprint_x > 0 ? ud->footprint_x : 1;
+            ufz = ud->footprint_z > 0 ? ud->footprint_z : 1;
+            if (u->facing & 1) { int t = ufx; ufx = ufz; ufz = t; }
+        } else {
+            unit_occ_fp(u, &ufx, &ufz);
+        }
+        const UnitDef *ohd = hd ? def_hull(u->def_idx) : NULL;
+        int reach = max_r + (ufx > ufz ? ufx : ufz) * 8 + (fx > fz ? fx : fz) * 8;
+        if (ohd) {
+            int hr = hreach + ohd->hull_fore_px + ohd->hull_aft_px +
+                     ohd->hull_half_beam_px + 4 + max_r;
+            if (hr > reach) reach = hr;
+        }
+        if (abs(u->world_x - x) > reach || abs(u->world_y - y) > reach) continue;
+        SpotBody *b = &g_spot_near[nn];
+        b->x0 = u->world_x - ufx * 8;
+        b->x1 = u->world_x + ufx * 8;
+        b->y0 = u->world_y - ufz * 8;
+        b->y1 = u->world_y + ufz * 8;
+        if (ufx * 16 > g_spot_maxw) g_spot_maxw = ufx * 16;
+        if (ufz * 16 > g_spot_maxh) g_spot_maxh = ufz * 16;
+        int cell = spot_bucket(b->y0 - g_spot_oy) * g_spot_gw + spot_bucket(b->x0 - g_spot_ox);
+        g_spot_next[nn] = g_spot_head[cell];
+        g_spot_head[cell] = nn;
+        if (ohd) g_spot_ships[g_spot_ships_n++] = (int16_t)i;
+        nn++;
     }
-    if (builder < 0) return -1;
-
-    /* Spawn the building at low health (legacy convention: 1 HP,
-     * builder feeds it 1.0/workertime of max per tick). */
-    int new_handle = Units_Spawn(building_def_idx,
-                                  g_units[builder].player_id,
-                                  g_units[builder].team_color_idx,
-                                  world_x, world_y);
-    if (new_handle < 0) return -1;
-    Unit *bu = &g_units[new_handle];
-    bu->heading = build_heading_for_def(bd);
-    bu->health = (bd->max_health > 0) ? 1 : 1;
-    bu->under_construction = 1;
-    bu->build_hp_accum = 0.0f;
-    bu->heal_frac_256 = 0;
-    /* Buildings start passive — they shouldn't auto-target their way
-     * out of construction. */
-    bu->aggro_mode = UNIT_AGGRO_PASSIVE;
-
-    /* Order the builder to construct the new unit. */
-    Unit *u = &g_units[builder];
-    u->cmd_kind     = UNIT_CMD_BUILD;
-    u->cmd_x        = world_x;
-    u->cmd_y        = world_y;
-    u->build_target = (int16_t)new_handle;
-    u->build_near_best = 0;
-    u->build_endless = 0;
-    u->build_held = 0;
-    u->target       = -1;
-    unit_clear_path(u);
-    return new_handle;
+    /* Square rings outward a step at a time, each in a fixed order, until
+     * no ring left can hold a spot nearer than the best found. */
+    int64_t best = -1, lim = (int64_t)max_r * max_r;
+    for (int r = 0; r * step <= max_r + off; r++) {
+        int64_t in = r * step > off ? r * step - off : 0, inner = in * in;
+        if (best >= 0 && inner >= best) break;
+        for (int j = -r; j <= r; j++) {
+            int edge = j == -r || j == r;
+            for (int i = -r; i <= r; i += edge || r == 0 ? 1 : 2 * r) {
+                int32_t sx = x + i * step, sy = y + j * step;
+                int64_t d2 = (int64_t)(sx - ax) * (sx - ax) + (int64_t)(sy - ay) * (sy - ay);
+                if (d2 > lim || (best >= 0 && d2 >= best)) continue;
+                if (building ? !build_site_test(def_idx, sx, sy, 0, 1, 0)
+                             : !spot_free(world, d, hd, fx, fz, slope, sx, sy))
+                    continue;
+                best = d2;
+                *out_x = sx;
+                *out_y = sy;
+            }
+        }
+    }
+    return best >= 0;
 }
 
 /* ── Build menu / canbuild enumeration ──────────────────────────── */
@@ -6309,16 +8278,24 @@ int Units_BeginBuildingForUnitFacing(int builder_handle,
             return -1;
         }
         /* A ship is begun once the last one's hull is off the pad, and
-         * the factory tries again shortly (M-012). */
+         * the factory tries again shortly. The side's own idle ships in
+         * the way are sent off meanwhile (M-012). */
         const UnitDef *hd = def_hull(building_def_idx);
-        if (hd && ship_hull_blocked(hd, -1, UNIT_HULL_MARGIN,
-                                    build_heading_for_def(bd), world_x,
-                                    world_y, 0, 0.0f, 0, 0))
-            return -1;
+        int held = hd ? ship_hull_blocked(hd, -1, UNIT_HULL_MARGIN,
+                                          build_heading_for_def(bd), world_x,
+                                          world_y, 0, 0.0f, 0, 0) : 0;
+        if (held) {
+            /* Where it waits, for the ships that read it (ship_holds_up_yard). */
+            if (u->cmd_kind == UNIT_CMD_NONE) {
+                u->cmd_x = world_x;
+                u->cmd_y = world_y;
+            }
+            if (ship_clear_pad(u, world_x, world_y, hd)) return -1;
+        }
         /* Nor does one go up on a unit standing on the pad: the
          * placement test at the spot counts units, and the factory looks
          * again shortly (legacy:9363-9382, legacy:219134-219147). */
-        if (!hd && factory_pad_held(builder_handle, bd, world_x, world_y))
+        if ((!hd || held) && factory_pad_held(builder_handle, bd, world_x, world_y))
             return -1;
     } else if (!Units_IsBuildSiteFreeFacing(building_def_idx, world_x, world_y,
                                             facing)) {
@@ -6327,10 +8304,12 @@ int Units_BeginBuildingForUnitFacing(int builder_handle,
     /* A product leaves the yard as a unit and never stands turned. */
     facing = factory_production ? 0 : Units_DefFacing(building_def_idx, facing);
 
+    g_spawn_frame = 1;
     int new_handle = unit_spawn_facing(building_def_idx,
                                        u->player_id,
                                        u->team_color_idx,
                                        world_x, world_y, facing);
+    g_spawn_frame = 0;
     if (new_handle < 0) return -1;
 
     Unit *bu = &g_units[new_handle];
@@ -6378,52 +8357,45 @@ static int builder_may_summon(const Unit *u, int def_idx) {
 #define SUMMON_LOOK_TICKS 20
 #define SUMMON_LOOKS      30
 
-/* A summons whose spot only units hold is taken, and the builder
- * looks again every 10 frames (legacy:12088-12124). Anything else in the
- * way refuses it. 1 when the builder holds it. */
-static int builder_hold_summons(int h, int def_idx, int32_t x, int32_t y) {
-    Unit *u = order_unit(h);
-    const UnitDef *d = Units_GetDef(def_idx);
-    const UnitDef *ud = u ? Units_GetDef(u->def_idx) : NULL;
-    if (!u || !ud || !(ud->cap_flags & UNIT_CAP_BUILDER) ||
-        !(ud->max_velocity > 0.0f) || !build_def_walks(d))
-        return 0;
-    if (Units_IsBuildSiteFree(def_idx, x, y) ||
-        !Units_IsBuildSiteClear(def_idx, x, y) || !unit_spot_clear(d, x, y, 1))
-        return 0;
-    order_fresh(u);
-    u->cmd_kind = UNIT_CMD_BUILD;
-    u->cmd_x = x;
-    u->cmd_y = y;
-    u->build_target = -1;
-    u->build_near_best = 0;
-    u->build_held = 1;
-    u->build_def = (int16_t)def_idx;
-    u->build_tries = 0;
-    u->build_wait = SUMMON_LOOK_TICKS;
-    u->target = -1;
-    unit_set_build_goal_at(u, def_idx, x, y);
-    unit_clear_path(u);
-    return 1;
+static int find_script_idx(const Unit *u, const char *name);
+
+/* An order on a yard still opening asks again at the computer player's next
+ * think, a second on, and the yard waits this long for it. */
+#define FACTORY_ASK_TICKS 120
+
+/* A yard with a script opens before it trains. Activate runs its doors and
+ * its yard, and a product goes up once the script says it stands ready
+ * (legacy:9330-9340, 179347-179358). */
+static int factory_ready(Unit *f) {
+    if (find_script_idx(f, "Activate") < 0) return 1;
+    if (!f->cob_activation) {
+        f->cob_activation = 1;
+        unit_start_script(f, "Activate", NULL, 0);
+    }
+    return f->cob_build_stance;
 }
 
-/* A site the builder's side does not see is walked to before it is
- * judged, and the frame goes up there, as the original makes it only
- * once its builder has arrived (legacy:12063-12124). An order there
- * then tells the player nothing the cursor did not. */
-static int builder_hold_unseen(int h, int def_idx, int32_t x, int32_t y,
-                               int facing, int endless) {
-    Unit *u = order_unit(h);
-    const UnitDef *ud = u ? Units_GetDef(u->def_idx) : NULL;
-    const UnitDef *d = Units_GetDef(def_idx);
-    const GameWorld *w = World_Get();
-    if (!u || !ud || !d || !w || !(ud->cap_flags & UNIT_CAP_BUILDER) ||
-        !(ud->max_velocity > 0.0f))
-        return 0;
-    if (Fog_IsVisibleForPlayer(w, u->player_id, x, y)) return 0;
-    if (!build_site_test(def_idx, x, y, facing, !build_def_walks(d),
-                         u->player_id))
-        return 0;
+/* Is the builder within reach of a frame of def at (x, y)? The same
+ * stand back the build walk stops at. */
+static int builder_in_reach(const Unit *u, const UnitDef *def, int site_def,
+                            int32_t x, int32_t y) {
+    const UnitDef *sd = Units_GetDef(site_def);
+    int fx = sd && sd->footprint_x > 0 ? sd->footprint_x : 1;
+    int fz = sd && sd->footprint_z > 0 ? sd->footprint_z : 1;
+    int r = (int)(8.0f * sqrtf((float)(fx * fx + fz * fz))) + 12 +
+            (def->build_distance > 0 ? def->build_distance : 32);
+    int64_t dx = (int64_t)x - u->world_x, dy = (int64_t)y - u->world_y;
+    return dx * dx + dy * dy <= (int64_t)r * r;
+}
+
+static int builder_on_site(const Unit *u, const UnitDef *def, int site_def,
+                           int32_t x, int32_t y, int facing);
+
+/* A walking builder goes to the site first and the frame goes up once it
+ * stands there, so until then nothing holds the site and nobody can help
+ * (legacy:12063-12147). */
+static void builder_hold_site(Unit *u, int def_idx, int32_t x, int32_t y,
+                              int facing, int endless) {
     order_fresh(u);
     u->cmd_kind = UNIT_CMD_BUILD;
     u->cmd_x = x;
@@ -6431,7 +8403,6 @@ static int builder_hold_unseen(int h, int def_idx, int32_t x, int32_t y,
     u->build_target = -1;
     u->build_near_best = 0;
     u->build_held = 1;
-    u->build_unseen = 1;
     u->build_facing = (uint8_t)(facing & 3);
     u->build_def = (int16_t)def_idx;
     u->build_endless = (uint8_t)(endless && builder_may_summon(u, def_idx));
@@ -6439,58 +8410,86 @@ static int builder_hold_unseen(int h, int def_idx, int32_t x, int32_t y,
     u->build_wait = 0;
     u->target = -1;
     unit_set_build_goal_at(u, def_idx, x, y);
-    unit_clear_path(u);
-    return 1;
-}
-
-static int order_build_now(int builder_handle, int def_idx, int32_t world_x,
-                           int32_t world_y, int facing, int endless) {
-    int held = 0;
-    if (Units_BeginBuildingForUnitFacing(builder_handle, def_idx, world_x,
-                                         world_y, facing) < 0) {
-        if (!builder_hold_summons(builder_handle, def_idx, world_x, world_y))
-            return 0;
-        held = 1;
-    }
-    Unit *u = &g_units[builder_handle];
-    if (endless && builder_may_summon(u, def_idx)) {
-        u->build_endless = 1;
-        u->build_held = 0;
-        u->build_def = (int16_t)def_idx;
-        if (!held) {
-            u->build_tries = 0;
-            u->build_wait = 0;
+    /* Already on the site, it walks clear by its own size as well. */
+    if (builder_on_site(u, Units_GetDef(u->def_idx), def_idx, x, y, facing)) {
+        int ufx = 1, ufz = 1;
+        unit_occ_fp(u, &ufx, &ufz);
+        int64_t vx = (int64_t)u->build_gx - x, vy = (int64_t)u->build_gy - y;
+        int64_t len = (int64_t)unit_isqrt64((uint64_t)(vx * vx + vy * vy));
+        int64_t more = (ufx > ufz ? ufx : ufz) * 8;
+        if (len > 0) {
+            u->build_gx += (int32_t)(vx * more / len);
+            u->build_gy += (int32_t)(vy * more / len);
         }
     }
-    return 1;
+    unit_clear_path(u);
+}
+
+/* Whether a walker takes the order: judged on what its side knows of the
+ * site, so the answer gives away nothing it cannot see. Ground it never
+ * saw is judged on arrival, as all of it is (legacy:12063-12124). */
+static int builder_takes_site(const Unit *u, const UnitDef *d, int def_idx,
+                              int32_t x, int32_t y, int facing) {
+    const GameWorld *w = World_Get();
+    const int32_t h = site_ground_h(def_idx, x, y, facing);
+    if (!site_seen(u->player_id, x, y, h)) return 1;
+    if (!build_site_test(def_idx, x, y, facing, 0, u->player_id)) return 0;
+    if (!build_def_walks(d) || Units_IsBuildSiteFree(def_idx, x, y)) return 1;
+    int in_sight = !w || !w->cfg.line_of_sight ||
+                   Fog_StatePoint(w, u->player_id, x, y, h) == TAK_FOG_VISIBLE;
+    return !in_sight || unit_spot_clear(d, x, y, 1);
+}
+
+static int32_t site_ground_h(int def_idx, int32_t wx, int32_t wy, int facing) {
+    const UnitDef *d = Units_GetDef(def_idx);
+    if (!d) return Terrain_SampleHeight(World_Get(), wx, wy);
+    facing = Units_DefFacing(def_idx, facing);
+    Units_SnapBuildSiteFacing(def_idx, facing, &wx, &wy);
+    int fx, fz;
+    build_site_cells(d, facing, &fx, &fz);
+    return Terrain_SampleHeight(World_Get(), wx - fx * 8, wy - fz * 8);
+}
+
+static int unit_def_on_build_list(int builder_def, int def);
+
+int Units_BuildOrderTaker(int handle, int def_idx, int own_list) {
+    if (handle < 0 || handle >= g_unit_count || !Units_GetDef(def_idx)) return 0;
+    const Unit *u = &g_units[handle];
+    const UnitDef *ud = Units_GetDef(u->def_idx);
+    if (u->alive != UNIT_ALIVE_ACTIVE || u->under_construction || !ud ||
+        !(ud->cap_flags & UNIT_CAP_BUILDER))
+        return 0;
+    if ((own_list || ud->builder_limited) &&
+        !unit_def_on_build_list(u->def_idx, def_idx))
+        return 0;
+    return ud->max_velocity > 0.0f ? UNITS_BUILD_TAKER_WALKS
+                                   : UNITS_BUILD_TAKER_STRUCTURE;
 }
 
 int Units_OrderBuild(int builder_handle, int def_idx, int32_t world_x,
                      int32_t world_y, int facing, int endless) {
-    if (builder_hold_unseen(builder_handle, def_idx, world_x, world_y, facing,
-                            endless))
+    Unit *u = order_unit(builder_handle);
+    const UnitDef *ud = u ? Units_GetDef(u->def_idx) : NULL;
+    const UnitDef *d = Units_GetDef(def_idx);
+    if (!u || !ud || !d || !(ud->cap_flags & UNIT_CAP_BUILDER)) return 0;
+    if (ud->max_velocity > 0.0f) {
+        if (!builder_takes_site(u, d, def_idx, world_x, world_y, facing))
+            return 0;
+        builder_hold_site(u, def_idx, world_x, world_y, facing, endless);
         return 1;
-    return order_build_now(builder_handle, def_idx, world_x, world_y, facing,
-                           endless);
-}
-
-/* A builder sent out of sight has reached its site: the order is given
- * again there with the real test, and ends if that refuses it. */
-static void builder_unseen_arrive(Unit *u, int h, int in_reach) {
-    if (!in_reach) return;
-    int def = u->build_def, facing = u->build_facing, endless = u->build_endless;
-    int32_t x = u->cmd_x, y = u->cmd_y;
-    u->build_unseen = 0;
-    u->build_facing = 0;
-    u->build_held = 0;
-    u->build_endless = 0;
-    g_leg_taking = 1;
-    int ok = order_build_now(h, def, x, y, facing, endless);
-    g_leg_taking = 0;
-    if (!ok) {
-        u->cmd_kind = UNIT_CMD_NONE;
-        unit_clear_path(u);
     }
+    /* A structure trains in its own yard and cannot walk to a site. Its yard
+     * opens first, and stays open a while for an order asked again. */
+    if (d->max_velocity > 0.0f) {
+        if (!factory_ready(u)) {
+            u->prod_wait = FACTORY_ASK_TICKS;
+            return 0;
+        }
+    } else if (!builder_in_reach(u, ud, def_idx, world_x, world_y)) {
+        return 0;
+    }
+    return Units_BeginBuildingForUnitFacing(builder_handle, def_idx, world_x,
+                                            world_y, facing) >= 0;
 }
 
 /* ── Factory production queue + rally ───────────────────────────── */
@@ -6531,8 +8530,14 @@ static int factory_in_hand(const Unit *f) {
  * started, so a product that cannot be placed is not lost. */
 static int factory_start_next(int fh) {
     Unit *f = &g_units[fh];
+    /* A run of a type the mission bars, or of one at its totalallowed,
+     * goes, so what is queued behind it is made. */
+    while (f->prod_queue_len > 0 &&
+           (unit_def_barred(f->prod_queue[0]) ||
+            Units_TypeCapReached(f->player_id, f->prod_queue[0])))
+        prod_drop_run(f, 0);
     if (f->prod_queue_len == 0 || f->under_construction) return 0;
-    if (factory_in_hand(f) >= 0) return 0;
+    if (factory_in_hand(f) >= 0 || !factory_ready(f)) return 0;
     if (Units_BeginBuildingForUnit(fh, f->prod_queue[0],
                                    f->world_x, f->world_y) < 0) {
         f->prod_wait = FACTORY_RETRY_TICKS;
@@ -6545,12 +8550,156 @@ static int factory_start_next(int fh) {
     return 1;
 }
 
-/* Where a ship leaves its yard for: clear of the yard and of every hull,
- * along the pad's direction or one of the four ways out, further out and
- * to either side in turn (M-012). 0 when nowhere is free. */
-static int ship_launch_spot(const Unit *f, int fx, int fz, Unit *bt,
-                            const UnitDef *btd, const UnitDef *hd) {
-    const GameWorld *w = World_Get();
+/* Water a yard keeps clear round its pad and its ships leaving it, and
+ * how far out a launch goes at most, in px (M-012). */
+#define SHIP_PAD_CLEAR    48.0f
+#define SHIP_LAUNCH_REACH 1280
+/* How far short of its point a ship can stop: its route ends on the last
+ * cell's placement when the point is not one. */
+#define SHIP_LAUNCH_SLACK 48.0f
+
+/* What a yard's ships keep clear of: the next hull to go up on its pad
+ * and its launches, the side's ships on the pad or bound for a point in
+ * launch reach that is not the rally point (M-012). */
+typedef struct ShipYardWay {
+    const UnitDef *pd;
+    int32_t pad_x, pad_y;
+    float   pad_heading;
+    int16_t movers[32];
+    int     n_movers;
+} ShipYardWay;
+
+static void ship_yard_way(const Unit *f, int32_t pad_x, int32_t pad_y,
+                          const UnitDef *pd, ShipYardWay *yw) {
+    yw->pd = pd;
+    yw->pad_x = pad_x;
+    yw->pad_y = pad_y;
+    yw->pad_heading = build_heading_for_def(pd);
+    yw->n_movers = 0;
+    for (int k = 0; k < g_ship_count && yw->n_movers < 32; k++) {
+        const Unit *o = &g_units[g_ships[k]];
+        const UnitDef *od = def_hull(o->def_idx);
+        if (!od || o->alive != UNIT_ALIVE_ACTIVE || o->player_id != f->player_id ||
+            o->carried_by >= 0 || o->cmd_kind != UNIT_CMD_MOVE ||
+            o->under_construction)
+            continue;
+        int launch = abs(o->cmd_x - f->world_x) <= SHIP_LAUNCH_REACH &&
+                     abs(o->cmd_y - f->world_y) <= SHIP_LAUNCH_REACH &&
+                     !(f->rally_set && o->cmd_x == f->rally_x && o->cmd_y == f->rally_y);
+        if (!launch && ship_hulls_apart(od, o->world_x, o->world_y, o->heading, pd,
+                                        pad_x, pad_y, yw->pad_heading, SHIP_PAD_CLEAR))
+            continue;
+        yw->movers[yw->n_movers++] = g_ships[k];
+    }
+}
+
+/* Whether ship d of handle self at (x, y) comes within clear px of the
+ * pad's next hull or of a ship leaving the pad. */
+static int ship_in_yard_way(const ShipYardWay *yw, const UnitDef *d, int self,
+                            int32_t x, int32_t y, float heading, float clear) {
+    if (!ship_hulls_apart(d, x, y, heading, yw->pd, yw->pad_x, yw->pad_y,
+                          yw->pad_heading, clear))
+        return 1;
+    for (int i = 0; i < yw->n_movers; i++) {
+        const Unit *m = &g_units[yw->movers[i]];
+        const UnitDef *md = def_hull(m->def_idx);
+        if (yw->movers[i] == self || !md) continue;
+        if (!ship_hulls_apart(d, x, y, heading, md, m->world_x, m->world_y,
+                              m->heading, clear))
+            return 1;
+    }
+    return 0;
+}
+
+/* Whether another ship leaving the yard is bound for where ship d would
+ * stand at (x, y). */
+static int ship_spot_spoken_for(const ShipYardWay *yw, const UnitDef *d, int self,
+                                int32_t x, int32_t y, float heading) {
+    for (int i = 0; i < yw->n_movers; i++) {
+        const Unit *m = &g_units[yw->movers[i]];
+        const UnitDef *md = def_hull(m->def_idx);
+        if (yw->movers[i] == self || !md) continue;
+        float there = tak_atan2f((float)(m->cmd_x - m->world_x),
+                                 (float)(m->world_y - m->cmd_y));
+        if (!ship_hulls_apart(d, x, y, heading, md, m->cmd_x, m->cmd_y, there,
+                              SHIP_LAUNCH_SLACK))
+            return 1;
+    }
+    return 0;
+}
+
+/* Cells the searches of one tick may open before the rest wait for the
+ * next. A search that cannot reach its goal opens 8192, and sixteen of
+ * them in one tick was a 35 ms tick. Counted, so every machine agrees. */
+#define UNIT_PATH_TICK_WORK (3 * 8192)
+static int g_path_work_this_tick;
+static int occ_step_blocked(const GameWorld *w, const Unit *u, int handle,
+                            int32_t x, int32_t y);
+
+/* Whether the first of the way straight to (x1, y1), which ship u sails while
+ * it has no route, has water under it and nothing built on it. */
+static int ship_water_lane(const GameWorld *w, const Unit *u, const UnitDef *d,
+                           int32_t x1, int32_t y1) {
+    int self = (int)(u - g_units);
+    int on_yard = occ_step_blocked(w, u, self, u->world_x, u->world_y) == 2;
+    float dx = (float)(x1 - u->world_x), dy = (float)(y1 - u->world_y);
+    float len = sqrtf(dx * dx + dy * dy);
+    for (float s = 16.0f; s < len && s <= 256.0f; s += 16.0f) {
+        int32_t x = u->world_x + (int32_t)(dx * s / len);
+        int32_t y = u->world_y + (int32_t)(dy * s / len);
+        if (!unit_water_depth_ok(w, d, x, y)) return 0;
+        if (!on_yard && occ_step_blocked(w, u, self, x, y) == 2) return 0;
+    }
+    return 1;
+}
+
+static int unit_step_refused(const GameWorld *w, const UnitDef *def,
+                             const MoveClassDef *mc,
+                             const Unit *u, int self_h,
+                             int escaping, int occ_escape,
+                             int32_t nx, int32_t ny);
+static int unit_body_bad_mc(const GameWorld *w, const Unit *u,
+                            const UnitDef *def, const MoveClassDef *mc,
+                            int32_t x, int32_t y);
+
+/* Whether ship u has a route to (x, y) it can take the first steps of. */
+static int ship_route_starts(const GameWorld *w, const Unit *u, const UnitDef *d,
+                             int32_t x, int32_t y) {
+    if (g_path_work_this_tick >= UNIT_PATH_TICK_WORK) return 0;
+    int self = (int)(u - g_units);
+    TAK_PathQuery q;
+    memset(&q, 0, sizeof(q));
+    q.move_class = unit_move_class(w, d);
+    q.fallback_max_slope = d->max_slope;
+    q.player_id = u->player_id;
+    q.self_plus1 = self + 1;
+    unit_occ_fp(u, &q.footprint_x, &q.footprint_z);
+    q.compress = 1;
+    TAK_Path path;
+    int n = TAK_PathPlanQuery(w, u->world_x, u->world_y, x, y, &q, &path);
+    g_path_work_this_tick += TAK_PathLastWork();
+    if (n <= 0) return 0;
+    int escaping = unit_body_bad_mc(w, u, d, q.move_class, u->world_x, u->world_y);
+    int occ_escape = occ_step_blocked(w, u, self, u->world_x, u->world_y);
+    float dx = (float)(path.x[0] - u->world_x), dy = (float)(path.y[0] - u->world_y);
+    float len = sqrtf(dx * dx + dy * dy);
+    for (float s = 2.0f; s < len && s <= 32.0f; s += 2.0f)
+        if (unit_step_refused(w, d, q.move_class, u, self, escaping, occ_escape,
+                              u->world_x + (int32_t)(dx * s / len),
+                              u->world_y + (int32_t)(dy * s / len)))
+            return 0;
+    return 1;
+}
+
+/* Where a ship leaves its yard for, clear of the yard, the hulls and the
+ * yard's way, a spot ahead with a clear way there first, or 0 (M-012).
+ * One it must turn or push to reach can stop it short in the yard. */
+static int ship_spot_search(const GameWorld *w, const Unit *f, int fx, int fz, Unit *bt,
+                            const UnitDef *btd, const UnitDef *hd,
+                            const ShipYardWay *yw) {
+    const MoveClassDef *mc = unit_move_class(w, btd);
+    int cfx = 1, cfz = 1;
+    unit_mobile_footprint(w, btd, &cfx, &cfz);
     int self = (int)(bt - g_units);
     int fore = hd->hull_fore_px, aft = hd->hull_aft_px;
     int reach = (int)ceilf(hull_reach(hd));
@@ -6558,34 +8707,64 @@ static int ship_launch_spot(const Unit *f, int fx, int fz, Unit *bt,
     int along = fore + aft + 8;
     int abeam = 2 * hd->hull_half_beam_px + 8;
     static const int lateral[5] = { 0, 1, -1, 2, -2 };
-    static const int ways[4][2] = { { 0, 1 }, { 1, 0 }, { -1, 0 }, { 0, -1 } };
+    static const float ways[8][2] = { { 0.0f, 1.0f }, { 1.0f, 0.0f }, { -1.0f, 0.0f },
+                                      { 0.0f, -1.0f }, { 0.7071f, 0.7071f },
+                                      { -0.7071f, 0.7071f }, { 0.7071f, -0.7071f },
+                                      { -0.7071f, -0.7071f } };
     float px = (float)(bt->world_x - f->world_x);
     float py = (float)(bt->world_y - f->world_y);
     float plen = sqrtf(px * px + py * py);
-    for (int way = -1; way < 4; way++) {
+    float hx = tak_sinf(bt->heading), hy = -tak_cosf(bt->heading);
+    for (int pass = 0; pass < 3; pass++)
+    for (int way = -1; way < 8; way++) {
         float dx, dy;
         if (way < 0) {
             if (plen < 1.0f) continue;
             dx = px / plen;
             dy = py / plen;
         } else {
-            dx = (float)ways[way][0];
-            dy = (float)ways[way][1];
+            dx = ways[way][0];
+            dy = ways[way][1];
         }
         float heading = tak_atan2f(dx, -dy);
-        for (int k = 0; k < 6; k++) {
+        int asked = 0;
+        for (int k = 0; k < 12; k++) {
             for (int j = 0; j < 5; j++) {
-                float dist = (float)(base + k * along);
+                float dist = (float)base + (float)(k * along) * 0.5f;
                 float side = (float)(lateral[j] * abeam);
                 int32_t cx = f->world_x + (int32_t)(dx * dist - dy * side);
                 int32_t cy = f->world_y + (int32_t)(dy * dist + dx * side);
-                if (!w || cx < reach || cy < reach ||
+                if (cx < reach || cy < reach ||
                     cx >= w->map_pixels_w - reach ||
                     cy >= w->map_pixels_h - reach) continue;
                 if (!unit_terrain_walkable(w, btd, cx, cy)) continue;
+                /* A spot its class can stand on and reach. */
+                if (TAK_PathClearanceAt(w, mc, btd->max_slope,
+                                        Occ_TileOf(cx - cfx * 8),
+                                        Occ_TileOf(cy - cfz * 8)) < cfx ||
+                    !TAK_PathGroundConnected(w, mc, btd->max_slope, bt->world_x,
+                                             bt->world_y, cx, cy))
+                    continue;
                 if (ship_hull_blocked(hd, self, UNIT_HULL_MARGIN, heading,
                                       cx, cy, 0, 0.0f, 0, 0))
                     continue;
+                if (ship_in_yard_way(yw, hd, self, cx, cy, heading,
+                                     SHIP_PAD_CLEAR + SHIP_LAUNCH_SLACK) ||
+                    ship_spot_spoken_for(yw, hd, self, cx, cy, heading))
+                    continue;
+                if (pass == 0 &&
+                    (hx * (float)(cx - bt->world_x) +
+                     hy * (float)(cy - bt->world_y) <= 0.0f ||
+                     !ship_lane_clear(hd, self, bt->world_x, bt->world_y,
+                                      bt->heading, cx, cy)))
+                    continue;
+                /* Last, one route asked for each way, for a ship wedged where
+                 * no straight line leaves. */
+                if (pass < 2 ? !ship_water_lane(w, bt, btd, cx, cy)
+                             : (asked || !ship_route_starts(w, bt, btd, cx, cy))) {
+                    asked = pass == 2;
+                    continue;
+                }
                 bt->cmd_kind = UNIT_CMD_MOVE;
                 bt->cmd_x = cx;
                 bt->cmd_y = cy;
@@ -6595,6 +8774,85 @@ static int ship_launch_spot(const Unit *f, int fx, int fz, Unit *bt,
         }
     }
     return 0;
+}
+
+/* A look tests many spots, so the features round the yard are laid out once. */
+static int ship_launch_spot(const Unit *f, int fx, int fz, Unit *bt,
+                            const UnitDef *btd, const UnitDef *hd,
+                            const ShipYardWay *yw) {
+    const GameWorld *w = World_Get();
+    if (!w) return 0;
+    Terrain_BlockingBegin(w, f->world_x - SHIP_LAUNCH_REACH, f->world_y - SHIP_LAUNCH_REACH,
+                          f->world_x + SHIP_LAUNCH_REACH, f->world_y + SHIP_LAUNCH_REACH);
+    int found = ship_spot_search(w, f, fx, fz, bt, btd, hd, yw);
+    Terrain_BlockingEnd();
+    return found;
+}
+
+/* Whether ship u stands on the water of a pad a hull holds, at a yard of its
+ * side with a ship to begin, and so must not settle there (M-012). */
+static int ship_holds_up_yard(const Unit *u, const UnitDef *hd) {
+    for (int i = 0; i < g_unit_count; i++) {
+        const Unit *f = &g_units[i];
+        if (f->prod_queue_len == 0 || f->alive != UNIT_ALIVE_ACTIVE ||
+            f->player_id != u->player_id || f->cmd_kind != UNIT_CMD_NONE ||
+            factory_in_hand(f) >= 0)
+            continue;
+        const UnitDef *pd = def_hull(f->prod_queue[0]);
+        if (!pd) continue;
+        float ph = build_heading_for_def(Units_GetDef(f->prod_queue[0]));
+        if (!ship_hulls_apart(hd, u->world_x, u->world_y, u->heading, pd, f->cmd_x,
+                              f->cmd_y, ph, SHIP_PAD_CLEAR) &&
+            ship_hull_blocked(pd, -1, UNIT_HULL_MARGIN, ph, f->cmd_x, f->cmd_y, 0,
+                              0.0f, 0, 0))
+            return 1;
+    }
+    return 0;
+}
+
+/* Whether ship o has gathered at yard f's rally point, within the two
+ * of its lengths a fleet packs in there (M-012). */
+static int ship_by_rally(const Unit *f, const Unit *o, const UnitDef *ohd) {
+    if (!f->rally_set) return 0;
+    int64_t reach = 2 * (ohd->hull_fore_px + ohd->hull_aft_px);
+    int64_t dx = o->world_x - f->rally_x, dy = o->world_y - f->rally_y;
+    return dx * dx + dy * dy <= reach * reach;
+}
+
+/* A yard waiting on its pad sends the side's own idle ships in its way off,
+ * but leaves those gathered at its rally point unless they are on the pad
+ * (M-012). 0 when a hull stands on the pad that this will not move, and the
+ * yard then takes the original's test of the pad's cells. */
+static int ship_clear_pad(const Unit *f, int32_t pad_x, int32_t pad_y,
+                          const UnitDef *pd) {
+    const UnitDef *fd = Units_GetDef(f->def_idx);
+    if (!fd || !pd) return 0;
+    int fx = fd->footprint_x > 0 ? fd->footprint_x : 2;
+    int fz = fd->footprint_z > 0 ? fd->footprint_z : 2;
+    ShipYardWay yw;
+    ship_yard_way(f, pad_x, pad_y, pd, &yw);
+    int clears = 1;
+    for (int k = 0; k < g_ship_count; k++) {
+        Unit *o = &g_units[g_ships[k]];
+        const UnitDef *ohd = def_hull(o->def_idx);
+        if (!ohd || o->alive != UNIT_ALIVE_ACTIVE || o->carried_by >= 0) continue;
+        if (o->player_id == f->player_id && !o->under_construction &&
+            o->cmd_kind == UNIT_CMD_NONE &&
+            ship_in_yard_way(&yw, ohd, g_ships[k], o->world_x, o->world_y, o->heading,
+                             SHIP_PAD_CLEAR) &&
+            (!ship_by_rally(f, o, ohd) ||
+             !ship_hulls_apart(ohd, o->world_x, o->world_y, o->heading, pd, pad_x,
+                               pad_y, yw.pad_heading, SHIP_PAD_CLEAR)) &&
+            ship_launch_spot(f, fx, fz, o, Units_GetDef(o->def_idx), ohd, &yw)) {
+            if (yw.n_movers < 32) yw.movers[yw.n_movers++] = g_ships[k];
+            continue;
+        }
+        if (o->cmd_kind != UNIT_CMD_MOVE && o->cur_speed_ppt <= 0.0f &&
+            !ship_hulls_apart(ohd, o->world_x, o->world_y, o->heading, pd, pad_x,
+                              pad_y, yw.pad_heading, UNIT_HULL_MARGIN))
+            clears = 0;
+    }
+    return clears;
 }
 
 /* Whether a unit other than skip is walking to a point within reach px
@@ -6720,7 +8978,13 @@ static void factory_release(const Unit *f, const UnitDef *fd, Unit *bt,
     int fx = fd->footprint_x > 0 ? fd->footprint_x : 2;
     int fz = fd->footprint_z > 0 ? fd->footprint_z : 2;
     const UnitDef *hd = def_hull(bt->def_idx);
-    if (hd && ship_launch_spot(f, fx, fz, bt, btd, hd)) return;
+    if (hd) {
+        /* The next one goes up where this one did. */
+        const UnitDef *nd = f->prod_queue_len > 0 ? def_hull(f->prod_queue[0]) : NULL;
+        ShipYardWay yw;
+        ship_yard_way(f, bt->world_x, bt->world_y, nd ? nd : hd, &yw);
+        if (ship_launch_spot(f, fx, fz, bt, btd, hd, &yw)) return;
+    }
     if (!hd && factory_step_off(f, fd, bt, btd)) return;
     int exit_px = (fx > fz ? fx : fz) * 8 + 24;
     /* Off the pad first: keep going the way the pad already points, so
@@ -6754,6 +9018,49 @@ static void factory_release(const Unit *f, const UnitDef *fd, Unit *bt,
     }
 }
 
+/* A yard that cannot change state holds up what is waiting behind it, as
+ * its script retries while a unit stands on the cells in the way. The side's
+ * idle units there are sent off, which is ours: BUGGER_OFF is the script's
+ * only signal, and the original reads it nowhere else (legacy:223287). */
+#define FACTORY_CLEAR_TICKS 60
+
+static int occ_stamp_for(int handle, TAK_OccStamp *st);
+
+static void factory_clear_yard(const Unit *f, int fh, const UnitDef *fd) {
+    TAK_OccStamp st;
+    if (!occ_stamp_for(fh, &st)) return;
+    int mask = TAK_OCC_MASK(!f->cob_yard_open);
+    int fx = fd->footprint_x > 0 ? fd->footprint_x : 2;
+    int fz = fd->footprint_z > 0 ? fd->footprint_z : 2;
+    for (int i = 0; i < g_unit_count; i++) {
+        Unit *o = &g_units[i];
+        if (i == fh || o->alive != UNIT_ALIVE_ACTIVE || o->under_construction ||
+            o->player_id != f->player_id || o->carried_by >= 0 ||
+            o->cmd_kind != UNIT_CMD_NONE)
+            continue;
+        const UnitDef *od = Units_GetDef(o->def_idx);
+        if (!od || unit_def_is_structure(od) || !unit_is_mobile_occupant(o, od))
+            continue;
+        int ofx, ofz, on = 0;
+        unit_occ_fp(o, &ofx, &ofz);
+        int c0 = Occ_TileOf(o->world_x - ofx * 8) - st.tx0;
+        int r0 = Occ_TileOf(o->world_y - ofz * 8) - st.ty0;
+        for (int r = r0; r < r0 + ofz && !on; r++)
+            for (int c = c0; c < c0 + ofx && !on; c++)
+                on = r >= 0 && c >= 0 && r < st.fz && c < st.fx &&
+                     (Occ_StampYard(&st, c, r) & mask);
+        if (!on) continue;
+        const UnitDef *ohd = def_hull(o->def_idx);
+        if (ohd) {
+            ShipYardWay yw;
+            ship_yard_way(f, o->world_x, o->world_y, ohd, &yw);
+            (void)ship_launch_spot(f, fx, fz, o, od, ohd, &yw);
+        } else {
+            (void)factory_step_off(f, fd, o, od);
+        }
+    }
+}
+
 /* A factory's turn each tick: the product in hand is built whatever
  * order came since, one finished by another builder still gets its
  * orders, and an idle yard with a queue starts the next. Production
@@ -6784,7 +9091,20 @@ static void factory_tick(Unit *u, int i, const UnitDef *def) {
             unit_clear_path(u);
         }
     }
-    if (u->prod_queue_len == 0) return;
+    if ((u->prod_queue_len > 0 || u->prod_wait > 0) && u->cob_bugger_off &&
+        g_sim_tick % FACTORY_CLEAR_TICKS == 0)
+        factory_clear_yard(u, i, def);
+    if (u->prod_queue_len == 0) {
+        if (u->prod_wait > 0) { u->prod_wait--; return; }
+        /* Nothing more to train, so the yard closes (legacy:9323-9328). Its
+         * script keeps trying until no unit stands on it. */
+        if (u->cob_activation && !def->activate_when_built && !def->onoffable &&
+            find_script_idx(u, "Deactivate") >= 0) {
+            u->cob_activation = 0;
+            unit_start_script(u, "Deactivate", NULL, 0);
+        }
+        return;
+    }
     if (u->prod_wait > 0) { u->prod_wait--; return; }
     (void)factory_start_next(i);
 }
@@ -6798,12 +9118,15 @@ int Units_FactoryAdd(int factory_handle, int def_idx, int count, int unfinished)
     const UnitDef *pd = Units_GetDef(def_idx);
     if (!unit_def_is_factory(Units_GetDef(f->def_idx)) || !pd ||
         !(pd->max_velocity > 0.0f)) return -1;
+    /* The build button is out while the seat owns totalallowed. */
+    if (Units_TypeCapReached(f->player_id, def_idx)) return -1;
     int endless = (unsigned)count >= UNIT_PROD_ENDLESS;
     int n = f->prod_queue_len;
     /* Nothing goes behind a run without end (legacy:181811-181813). */
     if (n > 0 && f->prod_more[n - 1] == UNIT_PROD_ENDLESS) return -1;
-    if (n == 0 && !f->under_construction && factory_in_hand(f) < 0) {
-        /* An idle yard starts the first at once. */
+    if (n == 0 && !f->under_construction && factory_in_hand(f) < 0 &&
+        factory_ready(f)) {
+        /* A yard standing ready starts the first at once. */
         if (Units_BeginBuildingForUnit(factory_handle, def_idx,
                                        f->world_x, f->world_y) >= 0) {
             f->prod_wait = 0;
@@ -6899,7 +9222,6 @@ static int builder_remove_builds(Unit *u, int def_idx, int count) {
         u->cmd_kind = UNIT_CMD_NONE;
         u->build_endless = 0;
         u->build_held = 0;
-        u->build_unseen = 0;
         u->target = -1;
         u->build_target = -1;
         u->cmd_x = u->world_x;
@@ -7083,13 +9405,46 @@ static int8_t  g_canbuild_n[CANBUILD_CACHE_DEFS];
 static int     g_canbuild_init;
 static int     g_canbuild_ready;   /* every menu loaded for this match */
 
+static int unit_def_barred(int def_idx) {
+    return def_idx >= 0 && def_idx < g_def_count && g_defs[def_idx].mission_barred;
+}
+
+/* The original clears every type's allowed bit, sets it again for each
+ * type the mission's .tdf names and then for every side's monarch
+ * (legacy:164277-164355). */
+void Units_ApplyMissionRoster(const MissionData *mission) {
+    int barred = 0;
+    for (int i = 0; i < g_def_count; i++) {
+        g_defs[i].mission_barred =
+            (uint8_t)!Mission_RosterAllows(mission, g_defs[i].unitname);
+    }
+    for (int s = 0; s < Sides_Count(); s++) {
+        const TakSideInfo *side = Sides_Get(s);
+        int def = side && side->commander[0] ? Units_FindDefByName(side->commander) : -1;
+        if (def >= 0) g_defs[def].mission_barred = 0;
+    }
+    for (int i = 0; i < g_def_count; i++) barred += g_defs[i].mission_barred;
+    if (barred) fprintf(stderr, "Units: the mission bars %d of %d types\n",
+                        barred, g_def_count);
+}
+
 static void canbuild_cache_clear(void) {
     memset(g_canbuild_n, -1, sizeof(g_canbuild_n));
     g_canbuild_init = 1;
     g_canbuild_ready = 0;
 }
 
+static int unit_buildables(int builder_def_idx, int *out, int max_out, int barring);
+
 int Units_GetBuildables(int builder_def_idx, int *out, int max_out) {
+    return unit_buildables(builder_def_idx, out, max_out, 1);
+}
+
+int Units_GetBuildMenu(int builder_def_idx, int *out, int max_out) {
+    return unit_buildables(builder_def_idx, out, max_out, 0);
+}
+
+static int unit_buildables(int builder_def_idx, int *out, int max_out, int barring) {
     if (!out || max_out <= 0) return 0;
     const UnitDef *bd = Units_GetDef(builder_def_idx);
     if (!bd || !bd->unitname[0]) return 0;
@@ -7098,9 +9453,12 @@ int Units_GetBuildables(int builder_def_idx, int *out, int max_out) {
     if (builder_def_idx >= 0 && builder_def_idx < CANBUILD_CACHE_DEFS &&
         (g_canbuild_n[builder_def_idx] >= 0 || g_canbuild_ready)) {
         int cn = g_canbuild_n[builder_def_idx] > 0 ? g_canbuild_n[builder_def_idx] : 0;
-        if (cn > max_out) cn = max_out;
-        for (int i = 0; i < cn; i++) out[i] = g_canbuild_menu[builder_def_idx][i];
-        return cn;
+        int k = 0;
+        for (int i = 0; i < cn && k < max_out; i++) {
+            int d = g_canbuild_menu[builder_def_idx][i];
+            if (!barring || !unit_def_barred(d)) out[k++] = d;
+        }
+        return k;
     }
 
     /* canbuild dirs are keyed by lower-case unitname. */
@@ -7183,9 +9541,10 @@ int Units_GetBuildables(int builder_def_idx, int *out, int max_out) {
         g_canbuild_n[builder_def_idx] = (int8_t)cn;
     }
 
-    if (n > max_out) n = max_out;
-    for (int i = 0; i < n; i++) out[i] = tmp[i].def_idx;
-    return n;
+    int k = 0;
+    for (int i = 0; i < n && k < max_out; i++)
+        if (!barring || !unit_def_barred(tmp[i].def_idx)) out[k++] = tmp[i].def_idx;
+    return k;
 }
 
 /* The type is on the builder's own build list (legacy:233192-233210). */
@@ -7256,6 +9615,13 @@ static uint8_t  *g_scratch_wet   = NULL;
  * quantity the legacy rasteriser interpolates and depth-tests
  * (legacy:197697). Base offset dropped, only the order matters. */
 static float    *g_scratch_hkey  = NULL;
+/* One mesh's lit vertex colours and band offsets in v, by mesh vertex. */
+static uint32_t *g_lit_color     = NULL;
+static float    *g_lit_dv        = NULL;
+static float    *g_lit_du        = NULL;   /* a time-played texture's picture */
+/* The .shd row a face's level takes, by mesh vertex and by scratch vertex. */
+static uint8_t  *g_lit_row       = NULL;
+static uint8_t  *g_scratch_row   = NULL;
 static int       g_scratch_vcap  = 0;
 static uint16_t *g_scratch_idx   = NULL;
 static int       g_scratch_icap  = 0;
@@ -7384,6 +9750,16 @@ static int ensure_def_capacity(void) {
     return 0;
 }
 
+/* A building's yard with no ground cell: it takes its height from the
+ * float line (legacy:218971-218975). */
+static uint8_t yard_has_no_ground(const UnitDef *d) {
+    if (!d->yardmap || d->bmcode != 0) return 0;
+    int cells = d->footprint_x * d->footprint_z;
+    for (int i = 0; i < cells; i++)
+        if (d->yardmap[i] & TAK_YARD_LEVEL) return 0;
+    return cells > 0;
+}
+
 static int parse_fbi(const char *vfs_path, UnitDef *out) {
     memset(out, 0, sizeof(*out));
 
@@ -7422,8 +9798,9 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
                  TDF_ReadString(tdf, "category", ""));
     copy_bounded(out->damage_category, sizeof(out->damage_category),
                  TDF_ReadString(tdf, "damagecategory", ""));
-    copy_bounded(out->soundcategory, sizeof(out->soundcategory),
-                 TDF_ReadString(tdf, "soundcategory", ""));
+    /* The voice is soundclass, not soundcategory (legacy:162820). */
+    copy_bounded(out->soundclass, sizeof(out->soundclass),
+                 TDF_ReadString(tdf, "soundclass", "unit_default"));
     copy_bounded(out->bodytype, sizeof(out->bodytype),
                  TDF_ReadString(tdf, "bodytype", "default"));
     out->unitnumber     = TDF_ReadInt(tdf, "unitnumber", 0);
@@ -7447,6 +9824,8 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
     out->max_health     = TDF_ReadInt(tdf, "maxdamage", 0);
     out->sight_distance = TDF_ReadInt(tdf, "sightdistance", 0);
     out->radar_distance = TDF_ReadInt(tdf, "radardistance", 0);
+    out->radar_jam_distance = TDF_ReadInt(tdf, "radardistancejam", 0);
+    out->sight_jam_distance = TDF_ReadInt(tdf, "sightdistancejam", 0);
     out->can_fly        = TDF_ReadInt(tdf, "canfly", 0);
     out->cruise_alt     = TDF_ReadInt(tdf, "cruisealt", 0);
     out->hover_attack   = (uint8_t)(TDF_ReadInt(tdf, "hoverattack", 0) & 1);
@@ -7454,6 +9833,7 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         (int16_t)TDF_ReadInt(tdf, "hoverattackdistance", 0);
     out->hover_attack_alt =
         (int16_t)TDF_ReadInt(tdf, "hoverattackaltitude", out->cruise_alt);
+    out->attack_run_length = (int16_t)TDF_ReadInt(tdf, "attackrunlength", 0);
     out->floater        = TDF_ReadInt(tdf, "floater", 0);
     out->can_hover      = (uint8_t)(TDF_ReadInt(tdf, "canhover", 0) & 1);
     out->upright        = (uint8_t)(TDF_ReadInt(tdf, "upright", 0) & 1);
@@ -7500,12 +9880,16 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
     out->bad_water_slope = TDF_ReadInt(tdf, "badwaterslope",
                                        out->max_water_slope >> 1);
     out->max_velocity   = TDF_ReadFloat(tdf, "maxvelocity", 0.0f);
+    out->water_multiplier = TDF_ReadFloat(tdf, "watermultiplier", 1.0f);
+    /* 0x13333 when the file does not say (legacy:162829-162832). */
+    out->road_multiplier = TDF_ReadFloat(tdf, "roadmultiplier", 78643.0f / 65536.0f);
     out->activate_when_built = TDF_ReadInt(tdf, "activatewhenbuilt", 0);
     /* Movement law fields — authored per 30 Hz frame (see tak_unit.h). */
     out->acceleration   = TDF_ReadFloat(tdf, "acceleration", 0.0f);
     out->brake_rate     = TDF_ReadFloat(tdf, "brakerate",    0.0f);
     out->turn_rate      = TDF_ReadFloat(tdf, "turnrate",     0.0f);
     out->turn_in_place_rate = TDF_ReadFloat(tdf, "turninplacerate", 0.0f);
+    out->bank_scale     = TDF_ReadFloat(tdf, "bankscale",    0.0f);
 
     /* Capability flags drive per-unit action button visibility.
      * The decomp reads these from the same UNITINFO section as the
@@ -7526,6 +9910,13 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
     if (out->cloak_cost_per_sec > 0.0f && out->min_cloak_distance == 0)
         out->min_cloak_distance = 80;
     out->init_cloaked = (uint8_t)(TDF_ReadInt(tdf, "init_cloaked", 0) & 1);
+    {
+        /* Absent is -1, no cap. Any other value caps, 0 and below
+         * allowing none (legacy:163070, legacy:226875-226888). */
+        int cap = TDF_ReadInt(tdf, "totalallowed", -1);
+        out->total_allowed = (int16_t)(cap == -1 ? 0 : cap <= 0 ? -1
+                                       : cap < 32767 ? cap : 32767);
+    }
     if (out->cloak_cost_per_sec > 0.0f) out->cap_flags |= UNIT_CAP_CLOAK;
     if (TDF_ReadInt(tdf, "cantransport",   0)) out->cap_flags |= UNIT_CAP_TRANSPORT;
     if (TDF_ReadInt(tdf, "builder",        0)) out->cap_flags |= UNIT_CAP_BUILDER;
@@ -7573,6 +9964,24 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
     out->bmcode    = TDF_ReadInt(tdf, "bmcode",    0);
     out->is_gate   = TDF_ReadInt(tdf, "gate",      0);
     out->onoffable = TDF_ReadInt(tdf, "onoffable", 0);
+    /* The three auras. An absent section is a scale of 1 with no
+     * radius (legacy:163515-163527, legacy:231765-231795). */
+    static const char *const aura_sections[3] = {
+        "AdjustArmor", "AdjustAttack", "AdjustJoy"
+    };
+    for (int k = 0; k < 3; k++) {
+        UnitAura *a = &out->auras[k];
+        a->adjustment = 1.0f;
+        a->radius = 0;
+        a->edge = 0.0f;
+        a->affects_enemy = 0;
+        if (TDF_PushSection(tdf, aura_sections[k]) != 0) continue;
+        a->adjustment = TDF_ReadFloat(tdf, "Adjustment", 1.0f);
+        a->radius = TDF_ReadInt(tdf, "Radius", 0);
+        a->edge = TDF_ReadFloat(tdf, "EdgeEffectiveness", 0.0f);
+        a->affects_enemy = TDF_ReadInt(tdf, "AffectsEnemy", 0) != 0;
+        TDF_PopSection(tdf);
+    }
     out->yardmap = Occ_BuildYardmap(TDF_ReadString(tdf, "yardmap", ""),
                                     out->bmcode,
                                     out->footprint_x, out->footprint_z);
@@ -7583,6 +9992,7 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
             if (out->yardmap[i] & TAK_YARD_SACRED) { out->yardmap_sacred = 1; break; }
         }
     }
+    out->yard_floats = yard_has_no_ground(out);
 
     /* A monarch, and anything not bmcode 1, can be neither stoned nor
      * frozen (legacy:163161-163180). */
@@ -7631,6 +10041,8 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
                      TDF_ReadString(tdf, "explosionclass", ""));
         copy_bounded(w->water_explosion_class, sizeof(w->water_explosion_class),
                      TDF_ReadString(tdf, "waterexplosionclass", ""));
+        w->lightmap = (uint8_t)lightmap_glow(TDF_ReadString(tdf, "lightmap", ""));
+        w->nimbus = TDF_ReadInt(tdf, "nimbus", 0) != 0;
         copy_bounded(w->weapon_art, sizeof(w->weapon_art),
                      TDF_ReadString(tdf, "weaponart", ""));
         copy_bounded(w->model, sizeof(w->model),
@@ -7649,12 +10061,6 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         if (w->edge_effectiveness < 0.0f) w->edge_effectiveness = 0.0f;
         if (w->edge_effectiveness > 1.0f) w->edge_effectiveness = 1.0f;
         w->burst = TDF_ReadInt(tdf, "burst", 0);
-        {
-            const char *lm = TDF_ReadString(tdf, "lightmap", "");
-            w->lightmap = (uint8_t)(tak_stricmp(lm, "small") == 0 ? 1
-                        : tak_stricmp(lm, "medium") == 0 ? 2
-                        : tak_stricmp(lm, "large") == 0 ? 3 : 0);
-        }
         if (w->burst < 0) w->burst = 0;
         float burst_rate_secs = TDF_ReadFloat(tdf, "burstrate", 0.0f);
         if (burst_rate_secs < 0.0f) burst_rate_secs = 0.0f;
@@ -7665,6 +10071,11 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         float reload_secs = TDF_ReadFloat(tdf, "reloadtime", 1.0f);
         if (reload_secs < 0.05f) reload_secs = 0.05f;
         w->reload_ticks   = (int32_t)(reload_secs * 60.0f + 0.5f);
+        /* reloadtime when absent (legacy:249716-249722). No shipped
+         * weapon sets it, so it is read in seconds like reloadtime. */
+        float switch_secs = TDF_ReadFloat(tdf, "switchreloadtime", -1.0f);
+        w->switch_reload_ticks = switch_secs < 0.0f ? w->reload_ticks
+                               : (int32_t)(switch_secs * 60.0f + 0.5f);
         w->mana_per_shot  = TDF_ReadInt(tdf, "manapershot", 0);
         /* `weaponvelocity` is world px/sec — same unit system as
          * `range` (both consumed unscaled; decomp stores raw :249987).
@@ -7677,8 +10088,7 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         copy_bounded(w->water_sound, sizeof(w->water_sound),
                      TDF_ReadString(tdf, "soundwater", ""));
         w->sound_trigger = (uint8_t)(TDF_ReadInt(tdf, "soundtrigger", 0) & 1);
-        w->nimbus = (uint8_t)(TDF_ReadInt(tdf, "nimbus", 0) != 0);
-        /* Line-of-Sight weapons hit instantly and hold a beam effect
+        /* Line-of-Sight weapons trace at once and hold a beam effect
          * for emittime (30Hz frames → our 60Hz ticks). */
         w->los_kind = 0;
         if (ascii_contains_ci(w->type, "line of sight")) {
@@ -7700,6 +10110,12 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
             ? TDF_ReadInt(tdf, "emittime", 30) * 2
             : 20;
         if (w->emit_ticks < 2) w->emit_ticks = 2;
+        /* Captures of the original: a bolt lives emittime x 2/3 ticks, 14 with none. */
+        {
+            int et = TDF_ReadInt(tdf, "emittime", -1);
+            w->bolt_ticks = (int16_t)(et > 0 ? et * 2 / 3 : 14);
+            if (w->bolt_ticks < 2) w->bolt_ticks = 2;
+        }
         {
             static const uint8_t defc[3][3] = {
                 { 255, 255, 255 }, { 200, 230, 255 }, { 180, 200, 255 }
@@ -7717,6 +10133,8 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
                 dst[c][2] = (uint8_t)(b < 0 ? 0 : b > 255 ? 255 : b);
             }
         }
+        if (w->is_los)
+            w->beam_add = hweffect_translucent(TDF_ReadString(tdf, "hweffect", ""));
         /* Spin terms and the ballistic tuning keys (legacy:250016,
          * legacy:246477). gravityadjustment defaults to 1.0. */
         w->spin_pitch     = TDF_ReadInt(tdf, "spinpitch", 0);
@@ -7730,6 +10148,14 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         w->hover_attack_alt =
             (int16_t)TDF_ReadInt(tdf, "hoverattackaltitude", 0);
         w->drop_key = (uint8_t)(TDF_ReadInt(tdf, "dropped", 0) & 1);
+        /* A Guided weapon's own turnrate, degrees a second
+         * (legacy:248007-248008). */
+        {
+            int tr = ascii_contains_ci(w->type, "guided")
+                   ? TDF_ReadInt(tdf, "turnrate", 0) : 0;
+            w->turn_rate = (uint16_t)(tr < 0 ? 0 : tr > 65535 ? 65535 : tr);
+        }
+        w->dont_lead = (uint8_t)(TDF_ReadInt(tdf, "dontleadtargets", 0) & 1);
         w->dropped        = ascii_contains_ci(w->subtype, "dropped") ? 1 : 0;
         /* The mind control family: one flight, three hits. Stone is a
          * Line of Sight subtype only, ice also a Remote Effect one
@@ -7744,10 +10170,8 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
             w->mind_control = UNIT_SPELL_STONE;
         /* Only `type = Ballistic` gets the gravity behaviour; Guided,
          * Line of Sight and Wandering fly flat (legacy:249725-249983).
-         * `subtype = Dropped` is its own legacy behaviour object
-         * (legacy:249743) that derives the horizontal run from the fall
-         * time instead of solving a launch; until that lands the egg
-         * bombs keep flying flat. */
+         * `subtype = Dropped` is its own behaviour object (legacy:249743)
+         * that falls without a launch solve, spawn_projectile's branch. */
         w->is_gravity     = (ascii_contains_ci(w->type, "ballistic") &&
                              !w->dropped) ? 1 : 0;
         /* Resolve the art once: model 3DO, else weaponart GAF, else the
@@ -7772,6 +10196,7 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         w->veteran_level = TDF_ReadInt(tdf, "veteranlevel", 10);
         /* Bind explosionclass to its effect entry once (legacy:250135). */
         w->explosion_idx = (int16_t)explosion_class_index(w->explosion_class);
+        w->water_explosion_idx = (int16_t)explosion_class_index(w->water_explosion_class);
         w->shake_magnitude = (int16_t)TDF_ReadInt(tdf, "shakemagnitude", 0);
         w->shake_duration  = TDF_ReadFloat(tdf, "shakeduration", 0.0f);
         /* The ground shadow, which legacy loads only when the weapon
@@ -7787,6 +10212,8 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         /* A Remote Effect spell draws itself from its own keys. */
         w->remote_kind = 0;
         w->rain_sprite = -1;
+        w->rain_head = 0;
+        w->rain_head_dx = 0;
         for (int k = 0; k < 3; k++) w->radius_sprite[k] = -1;
         if (ascii_contains_ci(w->type, "remote")) {
             static const char *ra[3] = { "radiusart0", "radiusart1", "radiusart2" };
@@ -7807,6 +10234,12 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
             if (ascii_contains_ci(w->subtype, "hailstorm") && w->weapon_art[0]) {
                 w->remote_kind = 2;
                 w->rain_sprite = (int16_t)proj_sprite_index(w->weapon_art, w->weapon_art);
+                int hx = 0, hy = 0, mid = 0;
+                proj_sprite_drop_head(w->rain_sprite, &hx, &hy);
+                if (w->explosion_idx >= 0 && g_expl_classes[w->explosion_idx].variant_count > 0)
+                    mid = proj_sprite_burst_mid_x(g_expl_classes[w->explosion_idx].sprite[0]);
+                w->rain_head = (int16_t)hy;
+                w->rain_head_dx = (int16_t)(mid - hx);
             } else if (w->radius_sprite[0] >= 0) {
                 w->remote_kind = 1;
             }
@@ -7923,6 +10356,24 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
 /* Recursive prim probe (debug diagnostic). Prints every prim with its
  * resolved atlas pointer and UV rect. Used to figure out what specific
  * geometry corresponds to visual artifacts. */
+/* Untextured face colours through every level, from the side's palette
+ * (legacy:164721-164729), the first side's for none. NULL: unlit. */
+static const uint32_t *flat_ramp(const char *side_prefix) {
+    /* Without game files or a canvas format a palette would be cached
+     * empty, and the textures decoded from it later too. */
+    int ready = VFS_IsInitialized() && UI_RGBAFormat();
+    int side = ready && side_prefix && side_prefix[0] ? Sides_FindByPrefix(side_prefix) : -1;
+    const TakSideInfo *si = ready ? Sides_Get(side >= 0 ? side : 0) : NULL;
+    if (si && si->palette[0]) {
+        char pcx[40];
+        snprintf(pcx, sizeof(pcx), "%s", si->palette);
+        char *dot = strrchr(pcx, '.');
+        if (dot && strlen(dot) == 4) memcpy(dot, ".pcx", 4);
+        return TexAtlas_ShadeRamp(pcx);
+    }
+    return NULL;
+}
+
 static void zon_probe(const Obj3DNode *n, int depth, int color_idx) {
     char indent[64] = {0};
     int ind = depth * 2;
@@ -7959,8 +10410,11 @@ typedef struct BakeState {
     int          first_index[UNIT_MESH_MAX_BATCHES];
     int          v_writer[UNIT_MESH_MAX_BATCHES];
     int          i_writer[UNIT_MESH_MAX_BATCHES];
+    float        inset_v[UNIT_MESH_MAX_BATCHES];  /* half a texel of the atlas height */
     int          batch_count;
-    const uint32_t *palette;     /* terrain_rgba, color_idx -> RGBA */
+    const uint32_t *palette;     /* color_idx -> RGBA at the identity level */
+    UnitMeshFace *faces;
+    int          face_count;
     int          team_color_idx; /* 0..11; selects atlas variant */
     /* A statue's paint: every face takes this texture (legacy:197875-197886). */
     const char  *paint;
@@ -7977,6 +10431,9 @@ static int batch_find_or_add(BakeState *bs, GPU_Texture *atlas, const SDL_FRect 
     if (bs->batch_count >= UNIT_MESH_MAX_BATCHES) return -1;
     int idx = bs->batch_count++;
     bs->atlas[idx] = atlas;
+    int aw = 0, ah = 0;
+    bs->inset_v[idx] = (atlas && GPU_TextureSize(atlas, &aw, &ah) == 0 && ah > 0)
+                     ? 0.5f / (float)ah : 0.0f;
     if (uv) bs->uv_rect[idx] = *uv;
     else    { bs->uv_rect[idx].x = 0; bs->uv_rect[idx].y = 0;
               bs->uv_rect[idx].w = 0; bs->uv_rect[idx].h = 0; }
@@ -8016,6 +10473,7 @@ static void bake_discover(const Obj3DNode *n, BakeState *bs) {
         if (b < 0) continue;
         bs->vert_count_batch[b] += nv;
         bs->tri_count_batch[b]  += (nv - 2);
+        bs->face_count++;
     }
     for (Obj3DNode *c = n->first_child; c; c = c->next_sibling) {
         bake_discover(c, bs);
@@ -8032,8 +10490,7 @@ static void bake_discover(const Obj3DNode *n, BakeState *bs) {
  *     not -1, the first primitive of the node is the selection mesh
  *     and is skipped at render time. Per-NODE, not just root.
  *
- * Step A applies per-prim flat shading. Step B (next) replaces the
- * runtime tc_flag-based team color with per-player atlas variants. */
+ * Each prim is recorded as a face for the per-frame light. */
 static void bake_emit(const Obj3DNode *n,
                       float ax, float ay, float az,
                       int parent_node_idx,
@@ -8071,6 +10528,24 @@ static void bake_emit(const Obj3DNode *n,
         out->offset[0] = (float)n->offset_x;
         out->offset[1] = (float)n->offset_y;
         out->offset[2] = (float)n->offset_z;
+        out->half_xz[0] = out->half_xz[1] = 0.0f;
+        if (n->num_vertices > 0) {
+            float x0 = n->vertices[0].x, x1 = x0, z0 = n->vertices[0].z, z1 = z0;
+            for (int k = 1; k < n->num_vertices; k++) {
+                if (n->vertices[k].x < x0) x0 = n->vertices[k].x;
+                if (n->vertices[k].x > x1) x1 = n->vertices[k].x;
+                if (n->vertices[k].z < z0) z0 = n->vertices[k].z;
+                if (n->vertices[k].z > z1) z1 = n->vertices[k].z;
+            }
+            out->half_xz[0] = (x1 - x0) * 0.5f;
+            out->half_xz[1] = (z1 - z0) * 0.5f;
+        }
+        out->emit_count = (uint8_t)(n->num_vertices < 2 ? n->num_vertices : 2);
+        for (int k = 0; k < out->emit_count; k++) {
+            out->emit[k][0] = n->vertices[k].x;
+            out->emit[k][1] = n->vertices[k].y;
+            out->emit[k][2] = n->vertices[k].z;
+        }
     }
 
     /* Per-node selection-mesh skip: when selection_marker != -1, the
@@ -8091,55 +10566,45 @@ static void bake_emit(const Obj3DNode *n,
         int b = batch_find_or_add(bs, atlas, &uv_rect);
         if (b < 0) continue;
 
-        /* Per-primitive flat shading. Compute the prim's face normal
-         * from the first three vertices (consistent with the decomp's
-         * 197710-197791 normal pass), dot with a fixed key-light, map
-         * to a subtle brightness range. All verts of this prim get the
-         * SAME color — flat shading per the original engine. */
-        float light_intensity = 1.0f;
-        if (nv >= 3) {
-            int vi0 = prim->vert_indices[0];
-            int vi1 = prim->vert_indices[1];
-            int vi2 = prim->vert_indices[2];
+        /* The face's outward normal from its first three vertices, lit
+         * each frame in world space (legacy:197710-197791). */
+        UnitMeshFace *face = bs->faces ? &bs->faces[bs->face_count++] : NULL;
+        if (face) {
+            memset(face, 0, sizeof(*face));
+            face->first_vert = (uint16_t)bs->v_writer[b];
+            face->vert_count = (uint16_t)nv;
+            face->node = (uint16_t)((this_node_idx >= 0) ? this_node_idx : 0);
+            face->batch = (uint8_t)b;
+            face->flat_idx = (uint8_t)prim->color_idx;
+            face->anim = (uint16_t)(tex[0] ? TexAtlas_AnimOf(tex) : 0);
+            const int vi0 = prim->vert_indices[0];
+            const int vi1 = prim->vert_indices[1];
+            const int vi2 = prim->vert_indices[2];
             if (vi0 >= 0 && vi0 < n->num_vertices &&
                 vi1 >= 0 && vi1 < n->num_vertices &&
-                vi2 >= 0 && vi2 < n->num_vertices)
-            {
-                float ex = n->vertices[vi1].x - n->vertices[vi0].x;
-                float ey = n->vertices[vi1].y - n->vertices[vi0].y;
-                float ez = n->vertices[vi1].z - n->vertices[vi0].z;
-                float fx = n->vertices[vi2].x - n->vertices[vi0].x;
-                float fy = n->vertices[vi2].y - n->vertices[vi0].y;
-                float fz = n->vertices[vi2].z - n->vertices[vi0].z;
-                float nrx = ey * fz - ez * fy;
-                float nry = ez * fx - ex * fz;
-                float nrz = ex * fy - ey * fx;
-                float len = sqrtf(nrx*nrx + nry*nry + nrz*nrz);
-                if (len > 1.0f) {
-                    nrx /= len; nry /= len; nrz /= len;
-                    /* Light from upper-front-left, modest contrast. */
-                    const float Lx = 0.4f, Ly = -0.85f, Lz = -0.3f;
-                    float dot = nrx * Lx + nry * Ly + nrz * Lz;
-                    light_intensity = 0.85f + 0.15f * dot;
-                    if (light_intensity < 0.70f) light_intensity = 0.70f;
-                    if (light_intensity > 1.0f)  light_intensity = 1.0f;
+                vi2 >= 0 && vi2 < n->num_vertices) {
+                const float ex = n->vertices[vi1].x - n->vertices[vi0].x;
+                const float ey = n->vertices[vi1].y - n->vertices[vi0].y;
+                const float ez = n->vertices[vi1].z - n->vertices[vi0].z;
+                const float fx = n->vertices[vi2].x - n->vertices[vi0].x;
+                const float fy = n->vertices[vi2].y - n->vertices[vi0].y;
+                const float fz = n->vertices[vi2].z - n->vertices[vi0].z;
+                const float nrx = ey * fz - ez * fy;
+                const float nry = ez * fx - ex * fz;
+                const float nrz = ex * fy - ey * fx;
+                const float len = sqrtf(nrx*nrx + nry*nry + nrz*nrz);
+                if (len > 0.0f) {
+                    face->normal[0] = nrx / len;
+                    face->normal[1] = nry / len;
+                    face->normal[2] = nrz / len;
                 }
             }
         }
 
-        /* Build the per-prim color. For textured prims this is a
-         * grey-scale modulator applied to the texture sample. For
-         * FLAT_COLOR prims it's the artist's palette[color_idx]. */
-        uint32_t prim_color;
-        if (atlas == NULL && bs->palette) {
-            prim_color = bs->palette[prim->color_idx & 0xFF];
-            /* Don't dim the artist's chosen flat color via lighting —
-             * keep it full intensity so banners and decals stay punchy. */
-        } else {
-            uint32_t L = (uint32_t)(light_intensity * 255.0f);
-            if (L > 255) L = 255;
-            prim_color = L | (L << 8) | (L << 16) | (0xFFu << 24);
-        }
+        /* Unlit colour: white under a texture, the artist's palette
+         * colour on a FLAT_COLOR face. */
+        uint32_t prim_color = 0xFFFFFFFFu;
+        if (atlas == NULL && bs->palette) prim_color = bs->palette[prim->color_idx & 0xFF];
 
         int base = bs->v_writer[b];   /* batch-local vertex base */
         for (int k = 0; k < nv; k++) {
@@ -8182,10 +10647,11 @@ static void bake_emit(const Obj3DNode *n,
                  * the model up: at 1.5 texels a lodestone lost the
                  * bottom of its card and stopped covering its pad. */
                 const float INSET = 0.5f / 1024.0f;
+                const float INSET_V = bs->inset_v[b];
                 float u0 = uv_rect.x + INSET;
-                float v0 = uv_rect.y + INSET;
+                float v0 = uv_rect.y + INSET_V;
                 float uw = uv_rect.w - 2.0f * INSET;
-                float vh = uv_rect.h - 2.0f * INSET;
+                float vh = uv_rect.h - 2.0f * INSET_V;
                 if (uw < 0.0f) uw = 0.0f;
                 if (vh < 0.0f) vh = 0.0f;
                 uvs[2 * slot + 0] = u0 + lu * uw;
@@ -8225,14 +10691,15 @@ static void bake_emit(const Obj3DNode *n,
     }
 }
 
-static UnitMesh *Mesh_BakePainted(const Obj3DFile *obj, const uint32_t *palette,
+static UnitMesh *Mesh_BakePainted(const Obj3DFile *obj, const uint32_t *ramp,
                                    int color_idx, const char *paint)
 {
     if (!obj || !obj->root) return NULL;
 
     BakeState bs;
     memset(&bs, 0, sizeof(bs));
-    bs.palette = palette;
+    const GameWorld *w = World_Get();
+    bs.palette = ramp ? ramp + TEX_SHADE_IDENTITY * 256 : (w ? w->terrain_rgba : NULL);
     bs.team_color_idx = color_idx;
     bs.paint = (paint && paint[0]) ? paint : NULL;
 
@@ -8266,6 +10733,10 @@ static UnitMesh *Mesh_BakePainted(const Obj3DFile *obj, const uint32_t *palette,
     m->indices       = (uint16_t *)tak_malloc(sizeof(uint16_t)     * (size_t)total_i);
     m->vert_node_idx = (uint16_t *)tak_malloc(sizeof(uint16_t)     * (size_t)total_v);
     m->tri_seq       = (uint32_t *)tak_malloc(sizeof(uint32_t) * ((size_t)total_i / 3));
+    /* Optional: without it the mesh keeps its unlit colours, so a failed
+     * allocation never costs a unit its script. */
+    m->faces = bs.face_count > 0
+             ? (UnitMeshFace *)tak_malloc(sizeof(UnitMeshFace) * (size_t)bs.face_count) : NULL;
     if (!m->positions || !m->uvs || !m->colors || !m->indices ||
         !m->vert_node_idx || !m->tri_seq) {
         if (m->positions)     tak_free(m->positions);
@@ -8274,10 +10745,14 @@ static UnitMesh *Mesh_BakePainted(const Obj3DFile *obj, const uint32_t *palette,
         if (m->indices)       tak_free(m->indices);
         if (m->vert_node_idx) tak_free(m->vert_node_idx);
         if (m->tri_seq)       tak_free(m->tri_seq);
+        if (m->faces)         tak_free(m->faces);
         tak_free(m);
         return NULL;
     }
     bs.tri_seq = m->tri_seq;
+    bs.faces = m->faces;
+    bs.face_count = 0;
+    m->flat_ramp = ramp;
     bs.seq_counter = 0;
 
     m->aabb_min[0] = m->aabb_min[1] = m->aabb_min[2] = +1e30f;
@@ -8293,18 +10768,20 @@ static UnitMesh *Mesh_BakePainted(const Obj3DFile *obj, const uint32_t *palette,
 
     m->vert_count  = total_v;
     m->tri_count   = total_i / 3;
+    m->face_count  = bs.face_count;
     m->batch_count = bs.batch_count;
     for (int b = 0; b < bs.batch_count; b++) {
         m->batches[b].atlas_tex   = bs.atlas[b];
         m->batches[b].first_index = bs.first_index[b];
         m->batches[b].index_count = bs.tri_count_batch[b] * 3;
+        (void)TexAtlas_ShadeMap(bs.atlas[b], &m->batches[b].shade);
     }
     return m;
 }
 
-static UnitMesh *Mesh_Bake(const Obj3DFile *obj, const uint32_t *palette,
+static UnitMesh *Mesh_Bake(const Obj3DFile *obj, const uint32_t *ramp,
                             int color_idx) {
-    return Mesh_BakePainted(obj, palette, color_idx, NULL);
+    return Mesh_BakePainted(obj, ramp, color_idx, NULL);
 }
 
 static void Mesh_Free(UnitMesh *m) {
@@ -8317,6 +10794,7 @@ static void Mesh_Free(UnitMesh *m) {
     if (m->indices)       tak_free(m->indices);
     if (m->vert_node_idx) tak_free(m->vert_node_idx);
     if (m->tri_seq)       tak_free(m->tri_seq);
+    if (m->faces)         tak_free(m->faces);
     tak_free(m);
 }
 
@@ -8342,11 +10820,7 @@ static int ensure_mesh_baked(UnitDef *def, int color_idx) {
         return -1;
     }
 
-    /* Faction palette for FLAT_COLOR fallbacks. World should always
-     * exist by the time we get here (we're in a skirmish), but
-     * tolerate NULL — flat-color verts will end up black. */
-    GameWorld *world = World_Get();
-    const uint32_t *palette = world ? world->terrain_rgba : NULL;
+    const uint32_t *ramp = flat_ramp(def->side);
 
     /* Diagnostic prim probe: set TAK_PRIM_PROBE=<unitname> to dump a
      * unit's full prim/texture/color resolution at bake time. */
@@ -8358,7 +10832,7 @@ static int ensure_mesh_baked(UnitDef *def, int color_idx) {
         fprintf(stderr, "----- end %s probe -----\n", def->unitname);
     }
 
-    UnitMesh *m = Mesh_Bake(obj, palette, color_idx);
+    UnitMesh *m = Mesh_Bake(obj, ramp, color_idx);
     Obj3D_Close(obj);                        /* tree no longer needed */
 
     if (!m) {
@@ -8385,13 +10859,23 @@ static int ensure_scratch(int need_verts, int need_idx) {
         float    *wy = (float *)tak_malloc(sizeof(float) * (size_t)new_cap);
         float    *hk = (float *)tak_malloc(sizeof(float) * (size_t)new_cap);
         uint8_t  *wt = (uint8_t *)tak_malloc((size_t)new_cap);
-        if (!xy || !cl || !uv || !wy || !hk || !wt) {
+        uint32_t *lc = (uint32_t *)tak_malloc(sizeof(uint32_t) * (size_t)new_cap);
+        float    *ld = (float *)tak_malloc(sizeof(float) * (size_t)new_cap);
+        float    *lu = (float *)tak_malloc(sizeof(float) * (size_t)new_cap);
+        uint8_t  *lr = (uint8_t *)tak_malloc((size_t)new_cap);
+        uint8_t  *sr = (uint8_t *)tak_malloc((size_t)new_cap);
+        if (!xy || !cl || !uv || !wy || !hk || !wt || !lc || !ld || !lu || !lr || !sr) {
+            tak_free(lr);
+            tak_free(sr);
             if (xy) tak_free(xy);
             if (cl) tak_free(cl);
             if (uv) tak_free(uv);
             if (wy) tak_free(wy);
             if (hk) tak_free(hk);
             if (wt) tak_free(wt);
+            if (lc) tak_free(lc);
+            if (ld) tak_free(ld);
+            if (lu) tak_free(lu);
             return -1;
         }
         if (g_scratch_xy)    tak_free(g_scratch_xy);
@@ -8400,8 +10884,14 @@ static int ensure_scratch(int need_verts, int need_idx) {
         if (g_scratch_wy)    tak_free(g_scratch_wy);
         if (g_scratch_hkey)  tak_free(g_scratch_hkey);
         if (g_scratch_wet)   tak_free(g_scratch_wet);
+        if (g_lit_color)     tak_free(g_lit_color);
+        if (g_lit_dv)        tak_free(g_lit_dv);
+        if (g_lit_du)        tak_free(g_lit_du);
+        tak_free(g_lit_row);
+        tak_free(g_scratch_row);
         g_scratch_xy = xy; g_scratch_color = cl; g_scratch_uv = uv; g_scratch_wy = wy;
-        g_scratch_hkey = hk; g_scratch_wet = wt;
+        g_scratch_hkey = hk; g_scratch_wet = wt; g_lit_color = lc; g_lit_dv = ld;
+        g_lit_du = lu; g_lit_row = lr; g_scratch_row = sr;
         g_scratch_vcap = new_cap;
     }
     /* Node xform scratch — sized to the largest mesh seen. */
@@ -8434,16 +10924,29 @@ static int ensure_scratch(int need_verts, int need_idx) {
 static void tall_features_free(void);
 static void tall_tex_release(void);
 static void overlap_order_free(void);
+static void run_orders_free(void);
+static void cmp_free(void);
+
+static void depth_free(void);
 
 static void scratch_free(void) {
+    depth_free();
     tall_features_free();
     overlap_order_free();
+    run_orders_free();
+    cmp_free();
     if (g_scratch_xy)    { tak_free(g_scratch_xy);    g_scratch_xy    = NULL; }
     if (g_scratch_color) { tak_free(g_scratch_color); g_scratch_color = NULL; }
     if (g_scratch_uv)    { tak_free(g_scratch_uv);    g_scratch_uv    = NULL; }
     if (g_scratch_wy)    { tak_free(g_scratch_wy);    g_scratch_wy    = NULL; }
     if (g_scratch_wet)   { tak_free(g_scratch_wet);   g_scratch_wet   = NULL; }
     if (g_scratch_hkey)  { tak_free(g_scratch_hkey);  g_scratch_hkey  = NULL; }
+    if (g_lit_color)     { tak_free(g_lit_color);     g_lit_color     = NULL; }
+    if (g_lit_dv)        { tak_free(g_lit_dv);        g_lit_dv        = NULL; }
+    if (g_lit_du)        { tak_free(g_lit_du);        g_lit_du        = NULL; }
+    tak_free(g_lit_row);
+    tak_free(g_scratch_row);
+    g_lit_row = g_scratch_row = NULL;
     if (g_scratch_idx)        { tak_free(g_scratch_idx);        g_scratch_idx        = NULL; }
     if (g_scratch_tri)        { tak_free(g_scratch_tri);        g_scratch_tri        = NULL; }
     if (g_scratch_node_xform) { tak_free(g_scratch_node_xform); g_scratch_node_xform = NULL; }
@@ -8582,6 +11085,33 @@ static int cob_sets_launch_port(const CobScript *cs) {
     return 0;
 }
 
+/* 1 when the script calls or starts its own `walk`: a watcher thread
+ * or MoveRate drives the cycle, as the original has it
+ * (docs/notes/2026-09-09-cob-entry-points.md). */
+static int cob_walks_itself(const CobScript *cs) {
+    if (!cs || !cs->code) return 0;
+    int walk = Cob_FindScript(cs, "walk");
+    if (walk < 0) return 0;
+    /* Decode each body by instruction, so an operand never reads as an opcode. */
+    for (uint16_t s = 0; s < cs->num_scripts; s++) {
+        uint32_t pc = cs->script_offsets[s], end = cs->num_code_words;
+        for (uint16_t k = 0; k < cs->num_scripts; k++) {
+            uint32_t o = cs->script_offsets[k];
+            if (o > pc && o < end) end = o;
+        }
+        while (pc < end) {
+            uint32_t op = cs->code[pc] & 0x100ff000u;
+            int n = Cob_OperandWords(cs->code[pc]);
+            if (n < 0) break;
+            if ((op == 0x10061000u || op == 0x10062000u) &&
+                pc + 1 < end && cs->code[pc + 1] == (uint32_t)walk)
+                return 1;
+            pc += 1u + (uint32_t)n;
+        }
+    }
+    return 0;
+}
+
 int Units_LoadDefs(void) {
     return Units_LoadDefsFor(0);
 }
@@ -8638,6 +11168,7 @@ int Units_LoadDefsFor(int crusades_balance) {
         d.cob_script = NULL;
         Cob_Load(&d.cob_script, cob_path);   /* NULL on miss — that's OK */
         d.script_launches = (uint8_t)cob_sets_launch_port(d.cob_script);
+        d.script_walks = (uint8_t)cob_walks_itself(d.cob_script);
         if (d.script_launches) launchers++;
         if (src) src[g_def_count] = paths[i];
         g_defs[g_def_count++] = d;
@@ -8683,11 +11214,16 @@ void Units_FreeDefs(void) {
     g_def_count = 0;
     g_def_cap   = 0;
     g_def_gen++;
+    /* A mod change brings its own effects.tdf and explosions.tdf. */
+    g_hweffect_count = -1;
+    g_expl_loaded = 0;
+    g_expl_class_count = 0;
     /* Projectile model meshes reference the same texture atlases. */
     proj_model_drop_meshes();
     /* So do corpse meshes. The next world rebuilds them against its
      * own atlases and palette. */
     corpse_art_reset();
+    feature_sprites_free();
     scratch_free();
 }
 
@@ -8871,6 +11407,10 @@ static void unit_mobile_footprint(const GameWorld *w, const UnitDef *d,
     *out_fz = fz;
 }
 
+void Units_DefMobileFootprint(int def_idx, int *out_fx, int *out_fz) {
+    unit_mobile_footprint(World_Get(), Units_GetDef(def_idx), out_fx, out_fz);
+}
+
 /* Resolved once per unit: the step test runs per probe and must not
  * re-search the move-class table each time. */
 static void unit_cache_footprint(Unit *u) {
@@ -9004,7 +11544,14 @@ int Units_TrySetYardOpen(int handle, int open) {
  * the state hash or a save. */
 static uint32_t g_frames_lost[TAK_MAX_PLAYERS + 1];
 
+/* The unit and tick a body last bloomed, so a batch of bursts lights one.
+ * Drawing only, so neither saved nor hashed. */
+static struct { uint32_t id, tick; } g_bloomed[TAK_MAX_UNITS];
+
 void Units_ClearInstances(void) {
+    /* A new battle or a loaded save starts with no burst on record. */
+    memset(g_bloomed, 0, sizeof(g_bloomed));
+    g_radar_built = 0;
     g_damage_flames_loaded = 0;
     g_smoke_loaded = 0;
     memset(g_frames_lost, 0, sizeof(g_frames_lost));
@@ -9027,10 +11574,15 @@ void Units_ClearInstances(void) {
     memset(g_units, 0, sizeof(g_units));
     memset(g_projectiles, 0, sizeof(g_projectiles));
     memset(g_proj_effects, 0, sizeof(g_proj_effects));
+    memset(g_bank, 0, sizeof g_bank);
+    memset(g_bank_pace, 0, sizeof g_bank_pace);
     g_unit_count = 0;
     g_projectile_count = 0;
     g_proj_effect_count = 0;
     g_nimbus_count = 0;
+    g_bolt_count = 0;
+    g_fx_crand = 1;
+    g_sparkle_ring_count = 0;
     ugrid_rebuild();
     g_shot_flyer_count = 0;
     g_ship_count = 0;
@@ -9040,15 +11592,15 @@ void Units_ClearInstances(void) {
     g_next_stable_unit_id = 1;
     g_transport_sounds[0] = g_transport_sounds[1] = 0;
     g_sim_tick = 0;
-    g_sound_tick = 0;
-    g_alarm_next_tick = 0;
-    g_alarm_mon_next_tick = 0;
-    g_alarm_side_loaded = -1;
+    Cob_SetTick(1u);
+    g_alarm_next_ms = 0;
+    g_alarm_mon_next_ms = 0;
     uid_reset();
 }
 
 /* Forward decls for COB host callbacks; bodies are below. */
 static void cob_host_emit_sfx(void *user, int node, int32_t type);
+static void cob_host_explode(void *user, int node, int32_t how);
 static int32_t cob_host_get_unit_value(void *user, int param);
 static void    cob_host_set_unit_value(void *user, int port, int32_t value);
 static int32_t cob_host_play_sound(void *user, const char *sound_name,
@@ -9061,20 +11613,41 @@ static int32_t cob_host_call_function(void *user, int fn_id,
  * never runs out of TAK_MAX_UNITS slots. Deaths happen in the simulation
  * step, so every machine picks the same slot. */
 
-/* A seat at the lobby's units-per-player limit makes no more units. */
-static int unit_seat_at_limit(int player_id) {
+int Units_SeatUnitCap(void) {
     const GameWorld *w = World_Get();
-    int cap = w ? w->cfg.units_per_side : 0;
-    if (cap <= 0) return 0;
+    if (!w) return 0;
+    if (w->mission.path[0] && w->mission.max_units > 0) return w->mission.max_units;
+    return w->cfg.units_per_side;
+}
+
+/* A seat's units of def_idx, or of every type for -1, frames counted. */
+static int unit_seat_owns(int player_id, int def_idx) {
     int n = 0;
     for (int i = 0; i < g_unit_count; i++) {
         const Unit *o = &g_units[i];
         if (o->player_id == player_id &&
+            (def_idx < 0 || o->def_idx == def_idx) &&
             (o->alive == UNIT_ALIVE_ACTIVE ||
              o->alive == UNIT_ALIVE_TRANSPORTED)) n++;
     }
-    return n >= cap;
+    return n;
 }
+
+/* A seat at its units-per-player limit makes no more units. */
+static int unit_seat_at_limit(int player_id) {
+    int cap = Units_SeatUnitCap();
+    return cap > 0 && unit_seat_owns(player_id, -1) >= cap;
+}
+
+int Units_TypeCapReached(int player_id, int def_idx) {
+    if (def_idx < 0 || def_idx >= g_def_count) return 0;
+    int cap = g_defs[def_idx].total_allowed;
+    if (cap == 0) return 0;
+    return cap < 0 || unit_seat_owns(player_id, def_idx) >= cap;
+}
+
+/* Set only around a mission's start placements. */
+static int g_spawn_uncapped;
 
 static int unit_free_slot(void) {
     for (int i = 0; i < g_unit_count; i++) {
@@ -9089,6 +11662,10 @@ static int slot_list_drop(int *list, int count, int slot) {
         if (list[i] != slot) list[kept++] = list[i];
     }
     return kept;
+}
+
+static void selection_forget(int handle) {
+    g_selection_count = slot_list_drop(g_selection, g_selection_count, handle);
 }
 
 /* Everything that keeps a slot number forgets the dead unit before a new
@@ -9135,6 +11712,8 @@ static void unit_forget_slot(int slot) {
         }
         if (p->shooter == slot) p->shooter = -1;
     }
+    for (int i = 0; i < g_bolt_count; i++)
+        if (g_bolts[i].p.shooter == slot) g_bolts[i].p.shooter = -1;
     g_selection_count = slot_list_drop(g_selection, g_selection_count, slot);
     for (int g = 0; g < 10; g++) {
         g_ctrl_group_count[g] =
@@ -9147,7 +11726,8 @@ static void unit_forget_slot(int slot) {
 
 uint32_t Units_NextStableId(void) { return g_next_stable_unit_id; }
 uint32_t Units_SimTick(void) { return g_sim_tick; }
-void Units_SetSimTick(uint32_t tick) { g_sim_tick = tick; }
+uint32_t Units_ViewFrame(void) { return g_sim_tick / FX_TICKS_PER_ORIG_FRAME; }
+void Units_SetSimTick(uint32_t tick) { g_sim_tick = tick; Cob_SetTick(tick + 1u); }
 
 /* Where a unit's sight is stamped from. The original re-stamps as
  * soon as the unit enters a new fog cell (legacy:167450-167454), so
@@ -9165,6 +11745,11 @@ void Units_FogAnchor(int handle, int sight, int32_t *out_x, int32_t *out_y) {
     }
     if (out_x) *out_x = u->fog_x;
     if (out_y) *out_y = u->fog_y;
+}
+
+void Units_FogBody(int handle, int32_t *out_y16, int32_t *out_top16) {
+    if (handle < 0 || handle >= g_unit_count) return;
+    unit_fog_body(&g_units[handle], out_y16, out_top16);
 }
 
 int Units_LoadBegin(int slot_count, uint32_t next_stable_id) {
@@ -9206,6 +11791,7 @@ int Units_LoadAttachScript(int slot) {
     Cob_EngineSetHostSetter(u->cob, cob_host_set_unit_value);
     Cob_EngineSetHostPlaySound(u->cob, cob_host_play_sound);
     Cob_EngineSetHostEmitSfx(u->cob, cob_host_emit_sfx);
+    Cob_SetExplodeHook(cob_host_explode);
     Cob_EngineSetHostRand(u->cob, World_ScriptRand);
     /* No Create thread: the file carries the threads mid execution,
      * and Create writes the COB ports and plays sounds through the
@@ -9230,6 +11816,10 @@ Projectile *Units_LoadProjectiles(int count) {
     /* A shot from a save has no record of whose it was. */
     memset(g_proj_def, 0xff, sizeof(g_proj_def));
     memset(g_proj_wslot, 0xff, sizeof(g_proj_wslot));
+    memset(g_flame_stop, 0, sizeof(g_flame_stop));
+    memset(g_proj_sid, 0, sizeof(g_proj_sid));
+    memset(g_proj_piece, 0xff, sizeof(g_proj_piece));
+    g_bolt_count = 0;
     g_projectile_count = count;
     return g_projectiles;
 }
@@ -9259,6 +11849,8 @@ void Units_LoadFinish(void) {
      * which is every order a player or the server ever gives. */
     uid_rebuild();
     ugrid_rebuild();
+    /* A yard reads the ships afloat before the next tick gathers them. */
+    ships_rebuild();
 }
 
 /* The facing the next Units_Spawn stands at, set only around one call,
@@ -9273,10 +11865,24 @@ static int unit_spawn_facing(int def_idx, int player_id, int color_idx,
     return h;
 }
 
+int Units_SpawnUncapped(int def_idx, int player_id, int team_color_idx,
+                        int32_t world_x, int32_t world_y) {
+    g_spawn_uncapped = 1;
+    int h = Units_Spawn(def_idx, player_id, team_color_idx, world_x, world_y);
+    g_spawn_uncapped = 0;
+    return h;
+}
+
 int Units_Spawn(int def_idx, int player_id, int team_color_idx,
                 int32_t world_x, int32_t world_y) {
     if (def_idx < 0 || def_idx >= g_def_count) return -1;
-    if (unit_seat_at_limit(player_id)) { g_unit_spawn_fails++; return -1; }
+    /* A type the mission leaves out is never made (legacy:226872-226874). */
+    if (g_defs[def_idx].mission_barred) { g_unit_spawn_fails++; return -1; }
+    if ((!g_spawn_uncapped && unit_seat_at_limit(player_id)) ||
+        Units_TypeCapReached(player_id, def_idx)) {
+        g_unit_spawn_fails++;
+        return -1;
+    }
     int slot = unit_free_slot();
     if (slot < 0) { g_unit_spawn_fails++; return -1; }
     if (team_color_idx < 0 || team_color_idx > 11) team_color_idx = 0;
@@ -9303,6 +11909,8 @@ int Units_Spawn(int def_idx, int player_id, int team_color_idx,
     u->heading        = 0.0f;
     u->pitch          = 0.0f;
     u->roll           = 0.0f;
+    g_bank[slot]      = 0.0f;
+    g_bank_pace[slot] = 0.0f;
     u->velocity       = 0;
     u->health         = def->max_health > 0 ? def->max_health : 100;
     u->max_health     = u->health;
@@ -9336,6 +11944,7 @@ int Units_Spawn(int def_idx, int player_id, int team_color_idx,
     u->build_thread_slot  = -1;
     u->move_rate_tier     = -1;   /* unset: first update always reports */
     u->turn_dir_sign      = 0;
+    u->course             = 0;
     for (int ev = 0; ev < UNIT_SCRIPT_EV_COUNT; ev++) u->script_ev[ev] = 0;
     for (int wi = 0; wi < 3; wi++) {
         u->weapon_state[wi].cooldown_ticks = 0;
@@ -9382,10 +11991,18 @@ int Units_Spawn(int def_idx, int player_id, int team_color_idx,
     u->carry_seq = 0;
     u->carry_next = 0;
     u->under_construction = 0;
+    /* A frame is one before its Create runs, so a script waiting on
+     * BUILD_PERCENT_LEFT waits (legacy:226599-226608, legacy:226779). */
+    if (g_spawn_frame) {
+        u->under_construction = 1;
+        u->health = 1;
+    }
     u->build_hp_accum = 0.0f;
     u->heal_frac_256 = 0;
     u->attack_pct = 100;
     u->armor_pct = 100;
+    u->aura_attack = 1.0f;
+    u->aura_armor = 1.0f;
     u->cob_yard_open = 0;
     u->cob_bugger_off = 0;
     u->magic_death = 0;
@@ -9423,11 +12040,18 @@ int Units_Spawn(int def_idx, int player_id, int team_color_idx,
     if (def->cob_script && ((m && m->node_count > 0) || bare)) {
         u->cob = (CobEngine *)tak_malloc(sizeof(CobEngine));
         if (u->cob) {
-            /* Build a temporary array of node-name pointers for binding. */
+            /* Build a temporary array of node-name pointers for binding.
+             * A def with no model binds its script's own pieces. */
             const char *node_names[UNIT_MESH_MAX_NODES];
             int nc = (m && m->node_count > 0) ? m->node_count : 0;
             if (nc > UNIT_MESH_MAX_NODES) nc = UNIT_MESH_MAX_NODES;
             for (int i = 0; i < nc; i++) node_names[i] = m->nodes[i].name;
+            if (bare && def->cob_script->piece_names) {
+                nc = (int)def->cob_script->num_pieces;
+                if (nc > UNIT_MESH_MAX_NODES) nc = UNIT_MESH_MAX_NODES;
+                for (int i = 0; i < nc; i++)
+                    node_names[i] = def->cob_script->piece_names[i];
+            }
             if (Cob_EngineInit(u->cob, def->cob_script, nc, node_names) != 0) {
                 tak_free(u->cob);
                 u->cob = NULL;
@@ -9440,11 +12064,20 @@ int Units_Spawn(int def_idx, int player_id, int team_color_idx,
                 Cob_EngineSetHostSetter(u->cob, cob_host_set_unit_value);
                 Cob_EngineSetHostPlaySound(u->cob, cob_host_play_sound);
                 Cob_EngineSetHostEmitSfx(u->cob, cob_host_emit_sfx);
+                Cob_SetExplodeHook(cob_host_explode);
                 Cob_EngineSetHostRand(u->cob, World_ScriptRand);
                 /* Run Create immediately so initial pose (HIDE/TURN-PIECE
                  * etc.) is set before the first frame renders. */
                 Cob_StartThreadByName(u->cob, "Create", NULL, 0);
-                Cob_RunAllThreads(u->cob);
+                Cob_RunReadyThreads(u->cob);
+                /* The script hears its longest reload in ms, how long a
+                 * pose holds after an aim (legacy:245659-245687). */
+                int reload_frames = 0;
+                for (int wi = 0; wi < def->num_weapons && wi < 3; wi++)
+                    if (def->weapons[wi].reload_ticks / 2 > reload_frames)
+                        reload_frames = def->weapons[wi].reload_ticks / 2;
+                int32_t reload_ms[1] = { reload_frames * 1000 / 30 };
+                Cob_StartThreadByName(u->cob, "SetMaxReloadTime", reload_ms, 1);
             }
         }
     }
@@ -9695,8 +12328,14 @@ static void cob_host_set_unit_value(void *user, int port, int32_t value) {
                     ws->draw = UNIT_DRAW_NONE;
                     return;
                 }
-                if (ws->draw_target < 0) ws->draw_target = u->target;
-                if (ws->draw_target >= 0) ws->draw = UNIT_DRAW_RELEASE;
+                if (ws->draw_target == -1) {
+                    const UnitDef *pd = Units_GetDef(u->def_idx);
+                    int ft = pd ? unit_slot_target(u, pd, value) : unit_fire_target(u);
+                    ws->draw_target = ft >= 0 ? (int16_t)ft
+                                    : u->cmd_kind == UNIT_CMD_ATTACK_GROUND ? UNIT_DRAW_GROUND : -1;
+                }
+                if (ws->draw_target >= 0 || ws->draw_target == UNIT_DRAW_GROUND)
+                    ws->draw = UNIT_DRAW_RELEASE;
             }
             return;
         case 26: /* FINISHED_DYING: the death is over (legacy:223401-223403) */
@@ -9815,6 +12454,19 @@ static int32_t unit_scaled_damage(int shooter, const Unit *victim, int32_t damag
     if (victim) armor_level = Units_GetVeteranLevel((int)(victim - g_units));
     int32_t hit = Units_ScaleDamageVeteran(attack, victim ? victim->armor_pct : 100,
                                            attack_level, armor_level, damage);
+    /* The auras on both: a live shooter's attack, the victim's armour,
+     * an armour of 0 or less taken as 1, before the roll
+     * (legacy:245324-245343). */
+    float aura = 1.0f;
+    if (shooter >= 0 && shooter < g_unit_count &&
+        g_units[shooter].alive == UNIT_ALIVE_ACTIVE && g_units[shooter].aura_attack > 0.0f)
+        aura = g_units[shooter].aura_attack;
+    if (victim && victim->aura_armor > 0.0f) aura /= victim->aura_armor;
+    if (aura != 1.0f && hit > 0) {
+        float scaled = (float)hit * aura;
+        hit = scaled >= 2147483520.0f ? 0x7fffffff : (int32_t)scaled;
+        if (hit < 1) hit = 1;
+    }
     /* +DoubleShot and +HalfShot, the last step of the original's roll
      * (legacy:245333-245342). */
     const GameWorld *w = World_Get();
@@ -10079,12 +12731,8 @@ static int32_t cob_host_call_function(void *user, int fn_id,
                 return (int32_t)(Units_BuildHeading(u->def_idx) * 65536.0f / 6.2831853f);
             return (int32_t)(u->heading * 65536.0f / 6.2831853f);
         case 28: { /* IN_WATER: a mover below the sea (legacy:185197-185206) */
-            const GameWorld *ww = World_Get();
-            if (!ww || ww->water_height <= 0 || !def || !(def->max_velocity > 0.0f))
-                return 0;
-            float y = (float)Terrain_SampleHeight(ww, u->world_x, u->world_y) +
-                      Units_DrawnAlt(ww, u);
-            return y < (float)ww->water_height;
+            if (!def || !(def->max_velocity > 0.0f)) return 0;
+            return unit_below_sea(World_Get(), u);
         }
         case 29: /* CURRENT_SPEED */
             return u->velocity >= 0 ? u->velocity : -u->velocity;
@@ -10102,8 +12750,8 @@ static int32_t cob_host_call_function(void *user, int fn_id,
                 if (max_pps > 0) return (u->velocity * 40) / max_pps;
             }
             return 0;
-        case 34: /* ON_ROAD */
-            return 0;
+        case 34: /* ON_ROAD: a mover on a road (legacy:223322-223325) */
+            return def && def->max_velocity > 0.0f && unit_on_road(World_Get(), u);
         case 46:
             /* Holster state: non-zero when not actively attacking. */
             return (u->anim_state == UNIT_ANIM_ATTACKING) ? 0 : 1;
@@ -10295,6 +12943,47 @@ int Units_DebugKillHandle(int handle) {
     return handle;
 }
 
+int Units_ScriptKill(int handle) {
+    if (handle < 0 || handle >= g_unit_count) return 0;
+    Unit *u = &g_units[handle];
+    if (u->alive != UNIT_ALIVE_ACTIVE) return 0;
+    u->health = 0;
+    apply_killed(u, handle);
+    return 1;
+}
+
+/* The script's heal is capped at full health and its harm has no
+ * attacker, both by a 16 bit amount (legacy:233751-233761). */
+int Units_ScriptHeal(int handle, int amount) {
+    if (handle < 0 || handle >= g_unit_count) return 0;
+    Unit *u = &g_units[handle];
+    if (u->alive != UNIT_ALIVE_ACTIVE) return 0;
+    int64_t hp = (int64_t)u->health + (amount & 0xffff);
+    u->health = hp < u->max_health ? (int32_t)hp : u->max_health;
+    return 1;
+}
+
+int Units_ScriptHarm(int handle, int amount) {
+    if (handle < 0 || handle >= g_unit_count) return 0;
+    Unit *u = &g_units[handle];
+    if (u->alive != UNIT_ALIVE_ACTIVE) return 0;
+    u->health -= amount & 0xffff;
+    if (u->health <= 0) {
+        u->health = 0;
+        apply_killed(u, handle);
+    }
+    return 1;
+}
+
+void Units_ScaleHealth(int handle, int pct) {
+    if (handle < 0 || handle >= g_unit_count) return;
+    Unit *u = &g_units[handle];
+    if (u->alive != UNIT_ALIVE_ACTIVE || pct < 0) return;
+    int64_t hp = (int64_t)u->health * pct / 100;
+    if (hp > 0x7fffffff) hp = 0x7fffffff;
+    u->health = hp < 1 ? 1 : (int32_t)hp;
+}
+
 /* ── Combat + animation tick ──────────────────────────────────────
  *
  * Per recon (the legacy reference):
@@ -10356,7 +13045,8 @@ static int unit_start_script(Unit *u, const char *name,
 }
 
 /* Ensure a thread is running for the given script; if the previous
- * slot has died, start a fresh thread and update the slot pointer.
+ * slot no longer runs the script, start a fresh thread and update the
+ * slot pointer.
  * Only for scripts the engine is entitled to keep alive. See the
  * entry-point table before adding a caller. */
 static int ensure_thread(Unit *u, const char *script_name,
@@ -10364,8 +13054,10 @@ static int ensure_thread(Unit *u, const char *script_name,
                           const int32_t *args, int n_args)
 {
     if (!u->cob) return -1;
-    if (*slot_ref >= 0 && Cob_IsThreadAlive(u->cob, *slot_ref)) {
-        return *slot_ref;
+    if (Cob_ThreadRunsScript(u->cob, *slot_ref, script_name)) return *slot_ref;
+    if (slot_ref == &u->walk_thread_slot && unit_script_walks(u)) {
+        *slot_ref = -1;
+        return -1;
     }
     int slot = unit_start_script(u, script_name, args, n_args);
     *slot_ref = (int8_t)slot;
@@ -10410,8 +13102,8 @@ static void build_stance_args(const Unit *u, const UnitDef *def,
     out[0] = (site_ang - hdg_ang) & 0xffff;
 }
 
-/* The death type a dying unit's scripts hear: 0 for a blow, 5 for a
- * self destruct, which runs no Killed (legacy:227124-227127). */
+/* Why a unit dies: 0 for a blow, 5 for a self destruct, 14 and 15 for
+ * stone and ice. Only a blow runs Killed and Dying (legacy:227124-227127). */
 #define UNIT_DEATH_SELF_DESTRUCT 5
 #define UNIT_DEATH_STONE        14
 #define UNIT_DEATH_FROZEN       15
@@ -10428,8 +13120,7 @@ static void enter_state(Unit *u, UnitAnimState new_state) {
         /* We started this walk thread, so we end it. Legacy never has
          * to: its walk loops end themselves on the signal MoveRate(0)
          * raises (legacy:184448). Left running it walks in place. */
-        if (u->cob && u->walk_thread_slot >= 0)
-            Cob_StopThread(u->cob, u->walk_thread_slot);
+        if (unit_walk_running(u)) Cob_StopThread(u->cob, u->walk_thread_slot);
         u->walk_thread_slot = -1;
     }
     if (u->anim_state == UNIT_ANIM_ATTACKING && new_state != UNIT_ANIM_ATTACKING &&
@@ -10473,26 +13164,89 @@ static void enter_state(Unit *u, UnitAnimState new_state) {
         }
         case UNIT_ANIM_DYING: {
             /* Stone and ice run neither script (legacy:227124,
-             * legacy:227241-227256). */
+             * legacy:227241-227256). Nor does a self destruct, which
+             * whites out (legacy:233787-233792). */
             if (g_death_kind == UNIT_DEATH_STONE ||
-                g_death_kind == UNIT_DEATH_FROZEN) break;
+                g_death_kind == UNIT_DEATH_FROZEN ||
+                g_death_kind == UNIT_DEATH_SELF_DESTRUCT) break;
             /* Killed(severity, corpse type, flags). Legacy derives
              * severity from overkill against maximum hitpoints and
              * clamps it to 1..100 (legacy:227142, legacy:227241).
              * Death scripts branch on it. */
             int32_t args[3] = { unit_death_severity(u), 0, 0 };
-            if (g_death_kind != UNIT_DEATH_SELF_DESTRUCT)
-                u->killed_thread_slot = (int8_t)unit_start_script(
-                    u, "Killed", args, 3);
+            u->killed_thread_slot = (int8_t)unit_start_script(
+                u, "Killed", args, 3);
             /* Dying(kind) follows when the script exists: the fall
-             * animation and the death cry live there, kind 0 for a
-             * plain kill (legacy:227250-227256). */
+             * animation and the death cry live there. Only a blow gets
+             * here, so kind is 0 (legacy:227250-227256). */
             int32_t dying_args[1] = { g_death_kind };
             (void)unit_start_script(u, "Dying", dying_args, 1);
             break;
         }
         default: break;
     }
+}
+
+/* The turn this tick's unit still had to go when it last turned, in
+ * radians, 0 when it did not. */
+static float g_turn_left;
+
+/* A flyer rolls toward the inside of its turn by the turn still to make,
+ * so hard as a big turn begins and easing out, and by how far its course
+ * leads its facing (D-051). */
+#define BANK_TOP      0.5585054f   /* 32 degrees at top speed, bankscale 1 */
+#define BANK_FULL     1.5707963f   /* this much turn left banks it in full */
+#define BANK_LEAST    0.0872665f   /* under 5 degrees left is no turn */
+#define BANK_SLIP     0.3f         /* of the full bank, with its course 15 degrees off */
+#define BANK_IN       0.045f       /* a tick at the most, 5 degrees a frame */
+#define BANK_EASE     0.1f         /* of the gap a tick, so it eases into its roll */
+#define BANK_OUT      0.015f       /* of the gap a tick, coming back */
+#define BANK_MAX      0.9494591f   /* 54 degrees, and no flyer further */
+
+static void bank_tick(const Unit *u, int i, const UnitDef *def, float left) {
+    float b = g_bank[i];
+    float want = 0.0f;
+    if (u->flying && def->can_fly && def->bank_scale > 0.0f &&
+        u->alive == UNIT_ALIVE_ACTIVE) {
+        float top = def->max_velocity * 0.5f;
+        float pace = top > 0.0f ? u->cur_speed_ppt / top : 0.0f;
+        if (pace > 1.0f) pace = 1.0f;
+        float part = fabsf(left) / BANK_FULL;
+        if (fabsf(left) < BANK_LEAST) {
+            part = 0.0f;
+            g_bank_pace[i] = 0.0f;
+        }
+        if (part > 1.0f) part = 1.0f;
+        if (pace > g_bank_pace[i]) g_bank_pace[i] = pace;
+        float slip = pace > 0.0f
+                   ? (float)u->course * (6.2831853f / 65536.0f) - u->heading : 0.0f;
+        while (slip >  3.14159265f) slip -= 6.2831853f;
+        while (slip < -3.14159265f) slip += 6.2831853f;
+        if (slip >  FLYER_LEAD_RAD) slip =  FLYER_LEAD_RAD;
+        if (slip < -FLYER_LEAD_RAD) slip = -FLYER_LEAD_RAD;
+        float share = (left < 0.0f ? -part : part) * g_bank_pace[i] +
+                      BANK_SLIP * pace * slip / FLYER_LEAD_RAD;
+        if (share >  1.0f) share =  1.0f;
+        if (share < -1.0f) share = -1.0f;
+        want = BANK_TOP * def->bank_scale * share;
+        if (want >  BANK_MAX) want =  BANK_MAX;
+        if (want < -BANK_MAX) want = -BANK_MAX;
+    }
+    /* Further over, or over to the other side: it rolls. Else it eases. */
+    if (want * b < 0.0f || fabsf(want) > fabsf(b)) {
+        float step = (want - b) * BANK_EASE;
+        if (step >  BANK_IN) step =  BANK_IN;
+        if (step < -BANK_IN) step = -BANK_IN;
+        g_bank[i] = b + step;
+    } else {
+        g_bank[i] = b + (want - b) * BANK_OUT;
+    }
+}
+
+float Units_DrawRoll(const Unit *u) {
+    int i = (int)(u - g_units);
+    if (i < 0 || i >= TAK_MAX_UNITS) return u->roll;
+    return u->roll + g_bank[i];
 }
 
 /* Legacy caches the movement rate tier and invokes MoveRate only when
@@ -10511,22 +13265,29 @@ static void update_move_rate(Unit *u, const UnitDef *def, int turning) {
         (u->cur_speed_ppt > 0.0f || turning)) {
         tier = 1;
     }
+    /* A holding hover attacker's glide is graded by its speed too. */
+    if (u->anim_state == UNIT_ANIM_ATTACKING && u->flying && u->cur_speed_ppt > 0.0f)
+        tier = 1;
     if (tier == u->move_rate_tier) return;
     u->move_rate_tier = (int8_t)tier;
     int32_t args[1] = { tier };
     invoke_script_once(u, "MoveRate", args, 1);
 }
 
-/* TurnDirection(sign) fires only when the sign of the turn changes
- * (legacy:183171). Scripts stash the sign and lean the walk cycle. */
+/* TurnDirection(degrees still to turn) fires when a turn starts, ends or
+ * changes sides, and under a degree a 30 Hz frame is no turn, half that
+ * a tick here (legacy:183163-183172). Scripts walk the legs while it is
+ * not 0, so tracking a walker must leave it at 0. */
 static void update_turn_direction(Unit *u, float prev_heading) {
     float d = u->heading - prev_heading;
     while (d >  3.14159265f) d -= 6.2831853f;
     while (d < -3.14159265f) d += 6.2831853f;
-    int sign = (d > 0.0005f) ? 1 : (d < -0.0005f) ? -1 : 0;
+    if (fabsf(g_turn_left) > fabsf(d)) d = g_turn_left;
+    int units = (int)(d * 65536.0f / 6.2831853f);
+    int sign = units >= 91 ? 1 : units <= -91 ? -1 : 0;
     if (sign == u->turn_dir_sign) return;
     u->turn_dir_sign = (int8_t)sign;
-    int32_t args[1] = { sign };
+    int32_t args[1] = { units / 182 ? units / 182 : sign };
     invoke_script_once(u, "TurnDirection", args, 1);
 }
 
@@ -10627,6 +13388,105 @@ static void unit_place_body(const Unit *u, const UnitDef *d, int fidx) {
             d->unitname, fd ? fd->name : "?", cell_x, cell_z);
 }
 
+static const UnitMesh *damage_flame_pose(const Unit *u, NodeXform *xf);
+
+/* The numbered classes an EXPLODE type word bursts, bit k for class k. */
+static unsigned explode_classes(int32_t how) {
+    return ((uint32_t)how >> 8) & ((1u << TAK_EXPL_NUMBERED) - 1u);
+}
+
+/* A posed piece's offset from its unit, turned by the heading, and its
+ * height over the unit's base, in world px. */
+static void piece_offset(const NodeXform *x, float heading, int32_t out[3]) {
+    const float ch = tak_cosf(heading), sh = tak_sinf(heading);
+    const float *p = x->trans;
+    out[0] = -(int32_t)((ch * p[0] + sh * p[2]) * UNIT_MODEL_TO_WORLD);
+    out[1] = -(int32_t)((sh * p[0] - ch * p[2]) * UNIT_MODEL_TO_WORLD);
+    out[2] = (int32_t)(p[1] * UNIT_MODEL_TO_WORLD);
+}
+
+/* A bloom's reach on one axis for an outline half `outline` px, see
+ * FX_BLOOM_RISE. */
+static int bloom_reach(int flash, int outline, int fit, int grow16, int most) {
+    const int r = outline <= fit ? (outline > flash ? outline : flash)
+                                 : flash + grow16 * (outline - fit) / 16;
+    return r < most ? r : most;
+}
+
+/* A body's bloom: the middle of its posed outline on screen, as offsets
+ * from the unit at its base height, and half its size plus the margin. */
+static void body_bloom(const UnitMesh *m, const NodeXform *xf, float heading,
+                       float tilt, int32_t out[4]) {
+    const float ch = tak_cosf(heading), sh = tak_sinf(heading);
+    float lo[2] = { 0.0f, 0.0f }, hi[2] = { 0.0f, 0.0f };
+    int any = 0;
+    for (int v = 0; m && v < m->vert_count; v++) {
+        const NodeXform *x = &xf[m->vert_node_idx[v]];
+        if (x->hidden) continue;
+        const float *p = &m->positions[3 * v];
+        const float mx = x->rot[0] * p[0] + x->rot[1] * p[1] + x->rot[2] * p[2] + x->trans[0];
+        const float my = x->rot[3] * p[0] + x->rot[4] * p[1] + x->rot[5] * p[2] + x->trans[1];
+        const float mz = x->rot[6] * p[0] + x->rot[7] * p[1] + x->rot[8] * p[2] + x->trans[2];
+        const float s[2] = { -(ch * mx + sh * mz) * UNIT_MODEL_TO_WORLD,
+                             -(sh * mx - ch * mz) * UNIT_MODEL_TO_WORLD - my * UNIT_MODEL_TO_WORLD * tilt };
+        for (int i = 0; i < 2; i++) {
+            if (!any || s[i] < lo[i]) lo[i] = s[i];
+            if (!any || s[i] > hi[i]) hi[i] = s[i];
+        }
+        any = 1;
+    }
+    out[0] = (int32_t)(0.5f * (lo[0] + hi[0]));
+    out[1] = (int32_t)(0.5f * (lo[1] + hi[1]));
+    out[2] = (int32_t)(0.5f * (hi[0] - lo[0])) + FX_GLOW_MARGIN;
+    out[3] = (int32_t)(0.5f * (hi[1] - lo[1])) + FX_GLOW_MARGIN * FX_GLOW_ASPECT16 / 16;
+}
+
+/* EXPLODE's burst: a picture of each class it names at the piece, for a
+ * seen unit (legacy:306894-306899). Thrown pieces are not drawn yet. */
+static void cob_host_explode(void *user, int node, int32_t how) {
+    const Unit *u = (const Unit *)user;
+    if (u < g_units || u >= g_units + TAK_MAX_UNITS || node < 0 ||
+        node >= UNIT_MESH_MAX_NODES) return;
+    const unsigned classes = explode_classes(how);
+    if (!classes) return;
+    const GameWorld *w = World_Get();
+    if (!w || !unit_visible_to_local_player(w, u)) return;
+    NodeXform xf[UNIT_MESH_MAX_NODES];
+    const UnitMesh *m = damage_flame_pose(u, xf);
+    if (!m || node >= m->node_count) return;
+    int32_t at[3];
+    piece_offset(&xf[node], u->heading, at);
+    const int32_t base = (int32_t)unit_base_height(w, u);
+    load_explosion_classes();
+    g_fx_unit_emit = 1;
+    int size16 = 0;
+    for (int k = 0; k < TAK_EXPL_NUMBERED; k++) {
+        if (!(classes >> k & 1u) || g_expl_numbered[k] < 0) continue;
+        const ExplosionClassDef *ec = &g_expl_classes[g_expl_numbered[k]];
+        ProjectileEffect *e = spawn_class_picture(ec->sprite[fx_rand(ec->variant_count)],
+                                                  u->world_x + at[0], u->world_y + at[1],
+                                                  base + at[2]);
+        /* A fire burst blends as its sheet does and goes under its dust. */
+        if (e && ec->light) e->under = 1;
+        if (e && ec->light && k < 4 && k_glow_class16[k] > size16) size16 = k_glow_class16[k];
+    }
+    /* Provisional: a body that bursts fire blooms once, all over. */
+    const int i = (int)(u - g_units);
+    if (size16 && (g_bloomed[i].id != u->stable_id || g_bloomed[i].tick != g_sim_tick)) {
+        g_bloomed[i].id = u->stable_id;
+        g_bloomed[i].tick = g_sim_tick;
+        int32_t b[4];
+        body_bloom(m, xf, u->heading, g_tan_tilt, b);
+        const int gw = FX_GLOW_REACH_X * size16 / 16, gh = gw * FX_GLOW_ASPECT16 / 16;
+        spawn_glow(bloom_reach(gw, b[2], FX_BLOOM_FIT_W, FX_BLOOM_WIDEN16, FX_BLOOM_MAX_W),
+                   bloom_reach(gh, b[3], FX_BLOOM_FIT_H, FX_BLOOM_TALLEN16, FX_BLOOM_MAX_H),
+                   glow_root16(size16),
+                   b[2] > FX_BLOOM_FIT_W,
+                   u->world_x + b[0], u->world_y + b[1] - FX_BLOOM_RISE, base);
+    }
+    g_fx_unit_emit = 0;
+}
+
 static void unit_leave_corpse(const Unit *u) {
     const UnitDef *d = Units_GetDef(u->def_idx);
     unit_place_body(u, d, corpse_feature_for(d, u->corpse_type));
@@ -10679,7 +13539,10 @@ void Units_RecomputeEconomy(struct GameWorld *world) {
     memset(held, 0, sizeof(held));
     for (int i = 0; i < g_unit_count; i++) {
         const Unit *u = &g_units[i];
-        if (u->alive != UNIT_ALIVE_ACTIVE || u->under_construction) continue;
+        /* A rider pays in like any other: the loop asks only that the
+         * unit lives and is finished (legacy:235853-235946). */
+        if ((u->alive != UNIT_ALIVE_ACTIVE && u->alive != UNIT_ALIVE_TRANSPORTED) ||
+            u->under_construction) continue;
         int p = u->player_id;
         if (p < 1 || p > TAK_MAX_PLAYERS) continue;
         const UnitDef *d = Units_GetDef(u->def_idx);
@@ -10695,12 +13558,25 @@ void Units_RecomputeEconomy(struct GameWorld *world) {
     }
 }
 
+/* A unit's record ends, death or removal alike, which is when the
+ * original tells a mission's kill keys (legacy:227277-227286). */
+static void unit_record_ends(const Unit *u) {
+    GameWorld *w = World_Get();
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (w && d && w->mission.objective_count > 0)
+        Mission_NoteUnitGone(&w->mission, d->unitname, u->player_id);
+    /* A scripted map's loss tally, at the same moment (legacy:227287). */
+    MapScenario_NoteLoss(u->player_id, u->def_idx);
+}
+
 /* Take a unit off the map with no death sequence: the original's death
  * type 10 skips the Killed script and frees the record at once
  * (legacy:227241-227260). Used when a player is eliminated. */
 static void unit_remove_now(int handle) {
     Unit *u = &g_units[handle];
     if (u->alive == UNIT_ALIVE_DEAD) return;
+    unit_record_ends(u);
+    g_selection_count = slot_list_drop(g_selection, g_selection_count, handle);
     if (u->alive == UNIT_ALIVE_ACTIVE) {
         occ_lift(handle);
     }
@@ -10757,6 +13633,18 @@ void Units_EliminatePlayer(int player_id, int keep_handle) {
  * whole army (legacy:227174-227181). A transport carrying the monarch
  * counts as the monarch (legacy:227100-227108). Campaign missions have
  * their own defeat conditions and skip this (legacy:227177). */
+static int unit_holds_commander(const Unit *t, int t_idx) {
+    const UnitDef *d = Units_GetDef(t->def_idx);
+    if (d && d->commander) return 1;
+    for (int i = 0; t->cargo_count > 0 && i < g_unit_count; i++) {
+        const Unit *c = &g_units[i];
+        if (c->alive != UNIT_ALIVE_TRANSPORTED || c->carried_by != t_idx) continue;
+        const UnitDef *cd = Units_GetDef(c->def_idx);
+        if (cd && cd->commander) return 1;
+    }
+    return 0;
+}
+
 static void unit_check_commander_death(const Unit *t, int t_idx) {
     GameWorld *w = World_Get();
     if (!w || w->cfg.monarch_expendable) return;
@@ -10764,16 +13652,24 @@ static void unit_check_commander_death(const Unit *t, int t_idx) {
     if (t->player_id < 1 || t->player_id > TAK_MAX_PLAYERS) return;
     const PlayerSlot *slot = &w->cfg.players[t->player_id - 1];
     if (slot->kind != TAK_SLOT_HUMAN && slot->kind != TAK_SLOT_AI) return;
-    const UnitDef *d = Units_GetDef(t->def_idx);
-    int commander = d && d->commander;
-    for (int i = 0; !commander && t->cargo_count > 0 && i < g_unit_count; i++) {
-        const Unit *c = &g_units[i];
-        if (c->alive != UNIT_ALIVE_TRANSPORTED || c->carried_by != t_idx) continue;
-        const UnitDef *cd = Units_GetDef(c->def_idx);
-        if (cd && cd->commander) commander = 1;
-    }
-    if (!commander) return;
     Units_EliminatePlayer(t->player_id, t_idx);
+}
+
+/* A transport's end is its riders' end: each is killed outright, with no
+ * Killed script and no body, and its owner counts the loss
+ * (legacy:227218-227234, legacy:227293-227296). */
+static void unit_riders_die(Unit *t, int t_idx) {
+    if (t->cargo_count <= 0) return;
+    GameWorld *w = World_Get();
+    for (int i = 0; i < g_unit_count; i++) {
+        Unit *c = &g_units[i];
+        if (c->alive != UNIT_ALIVE_TRANSPORTED || c->carried_by != t_idx) continue;
+        if (w && c->player_id >= 1 && c->player_id <= TAK_MAX_PLAYERS)
+            w->stats[c->player_id].losses++;
+        unit_remove_now(i);
+    }
+    t->cargo_count = 0;
+    t->cargo_size_used = 0;
 }
 
 uint32_t Units_DebugFramesLost(int player_id) {
@@ -10786,6 +13682,11 @@ uint32_t Units_DebugFramesLost(int player_id) {
  * (legacy:227119-227144, 227346). */
 static void apply_killed_as(Unit *t, int t_idx, int bursts) {
     if (t->alive != 1) return;
+    int commander = unit_holds_commander(t, t_idx);
+    unit_riders_die(t, t_idx);
+    /* The orders panel is the selected units still standing, so a death
+     * leaves the selection (legacy:153469-153474). */
+    g_selection_count = slot_list_drop(g_selection, g_selection_count, t_idx);
     t->death_blast = bursts ? unit_death_blast_for(t) : 0;
     if (t->under_construction && t->player_id >= 1 &&
         t->player_id <= TAK_MAX_PLAYERS) {
@@ -10811,6 +13712,7 @@ static void apply_killed_as(Unit *t, int t_idx, int bursts) {
     t->cur_speed_ppt = 0.0f;
     t->move_rate_tier = 0;
     t->turn_dir_sign = 0;
+    t->course = 0;
     unit_clear_path(t);
     t->corpse_type = 0;
     t->paralyzed_ticks = 0;
@@ -10823,11 +13725,12 @@ static void apply_killed_as(Unit *t, int t_idx, int bursts) {
     } else {
         /* No script: nothing asks for a body, so none is left
          * (legacy:227113), and the death ends at once. */
+        unit_record_ends(t);
         t->alive = 0;
         unit_death_blast(t, t_idx);
     }
     fprintf(stderr, "Units: unit %d killed (HP=%d)\n", t_idx, t->health);
-    unit_check_commander_death(t, t_idx);
+    if (commander) unit_check_commander_death(t, t_idx);
 }
 
 static void apply_killed(Unit *t, int t_idx) { apply_killed_as(t, t_idx, 1); }
@@ -10848,6 +13751,7 @@ static void apply_turned(Unit *t, int t_idx, int frozen) {
             tak_free(t->cob);
             t->cob = NULL;
         }
+        unit_record_ends(t);
         t->alive = UNIT_ALIVE_DEAD;
     }
     unit_leave_statue(t, frozen);
@@ -10855,11 +13759,17 @@ static void apply_turned(Unit *t, int t_idx, int frozen) {
 
 /* A self destruct is death type 5: no Killed, so no body, the owner
  * counts the loss and nobody the kill, and SELFDESTRUCTAS bursts as the
- * death ends (legacy:227124-227127, 227331-227338). */
+ * death ends (legacy:227124-227127, 227331-227338). Its hit whites the
+ * unit out as port 31 does, so Dying never runs (legacy:233787-233792,
+ * legacy:227247-227256). */
 static void apply_self_destructed(Unit *t, int t_idx) {
     g_death_kind = UNIT_DEATH_SELF_DESTRUCT;
     apply_killed_as(t, t_idx, 0);
     g_death_kind = 0;
+    if (t->alive == UNIT_ALIVE_DYING) {
+        t->magic_death = 1;
+        t->magic_death_fade = UNIT_MAGIC_DEATH_TICKS;
+    }
     const UnitDef *d = Units_GetDef(t->def_idx);
     if (!d || !(d->death_weapon_set & 2u)) return;
     t->death_blast = 2;
@@ -10891,6 +13801,15 @@ int Units_ToggleSelfDestruct(const int *handles, int n) {
         changed++;
     }
     return changed;
+}
+
+/* A frame takes none, as Ctrl+D gives it none. */
+int Units_SelfDestructNow(int handle) {
+    Unit *u = order_unit(handle);
+    if (!u) return -1;
+    u->selfd_ticks = 0;
+    apply_self_destructed(u, handle);
+    return handle;
 }
 
 int Units_SelfDestructing(int handle) {
@@ -10942,6 +13861,32 @@ static int unit_water_depth_ok(const GameWorld *w, const UnitDef *def,
     if (depth > max_wd) return 0;
     if (min_wd > 0 && depth < min_wd) return 0;
     return 1;
+}
+
+/* Tiles of the body at (x, y) on ground the route search refuses: the
+ * whole footprint (legacy:219089-219131), anchored on the position
+ * rounded to the tile grid (legacy:184166-184186). */
+static int unit_body_bad_mc(const GameWorld *w, const Unit *u,
+                            const UnitDef *def, const MoveClassDef *mc,
+                            int32_t x, int32_t y) {
+    if (!w || !def || def->can_fly) return 0;
+    int fx, fz;
+    unit_occ_fp(u, &fx, &fz);
+    return TAK_PathBodyBad(w, mc, def->max_slope, fx, fz,
+                           Occ_TileOf(x - fx * 8 + 8), Occ_TileOf(y - fz * 8 + 8));
+}
+
+static int unit_body_bad(const GameWorld *w, const Unit *u,
+                         const UnitDef *def, int32_t x, int32_t y) {
+    return unit_body_bad_mc(w, u, def, unit_move_class(w, def), x, y);
+}
+
+/* Whether a step to (x, y) moves the body's tiles along both axes. */
+static int unit_body_crosses_corner(const Unit *u, int32_t x, int32_t y) {
+    int fx, fz;
+    unit_occ_fp(u, &fx, &fz);
+    return Occ_TileOf(x - fx * 8 + 8) != Occ_TileOf(u->world_x - fx * 8 + 8) &&
+           Occ_TileOf(y - fz * 8 + 8) != Occ_TileOf(u->world_y - fz * 8 + 8);
 }
 
 static int unit_terrain_walkable(const GameWorld *w,
@@ -11127,6 +14072,37 @@ static void ships_rebuild(void) {
     }
 }
 
+/* Rungs of the ladder, 8 s closing no ground, before a ship may go through
+ * another by the cells alone (M-012). */
+#define SHIP_STALL_PASS 2
+
+/* Whether stalled ship u may go through ship o: o stands with no move order
+ * and u holds up a yard or is on a hull, or o has stalled as long pressing
+ * on u. One behind a ship that is getting on waits. */
+static int ship_gives_way(const Unit *u, const UnitDef *d, int self, const Unit *o,
+                          const UnitDef *od, const ShipHull *me) {
+    if (o->cmd_kind != UNIT_CMD_MOVE && o->cur_speed_ppt <= 0.0f)
+        return ship_holds_up_yard(u, d) ||
+               ship_hull_blocked(d, self, -UNIT_HULL_TURN_SLACK, u->heading,
+                                 u->world_x, u->world_y, 0, 0.0f, 0, 0);
+    if (o->stall_esc < SHIP_STALL_PASS) return 0;
+    ShipHull now, ahead;
+    ship_hull_at(od, o->world_x, o->world_y, o->heading, &now);
+    ship_hull_at(od, o->world_x + (int32_t)(tak_sinf(o->heading) * 8.0f),
+                 o->world_y - (int32_t)(tak_cosf(o->heading) * 8.0f),
+                 o->heading, &ahead);
+    float dn = sqrtf(ship_hull_d2(&now, me)), da = sqrtf(ship_hull_d2(&ahead, me));
+    return da < ahead.r + me->r + UNIT_HULL_MARGIN && dn - da >= 2.0f;
+}
+
+/* A stalled ship going through a hull keeps its rung until it is clear. */
+static int ship_still_passing(const Unit *u) {
+    if (u->stall_esc < SHIP_STALL_PASS) return 0;
+    const UnitDef *d = def_hull(u->def_idx);
+    return d && ship_hull_blocked(d, (int)(u - g_units), -UNIT_HULL_TURN_SLACK,
+                                  u->heading, u->world_x, u->world_y, 0, 0.0f, 0, 0);
+}
+
 /* The first ship (handle + 1) whose hull ship d at (x, y) would come
  * within margin of, or 0. With a pose it comes from, only one it would
  * come closer to counts, so ships pressed together can always part. */
@@ -11159,9 +14135,52 @@ static int ship_hull_blocked(const UnitDef *d, int self, float margin,
             have_from = 1;
         }
         /* A quarter px squared absorbs rounding between touching hulls. */
-        if (dn2 + 0.25f < ship_hull_d2(&hc, &ho)) return j + 1;
+        if (dn2 + 0.25f >= ship_hull_d2(&hc, &ho)) continue;
+        if (self >= 0 && g_units[self].stall_esc >= SHIP_STALL_PASS &&
+            ship_gives_way(&g_units[self], d, self, o, od, &hc))
+            continue;
+        return j + 1;
     }
     return 0;
+}
+
+/* Whether ship d at (x, y) keeps margin px off ship e at (ex, ey). */
+static int ship_hulls_apart(const UnitDef *d, int32_t x, int32_t y,
+                            float heading, const UnitDef *e, int32_t ex,
+                            int32_t ey, float eheading, float margin) {
+    ShipHull a, b;
+    ship_hull_at(d, x, y, heading, &a);
+    ship_hull_at(e, ex, ey, eheading, &b);
+    float need = a.r + b.r + margin;
+    return ship_hull_d2(&a, &b) >= need * need;
+}
+
+/* Two ships touch once their hulls come within half a cell. The hulls
+ * hold them further apart than the original's cells would (M-012). */
+#define UNIT_HULL_CONTACT_PX 8.0f
+static int ships_touch(const Unit *u, const Unit *t) {
+    const UnitDef *ud = def_hull(u->def_idx);
+    const UnitDef *td = ud ? def_hull(t->def_idx) : NULL;
+    return td && !ship_hulls_apart(ud, u->world_x, u->world_y, u->heading, td,
+                                   t->world_x, t->world_y, t->heading,
+                                   UNIT_HULL_CONTACT_PX);
+}
+
+/* Whether ship d sails from (x0, y0) straight to (x1, y1) without coming
+ * closer to another hull than margin, past any it starts against. */
+static int ship_lane_clear(const UnitDef *d, int self, int32_t x0, int32_t y0,
+                           float h0, int32_t x1, int32_t y1) {
+    float dx = (float)(x1 - x0), dy = (float)(y1 - y0);
+    float len = sqrtf(dx * dx + dy * dy);
+    float heading = tak_atan2f(dx, -dy);
+    for (float s = 16.0f; s < len; s += 16.0f) {
+        int32_t x = x0 + (int32_t)(dx * s / len);
+        int32_t y = y0 + (int32_t)(dy * s / len);
+        if (ship_hull_blocked(d, self, UNIT_HULL_MARGIN, heading, x, y, 1, h0,
+                              x0, y0))
+            return 0;
+    }
+    return 1;
 }
 
 float Units_DebugHullOverlap(int handle_a, int handle_b) {
@@ -11225,11 +14244,6 @@ extern double g_path_plan_calls;
 extern double g_path_prof_ms;
 static double eng_now_ms(void);
 static int g_path_budget_this_tick = 8;
-/* Cells the searches of one tick may open before the rest wait for the
- * next. A search that cannot reach its goal opens 8192, and sixteen of
- * them in one tick was a 35 ms tick. Counted, so every machine agrees. */
-#define UNIT_PATH_TICK_WORK (3 * 8192)
-static int g_path_work_this_tick;
 
 /* Ticks without closing on the current target before the route is
  * dropped and planned again from here. The original replans after a
@@ -11266,10 +14280,10 @@ static int g_path_work_this_tick;
  * deliberate deviation in docs/MANUAL_DEVIATIONS.md (M-006). */
 #define UNIT_NO_PROGRESS_TICKS 240
 #define UNIT_NO_PROGRESS_PX    32
-/* Plain replans before the order is given up as unreachable. #60 asks
- * for another route to the SAME destination, so a fresh search is the
- * whole of the ladder and giving up is the last rung, never the first.
- * Four of them is sixteen seconds of a unit closing no ground.
+/* Plain replans before the last rung. #60 asks for another route to the
+ * SAME destination, so a fresh search is the whole of the ladder. The
+ * last rung ends the order or keeps it (unit_move_kept), never the
+ * first. Four of them is sixteen seconds of a unit closing no ground.
  *
  * There used to be rungs above the replan that aimed at points ringing
  * the goal. They fired in exactly one measured case, the escorts on a
@@ -11278,6 +14292,10 @@ static int g_path_work_this_tick;
  * no route can end on, and unit_effective_goal serves a goal the
  * planner had to move. Deleted rather than left looking reassuring. */
 #define UNIT_STALL_ESCALATIONS 4
+/* A kept order searches once a rung, not between, for at most 30 rungs
+ * (two minutes). The one body gap sweep used 22 at most. */
+#define UNIT_STALL_KEPT (UNIT_STALL_ESCALATIONS + 1)
+#define UNIT_STALL_KEPT_RUNGS 30
 
 /* Route check interval. The original re-examines the route every
  * "speed class" frames, a per-def byte derived from maxvelocity
@@ -11488,6 +14506,48 @@ static int unit_stall_progress(int32_t m, int32_t *best, int32_t *mark) {
     return 0;
 }
 
+/* Stopped friends whose bodies come this near are the edge of a crowd
+ * that has packed. */
+#define UNIT_PACKED_GAP_PX 32
+
+static int unit_arrive_px(const Unit *u);
+static int64_t unit_body_gap_d2(const Unit *u, const Unit *t);
+
+/* Does a friend that has stopped stand at this unit's edge? A fleet
+ * packs by its hulls (unit_arrive_px), walkers by their bodies. */
+static int unit_packed_beside(const Unit *u, const Unit *o) {
+    if (def_hull(u->def_idx)) {
+        int64_t dx = (int64_t)o->world_x - u->world_x;
+        int64_t dy = (int64_t)o->world_y - u->world_y;
+        int64_t r = unit_arrive_px(u);
+        return dx * dx + dy * dy <= r * r;
+    }
+    return unit_body_gap_d2(u, o) <= (int64_t)UNIT_PACKED_GAP_PX * UNIT_PACKED_GAP_PX;
+}
+
+/* Is a move kept from the ladder's last rung? Jammed units try again later
+ * in the original (legacy:191265-191388, M-006), unless they have packed. */
+static int unit_move_kept(const Unit *u, const UnitDef *def,
+                          const GameWorld *w,
+                          int32_t final_x, int32_t final_y) {
+    if (u->cmd_kind != UNIT_CMD_MOVE) return 0;
+    /* The label check answers yes where it cannot tell. The rung bound
+     * covers that, and a goal the body cannot reach ends at the shore. */
+    if (!TAK_PathGroundConnected(w, unit_move_class(w, def), def->max_slope,
+                                 u->world_x, u->world_y, final_x, final_y))
+        return 0;
+    for (int i = 0; i < g_unit_count; i++) {
+        const Unit *o = &g_units[i];
+        if (o == u || o->alive != UNIT_ALIVE_ACTIVE || o->carried_by >= 0) continue;
+        if (o->under_construction) continue;
+        if (o->player_id != u->player_id || o->cmd_kind != UNIT_CMD_NONE) continue;
+        const UnitDef *od = Units_GetDef(o->def_idx);
+        if (!od || od->can_fly || od->max_velocity <= 0.0f) continue;
+        if (unit_packed_beside(u, o)) return 0;
+    }
+    return 1;
+}
+
 /* Plan bookkeeping for one tick: replans, the pending hold, and the
  * stall watchdog. */
 static NavAction unit_plan_tick(Unit *u, const UnitDef *def,
@@ -11512,7 +14572,9 @@ static NavAction unit_plan_tick(Unit *u, const UnitDef *def,
     }
     if (unit_path_goal_changed(u, final_x, final_y)) {
         unit_replan_path(u, def, w, final_x, final_y);
-    } else if (u->path_failed && u->path_len == 0) {
+    } else if (u->path_failed && u->path_len == 0 &&
+               (u->stall_esc < UNIT_STALL_KEPT || u->path_pending)) {
+        /* A kept order waits for its rung, unless the budget refused it. */
         /* No route from here — retry periodically. The unit keeps
          * moving meanwhile: the original walks a straight two point
          * route when the search fails (legacy:22536-22551). */
@@ -11526,10 +14588,10 @@ static NavAction unit_plan_tick(Unit *u, const UnitDef *def,
     /* ── The #60 watchdog ──────────────────────────────────────────
      * Route or no route, a live move order that has not closed any
      * ground on its goal gets a fresh search: the first is a plain replan, the
-     * next once whoever was in the way has had time to move or park,
-     * and after four of them the order is ended rather than ground at
-     * for ever. Every rung plans to the same destination, which is
-     * what #60 asks for.
+     * next once whoever was in the way has had time to move or park.
+     * After four of them the order is ended, or kept and searched again
+     * once a rung (unit_move_kept). Every rung plans to the same
+     * destination, which is what #60 asks for.
      * It sits outside the "has a route" gate on purpose: the cases in
      * the report are the ones where the search returns nothing, and
      * the old watchdog could not run at all without a route. */
@@ -11584,14 +14646,17 @@ static NavAction unit_plan_tick(Unit *u, const UnitDef *def,
         }
         if (improved) {
             u->stall_ticks = 0;
-            u->stall_esc = 0;
+            if (!ship_still_passing(u)) u->stall_esc = 0;
         } else if (u->stall_ticks < 0x7fff) {
             u->stall_ticks++;
         }
         if (u->stall_ticks > UNIT_NO_PROGRESS_TICKS) {
             u->stall_ticks = 0;
-            if (u->stall_esc >= UNIT_STALL_ESCALATIONS) return NAV_GIVE_UP;
-            u->stall_esc++;
+            if (u->stall_esc < UNIT_STALL_ESCALATIONS) u->stall_esc++;
+            else if (u->stall_esc < UNIT_STALL_ESCALATIONS + UNIT_STALL_KEPT_RUNGS &&
+                     unit_move_kept(u, def, w, final_x, final_y))
+                u->stall_esc++;
+            else return NAV_GIVE_UP;
             unit_drop_route(u);
             unit_replan_path(u, def, w, final_x, final_y);
         }
@@ -11729,13 +14794,13 @@ static void unit_aim_point(const Unit *u,
 static int unit_neighbour_blocks(const GameWorld *w, const Unit *u,
                                  const UnitDef *def, int self_h,
                                  int32_t nx, int32_t ny) {
-    if (!unit_terrain_walkable(w, def, nx, ny)) return 1;
+    if (unit_body_bad(w, u, def, nx, ny)) return 1;
     if (!w->occ) return 0;
     int fx, fz;
     unit_occ_fp(u, &fx, &fz);
     int tx0 = Occ_TileOf(nx - fx * 8);
     int ty0 = Occ_TileOf(ny - fz * 8);
-    float pace = def->max_velocity * 0.5f * 0.75f;
+    float pace = def->max_velocity * unit_ground_scale(w, u, def) * 0.5f * 0.75f;
     for (int row = 0; row < fz; row++) {
         for (int col = 0; col < fx; col++) {
             int tx = tx0 + col, ty = ty0 + row;
@@ -11826,15 +14891,22 @@ static void unit_route_check(Unit *u, const UnitDef *def,
 /* Would a step to (nx, ny) be refused? The escape hatches let a unit
  * already on illegal ground or on someone's footprint step out. */
 static int unit_step_refused(const GameWorld *w, const UnitDef *def,
+                             const MoveClassDef *mc,
                              const Unit *u, int self_h,
                              int escaping, int occ_escape,
                              int32_t nx, int32_t ny) {
     if (!w) return 0;
-    /* The escape hatch relaxes slope and features so a unit can leave
-     * illegal ground, but never the water window: that window is the
-     * only thing keeping a boat off dry land (legacy:219155-219157). */
+    /* The water window at the centre is never relaxed: it is the only
+     * thing keeping a boat off dry land (legacy:219155-219157). */
     if (!unit_water_depth_ok(w, def, nx, ny)) return 1;
-    if (!escaping && !unit_terrain_walkable(w, def, nx, ny)) return 1;
+    /* The body may not take on more bad ground than it stands on now. */
+    if (unit_body_bad_mc(w, u, def, mc, nx, ny) > escaping) return 1;
+    /* Across a tile corner, the bodies either side too, as a route's
+     * diagonal asks, so no unit slips into ground no route leaves. */
+    if (unit_body_crosses_corner(u, nx, ny) &&
+        (unit_body_bad_mc(w, u, def, mc, nx, u->world_y) > escaping ||
+         unit_body_bad_mc(w, u, def, mc, u->world_x, ny) > escaping))
+        return 1;
     if (!occ_escape) {
         int k = occ_step_blocked(w, u, self_h, nx, ny);
         if (k == 1) return 2;   /* another unit */
@@ -12038,10 +15110,12 @@ static void unit_avoid_offset(const GameWorld *w, const Unit *u,
 double g_walk_prof_ms[4];
 double g_walk_calls;
 #define WALK_MARK(k) do { if (g_cmb_prof_on) { double t_ = eng_now_ms(); g_walk_prof_ms[k] += t_ - walk_t; walk_t = t_; } } while (0)
-/* A heading the walk holds while it moves, set by a hover attacker
- * turned onto its target. */
-static int   g_walk_face_on;
-static float g_walk_face;
+/* Set for a hover attacker that holds its point this tick: the attack
+ * state glides it rather than stopping it. Cleared every tick. */
+static uint8_t g_hover_glide[TAK_MAX_UNITS];
+/* The bearing and distance to its target, for one still turning onto it. */
+static float   g_hover_bearing[TAK_MAX_UNITS];
+static float   g_hover_far[TAK_MAX_UNITS];
 
 /* Turn toward a heading by a rate in 65536ths of a turn per 30 Hz frame,
  * at once when the rate is 0. */
@@ -12049,6 +15123,7 @@ static void unit_turn_at(Unit *u, float rate, float want) {
     float delta = want - u->heading;
     while (delta >  3.14159265f) delta -= 6.2831853f;
     while (delta < -3.14159265f) delta += 6.2831853f;
+    g_turn_left = delta;
     if (rate > 0.0f) {
         float step = rate * (6.2831853f / 65536.0f) * 0.5f;
         if (delta >  step) delta =  step;
@@ -12061,7 +15136,7 @@ static void unit_turn_at(Unit *u, float rate, float want) {
 
 /* Turn toward a heading at turnrate, as a walk turns (legacy:183472). */
 static void unit_turn_toward(Unit *u, const UnitDef *def, float want) {
-    unit_turn_at(u, def->turn_rate, want);
+    unit_turn_at(u, def->turn_rate * unit_ground_scale(World_Get(), u, def), want);
 }
 
 /* A unit that turns its body onto what it shoots: a walker with a
@@ -12076,11 +15151,40 @@ static int unit_faces_target(const UnitDef *def) {
 /* One tick of that turn toward the bearing (dx, dy): in place at
  * turninplacerate on the ground (legacy:183434-183436), at turnrate in
  * the air (legacy:184017). */
+static void unit_face_bearing(Unit *u, const UnitDef *def, float dx, float dy) {
+    if ((dx == 0.0f && dy == 0.0f) || !unit_faces_target(def)) return;
+    unit_turn_at(u, (def->can_fly ? def->turn_rate : def->turn_in_place_rate) *
+                        unit_ground_scale(World_Get(), u, def),
+                 tak_atan2f(dx, -dy));
+}
+
 static void unit_face_toward(Unit *u, const UnitDef *def,
                              int64_t dx, int64_t dy) {
-    if ((dx == 0 && dy == 0) || !unit_faces_target(def)) return;
-    unit_turn_at(u, def->can_fly ? def->turn_rate : def->turn_in_place_rate,
-                 tak_atan2f((float)dx, -(float)dy));
+    unit_face_bearing(u, def, (float)dx, (float)dy);
+}
+
+/* A mobile at its work turns onto it at its turninplacerate, scaled by
+ * its ground, when that comes to min_rate. A ship has none and holds its
+ * heading (legacy:12172-12186, legacy:13407-13421, legacy:14642-14676).
+ * A flyer still turns at once. */
+static void unit_face_work(Unit *u, const UnitDef *def, int64_t dx, int64_t dy,
+                           float min_rate) {
+    if ((dx == 0 && dy == 0) || !def || def->max_velocity <= 0.0f) return;
+    float want = tak_atan2f((float)dx, -(float)dy);
+    if (def->can_fly) {
+        u->heading = want;
+        return;
+    }
+    float rate = def->turn_in_place_rate * unit_ground_scale(World_Get(), u, def);
+    if (rate >= min_rate) unit_turn_at(u, rate, want);
+}
+
+/* Onto a unit, from where both truly are: a walker's drift is then the
+ * small turn it is, not a whole pixel's worth every other tick. */
+static void unit_face_unit(Unit *u, const UnitDef *def, const Unit *t) {
+    unit_face_bearing(u, def,
+                      (float)(t->world_x - u->world_x) + t->subpixel_x - u->subpixel_x,
+                      (float)(t->world_y - u->world_y) + t->subpixel_y - u->subpixel_y);
 }
 
 /* Such a unit fires only with its body within the weapon's AimTolerance
@@ -12109,11 +15213,235 @@ static int unit_closing_to_strike(const Unit *u, const UnitDef *def) {
     return weapon_is_melee(&def->weapons[slot]);
 }
 
+/* A flyer's step that leaves the map, 0 to W-1 by 0 to H-1, further than it
+ * began. The original bounds flyers by the map alone, not its border
+ * (legacy:226359-226375), so momentum can carry one past the border. */
+static int air_step_out(int32_t x0, int32_t y0, int32_t nx, int32_t ny) {
+    const GameWorld *w = World_Get();
+    if (!w || w->map_pixels_w <= 0 || w->map_pixels_h <= 0) return 0;
+    const int32_t mw = w->map_pixels_w - 1, mh = w->map_pixels_h - 1;
+    return (nx < 0 && nx < x0) || (ny < 0 && ny < y0) ||
+           (nx > mw && nx > x0) || (ny > mh && ny > y0);
+}
+
+/* A flyer's point on the map, so one off it is reached at its edge. */
+static void air_rim_clamp(int32_t *x, int32_t *y) {
+    const GameWorld *w = World_Get();
+    if (!w || w->map_pixels_w <= 0 || w->map_pixels_h <= 0) return;
+    const int32_t mw = w->map_pixels_w - 1, mh = w->map_pixels_h - 1;
+    *x = *x < 0 ? 0 : *x > mw ? mw : *x;
+    *y = *y < 0 ? 0 : *y > mh ? mh : *y;
+}
+
+/* A flyer carried on along its course at its speed for a tick in which
+ * its walk did not move it. */
+static void flyer_coast(Unit *u) {
+    float v = u->cur_speed_ppt;
+    if (v <= 0.0f) return;
+    float c = (float)u->course * (6.2831853f / 65536.0f);
+    float fx = u->subpixel_x + tak_sinf(c) * v;
+    float fy = u->subpixel_y - tak_cosf(c) * v;
+    int32_t mx = (int32_t)floorf(fx), my = (int32_t)floorf(fy);
+    int32_t nx = u->world_x + mx, ny = u->world_y + my;
+    if (air_step_out(u->world_x, u->world_y, nx, ny)) return;
+    u->world_x = nx;
+    u->world_y = ny;
+    u->subpixel_x = fx - (float)mx;
+    u->subpixel_y = fy - (float)my;
+}
+
+static int64_t flyer_band_px(const Unit *u);
+
+/* How far from its point a flyer's move with another queued behind it
+ * ends: its ring, as the original's move ends (legacy:25066-25110), or 0. */
+static float flyer_handover(const Unit *u) {
+    if (!u->flying || u->move_group) return 0.0f;
+    if (u->cmd_kind != UNIT_CMD_MOVE || u->leg_count <= 0 ||
+        u->legs[0].kind != UNIT_LEG_MOVE)
+        return 0.0f;
+    return (float)flyer_band_px(u);
+}
+
+/* The turn a flyer makes onto its next queued move or patrol leg, in
+ * radians, or -1 with none: at its ring short of (px, py) on a move, at
+ * the point on a patrol. *next is how long the next leg is. A step out, a
+ * glide and a formation's move have no corner. */
+static float flyer_corner(const Unit *u, int32_t px, int32_t py, float *next) {
+    *next = 0.0f;
+    if (!u->flying || u->move_group) return -1.0f;
+    if (u->air_mode != UNIT_AIR_NONE && u->air_mode != UNIT_AIR_LOOK) return -1.0f;
+    int32_t qx, qy;
+    if (u->cmd_kind == UNIT_CMD_MOVE && u->leg_count > 0 &&
+        u->legs[0].kind == UNIT_LEG_MOVE) {
+        qx = u->legs[0].x;
+        qy = u->legs[0].y;
+    } else if (u->cmd_kind == UNIT_CMD_PATROL && u->target < 0 &&
+               u->post_set != UNIT_POST_FIGHT) {
+        qx = u->patrol_x;
+        qy = u->patrol_y;
+        if (u->leg_count > 0 && u->legs[0].kind == UNIT_LEG_PATROL) {
+            qx = u->legs[0].x;
+            qy = u->legs[0].y;
+        }
+    } else {
+        return -1.0f;
+    }
+    float hx = (float)(px - u->world_x) - u->subpixel_x;
+    float hy = (float)(py - u->world_y) - u->subpixel_y;
+    float hlen = sqrtf(hx * hx + hy * hy);
+    /* Over the point its heading is the way in. */
+    if (hlen < 16.0f) {
+        hx = tak_sinf(u->heading);
+        hy = -tak_cosf(u->heading);
+        hlen = 1.0f;
+    }
+    /* A move turns where it ends, on its ring short of the point. */
+    float ring = flyer_handover(u);
+    if (ring > hlen) ring = hlen;
+    float nx = (float)(qx - px) + hx / hlen * ring;
+    float ny = (float)(qy - py) + hy / hlen * ring;
+    if (nx == 0.0f && ny == 0.0f) return -1.0f;
+    *next = sqrtf(nx * nx + ny * ny);
+    return fabsf(tak_atan2f(hx * ny - hy * nx, hx * nx + hy * ny));
+}
+
+/* How fast a flyer moves any way but ahead, px a tick, from the seek's
+ * brake and drag (legacy:183961-184057, D-039): 0.05 for the Iron Beak,
+ * 0.27 the Wisp. */
+static float flyer_back_ppt(const UnitDef *def) {
+    float top = def->max_velocity;
+    if (top <= 0.0f) return 0.0f;
+    float a = def->acceleration > 0.0f && def->acceleration < top ? def->acceleration : top;
+    float b = def->brake_rate > 0.0f ? def->brake_rate : 0.0f;
+    float v = (2.0f * b + a) / (2.0f - a / top) * 0.5f;
+    return v < top * 0.5f ? v : top * 0.5f;
+}
+
+/* The share of its top speed a flyer is never under as it turns, and that
+ * a slow one gains to with its point a quarter turn or more off. The
+ * original's Wisp and Sky Knight come down to it and no further. */
+#define FLYER_TURN_SHARE 0.22f
+/* The share a fast flyer eases down to in such a turn: it carries its
+ * speed round, and a sharp turn costs it some. Set by eye beside the
+ * original's dragons. */
+#define FLYER_CARRY_SHARE 0.3f
+
+/* One tick of a flyer's own mover toward `want`: hooking round with way on
+ * when `ahead` is over 0, straight at it when 0, no faster than `cap` and
+ * down to `end` px a tick `dist` px on (D-051). Gives the step. */
+static void flyer_seek(Unit *u, const UnitDef *def, float want, float dist,
+                       float end, float cap, float ahead, float top, float acc,
+                       float brk, float *step_x, float *step_y) {
+    float off = want - u->heading;
+    while (off >  3.14159265f) off -= 6.2831853f;
+    while (off < -3.14159265f) off += 6.2831853f;
+    /* What it gains speed to, what it eases down to, and what it must
+     * brake to. */
+    float gain, keep, most;
+    if (ahead > 0.0f) {
+        float c = fabsf(off) < 1.5707963f ? tak_cosf(off) : 0.0f;
+        float foot = top * FLYER_CARRY_SHARE;
+        gain = ahead + (top - ahead) * c * c;
+        keep = foot + (top - foot) * c * c;
+        most = cap < ahead ? ahead : cap;
+        if (off >  FLYER_LEAD_RAD) off =  FLYER_LEAD_RAD;
+        if (off < -FLYER_LEAD_RAD) off = -FLYER_LEAD_RAD;
+        want = u->heading + off;
+    } else {
+        gain = top;
+        if (fabsf(off) > FLYER_LEAD_RAD) {
+            float back = flyer_back_ppt(def);
+            if (back < gain) gain = back;
+        }
+        keep = gain;
+        most = cap < gain ? cap : gain;
+    }
+    if (end >= 0.0f) {
+        float lim = sqrtf(end * end + 2.0f * brk * (dist > 0.0f ? dist : 0.0f));
+        if (lim < most) most = lim;
+    }
+    float v = u->cur_speed_ppt;
+    if (v > top) v = top;
+    float c = (float)u->course * (6.2831853f / 65536.0f);
+    /* It brakes by the larger of its brakerate and its drag
+     * (legacy:183961-184057). */
+    float drag = top > 0.0f ? acc * v / top : 0.0f;
+    float loss = drag > brk ? drag : brk;
+    /* Its course comes round by its turnrate and what its thrust adds. One
+     * that must go back the way it came sheds its speed first. */
+    float round = want - c;
+    while (round >  3.14159265f) round -= 6.2831853f;
+    while (round < -3.14159265f) round += 6.2831853f;
+    if (v <= loss) {
+        c = want;
+    } else if (fabsf(round) > 1.5707963f) {
+        most = 0.0f;
+    } else {
+        float turn = def->turn_rate * (6.2831853f / 65536.0f) * 0.5f + acc / v;
+        if (round >  turn) round =  turn;
+        if (round < -turn) round = -turn;
+        c += round;
+    }
+    if (gain > most) gain = most;
+    if (v > most) {
+        v -= loss;
+        if (v < most) v = most;
+    } else if (v < gain) {
+        v += acc * (1.0f - v / top);
+        if (v > gain) v = gain;
+    } else if (v > keep && top > 0.0f) {
+        v -= (acc < top ? acc / top : 1.0f) * (v - keep);
+    }
+    if (v > 0.0f) u->course = (uint16_t)(int32_t)(c * (65536.0f / 6.2831853f));
+    c = (float)u->course * (6.2831853f / 65536.0f);
+    u->cur_speed_ppt = v;
+    *step_x = tak_sinf(c) * v;
+    *step_y = -tak_cosf(c) * v;
+}
+
+/* Where a flyer's leg with a corner at its end is done: a queued move on
+ * its ring (legacy:25066-25110), a patrol leg within 8 px, and each as far
+ * out as a turn at its top speed needs to come out on the next leg (D-051). */
+static float flyer_leg_reach(const Unit *u, const UnitDef *def, float corner, float next) {
+    float ring = flyer_handover(u);
+    if (ring <= 0.0f) {
+        if (u->cmd_kind != UNIT_CMD_PATROL) return 0.0f;
+        ring = 8.0f;
+    }
+    float turn = def->turn_rate * (6.2831853f / 65536.0f) * 0.5f;
+    if (turn <= 0.0f) return ring;
+    float circle = def->max_velocity * 0.5f / turn;
+    /* The tangent of half the corner to a quarter turn, and from there,
+     * as a reversal has no corner to cut, less again by its sine. */
+    float arc = circle * (corner < 1.5707963f
+                          ? tak_sinf(corner * 0.5f) / tak_cosf(corner * 0.5f)
+                          : tak_sinf(corner));
+    if (arc > next * 0.5f) arc = next * 0.5f;
+    if (arc > 320.0f) arc = 320.0f;
+    return ring > arc ? ring : arc;
+}
+
+/* A flyer's patrol leg makes for a point drawn within 24 px of its patrol
+ * point and on the map, so a flock on one route does not fly one line. The
+ * draw is in air_band, 1 to 127: a 32nd of a turn and a quarter of 24 px. */
+static void flyer_patrol_goal(Unit *u, int32_t *goal_x, int32_t *goal_y) {
+    if (!u->flying || u->target >= 0) return;
+    if (u->air_band == 0) u->air_band = (uint8_t)(World_Rand(127) + 1);
+    float a = (float)(u->air_band & 31u) * (6.2831853f / 32.0f);
+    float r = (float)((u->air_band >> 5) + 1u) * 6.0f;
+    int32_t x = *goal_x + (int32_t)(tak_sinf(a) * r);
+    int32_t y = *goal_y - (int32_t)(tak_cosf(a) * r);
+    air_rim_clamp(&x, &y);
+    *goal_x = x;
+    *goal_y = y;
+}
+
 static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     extern int g_cmb_prof_on;
     double walk_t = g_cmb_prof_on ? eng_now_ms() : 0.0;
     if (g_cmb_prof_on) g_walk_calls += 1.0;
     GameWorld *w = World_Get();
+    if (def->can_fly) air_rim_clamp(&gx, &gy);
     int self_h = (int)(u - g_units);
     const int32_t final_x = gx;
     const int32_t final_y = gy;
@@ -12131,6 +15459,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     }
     if (nav == NAV_GIVE_UP && u->target >= 0 &&
         (u->cmd_kind == UNIT_CMD_ATTACK || u->cmd_kind == UNIT_CMD_PATROL)) {
+        chase_walk_ends(u);
         /* An attack keeps closing, as the original's does
          * (legacy:246390-246428): the ladder starts over from a fresh
          * route rather than leaving the unit standing short. */
@@ -12168,6 +15497,13 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
      * tests reach on every step (legacy:246390-246428). */
     int formation = u->cmd_kind == UNIT_CMD_MOVE && u->move_group;
     int closing = unit_closing_to_strike(u, def);
+    /* A flyer's move with another queued behind it ends on its ring short
+     * of the point, and the next starts there (legacy:25066-25110). */
+    float corner_next = 0.0f;
+    int hop = 0;
+    float corner = def->can_fly ? flyer_corner(u, ex, ey, &corner_next) : -1.0f;
+    float ring = corner >= 0.0f ? flyer_leg_reach(u, def, corner, corner_next) : 0.0f;
+    if (ring > 0.0f && (float)gd2 <= ring * ring) return 1;
     if (gd2 < ((formation || closing) ? 4 : 64)) {
         /* The route ended short of the point because someone stood on
          * it when it was planned. Ask again in half a second, walking at
@@ -12183,12 +15519,15 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     }
     /* FBI maxvelocity is 16.16 world-pixels per 30Hz frame (legacy
      * stores it raw at def+0x162, :162833): halve for our ticks. */
-    float max_ppt = def->max_velocity * 0.5f;
+    const float ground = unit_ground_scale(w, u, def);
+    const float top_pf = def->max_velocity * ground;
+    const float turn_rate = def->turn_rate * ground;
+    float max_ppt = top_pf * 0.5f;
     if (max_ppt <= 0.0f) return 0;
     /* A formation walks at the pace of its slowest unit still walking. */
     if (u->cmd_kind == UNIT_CMD_MOVE && u->move_group && u->move_paced) {
         float pace = Units_GroupPace(u->move_group);
-        if (pace > 0.0f && pace < def->max_velocity) max_ppt = pace * 0.5f;
+        if (pace > 0.0f && pace * 0.5f < max_ppt) max_ppt = pace * 0.5f;
     }
 
     WALK_MARK(0);
@@ -12228,14 +15567,24 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     {
         float dx = (float)(ax - u->world_x);
         float dy = (float)(ay - u->world_y);
-        if (g_walk_face_on) {
-            unit_turn_at(u, def->turn_rate, g_walk_face);
-        } else if (dx != 0.0f || dy != 0.0f) {
+        if (dx != 0.0f || dy != 0.0f) {
             float delta = tak_atan2f(dx, -dy) - u->heading;
             while (delta >  3.14159265f) delta -= 6.2831853f;
             while (delta < -3.14159265f) delta += 6.2831853f;
-            if (def->turn_rate > 0.0f) {
-                float step = def->turn_rate * (6.2831853f / 65536.0f) * 0.5f;
+            /* A flyer stays facing away from a point behind it that it
+             * backs onto sooner than it would come round. */
+            if (u->flying && def->can_fly && corner < 0.0f && turn_rate > 0.0f &&
+                fabsf(delta) > 1.5707963f) {
+                float round = 3.14159265f / (turn_rate * (6.2831853f / 65536.0f) * 0.5f);
+                float back = flyer_back_ppt(def) * round;
+                if ((float)gd2 <= back * back) {
+                    delta += delta > 0.0f ? -3.14159265f : 3.14159265f;
+                    hop = 1;
+                }
+            }
+            g_turn_left = delta;
+            if (turn_rate > 0.0f) {
+                float step = turn_rate * (6.2831853f / 65536.0f) * 0.5f;
                 if (delta >  step) delta =  step;
                 if (delta < -step) delta = -step;
             }
@@ -12259,53 +15608,90 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
      * 30 Hz frame, so a tick applies half of each in per-frame units,
      * a quarter in per-tick units. */
     float v = u->cur_speed_ppt;
+    float fly_x = 0.0f, fly_y = 0.0f;
+    int flew = 0;
     {
         int32_t sx, sy;
         unit_aim_point(u, p[0], p[1], p[2], p[3], 80, &sx, &sy);
         float v_pf = v * 2.0f;
-        float brake_pf = def->brake_rate > 0.0f ? def->brake_rate
-                                                : def->max_velocity;
-        if (brake_pf > def->max_velocity) brake_pf = def->max_velocity;
-        float accel_ppt = def->acceleration > 0.0f ? def->acceleration * 0.25f
-                                                   : max_ppt;
+        float brake_pf = def->brake_rate > 0.0f ? def->brake_rate * ground : top_pf;
+        if (brake_pf > top_pf) brake_pf = top_pf;
+        float accel_ppt = def->acceleration > 0.0f
+                        ? def->acceleration * ground * 0.25f : max_ppt;
         float brake_ppt = brake_pf * 0.25f;
-        int he = g_walk_face_on ? 0 : unit_heading_err_units(u, sx, sy);
-        float turn_dist = def->turn_rate > 0.0f
-                        ? v_pf * (float)he / def->turn_rate : 0.0f;
+        int he = unit_heading_err_units(u, sx, sy);
+        float turn_dist = turn_rate > 0.0f ? v_pf * (float)he / turn_rate : 0.0f;
         float stop_dist = brake_pf > 0.0f
                         ? (v_pf * v_pf) / (2.0f * brake_pf) : 0.0f;
         float adx = (float)(sx - u->world_x), ady = (float)(sy - u->world_y);
         float d_aim = sqrtf(adx * adx + ady * ady);
         float ndx = (float)(p[4] - u->world_x), ndy = (float)(p[5] - u->world_y);
         float d_next = sqrtf(ndx * ndx + ndy * ndy);
-        if (2.0f * turn_dist < d_aim && stop_dist < d_next) v += accel_ppt;
-        else v -= brake_ppt;
+        if (u->flying && def->can_fly) {
+            /* A flyer flies by its own mover (legacy:183961-184057). It
+             * stops only on a point with nothing queued behind it. */
+            float wx = (float)(ax - u->world_x), wy = (float)(ay - u->world_y);
+            float want = wx != 0.0f || wy != 0.0f ? tak_atan2f(wx, -wy) : u->heading;
+            float turn = turn_rate * (6.2831853f / 65536.0f) * 0.5f;
+            float end = corner < 0.0f ? 0.0f : -1.0f, cap = max_ppt;
+            /* It hooks round onto its point with way on, but for a point
+             * it backs onto or one inside the smallest circle it flies. */
+            float ahead = max_ppt * FLYER_TURN_SHARE;
+            if (hop || turn <= 0.0f) {
+                ahead = 0.0f;
+            } else {
+                float to = want - u->heading;
+                while (to >  3.14159265f) to -= 6.2831853f;
+                while (to < -3.14159265f) to += 6.2831853f;
+                /* No faster than its circle still reaches the point. */
+                float side = fabsf(to) < 1.5707963f ? tak_sinf(fabsf(to)) : 1.0f;
+                float reach = side > 0.0f ? turn * d_next / (2.0f * side) : max_ppt;
+                if (reach < ahead) ahead = 0.0f;
+                else if (reach < cap) cap = reach;
+            }
+            flyer_seek(u, def, want, d_next, end, cap, ahead, max_ppt, accel_ppt,
+                       brake_ppt, &fly_x, &fly_y);
+            v = u->cur_speed_ppt;
+            flew = 1;
+        } else if (2.0f * turn_dist < d_aim && stop_dist < d_next) {
+            v += accel_ppt;
+        } else {
+            v -= brake_ppt;
+        }
         if (v > max_ppt) v = max_ppt;
         if (v < 0.0f) v = 0.0f;
     }
 
-    /* Move along the heading (legacy:183366-183372). A flyer holding a
-     * heading moves straight at its point (legacy:183869-184070). */
+    /* Move along the heading (legacy:183366-183372), a flyer along its
+     * course. */
     float dir_x = tak_sinf(u->heading);
     float dir_y = -tak_cosf(u->heading);
-    if (g_walk_face_on) {
-        float sx = (float)(ax - u->world_x), sy = (float)(ay - u->world_y);
-        float len = sqrtf(sx * sx + sy * sy);
-        dir_x = len > 0.0f ? sx / len : 0.0f;
-        dir_y = len > 0.0f ? sy / len : 0.0f;
+    float step_x = dir_x * v, step_y = dir_y * v;
+    if (flew) {
+        step_x = fly_x;
+        step_y = fly_y;
     }
-    float fx = u->subpixel_x + dir_x * v;
-    float fy = u->subpixel_y + dir_y * v;
+    float fx = u->subpixel_x + step_x;
+    float fy = u->subpixel_y + step_y;
     int32_t mx = (int32_t)floorf(fx);
     int32_t my = (int32_t)floorf(fy);
     int32_t nx = u->world_x + mx;
     int32_t ny = u->world_y + my;
+    /* A flyer keeps only the part of its step that takes it no further
+     * off the map, so it slides along the edge as it turns. */
+    if (flew && air_step_out(u->world_x, u->world_y, nx, u->world_y)) {
+        nx = u->world_x; mx = 0; fx -= floorf(fx);
+    }
+    if (flew && air_step_out(u->world_x, u->world_y, u->world_x, ny)) {
+        ny = u->world_y; my = 0; fy -= floorf(fy);
+    }
     /* A unit already standing on illegal ground (mission placement,
      * factory exit) must be allowed to step OUT, otherwise every
      * candidate fails the same predicate and it is immobilised. */
-    int escaping = (w && !unit_terrain_walkable(w, def, u->world_x,
-                                                u->world_y));
-    int refused = unit_step_refused(w, def, u, self_h, escaping,
+    /* The class is resolved once a step: the step asks the body often. */
+    const MoveClassDef *body_mc = unit_move_class(w, def);
+    int escaping = unit_body_bad_mc(w, u, def, body_mc, u->world_x, u->world_y);
+    int refused = unit_step_refused(w, def, body_mc, u, self_h, escaping,
                                     occ_escape, nx, ny);
     if (refused) {
         const int32_t rx = nx, ry = ny;
@@ -12313,11 +15699,11 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
          * and lets the other keep moving (legacy:184190-184230). */
         int slid = 0;
         if (mx != 0 && my != 0 &&
-            !unit_step_refused(w, def, u, self_h, escaping, occ_escape,
+            !unit_step_refused(w, def, body_mc, u, self_h, escaping, occ_escape,
                                u->world_x + mx, u->world_y)) {
             ny = u->world_y; my = 0; slid = 1;
         } else if (mx != 0 && my != 0 &&
-                   !unit_step_refused(w, def, u, self_h, escaping,
+                   !unit_step_refused(w, def, body_mc, u, self_h, escaping,
                                       occ_escape, u->world_x,
                                       u->world_y + my)) {
             nx = u->world_x; mx = 0; slid = 1;
@@ -12337,10 +15723,11 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             u->route_flags |= UNIT_ROUTE_BLOCKED;
         if (u->blocked_ticks < 255) u->blocked_ticks++;
         if (refused == 2) {
-            /* Another unit is in the way. A squad converging on one
-             * point settles where it stands and packs. */
-            int settle = gd2 <= arrive * arrive;
+            /* Another unit is in the way. A squad sent to one point packs
+             * where it stands, and a blade on foot closes on its target as
+             * the original's attack does (legacy:11464-11496). */
             const UnitDef *hd = def_hull(u->def_idx);
+            int settle = gd2 <= arrive * arrive && (hd || !closing);
             if (hd) {
                 /* A fleet packs behind its own ships that ended a move to
                  * this point. One still on its yard or on a hull goes on. */
@@ -12356,7 +15743,8 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
                 if (settle && (occ_escape ||
                                ship_hull_blocked(hd, self_h, 0.0f, u->heading,
                                                  u->world_x, u->world_y, 0,
-                                                 0.0f, 0, 0)))
+                                                 0.0f, 0, 0) ||
+                               ship_holds_up_yard(u, hd)))
                     settle = 0;
             }
             if (settle) return 1;
@@ -12379,7 +15767,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             int close_px = u->move_group ? UNIT_FORMATION_ARRIVE_PX : 48;
             if (u->path_index >= u->path_len && gd2 <= (int64_t)close_px * close_px) return 1;
             if (refused == 1 && u->path_len == 0 && !u->path_pending &&
-                !unit_terrain_walkable(w, def, gx, gy)) {
+                unit_body_bad_mc(w, u, def, body_mc, gx, gy)) {
                 return 1;
             }
             if (u->blocked_ticks > UNIT_TERRAIN_BLOCK_TICKS)
@@ -12549,10 +15937,11 @@ static int64_t unit_reach_d2(const Unit *u, const Unit *t) {
 /* Squared gap between the tiles two walkers hold, zero when they touch.
  * Walkers hold their cells here, so two bodies in contact can stand
  * up to 47 px apart centre to centre (M-005). A structure keeps
- * unit_reach_d2's footprint measure. */
+ * unit_reach_d2's footprint measure. Two ships touch by their hulls. */
 static int64_t unit_body_gap_d2(const Unit *u, const Unit *t) {
     const UnitDef *td = Units_GetDef(t->def_idx);
     if (!td || td->max_velocity <= 0.0f) return unit_reach_d2(u, t);
+    if (ships_touch(u, t)) return 0;
     int ufx, ufz, tfx, tfz;
     unit_occ_fp(u, &ufx, &ufz);
     unit_occ_fp(t, &tfx, &tfz);
@@ -12627,7 +16016,8 @@ static int resolve_weapon_script_name(const Unit *u, const char *base,
 static void play_weapon_start_sound(const Unit *u, const UnitWeapon *wp) {
     if (!u || !wp || !wp->sound_trigger || !wp->start_sound[0]) return;
     const GameWorld *sw = World_Get();
-    if (!sound_pos_audible(sw, u->world_x, u->world_y)) return;
+    if (!sound_pos_audible(sw, u->world_x, u->world_y,
+                           (int32_t)floorf(unit_base_height(sw, u)))) return;
     GameSound_PlayWorldWav(wp->start_sound, 4, u->world_x, u->world_y,
                            sw ? sw->cam_x : 0, sw ? sw->cam_y : 0,
                            sw ? sw->viewport_w : 0,
@@ -12641,6 +16031,41 @@ static void start_fire_script(Unit *u, int slot) {
         return;
     int32_t args[1] = { (int32_t)slot };
     Cob_StartThreadByName(u->cob, name, args, 1);
+}
+
+/* Whether the weapon's FireWeapon script, or what it called, is still
+ * playing: a thread of the unit stands inside that script's code. */
+static int fire_script_running(const Unit *u, int slot) {
+    const CobEngine *e = u->cob;
+    if (!e || !e->script) return 0;
+    char name[32];
+    if (!resolve_weapon_script_name(u, "FireWeapon", slot, name, sizeof(name)))
+        return 0;
+    int idx = Cob_FindScript(e->script, name);
+    if (idx < 0) return 0;
+    uint32_t lo = e->script->script_offsets[idx], hi = e->script->num_code_words;
+    for (int i = 0; i < e->script->num_scripts; i++) {
+        uint32_t o = e->script->script_offsets[i];
+        if (o > lo && o < hi) hi = o;
+    }
+    for (int t = 0; t < COB_THREADS_PER_UNIT; t++)
+        if (e->threads[t].alive && e->threads[t].pc >= lo && e->threads[t].pc < hi)
+            return 1;
+    return 0;
+}
+
+/* Is the aim thread, or a script it called, waiting on a piece it is
+ * turning or moving? Such an aim is still on its way to the target. */
+static int aim_thread_turning(const CobEngine *e, int slot) {
+    for (int depth = 0; depth < COB_THREADS_PER_UNIT; depth++) {
+        if (slot < 0 || slot >= COB_THREADS_PER_UNIT || !e->threads[slot].alive)
+            return 0;
+        const CobThread *t = &e->threads[slot];
+        if (t->wait_kind == COB_WAIT_TURN || t->wait_kind == COB_WAIT_MOVE) return 1;
+        if (t->wait_kind != COB_WAIT_CHILD) return 0;
+        slot = t->wait_child;
+    }
+    return 0;
 }
 
 /* aim_key names what is being aimed at so a change restarts the aim:
@@ -12686,10 +16111,20 @@ static int weapon_aim_ready(Unit *u, int slot, int aim_key,
     /* A new target, or a shot gone, asks the script to aim again; the
      * aim is done when the script sets port 22 to the slot, not when
      * AimWeapon returns (legacy:249303-249310, legacy:223392-223395). */
-    if (ws->aim_target != aim_key) {
+    /* A target the aim has fallen more than the weapon's AimTolerance
+     * off is aimed at again where it now is (legacy:249328-249338,
+     * legacy:249308), so a shot never leaves at where it was. */
+    int fresh = ws->aim_target != aim_key;
+    int tol = g_defs[u->def_idx].weapons[slot].aim_tolerance;
+    if (!fresh && tol > 0) {
+        int32_t drift = (int16_t)(uint16_t)((rel_heading - ws->aim_heading) & 0xffff);
+        fresh = drift > tol || drift < -tol;
+    }
+    if (fresh) {
         ws->aim_ready = 0;
         ws->aim_ticks = 0;
         ws->aim_target = (int16_t)aim_key;
+        ws->aim_heading = (int16_t)rel_heading;
         int started = Cob_StartThreadByName(u->cob, name, args, 3);
         ws->aim_thread_slot = (int8_t)started;
         if (started < 0) {
@@ -12701,8 +16136,16 @@ static int weapon_aim_ready(Unit *u, int slot, int aim_key,
     if (ws->aim_ready) return 1;
     /* An aim the script never answers is asked again, but one still
      * running after 120 ticks with the unit stopped in reach counts as
-     * aimed (D-042). */
+     * aimed (D-042). An aim held while the last shot's FireWeapon plays
+     * waits for it, as the original's always does (legacy:249328-249338),
+     * and so does one still turning its pieces onto the target. */
     if (++ws->aim_ticks > 120) {
+        if (fire_script_running(u, slot) ||
+            (ws->aim_thread_slot >= 0 &&
+             aim_thread_turning(u->cob, ws->aim_thread_slot))) {
+            ws->aim_ticks = 120;
+            return 0;
+        }
         if (u->velocity == 0 && ws->aim_thread_slot >= 0 &&
             Cob_IsThreadAlive(u->cob, ws->aim_thread_slot))
             return 1;
@@ -12711,12 +16154,12 @@ static int weapon_aim_ready(Unit *u, int slot, int aim_key,
     return 0;
 }
 
-/* A mind control shot aims where its target will be: the sweet spot
- * plus four fifths of the target's velocity over the flight from the
- * caster (legacy:234031-234060, the 0xcccc at legacy:234049). */
-static void mind_control_lead(const GameWorld *w, const Unit *u, const Unit *t,
-                              int target_handle, float speed_pps,
-                              int32_t *tx, int32_t *ty) {
+/* A shot aims where its target will be: the sweet spot plus four fifths
+ * of the target's velocity over the flight from the shooter
+ * (legacy:234031-234060, the 0xcccc at legacy:234049). */
+static void shot_lead(const GameWorld *w, const Unit *u, const Unit *t,
+                      int target_handle, float speed_pps,
+                      int32_t *tx, int32_t *ty) {
     float v = t->cur_speed_ppt;
     if (v <= 0.0f || speed_pps <= 0.0f) return;
     float dx = (float)(t->world_x - u->world_x);
@@ -12725,8 +16168,10 @@ static void mind_control_lead(const GameWorld *w, const Unit *u, const Unit *t,
                unit_base_height(w, u);
     float flight = sqrtf(dx * dx + dy * dy + dh * dh) / (speed_pps / 60.0f);
     float ahead = flight * (52428.0f / 65536.0f) * v;
-    *tx += (int32_t)floorf(tak_sinf(t->heading) * ahead + 0.5f);
-    *ty += (int32_t)floorf(-tak_cosf(t->heading) * ahead + 0.5f);
+    /* A flyer travels its course, which its facing need not match (D-051). */
+    float way = t->flying ? (float)t->course * (6.2831853f / 65536.0f) : t->heading;
+    *tx += (int32_t)floorf(tak_sinf(way) * ahead + 0.5f);
+    *ty += (int32_t)floorf(-tak_cosf(way) * ahead + 0.5f);
 }
 
 static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
@@ -12774,13 +16219,20 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
 
     const GameWorld *sw = World_Get();
     play_weapon_start_sound(u, wp);
+    spawn_nimbus(u, wp);
     unit_nimbus_cast(u, shooter_idx, wp);
 
-    /* Line-of-Sight: instant ray — damage lands now, the pool entry
-     * only holds the beam visual for emittime (legacy :249725). */
+    /* Line-of-Sight: the pool entry holds the beam visual for emittime
+     * (legacy :249725). Lightning's ray hits now, a flame's front flies. */
     if (wp->los_kind == 1 || wp->los_kind == 2) {
+        int front = wp->los_kind == 2 && wp->velocity_pps > 0;
+        /* A flame's front has a flight, so it leads as any shot. */
+        int32_t ax = t->world_x, ay = t->world_y;
+        if (front && !wp->dont_lead && sw)
+            shot_lead(sw, u, t, target_handle, (float)wp->velocity_pps, &ax, &ay);
         int bslot = spawn_projectile(u->world_x, u->world_y,
-                                     t->world_x, t->world_y, 1.0f,
+                                     ax, ay,
+                                     front ? (float)wp->velocity_pps : 1.0f,
                                      wp->damage, wp->area_of_effect,
                                      wp->edge_effectiveness, wp,
                                      weapon_visual_kind(wp),
@@ -12792,8 +16244,17 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
         if (bslot < 0) {
             int vi = target_handle;
             int32_t rx0, ry0, rx1, ry1;
+            float rdh;
             int kind = beam_ray_walk(u, slot, wp, target_handle, &vi,
-                                     &rx0, &ry0, &rx1, &ry1);
+                                     &rx0, &ry0, &rx1, &ry1, &rdh);
+            /* A flame lands at once here but harms nothing past its
+             * front's flight, and notes nothing, as a spent front. */
+            if (front) {
+                float fx = (float)(rx1 - rx0), fy = (float)(ry1 - ry0);
+                if (sqrtf(fx * fx + fy * fy + rdh * rdh) >
+                    (float)wp->velocity_pps * flame_front_life(wp->emit_ticks) / 60.0f)
+                    return;
+            }
             shot_note_end(shooter_idx, target_handle, kind, vi, rx0, ry0,
                           t->world_x, t->world_y, rx1, ry1);
             if (kind != TAK_SHOT_UNIT || vi < 0 || vi >= g_unit_count) return;
@@ -12827,6 +16288,12 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
         Projectile *b = &g_projectiles[bslot];
         b->is_beam   = 1;
         if (wp->los_kind == 2) b->visual_kind = UNIT_PROJECTILE_VIS_FLAME;
+        b->ttl_ticks = (int16_t)wp->emit_ticks;
+        memcpy(b->beam_rgb[0], wp->beam_inner,  3);
+        memcpy(b->beam_rgb[1], wp->beam_middle, 3);
+        memcpy(b->beam_rgb[2], wp->beam_outer,  3);
+        b->beam_add = wp->beam_add;
+        if (front && flame_front_launch(b, bslot, wp, target_handle)) return;
         /* The ray leaves the muzzle and stops on the first thing in its
          * way, the flame's walk (legacy:247535-247575) and the
          * lightning's straight flight (legacy:247147-247160, :247204). */
@@ -12843,9 +16310,16 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             if (kind == TAK_SHOT_FLY) { kind = TAK_SHOT_UNIT; struck = target_handle; }
             shot_note_end(shooter_idx, target_handle, kind, struck, bx, by,
                           t->world_x, t->world_y, ex, ey);
+            g_flame_stop[bslot][0] = ex;
+            g_flame_stop[bslot][1] = ey;
+            g_flame_stop[bslot][2] = (int32_t)eh;
             if (kind == TAK_SHOT_UNIT && struck == target_handle) {
                 ex = t->world_x; ey = t->world_y; eh = aim;
             }
+        } else {
+            g_flame_stop[bslot][0] = ex;
+            g_flame_stop[bslot][1] = ey;
+            g_flame_stop[bslot][2] = (int32_t)eh;
         }
         b->src_x     = bx;
         b->src_y     = by;
@@ -12855,10 +16329,8 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
         b->dest_y    = ey;
         b->height    = eh;
         b->speed_ppt = 0.0f;
-        b->ttl_ticks = (int16_t)wp->emit_ticks;
-        memcpy(b->beam_rgb[0], wp->beam_inner,  3);
-        memcpy(b->beam_rgb[1], wp->beam_middle, 3);
-        memcpy(b->beam_rgb[2], wp->beam_outer,  3);
+        if (wp->los_kind == 2) b->vel_up_ppt = 0.0f;   /* no front */
+        if (wp->los_kind == 1) bolt_note(b, wp);
         if (kind != TAK_SHOT_UNIT || struck != target_handle) {
             if (kind == TAK_SHOT_UNIT) shot_strike_unit(b, bslot, struck);
             else if (kind != TAK_SHOT_OFFMAP) shot_burst(b, bslot);
@@ -12866,7 +16338,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
         }
         /* LOS hits still play the weapon's explosionclass at the
          * strike point (legacy:245025). */
-        projectile_impact_fx(b, t, (uint32_t)bslot);
+        projectile_impact_fx(b, t);
         if (b->area_of_effect >= BLAST_DIRECT_BELOW) {
             apply_projectile_area_damage(b);
             blast_scenery(b, target_handle);
@@ -12916,7 +16388,9 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             ty += (int32_t)(ny * offset);
         }
     }
-    if (wp->mind_control && sw) mind_control_lead(sw, u, t, target_handle, speed, &tx, &ty);
+    /* A shot leads a moving target unless its weapon sets
+     * dontleadtargets (legacy:234045). */
+    if (!wp->dont_lead && sw) shot_lead(sw, u, t, target_handle, speed, &tx, &ty);
 
     int shot = spawn_projectile(u->world_x, u->world_y,
                       tx, ty,
@@ -12935,11 +16409,82 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
 
 /* Ground shot: projectile flies to (cmd_x, cmd_y) with no unit target
  * — splash there damages everything (friendly fire, legacy). */
-/* A spell's own picture, laid where it lands: rings of the weapon's
- * radiusart sprites spreading to areaofeffect over ringduration, one
- * ring every ringdelay after builduptime; or a rain of its weaponart
- * for duration at particlespersecond, each drop bursting with the
- * explosionclass. The sim's shot still flies and lands, unseen. */
+/* A storm's drop falls this far, drifting from the east and south by these
+ * px in 1000 of it, as a capture of the original's Fire Storm shows. */
+#define FX_RAIN_FALL_PX  1000
+#define FX_RAIN_DRIFT_E  50
+#define FX_RAIN_DRIFT_S  34
+/* A drop's puffs (D-055): 3 or 4 bigsmoke added, a frame of fall apart,
+ * from picture 4 on by the sheet's holds. */
+#define RAIN_PUFFS_MIN    3
+#define RAIN_PUFFS_MAX    4
+#define RAIN_PUFF_FIRST   4
+
+/* Where a storm's drop j comes down: a point of the blast's reach, half
+ * the areaofeffect, from the cast's integer noise. */
+static void rain_drop_point(const UnitWeapon *wp, int32_t x, int32_t y, uint32_t seed,
+                            int j, int32_t *out_x, int32_t *out_y) {
+    const int32_t r = wp->area_of_effect / 2;
+    *out_x = x;
+    *out_y = y;
+    if (r <= 0) return;
+    for (uint32_t k = 0; k < 64; k++) {
+        uint32_t n = unit_deterministic_noise((uint32_t)x, (uint32_t)y,
+                                              seed * 31u + (uint32_t)j * 64u + k);
+        int32_t dx = (int32_t)((n & 0xffffu) % (uint32_t)(2 * r + 1)) - r;
+        int32_t dy = (int32_t)((n >> 16) % (uint32_t)(2 * r + 1)) - r;
+        if (dx * dx + dy * dy > r * r) continue;
+        *out_x = x + dx;
+        *out_y = y + dy;
+        return;
+    }
+}
+
+/* A storm rains particlespersecond drops a second for its duration,
+ * each falling FX_RAIN_FALL_PX at weaponvelocity. */
+static int rain_drop_count(const UnitWeapon *wp) {
+    int n = wp->rain_per_second * wp->rain_ticks / 60;
+    return n > 0 ? n : 1;
+}
+
+static int rain_fall_ticks(const UnitWeapon *wp) {
+    int32_t t = wp->velocity_pps > 0 ? FX_RAIN_FALL_PX * 60 / wp->velocity_pps : 36;
+    return t > 0 ? t : 1;
+}
+
+static int rain_drop_delay(const UnitWeapon *wp, int j) {
+    return wp->buildup_ticks + j * wp->rain_ticks / rain_drop_count(wp);
+}
+
+/* One puff where the drop is on each of its first frames of fall, playing
+ * from RAIN_PUFF_FIRST by the sheet's holds (D-055). */
+static void rain_puffs(const ProjectileEffect *drop, int32_t rise, int32_t vx, int32_t vy,
+                       int delay) {
+    static int s_puff = -2;
+    if (s_puff == -2) s_puff = proj_sprite_index("bigsmoke", "bigsmoke");
+    const int pics = proj_sprite_pics(s_puff);
+    if (pics <= RAIN_PUFF_FIRST) return;
+    int start = 0;
+    for (int k = 0; k < RAIN_PUFF_FIRST; k++) start += sheet_hold_ticks(s_puff, k);
+    const int lo = RAIN_PUFFS_MIN, hi = RAIN_PUFFS_MAX;
+    const int n = lo + fx_rand(hi - lo + 1);
+    for (int k = 0; k < n; k++) {
+        const int32_t t = 2 * k;   /* a frame is 2 ticks */
+        int32_t x = drop->world_x + (int32_t)(((int64_t)vx * t) >> 16);
+        int32_t y = drop->world_y + (int32_t)(((int64_t)vy * t) >> 16);
+        int32_t h = (int32_t)(((int64_t)drop->height_fp + (int64_t)rise * t) >> 16);
+        ProjectileEffect *p = spawn_unit_fx_moving(s_puff, x, y, h, 0);
+        if (!p) return;
+        p->delay_ticks = (uint16_t)(delay + t);
+        p->sheet_timed = 1;
+        p->age_ticks = (uint16_t)start;
+        p->life_ticks = (uint16_t)sheet_ticks(s_puff);
+        p->add = 1;
+    }
+}
+
+/* A spell's picture where it lands: its radiusart rings, or a rain of its
+ * weaponart over the blast's reach (D-054). The sim's shot flies unseen. */
 static void spell_effects_at(const UnitWeapon *wp, int shot, int32_t x, int32_t y,
                              uint32_t seed) {
     if (!wp || !wp->remote_kind) return;
@@ -12968,79 +16513,185 @@ static void spell_effects_at(const UnitWeapon *wp, int shot, int32_t x, int32_t 
         return;
     }
     if (wp->rain_sprite < 0) return;
-    int n = wp->rain_per_second * wp->rain_ticks / 60;
-    if (n <= 0) n = 1;
-    const int32_t fall_px = 400, fall_ticks = 36;
+    const int n = rain_drop_count(wp);
+    const int32_t fall_px = FX_RAIN_FALL_PX;
+    const int32_t fall_ticks = rain_fall_ticks(wp);
+    /* It reaches the ground on its last tick of fall and bursts on the
+     * next, having drifted on both. */
+    const int32_t rise = -((fall_px * 65536 + fall_ticks - 1) / fall_ticks);
+    const int32_t moves = fall_ticks + 1;
+    const int32_t vx = -(fall_px * FX_RAIN_DRIFT_E / 1000 * 65536) / moves;
+    const int32_t vy = -(fall_px * FX_RAIN_DRIFT_S / 1000 * 65536) / moves;
+    const int32_t ex = -(int32_t)(((int64_t)vx * moves) >> 16);
+    const int32_t ey = -(int32_t)(((int64_t)vy * moves) >> 16);
     for (int j = 0; j < n; j++) {
-        uint32_t na = unit_deterministic_noise((uint32_t)x, (uint32_t)y, seed * 31u + (uint32_t)j);
-        uint32_t nr = unit_deterministic_noise((uint32_t)y, (uint32_t)x, seed * 17u + (uint32_t)j);
-        float a = 6.2831853f * (float)(na & 0xffffu) / 65536.0f;
-        float r = (float)wp->area_of_effect * sqrtf((float)(nr & 0xffffu) / 65536.0f);
-        int32_t dx = x + (int32_t)(tak_cosf(a) * r), dy = y + (int32_t)(tak_sinf(a) * r);
+        int32_t dx = x, dy = y;
+        rain_drop_point(wp, x, y, seed, j, &dx, &dy);
         int32_t g = w ? Terrain_SampleHeight(w, dx, dy) : ground;
-        ProjectileEffect *e = spawn_unit_fx_moving(wp->rain_sprite, dx, dy, g + fall_px,
-                                                   -(fall_px * 65536) / fall_ticks);
+        ProjectileEffect *e = spawn_unit_fx_moving(wp->rain_sprite, dx + ex, dy + ey,
+                                                   g + fall_px, rise);
         if (!e) return;
+        e->vx_fp = vx;
+        e->vy_fp = vy;
+        e->pic_dx = wp->rain_head_dx;
+        e->pic_dy = wp->rain_head;
         e->stop_fp = g * 65536;
         e->life_ticks = 0;
-        e->delay_ticks = (uint16_t)(wp->buildup_ticks + j * wp->rain_ticks / n);
+        e->delay_ticks = (uint16_t)rain_drop_delay(wp, j);
         e->ticks_per_frame = 2;
         e->loops = 1;
         e->land_explosion = wp->explosion_idx;
         e->lightmap = wp->lightmap;
+        rain_puffs(e, rise, vx, vy, rain_drop_delay(wp, j));
     }
 }
 
 /* Where a beam leaves, as drawn: its firing piece, never below the flat
  * clearance. A piece whose origin sits at the feet (TARMAGE's staff) and
  * a shot with no piece record, as one from a save, take the clearance. */
-float Units_BeamStartHeight(const Projectile *p) {
-    float clear = (float)p->src_height + 12.0f;
-    if (!p->from_piece && p->muzzle_height <= 0.0f) return clear;
-    return p->muzzle_height > clear ? p->muzzle_height : clear;
+static float beam_clearance(float h, int32_t ground) {
+    float clear = (float)ground + 12.0f;
+    return h > clear ? h : clear;
 }
 
-/* One flame particle a tick from the muzzle toward the strike point,
- * its velocity jittered a tenth either way (legacy:247444). */
+float Units_BeamStartHeight(const Projectile *p) {
+    if (!p->from_piece && p->muzzle_height <= 0.0f)
+        return (float)p->src_height + 12.0f;
+    return beam_clearance(p->muzzle_height, p->src_height);
+}
+
+/* The weapon a shot was fired from, NULL for a shot from a save. */
+static const UnitWeapon *shot_weapon(int idx) {
+    const UnitDef *d = Units_GetDef(g_proj_def[idx]);
+    int ws = g_proj_wslot[idx];
+    return d && ws >= 0 && ws < d->num_weapons ? &d->weapons[ws] : NULL;
+}
+
+/* Where a flame leaves: the firing piece, or the beam's start from a save.
+ * 0 once the caster is not alive, which ends the breath, as in the original. */
+static int flame_origin(const Projectile *p, int idx, const UnitWeapon *wp,
+                        float *x, float *y, float *h) {
+    Unit *c = (p->shooter >= 0 && p->shooter < g_unit_count)
+            ? &g_units[p->shooter] : NULL;
+    uint8_t a = c ? c->alive : 0;
+    if (!c || (a != UNIT_ALIVE_ACTIVE && a != UNIT_ALIVE_TRANSPORTED) ||
+        (g_proj_sid[idx] && c->stable_id != g_proj_sid[idx]))
+        return 0;
+    if (!wp) {
+        *x = (float)p->src_x;
+        *y = (float)p->src_y;
+        *h = Units_BeamStartHeight(p);
+        return 1;
+    }
+    /* The piece the shot left from, posed now: no script runs. Placed as
+     * spawn_projectile places a shot's start. */
+    const GameWorld *w = World_Get();
+    const int32_t src = w ? Terrain_SampleHeight(w, c->world_x, c->world_y) : 0;
+    float fx = (float)c->world_x, fy = (float)c->world_y, fh = (float)src + 12.0f;
+    float mdx = 0.0f, mdy = 0.0f, mup = 0.0f;
+    int from_piece = 0;
+    if (w && (p->path_flags & UNIT_PROJ_PATH_TESTED) && g_proj_piece[idx] >= 0 &&
+        unit_piece_offset(c, g_proj_piece[idx], &mdx, &mdy, &mup)) {
+        const UnitDef *sd = Units_GetDef(c->def_idx);
+        float base = (float)src;
+        if (sd && (def_rides_sea(sd) || sd->can_fly) && w->water_height > src)
+            base = (float)w->water_height;
+        fx += mdx;
+        fy += mdy;
+        fh = base + mup;
+        from_piece = 1;
+    }
+    fh += from_piece ? c->flight_alt : unit_air_alt(w, c);
+    *x = fx;
+    *y = fy;
+    *h = beam_clearance(fh, w ? Terrain_SampleHeight(w, (int32_t)floorf(fx),
+                                                     (int32_t)floorf(fy)) : 0);
+    return 1;
+}
+
+/* The sheet a breath draws: the weapon's subtype names its own,
+ * dieselflame and bluefire beside the plain flame. */
+static int flame_sheet(const UnitWeapon *wp) {
+    static int s_sheet[3] = {-2, -2, -2};
+    static const char *const names[3] = {"flame", "bluefire", "dieselflame"};
+    int k = !wp ? 0
+          : ascii_contains_ci(wp->subtype, "dieselflame") ? 2
+          : ascii_contains_ci(wp->subtype, "bluefire") ? 1 : 0;
+    if (s_sheet[k] == -2) s_sheet[k] = proj_sprite_index(names[k], names[k]);
+    /* A data set without the subtype's own sheet draws the plain one. */
+    if (k && proj_sprite_frames(s_sheet[k]) <= 0) return flame_sheet(NULL);
+    return s_sheet[k];
+}
+
+/* One flame a frame from the mouth to where the stream runs out. */
 static void flame_particle(const Projectile *p, int idx) {
-    static int s_flame = -2;
-    if (s_flame == -2) s_flame = proj_sprite_index("flame", "flame");
-    if (s_flame < 0) return;
-    float dx = (float)(p->world_x - p->src_x), dy = (float)(p->world_y - p->src_y);
+    /* emit_ticks is even, so the first tick after the shot sheds one. */
+    if (!(p->ttl_ticks & 1)) return;
+    const UnitWeapon *wp = shot_weapon(idx);
+    int sheet_idx = flame_sheet(wp);
+    if (sheet_idx < 0) return;
+    float ox = 0.0f, oy = 0.0f, h0 = 0.0f;
+    if (!flame_origin(p, idx, wp, &ox, &oy, &h0)) return;
+    /* It runs out where the breath is aimed, or where the front met what
+     * stepped into its way. */
+    int32_t tx = g_flame_stop[idx][0], ty = g_flame_stop[idx][1];
+    float th = (float)g_flame_stop[idx][2];
+    if (!tx && !ty) {
+        /* From a save: where the breath was aimed, as its walk would set. */
+        const GameWorld *w = World_Get();
+        tx = p->dest_x;
+        ty = p->dest_y;
+        th = w ? shot_aim_height(w, tx, ty, p->target) : p->height;
+        g_flame_stop[idx][0] = tx;
+        g_flame_stop[idx][1] = ty;
+        g_flame_stop[idx][2] = (int32_t)th;
+    }
+    float dx = (float)tx - ox, dy = (float)ty - oy, dz = th - h0;
     float len = sqrtf(dx * dx + dy * dy);
-    if (len < 1.0f) return;
-    const float speed = 8.0f;
-    uint32_t n = unit_deterministic_noise((uint32_t)idx, (uint32_t)p->ttl_ticks, 7u);
-    float jx = 1.0f + ((float)(n & 0xffu) / 255.0f - 0.5f) * 0.2f;
-    float jy = 1.0f + ((float)((n >> 8) & 0xffu) / 255.0f - 0.5f) * 0.2f;
-    float h0 = Units_BeamStartHeight(p);
-    uint16_t life = (uint16_t)(len / speed + 1.0f);
-    /* It falls or climbs to where the ray stopped as it gets there. */
-    ProjectileEffect *e = spawn_unit_fx_moving(s_flame, p->src_x, p->src_y,
-                                               (int32_t)h0,
-                                               (int32_t)((p->height - h0) / (float)life * 65536.0f));
+    float d3 = sqrtf(len * len + dz * dz);
+    if (d3 < 1.0f) return;
+    /* 8 px a tick where the weapon is not known, as from a save. */
+    float speed = wp && wp->velocity_pps > 0 ? (float)wp->velocity_pps / 60.0f : 8.0f;
+    /* Each component of its velocity is scaled on its own by 0.95 to
+     * 1.05 (legacy:247601-247616). */
+    float vx = dx / d3 * speed * (0.95f + (float)fx_rand(1024) / 1023.0f * 0.1f);
+    float vy = dy / d3 * speed * (0.95f + (float)fx_rand(1024) / 1023.0f * 0.1f);
+    float vz = dz / d3 * speed * (0.95f + (float)fx_rand(1024) / 1023.0f * 0.1f);
+    /* Every flame lives the frames the stream takes to its end
+     * (legacy:247568-247573), its sheet spread over them and the last
+     * picture on arrival, so the bright stream thins out short of it. */
+    float flight = floorf(d3 / speed);
+    if (flight < 1.0f) flight = 1.0f;
+    if (flight > 65535.0f) flight = 65535.0f;
+    ProjectileEffect *e = spawn_unit_fx_moving(sheet_idx, (int32_t)floorf(ox),
+                                               (int32_t)floorf(oy), (int32_t)h0,
+                                               (int32_t)(vz * 65536.0f));
     if (!e) return;
-    e->vx_fp = (int32_t)(dx / len * speed * jx * 65536.0f);
-    e->vy_fp = (int32_t)(dy / len * speed * jy * 65536.0f);
-    e->life_ticks = life;
-    e->ticks_per_frame = 2;
-    e->loops = 1;
+    e->vx_fp = (int32_t)(vx * 65536.0f);
+    e->vy_fp = (int32_t)(vy * 65536.0f);
+    e->life_ticks = (uint16_t)flight;
+    e->sheet_ticks = (uint16_t)flight;
+    e->add = p->beam_add;
+    e->flame_beam = (int16_t)(idx + 1);
 }
 
 static void fire_ground_shot_now(Unit *u, int shooter_idx, int slot,
-                                 const UnitWeapon *wp) {
+                                 const UnitWeapon *wp, int run_fire_script) {
     if (!u || !wp) return;
     cloak_hold(u, Units_GetDef(u->def_idx), CLOAK_FIRE_TICKS);
     if (wp->mana_per_shot > 0) BattleRecord_Cast(u->player_id);
-    start_fire_script(u, slot);
+    if (run_fire_script) start_fire_script(u, slot);
     const GameWorld *sw = World_Get();
     play_weapon_start_sound(u, wp);
+    spawn_nimbus(u, wp);
     unit_nimbus_cast(u, shooter_idx, wp);
     float speed = (float)wp->velocity_pps;
     if (speed <= 0.0f) speed = 720.0f;
+    int beam = wp->los_kind == 1 ||
+               (wp->los_kind == 2 && wp->velocity_pps <= 0);
     int slot_idx = spawn_projectile(u->world_x, u->world_y,
                                     u->cmd_x, u->cmd_y,
-                                    (wp->los_kind==1||wp->los_kind==2) ? 1.0f : speed,
+                                    beam ? 1.0f : speed,
                                     wp->damage, wp->area_of_effect,
                                     wp->edge_effectiveness, wp,
                                     weapon_visual_kind(wp), -1, shooter_idx,
@@ -13048,11 +16699,17 @@ static void fire_ground_shot_now(Unit *u, int shooter_idx, int slot,
     spell_effects_at(wp, slot_idx, u->cmd_x, u->cmd_y, u->stable_id);
     wander_launch(slot_idx, wp, u, u->cmd_x, u->cmd_y);
     if (slot_idx < 0 || (wp->los_kind != 1 && wp->los_kind != 2)) return;
-    /* LOS ground shot: the ray goes off where it stops, at once, and
-     * the beam holds. */
+    /* LOS ground shot: the beam holds. Lightning's ray goes off now, a
+     * flame's front when it gets there. */
     Projectile *b = &g_projectiles[slot_idx];
     b->is_beam   = 1;
     if (wp->los_kind == 2) b->visual_kind = UNIT_PROJECTILE_VIS_FLAME;
+    b->ttl_ticks = (int16_t)wp->emit_ticks;
+    memcpy(b->beam_rgb[0], wp->beam_inner,  3);
+    memcpy(b->beam_rgb[1], wp->beam_middle, 3);
+    memcpy(b->beam_rgb[2], wp->beam_outer,  3);
+    b->beam_add = wp->beam_add;
+    if (flame_front_launch(b, slot_idx, wp, -1)) return;
     int32_t bx = b->world_x, by = b->world_y;
     float bh = b->height;
     int32_t ex = u->cmd_x, ey = u->cmd_y;
@@ -13064,6 +16721,9 @@ static void fire_ground_shot_now(Unit *u, int shooter_idx, int slot,
         kind = shot_walk(b, bx, by, bh, u->cmd_x, u->cmd_y, aim, -1, 0,
                          &ex, &ey, &eh, &struck);
     }
+    g_flame_stop[slot_idx][0] = ex;
+    g_flame_stop[slot_idx][1] = ey;
+    g_flame_stop[slot_idx][2] = (int32_t)eh;
     b->src_x     = bx;
     b->src_y     = by;
     b->world_x   = ex;
@@ -13072,26 +16732,17 @@ static void fire_ground_shot_now(Unit *u, int shooter_idx, int slot,
     b->dest_y    = ey;
     b->height    = eh;
     b->speed_ppt = 0.0f;
-    b->ttl_ticks = (int16_t)wp->emit_ticks;
-    memcpy(b->beam_rgb[0], wp->beam_inner,  3);
-    memcpy(b->beam_rgb[1], wp->beam_middle, 3);
-    memcpy(b->beam_rgb[2], wp->beam_outer,  3);
+    if (wp->los_kind == 2) b->vel_up_ppt = 0.0f;   /* no front */
+    if (wp->los_kind == 1) bolt_note(b, wp);
     if (kind == TAK_SHOT_OFFMAP) return;
     if (kind == TAK_SHOT_UNIT) {
         shot_strike_unit(b, slot_idx, struck);
         return;
     }
-    /* The ray runs through the same cell test as any other shot and
-     * the unit it finds picks the impact sound (legacy:247590-247594,
-     * legacy:246981-246985). The damage stays the splash. */
-    struck = projectile_struck_unit(b);
-    projectile_impact_fx(b, struck >= 0 ? &g_units[struck] : NULL,
-                         (uint32_t)slot_idx);
-    if (b->area_of_effect > 0) apply_projectile_area_damage(b);
-    blast_scenery(b, -1);
+    ground_ray_burst(b);
 }
 
-/* A beam lands as it is fired, so its harm is added up here too. */
+/* Lightning lands as it is fired, so its harm is added up here too. */
 static void fire_weapon_shot(Unit *u, int shooter_idx, int slot,
                              const UnitWeapon *wp, int target_handle,
                              int burst_ordinal, int run_fire_script) {
@@ -13104,10 +16755,10 @@ static void fire_weapon_shot(Unit *u, int shooter_idx, int slot,
 }
 
 static void fire_ground_shot(Unit *u, int shooter_idx, int slot,
-                             const UnitWeapon *wp) {
+                             const UnitWeapon *wp, int run_fire_script) {
     ShotTally outer = g_shot_tally;
     shot_tally_begin(shooter_idx);
-    fire_ground_shot_now(u, shooter_idx, slot, wp);
+    fire_ground_shot_now(u, shooter_idx, slot, wp, run_fire_script);
     shot_tally_end();
     g_shot_tally = outer;
 }
@@ -13161,13 +16812,26 @@ static int unit_weapon_reaches(const Unit *u, const UnitDef *def, int slot,
  * (legacy:245900-245904). A target lost meanwhile takes the shot with
  * it: the script hears TargetCleared (legacy:233924-233940), the reload
  * stays spent and a late port 23 releases nothing. */
+/* The attack-ground point is in the weapon's reach, the test that sets
+ * an attack-ground order attacking. */
+static int ground_point_in_reach(const Unit *u, const UnitWeapon *wp) {
+    int64_t dx = (int64_t)(u->cmd_x - u->world_x), dy = (int64_t)(u->cmd_y - u->world_y);
+    int64_t range = weapon_effective_range(wp);
+    return range > 0 && dx * dx + dy * dy <= range * range;
+}
+
 static void tick_weapon_draw(Unit *u, int shooter_idx, int slot,
                              const UnitDef *def, UnitWeaponState *ws) {
     if (ws->draw == UNIT_DRAW_NONE || ws->draw == UNIT_DRAW_LOST) return;
     int t = ws->draw_target;
-    if (t < 0 || t >= g_unit_count || t != u->target ||
-        g_units[t].alive != UNIT_ALIVE_ACTIVE ||
-        !unit_can_see_target(u, &g_units[t])) {
+    /* A shot drawn at the ground goes where the order points as it
+     * leaves, and with the order or a point moved out of reach. */
+    int ground = t == UNIT_DRAW_GROUND;
+    if (ground ? u->cmd_kind != UNIT_CMD_ATTACK_GROUND ||
+                 !ground_point_in_reach(u, &def->weapons[slot]) :
+        (t < 0 || t >= g_unit_count || t != unit_slot_target(u, def, slot) ||
+         g_units[t].alive != UNIT_ALIVE_ACTIVE ||
+         !unit_can_see_target(u, &g_units[t]))) {
         ws->draw = UNIT_DRAW_LOST;
         ws->draw_target = -1;
         if (u->cob) {
@@ -13184,14 +16848,18 @@ static void tick_weapon_draw(Unit *u, int shooter_idx, int slot,
     /* The shot pays as it leaves, what there is to pay with
      * (legacy:249460-249461). */
     if (wp->mana_per_shot > 0) {
+        float cost = shot_mana_cost(u, def, wp);
         if (def->max_mana > 0) {
-            if (u->mana >= (float)wp->mana_per_shot)
-                u->mana -= (float)wp->mana_per_shot;
+            if (u->mana >= cost) u->mana -= cost;
         } else {
             GameWorld *w = World_Get();
             if (w) (void)Economy_TrySpend(&w->economy, u->player_id,
-                                          wp->mana_per_shot);
+                                          (int32_t)cost);
         }
+    }
+    if (ground) {
+        fire_ground_shot(u, shooter_idx, slot, wp, 0);
+        return;
     }
     /* The shot leaves at the signal wherever the target stands. A blow
      * strikes only what is in reach as it lands (legacy:246456-246468),
@@ -13199,20 +16867,22 @@ static void tick_weapon_draw(Unit *u, int shooter_idx, int slot,
     if (weapon_is_melee(wp) && !unit_weapon_reaches(u, def, slot, &g_units[t]))
         return;
     fire_weapon_shot(u, shooter_idx, slot, wp, t, 0, 0);
-    if (wp->burst > 1 && u->target >= 0) {
+    if (wp->burst > 1) {
         ws->burst_remaining = (int16_t)(wp->burst - 1);
-        ws->burst_target = u->target;
+        ws->burst_target = (int16_t)t;
         ws->burst_ticks = wp->burst_rate_ticks > 0 ? wp->burst_rate_ticks : 1;
     }
 }
 
-/* Ground contact state for setSFXoccupy (legacy:185079-185112): a flyer
- * is always 5, a ground mover is 4 wading, 1 on land, 2 sitting at its
+/* Ground contact state for setSFXoccupy (legacy:185079-185112): 5 in
+ * the air, and a ground mover is 4 wading, 1 on land, 2 sitting at its
  * waterline. Sent only when it changes. */
 static int unit_sfx_occupy_state(const Unit *u, const UnitDef *def,
                                  const GameWorld *w) {
     (void)def;
-    if (u->flying) return 5;
+    /* In the air until down, not until the flying flag clears: seen in the
+     * original, where a flyer holds its descent pose to touchdown. */
+    if (u->flying || u->flight_alt > 0.0f) return 5;
     if (!w || w->water_height <= 0) return 1;
     int h = Terrain_SampleHeight(w, u->world_x, u->world_y);
     int sea = w->water_height;
@@ -13236,25 +16906,85 @@ static int unit_def_has_flight(const UnitDef *def) {
     return def && def->can_fly;
 }
 
-/* D-026: a flyer that took off holds its weapons until it reaches its
- * cruise height. The original turns them off at BeginFlight
- * (legacy:24120) and on again at a later stage of its air attack
- * (legacy:25797). */
+/* D-026: a flyer that took off holds its weapons for its first 8 px of
+ * climb. The original turns them off at BeginFlight (legacy:24120) and
+ * on again at a later stage of its air attack (legacy:25797). */
+#define FLYER_FIRE_ALT 8.0f
 static int hover_attack_alt(const Unit *u, const UnitDef *def);
 
 /* The height a flyer in the air makes for: its cruise height, or its
  * hover attack's while it holds a point (legacy:30367, 30443). */
 static float flyer_height(const Unit *u, const UnitDef *def) {
-    return u->hover_state >= UNIT_HOVER_PICK ? (float)hover_attack_alt(u, def)
-                                             : (float)def->cruise_alt;
+    return u->hover_state >= UNIT_HOVER_PICK && u->hover_state < UNIT_RUN_IN
+         ? (float)hover_attack_alt(u, def) : (float)def->cruise_alt;
 }
 
-/* A flyer holds its fire on the ground and while it climbs. Standby
- * turns its weapons off (legacy:24543) and only an air attack turns them
- * on (legacy:25797), which D-026 ties to reaching cruise height. */
+/* Standby turns a flyer's weapons off (legacy:24543) and an air attack turns
+ * them on (legacy:25797), here from D-026's bar or the height it makes for. */
 static int flyer_holds_fire(const Unit *u, const UnitDef *def) {
-    return def && def->can_fly &&
-           (!u->flying || u->flight_alt < flyer_height(u, def));
+    if (!def || !def->can_fly) return 0;
+    float bar = flyer_height(u, def);
+    if (bar > FLYER_FIRE_ALT) bar = FLYER_FIRE_ALT;
+    return !u->flying || u->flight_alt < bar;
+}
+
+/* A flyer keeps the height it has when the floor under it steps, and
+ * flight_tick brings it back to its cruise height at its climb. It is
+ * never under the ground it flies at, where the original's can be (D-060). */
+static void flyer_keep_height(Unit *u, const UnitDef *d) {
+    const GameWorld *w = World_Get();
+    if (!w || !d || !d->can_fly) return;
+    if (!u->flying && u->flight_alt <= 0.0f) {
+        u->air_floor = 0;
+        return;
+    }
+    int floor = Terrain_SampleHeight(w, u->world_x, u->world_y);
+    if (w->water_height > floor) floor = w->water_height;
+    if (floor > 254) floor = 254;
+    if (floor < 0) floor = 0;
+    int step = u->air_floor ? floor - ((int)u->air_floor - 1) : 0;
+    if (step) {
+        u->flight_alt -= (float)step;
+        if (u->flying && u->flight_alt < 1.0f) u->flight_alt = 1.0f;
+    }
+    u->air_floor = (uint8_t)(floor + 1);
+}
+
+/* Every flyer, for one moved by anything but its own flight. */
+static void flyers_keep_height(void) {
+    for (int i = 0; i < g_unit_count; i++)
+        if (g_units[i].alive == UNIT_ALIVE_ACTIVE)
+            flyer_keep_height(&g_units[i], Units_GetDef(g_units[i].def_idx));
+}
+
+static void hover_point(const Unit *u, int32_t *x, int32_t *y);
+static void run_point(const Unit *u, const UnitDef *def, int32_t *x, int32_t *y);
+
+/* The point a flyer comes down toward: where it lands, its hover or attack
+ * run point, or its order's point. */
+static void flyer_goal_point(const Unit *u, const UnitDef *def, int32_t *x, int32_t *y) {
+    *x = u->world_x;
+    *y = u->world_y;
+    if (!u->flying) return;
+    if (u->hover_state >= UNIT_HOVER_PICK && u->hover_state < UNIT_RUN_IN) hover_point(u, x, y);
+    else if (u->hover_state >= UNIT_RUN_IN) run_point(u, def, x, y);
+    else if (u->cmd_kind != UNIT_CMD_NONE) { *x = u->cmd_x; *y = u->cmd_y; }
+}
+
+/* How fast a flyer climbs and comes down, px of height a tick: a quarter of
+ * its speed and 1 px a frame at the least, twice that coming down onto a
+ * point less than a quarter of its height off each way (legacy:184013-184036). */
+static float flyer_climb_ppt(const Unit *u, const UnitDef *def, float above) {
+    float rate = u->cur_speed_ppt * 0.25f;
+    if (rate < 0.5f) rate = 0.5f;
+    if (above > 0.0f) {
+        int32_t px, py;
+        flyer_goal_point(u, def, &px, &py);
+        float off = above * 0.25f;
+        if (fabsf((float)(u->world_x - px)) < off && fabsf((float)(u->world_y - py)) < off)
+            rate *= 2.0f;
+    }
+    return rate;
 }
 
 static void flight_tick(Unit *u, const UnitDef *def, const GameWorld *w) {
@@ -13269,6 +16999,7 @@ static void flight_tick(Unit *u, const UnitDef *def, const GameWorld *w) {
                u->cmd_kind != UNIT_CMD_NONE || u->target >= 0;
     if (!u->flying && lift) {
         u->flying = 1;
+        flyer_keep_height(u, def);   /* the floor it lifts from */
         unit_start_script(u, "BeginFlight", NULL, 0);
         occ_sync_mobile((int)(u - g_units));   /* leaves its cells */
     }
@@ -13279,13 +17010,11 @@ static void flight_tick(Unit *u, const UnitDef *def, const GameWorld *w) {
         unit_start_script(u, "setSFXoccupy", &arg, 1);
         u->sfx_occupy = (uint8_t)occ;
     }
-    float step = def->max_velocity * 30.0f / 60.0f;
-    if (step < 0.5f) step = 0.5f;
     if (u->flight_alt < target) {
-        u->flight_alt += step;
+        u->flight_alt += flyer_climb_ppt(u, def, 0.0f);
         if (u->flight_alt > target) u->flight_alt = target;
     } else if (u->flight_alt > target) {
-        u->flight_alt -= step;
+        u->flight_alt -= flyer_climb_ppt(u, def, u->flight_alt - target);
         if (u->flight_alt < target) u->flight_alt = target;
     }
 }
@@ -13345,11 +17074,12 @@ static int air_flyers_on(int self, int tx, int ty, int fx, int fz,
 
 typedef struct AirFlyer {
     int16_t h, tx, ty;
-    uint8_t fx, fz, count;
+    uint8_t fx, fz, count, still, moving;
 } AirFlyer;
 
 static AirFlyer g_air[TAK_MAX_UNITS];
 static uint8_t  g_air_count[TAK_MAX_UNITS];
+static uint8_t  g_air_still[TAK_MAX_UNITS];
 
 static int air_flyer_cmp(const void *a, const void *b) {
     const AirFlyer *p = (const AirFlyer *)a, *q = (const AirFlyer *)b;
@@ -13373,6 +17103,9 @@ static void air_traffic_pass(void) {
         g_air[n].fx = (uint8_t)fx;
         g_air[n].fz = (uint8_t)fz;
         g_air[n].count = 0;
+        g_air[n].still = 0;
+        /* One stepping out of a crowd is leaving, however slowly it turns. */
+        g_air[n].moving = u->cur_speed_ppt >= 0.5f || u->air_mode == UNIT_AIR_STEP;
         n++;
     }
     if (n > 1) qsort(g_air, (size_t)n, sizeof g_air[0], air_flyer_cmp);
@@ -13384,15 +17117,24 @@ static void air_traffic_pass(void) {
                             q->tx, q->ty, q->fx, q->fz)) continue;
             if (p->count <= AIR_NEAR_MAX) p->count++;
             if (q->count <= AIR_NEAR_MAX) q->count++;
+            if (!q->moving && p->still <= AIR_NEAR_MAX) p->still++;
+            if (!p->moving && q->still <= AIR_NEAR_MAX) q->still++;
         }
     }
     memset(g_air_count, 0, (size_t)g_unit_count);
-    for (int a = 0; a < n; a++) g_air_count[g_air[a].h] = g_air[a].count;
+    memset(g_air_still, 0, (size_t)g_unit_count);
+    for (int a = 0; a < n; a++) {
+        g_air_count[g_air[a].h] = g_air[a].count;
+        g_air_still[g_air[a].h] = g_air[a].still;
+    }
     for (int i = 0; i < g_unit_count; i++) {
         Unit *u = &g_units[i];
         if (u->alive != UNIT_ALIVE_ACTIVE || u->under_construction) continue;
         if (!unit_def_has_flight(Units_GetDef(u->def_idx))) continue;
-        int c = g_air_count[i];
+        /* Holding its point, a hover attacker counts only sharers under
+         * 1 px a frame (D-039). Closing in, on a run or not attacking, all. */
+        int hovering = u->hover_state > UNIT_HOVER_CLOSE && u->hover_state < UNIT_RUN_IN;
+        int c = hovering ? g_air_still[i] : g_air_count[i];
         int score = u->air_crowd > 10 ? 10 : u->air_crowd;
         score += c > AIR_NEAR_MAX ? 14 : c == 0 ? -2 : c;
         u->air_crowd = (int8_t)(score < 0 ? 0 : score);
@@ -13538,7 +17280,8 @@ static void flyer_land(Unit *u, int h, const UnitDef *def) {
  * clear, else make for the first clear one of 12 spots on the cell
  * lattice, each rand(129 + 32k) - (64 + 16k) px off on both axes, else
  * circle to 160 px from where the search began, a third of a turn on
- * from the last try. */
+ * from the last try. Each try after the first circles 32 px further out,
+ * to 480 px, which is ours: a big flock finds ground sooner (M-017). */
 static void flyer_land_if_can(Unit *u, int h, const UnitDef *def) {
     const GameWorld *w = World_Get();
     if (flyer_spot_clear(w, u, h, def, u->world_x, u->world_y)) {
@@ -13572,8 +17315,10 @@ static void flyer_land_if_can(Unit *u, int h, const UnitDef *def) {
     if (u->air_circles < 255) u->air_circles++;
     float ax, ay;
     air_dir(u->air_bearing, &ax, &ay);
-    air_leg(u, UNIT_AIR_CIRCLE, u->air_ox + (int32_t)(ax * 160.0f),
-            u->air_oy + (int32_t)(ay * 160.0f), 64);
+    int tries = u->air_circles > 11 ? 11 : u->air_circles;
+    float out = 160.0f + 32.0f * (float)(tries - 1);
+    air_leg(u, UNIT_AIR_CIRCLE, u->air_ox + (int32_t)(ax * out),
+            u->air_oy + (int32_t)(ay * out), 64);
 }
 
 /* The score past which a flyer at its order steps out: 4 for most of
@@ -13598,20 +17343,24 @@ static int flyer_crowd_limit(const Unit *u) {
     }
 }
 
-/* VTOL_Move ends once the flyer is within (rand(5) + 5) * 16 px of its
- * point, and no sooner than rand(10) + 5 frames after it set out
- * (legacy:25066-25110). It makes for the nearest point of that ring and
- * brakes onto it, and the walk's arrival there ends the move. */
-static void flyer_move_band(Unit *u, const UnitDef *def,
+/* The ring a flyer's move falls back to, in px. */
+static int64_t flyer_band_px(const Unit *u) {
+    return (int64_t)(u->air_band & ~UNIT_AIR_BAND_RING) * 16;
+}
+
+/* A move makes for its point, and for the nearest point of its ring
+ * (legacy:25066-25110) once the crowd has stepped it out there (M-017). */
+static void flyer_move_goal(Unit *u, const UnitDef *def,
                             int32_t *goal_x, int32_t *goal_y) {
     if (!unit_def_has_flight(def) || u->move_group) return;
-    if (u->air_band == 0) {
-        u->air_band = (uint8_t)(World_Rand(5) + 5);
+    if (flyer_band_px(u) == 0) {
+        u->air_band = (uint8_t)((u->air_band & UNIT_AIR_BAND_RING) | (World_Rand(5) + 5));
         u->air_hold = (uint8_t)(World_Rand(10) + 5);
     }
+    if (!(u->air_band & UNIT_AIR_BAND_RING)) return;
     int64_t dx = (int64_t)u->world_x - u->cmd_x;
     int64_t dy = (int64_t)u->world_y - u->cmd_y;
-    int64_t band = (int64_t)u->air_band * 16;
+    int64_t band = flyer_band_px(u);
     int64_t d2 = dx * dx + dy * dy;
     if (d2 <= band * band) {
         *goal_x = u->world_x;
@@ -13621,6 +17370,16 @@ static void flyer_move_band(Unit *u, const UnitDef *def,
     float s = (float)band / sqrtf((float)d2);
     *goal_x = u->cmd_x + (int32_t)((float)dx * s);
     *goal_y = u->cmd_y + (int32_t)((float)dy * s);
+}
+
+/* A flyer on a move stepped out of a crowd within its ring of the point
+ * gives the point up for the ring (M-017). */
+static void flyer_move_crowded(Unit *u) {
+    if (u->cmd_kind != UNIT_CMD_MOVE || u->move_group || !u->air_band) return;
+    int64_t dx = (int64_t)u->world_x - u->cmd_x;
+    int64_t dy = (int64_t)u->world_y - u->cmd_y;
+    int64_t band = flyer_band_px(u);
+    if (dx * dx + dy * dy <= band * band) u->air_band |= UNIT_AIR_BAND_RING;
 }
 
 /* Whether a flyer holds more than a tenth of its top speed
@@ -13665,12 +17424,14 @@ static int flyer_air_tick(Unit *u, int h, const UnitDef *def,
                    u->cmd_kind == UNIT_CMD_NONE && u->target < 0;
         int limit = flyer_crowd_limit(u);
         /* A hover attack steps out by its own rule once it is near
-         * (legacy:30636-30705, D-039). */
+         * (legacy:30636-30705, D-039), and an attack run by its own on
+         * the way in (legacy:29039-29117). */
         if (limit >= 0 && u->air_crowd > limit &&
             (u->hover_state == UNIT_HOVER_NONE ||
-             (u->hover_events & UNIT_HOVER_FAR))) {
+             (u->hover_state < UNIT_RUN_IN && (u->hover_events & UNIT_HOVER_FAR)))) {
             int fx, fz;
             unit_occ_fp(u, &fx, &fz);
+            flyer_move_crowded(u);
             flyer_step_out(u, h, ((int)World_Rand(15) + fx) * 16);
         } else if (idle && !u->air_hold && u->air_mode == UNIT_AIR_NONE &&
                    flyer_fast(u, def)) {
@@ -13691,15 +17452,44 @@ static int flyer_air_tick(Unit *u, int h, const UnitDef *def,
     return 1;
 }
 
+/* A patrol on to its next point. Shift gave it more points: on to the
+ * next, and the one it came from goes round to the back of the route,
+ * which is the patrol points at the head of the queue and nothing
+ * queued after them. */
+static void patrol_next_leg(Unit *u) {
+    int32_t next_x = u->patrol_x;
+    int32_t next_y = u->patrol_y;
+    if (u->leg_count > 0 && u->legs[0].kind == UNIT_LEG_PATROL) {
+        int run = 1;
+        while (run < u->leg_count && u->legs[run].kind == UNIT_LEG_PATROL) run++;
+        UnitMoveLeg back = u->legs[0];
+        next_x = back.x;
+        next_y = back.y;
+        for (int k = 1; k < run; k++)
+            u->legs[k - 1] = u->legs[k];
+        back.x = u->patrol_x;
+        back.y = u->patrol_y;
+        u->legs[run - 1] = back;
+    }
+    u->patrol_x = u->cmd_x;
+    u->patrol_y = u->cmd_y;
+    u->cmd_x = next_x;
+    u->cmd_y = next_y;
+    /* A flyer draws its next point afresh. */
+    u->air_band = 0;
+    unit_clear_path(u);
+}
+
 /* ── Hover attack ─────────────────────────────────────────────────────
  *
  * A flyer with hoverattack closes only to its hoverattackdistance plus
  * 160 px. It then sets its weapons on the target and holds its own
- * bearing from it at that distance, picking its point again whenever it
- * fires, a shot of its lands without hurting the other side, it reaches
- * the point or 15 to 29 frames go by, and fires as it flies
- * (legacy:30139-30449). Crowded, it steps out further than other flyers
- * and gives the attack up after a few step outs (legacy:30616-30705). */
+ * bearing from it at that distance, gliding in and out along the line
+ * to it (D-039), picking its point again whenever it fires, a shot of
+ * its lands without hurting the other side, it reaches the point or 15
+ * to 29 frames go by, and fires as it flies (legacy:30139-30449).
+ * Crowded, it steps out further than other flyers and gives the attack
+ * up after a few step outs (legacy:30616-30705). */
 
 /* A point is reached where the walk stops for it, within 8 px. The
  * original's move stops within 4 (legacy:30362-30364), but a point the walk
@@ -13746,12 +17536,12 @@ static void hover_reset(Unit *u) {
     u->hover_y = 0;
 }
 
-/* Its point on the map: off the target unit, which it follows, or on
- * the ground. */
-static void hover_point(const Unit *u, const Unit *t,
-                        int32_t *x, int32_t *y) {
-    *x = u->hover_x + (t ? t->world_x : 0);
-    *y = u->hover_y + (t ? t->world_y : 0);
+/* Its point on the map. It stays where it was picked, off a target
+ * unit as off the ground, and does not follow the target
+ * (legacy:190458-190478, legacy:190495-190496). */
+static void hover_point(const Unit *u, int32_t *x, int32_t *y) {
+    *x = u->hover_x;
+    *y = u->hover_y;
     const GameWorld *w = World_Get();
     if (w && w->map_pixels_w > 64 && w->map_pixels_h > 64) {
         if (*x < 32) *x = 32;
@@ -13761,12 +17551,12 @@ static void hover_point(const Unit *u, const Unit *t,
     }
 }
 
-static void hover_set_point(Unit *u, const Unit *t, int32_t tx, int32_t ty,
+static void hover_set_point(Unit *u, int32_t tx, int32_t ty,
                             uint16_t bearing, int r) {
     float ax, ay;
     air_dir(bearing, &ax, &ay);
-    u->hover_x = tx + (int32_t)(ax * (float)r) - (t ? t->world_x : 0);
-    u->hover_y = ty + (int32_t)(ay * (float)r) - (t ? t->world_y : 0);
+    u->hover_x = tx + (int32_t)(ax * (float)r);
+    u->hover_y = ty + (int32_t)(ay * (float)r);
     u->hover_events |= UNIT_HOVER_GOING;
     u->hover_events &= (uint8_t)~UNIT_HOVER_EV_ARRIVED;
 }
@@ -13776,8 +17566,7 @@ static void hover_set_point(Unit *u, const Unit *t, int32_t tx, int32_t ty,
  * within 16 px of the standoff, else the standoff plus rand(8) - 3,
  * one time in a hundred redrawn all the same (legacy:30254-30315). It
  * looks again in 15 + rand(15) frames (legacy:30364-30378). */
-static void hover_pick(Unit *u, const UnitDef *def, const Unit *t,
-                       int32_t tx, int32_t ty) {
+static void hover_pick(Unit *u, const UnitDef *def, int32_t tx, int32_t ty) {
     int hd = hover_attack_dist(u, def);
     float dx = (float)(u->world_x - tx), dy = (float)(u->world_y - ty);
     uint16_t bearing = Units_TurnFromHeading(tak_atan2f(dx, -dy));
@@ -13792,7 +17581,7 @@ static void hover_pick(Unit *u, const UnitDef *def, const Unit *t,
         r = (int)World_Rand(8) - 3 + hd;
         if (r < 0) r = -r;
     }
-    hover_set_point(u, t, tx, ty, bearing, r);
+    hover_set_point(u, tx, ty, bearing, r);
     u->hover_state = UNIT_HOVER_WAIT;
     u->hover_wait = (uint8_t)(15u + World_Rand(15));
 }
@@ -13845,7 +17634,7 @@ static void hover_frame(Unit *u, int h, const UnitDef *def, const Unit *t,
     int hd = hover_attack_dist(u, def);
     if (u->hover_events & UNIT_HOVER_GOING) {
         int32_t px, py;
-        hover_point(u, t, &px, &py);
+        hover_point(u, &px, &py);
         int64_t ex = (int64_t)px - u->world_x, ey = (int64_t)py - u->world_y;
         if (ex * ex + ey * ey < HOVER_REACH_PX * HOVER_REACH_PX)
             u->hover_events = (uint8_t)((u->hover_events & ~UNIT_HOVER_GOING) |
@@ -13869,10 +17658,10 @@ static void hover_frame(Unit *u, int h, const UnitDef *def, const Unit *t,
         }
         /* Stage 2 sets the weapons on the target (legacy:30223-30253). */
         u->hover_events |= UNIT_HOVER_ARMED;
-        hover_pick(u, def, t, tx, ty);
+        hover_pick(u, def, tx, ty);
     } break;
     case UNIT_HOVER_PICK:
-        if (!u->hover_wait) hover_pick(u, def, t, tx, ty);
+        if (!u->hover_wait) hover_pick(u, def, tx, ty);
         break;
     case UNIT_HOVER_WAIT: {
         uint8_t ev = u->hover_events & (UNIT_HOVER_EV_FIRED |
@@ -13902,19 +17691,109 @@ static void hover_frame(Unit *u, int h, const UnitDef *def, const Unit *t,
             int r = (int)World_Rand(8) - 3 + hd;
             if (r < 0) r = -r;
             uint16_t bearing = (uint16_t)World_Rand(0x10000);
-            hover_set_point(u, t, tx, ty, bearing, r);
+            hover_set_point(u, tx, ty, bearing, r);
             u->hover_state = UNIT_HOVER_ROUND;
         }
         break;
     case UNIT_HOVER_ROUND:
         if (u->hover_events & UNIT_HOVER_EV_ARRIVED) {
             u->hover_events &= (uint8_t)~UNIT_HOVER_EV_ARRIVED;
-            hover_pick(u, def, t, tx, ty);
+            hover_pick(u, def, tx, ty);
         }
         break;
     default:
         break;
     }
+}
+
+/* A point a holding flyer reaches by gliding: on the line from its
+ * target through it, the hover attack's own picks (legacy:30254-30315),
+ * as against a step out or a flight round, which it turns and flies to. */
+#define HOVER_LINE_PX 24
+static int hover_point_on_line(const Unit *u, int32_t tx, int32_t ty,
+                               int32_t px, int32_t py) {
+    if (u->hover_state != UNIT_HOVER_PICK && u->hover_state != UNIT_HOVER_WAIT)
+        return 0;
+    if (!(u->hover_events & UNIT_HOVER_ARMED)) return 0;
+    float fx = (float)(tx - u->world_x), fy = (float)(ty - u->world_y);
+    float len = sqrtf(fx * fx + fy * fy);
+    if (len < 1.0f) return 0;
+    float ex = (float)(px - u->world_x), ey = (float)(py - u->world_y);
+    float lat = (ex * fy - ey * fx) / len;
+    return lat <= (float)HOVER_LINE_PX && lat >= -(float)HOVER_LINE_PX;
+}
+
+/* Turned onto (tx, ty) to within 0x400 of a turn. */
+static int unit_body_on_line(const Unit *u, int32_t tx, int32_t ty) {
+    int32_t dx = tx - u->world_x, dy = ty - u->world_y;
+    if (dx == 0 && dy == 0) return 1;
+    int32_t want = (int32_t)(tak_atan2f((float)dx, -(float)dy) * 65536.0f / 6.2831853f);
+    int32_t hdg = (int32_t)(u->heading * 65536.0f / 6.2831853f);
+    int32_t err = (int16_t)(uint16_t)((hdg - want) & 0xffff);
+    return (err < 0 ? -err : err) <= 0x400;
+}
+
+/* One tick of a holding hover attacker: in and out along the line it
+ * faces, out at its backing rate, leaving what it is off that line by
+ * (D-039). Still turning onto its target `away` px off, it hooks round. */
+static void hover_glide(Unit *u, const UnitDef *def, int turning, float bearing, float away) {
+    float top = def->max_velocity * 0.5f;
+    if (top <= 0.0f) return;
+    int32_t px, py;
+    hover_point(u, &px, &py);
+    float ex = (float)(px - u->world_x) - u->subpixel_x;
+    float ey = (float)(py - u->world_y) - u->subpixel_y;
+    float along = ex * tak_sinf(u->heading) - ey * tak_cosf(u->heading);
+    float dist = fabsf(along);
+    float acc = def->acceleration > 0.0f ? def->acceleration * 0.25f : top;
+    float brk = def->brake_rate > 0.0f ? def->brake_rate * 0.25f : top;
+    float sx, sy;
+    if (turning) {
+        /* Facing away from its target it comes round with the speed it has,
+         * or its least in a turn, no faster than its circle comes round
+         * onto it. Once it faces the target's side it turns where it is. */
+        float ahead = top * FLYER_TURN_SHARE;
+        float turn = def->turn_rate * (6.2831853f / 65536.0f) * 0.5f;
+        float off = bearing - u->heading;
+        while (off >  3.14159265f) off -= 6.2831853f;
+        while (off < -3.14159265f) off += 6.2831853f;
+        float side = fabsf(off) < 1.5707963f ? tak_sinf(fabsf(off)) : 1.0f;
+        float reach = side > 0.0f ? turn * away / (2.0f * side) : top;
+        float cap = u->cur_speed_ppt;
+        if (cap < ahead) cap = ahead;
+        if (cap > reach) cap = reach;
+        if (reach < ahead || fabsf(off) < 1.5707963f)
+            flyer_seek(u, def, u->heading, 0.0f, 0.0f, top, 0.0f, top, acc, brk, &sx, &sy);
+        else
+            flyer_seek(u, def, bearing, 0.0f, -1.0f, cap, ahead, top, acc, brk, &sx, &sy);
+    } else if (dist > 0.5f) {
+        flyer_seek(u, def, along > 0.0f ? u->heading : u->heading + 3.14159265f, dist,
+                   0.0f, top, 0.0f, top, acc, brk, &sx, &sy);
+    } else {
+        flyer_seek(u, def, u->heading, 0.0f, 0.0f, top, 0.0f, top, acc, brk, &sx, &sy);
+    }
+    float fx = u->subpixel_x + sx, fy = u->subpixel_y + sy;
+    int32_t mx = (int32_t)floorf(fx), my = (int32_t)floorf(fy);
+    int32_t nx = u->world_x + mx, ny = u->world_y + my;
+    if (air_step_out(u->world_x, u->world_y, nx, ny)) {
+        /* The map's edge stops it. */
+        u->cur_speed_ppt = 0.0f;
+        mx = my = 0;
+        nx = u->world_x;
+        ny = u->world_y;
+        fx = u->subpixel_x;
+        fy = u->subpixel_y;
+    }
+    /* Its point goes with it as it turns, so it need not fly back to it. */
+    if (turning) {
+        u->hover_x += mx;
+        u->hover_y += my;
+    }
+    u->world_x = nx;
+    u->world_y = ny;
+    u->subpixel_x = fx - (float)mx;
+    u->subpixel_y = fy - (float)my;
+    u->velocity = (int32_t)(u->cur_speed_ppt * 60.0f);
 }
 
 /* The hover attack on unit t, or on the ground at (tx, ty) when t is
@@ -13946,53 +17825,246 @@ static void hover_attack_tick(Unit *u, int h, const UnitDef *def,
                     (min_range <= 0 || d2 >= min_range * min_range);
     }
     if (u->hover_state == UNIT_HOVER_CLOSE) {
-        int64_t arrive = hover_attack_dist(u, def) + 144;
+        /* On toward it until stage 3 picks a point, never stopping short. */
         *desired = UNIT_ANIM_MOVING;
-        if (dx * dx + dy * dy > arrive * arrive) {
-            *goal_x = tx;
-            *goal_y = ty;
-        }
+        *goal_x = tx;
+        *goal_y = ty;
         return;
     }
     int32_t px, py;
-    hover_point(u, t, &px, &py);
+    hover_point(u, &px, &py);
     int64_t ex = (int64_t)px - u->world_x, ey = (int64_t)py - u->world_y;
-    if (ex * ex + ey * ey >= HOVER_REACH_PX * HOVER_REACH_PX) {
+    if (ex * ex + ey * ey >= HOVER_REACH_PX * HOVER_REACH_PX &&
+        !hover_point_on_line(u, tx, ty, px, py)) {
         *desired = UNIT_ANIM_MOVING;
         *goal_x = px;
         *goal_y = py;
         return;
     }
-    /* At its point it turns onto the target and holds there. */
+    /* Holding: it turns onto the target, then glides in and out along
+     * that line to its point (D-039). */
     *desired = UNIT_ANIM_ATTACKING;
     unit_face_toward(u, def, dx, dy);
+    g_hover_glide[h] = unit_body_on_line(u, tx, ty) ? 1 : 2;
+    g_hover_bearing[h] = dx != 0 || dy != 0 ? tak_atan2f((float)dx, -(float)dy) : u->heading;
+    g_hover_far[h] = sqrtf((float)(dx * dx + dy * dy));
 }
 
-/* A shot from the weapon in hand at the unit's target or its ground
- * point, once its reload, its aim and its mana allow. */
-static void unit_fire_tick(Unit *u, int i, const UnitDef *def) {
-    if (def->num_weapons <= 0) return;
-    /* Fire whichever weapon the user picked via the
-     * Primary/Secondary/Special button row. Slot is
-     * clamped to [0, num_weapons) so a unit with only
-     * one weapon still works regardless of weapon_slot. */
-    int slot = u->weapon_slot;
-    if (slot < 0 || slot >= def->num_weapons) slot = 0;
+/* ── Attack run ───────────────────────────────────────────────────────
+ *
+ * A flyer without hoverattack attacks a target on the ground in runs:
+ * it flies at the target, on past it, off to one side, and round at it
+ * again, its weapons firing whenever they reach (legacy:28491-29118). */
+
+/* The run's leg reach draw lives in hover_events, a re-pick in its top
+ * bit. */
+#define RUN_REPICK 0x80u
+
+/* A flyer without hoverattack attacks this way once it is up, unless
+ * the weapon in hand is `dropped` or the target is a flyer
+ * (legacy:28524-28545). */
+static int run_attacks(const Unit *u, const UnitDef *def, const Unit *t) {
+    if (!def->can_fly || def->hover_attack || def->num_weapons <= 0)
+        return 0;
+    const UnitWeapon *wp = &def->weapons[hover_slot(u, def)];
+    if (wp->drop_key || weapon_effective_range(wp) <= 0) return 0;
+    if (t) {
+        const UnitDef *td = Units_GetDef(t->def_idx);
+        if (!td || td->can_fly || !weapon_can_target_unit(wp, t)) return 0;
+    }
+    return u->flying;
+}
+
+/* The run's point, kept its turning circle and 32 px inside the map: a
+ * flyer flies on about that far while it turns, so a point at the edge
+ * would carry it off the map. Ours, the original pushes a flyer near the
+ * edge back in (legacy:28854-28924). */
+static void run_point(const Unit *u, const UnitDef *def, int32_t *x, int32_t *y) {
+    *x = u->hover_x;
+    *y = u->hover_y;
+    const GameWorld *w = World_Get();
+    if (!w || w->map_pixels_w <= 64 || w->map_pixels_h <= 64) return;
+    int32_t m = 32;
+    if (def->turn_rate > 0.0f && def->max_velocity > 0.0f)
+        m += (int32_t)(def->max_velocity * 65536.0f / (def->turn_rate * 6.2831853f));
+    int32_t mw = m < w->map_pixels_w / 4 ? m : w->map_pixels_w / 4;
+    int32_t mh = m < w->map_pixels_h / 4 ? m : w->map_pixels_h / 4;
+    if (*x < mw) *x = mw;
+    if (*y < mh) *y = mh;
+    if (*x > w->map_pixels_w - mw) *x = w->map_pixels_w - mw;
+    if (*y > w->map_pixels_h - mh) *y = w->map_pixels_h - mh;
+}
+
+/* Stages 2 and 3: at the target's point, a move that ends within half
+ * the run length, or half the weapon's range without one, looked at
+ * again in 15 frames (legacy:28661-28716). */
+static void run_in(Unit *u, int32_t tx, int32_t ty) {
+    u->hover_state = UNIT_RUN_IN;
+    u->hover_x = tx;
+    u->hover_y = ty;
+    u->hover_events = 0;
+    u->hover_wait = 15;
+}
+
+/* Stage 5: a point past the target, the run length and 128 + rand(128)
+ * px beyond it, or three times the weapon's range without a run length,
+ * reached within 128 + rand(128) px. On its first pass a flyer still
+ * further than half its range from the target picks again in 15 frames
+ * or once there (legacy:28717-28790). */
+static void run_past(Unit *u, const UnitDef *def, int32_t tx, int32_t ty) {
+    int range = weapon_effective_range(&def->weapons[hover_slot(u, def)]);
+    int arl = def->attack_run_length;
+    float dx = (float)(u->world_x - tx), dy = (float)(u->world_y - ty);
+    uint16_t bearing = Units_TurnFromHeading(tak_atan2f(dx, -dy));
+    uint8_t reach = (uint8_t)World_Rand(128);
+    int d = arl ? (int)World_Rand(128) + 128 + arl : range * 3;
+    hover_set_point(u, tx, ty, (uint16_t)(bearing + 0x8000), d);
+    u->hover_state = UNIT_RUN_PAST;
+    u->hover_events = reach;
+    u->hover_wait = 0;
+    int64_t half = range / 2;
+    int64_t ix = (int64_t)u->world_x - tx, iy = (int64_t)u->world_y - ty;
+    if (u->hover_steps < 1) {
+        if (ix * ix + iy * iy > half * half) {
+            u->hover_events |= RUN_REPICK;
+            u->hover_wait = 15;
+        } else {
+            u->hover_steps = 1;
+        }
+    }
+}
+
+/* Stage 6: a quarter turn either way, the weapon's range on, or
+ * rand(128) plus half the run length, reached within 64 + rand(128) px
+ * (legacy:28791-28853). */
+static void run_turn(Unit *u, const UnitDef *def) {
+    int range = weapon_effective_range(&def->weapons[hover_slot(u, def)]);
+    int arl = def->attack_run_length;
+    uint16_t hd = Units_TurnFromHeading(u->heading);
+    hd = (uint16_t)(World_Rand(2) == 0u ? hd - 0x4000 : hd + 0x4000);
+    int d = arl ? (int)World_Rand(128) + arl / 2 : range;
+    uint8_t reach = (uint8_t)World_Rand(128);
+    hover_set_point(u, u->world_x, u->world_y, hd, d);
+    u->hover_state = UNIT_RUN_TURN;
+    u->hover_events = reach;
+    u->hover_wait = 0;
+}
+
+/* Crowded at a look on the way in: one that took its own target may,
+ * one time in two, turn on another enemy. Otherwise it steps out
+ * (rand(10) + rand(10) + rand(10) + footprint) * 16 px and comes round
+ * again (legacy:29039-29117). */
+static void run_crowded(Unit *u, int h, const UnitDef *def,
+                        int32_t tx, int32_t ty) {
+    if (!u->attack_explicit && u->aggro_mode == UNIT_AGGRO_OFFENSIVE &&
+        u->cmd_kind != UNIT_CMD_ATTACK_GROUND && World_Rand(2) == 0u) {
+        int64_t radius = unit_search_radius(u, def);
+        int pick = ugrid_nearest_enemy(u, h, radius,
+                                       &def->weapons[hover_slot(u, def)]);
+        if (pick >= 0 && pick != u->target) {
+            u->target = (int16_t)pick;
+            hover_reset(u);
+            return;
+        }
+    }
+    int fx, fz;
+    unit_occ_fp(u, &fx, &fz);
+    int d = (int)World_Rand(10);
+    d += (int)World_Rand(10);
+    d += (int)World_Rand(10);
+    flyer_step_out(u, h, (d + fx) * 16);
+    run_in(u, tx, ty);
+}
+
+/* The run's decisions, once a frame. A step out leg is flown first. */
+static void run_frame(Unit *u, int h, const UnitDef *def,
+                      int32_t tx, int32_t ty) {
+    if (u->air_mode == UNIT_AIR_STEP) return;
+    if (u->hover_wait) u->hover_wait--;
+    int32_t px, py;
+    run_point(u, def, &px, &py);
+    int64_t ex = (int64_t)px - u->world_x, ey = (int64_t)py - u->world_y;
+    int64_t e2 = ex * ex + ey * ey;
+    switch (u->hover_state) {
+    case UNIT_RUN_IN: {
+        int arl = def->attack_run_length;
+        int64_t r = arl ? arl / 2
+                  : weapon_effective_range(&def->weapons[hover_slot(u, def)]) / 2;
+        if (e2 <= r * r) {
+            run_past(u, def, tx, ty);
+        } else if (!u->hover_wait) {
+            /* Stage 4: crowded, it steps out, else it makes again for
+             * where the target is now (legacy:29040-29047). */
+            if (u->air_crowd >= 5) run_crowded(u, h, def, tx, ty);
+            else run_in(u, tx, ty);
+        }
+    } break;
+    case UNIT_RUN_PAST: {
+        int64_t r = 128 + (u->hover_events & 0x7fu);
+        int repick = (u->hover_events & RUN_REPICK) != 0;
+        if (repick && (!u->hover_wait || e2 <= r * r)) run_past(u, def, tx, ty);
+        else if (!repick && e2 <= r * r) run_turn(u, def);
+    } break;
+    case UNIT_RUN_TURN: {
+        int64_t r = 64 + (u->hover_events & 0x7fu);
+        /* Stage 7: round at the target again (legacy:28854-28924). */
+        if (e2 <= r * r) {
+            u->hover_steps = 1;
+            run_in(u, tx, ty);
+        }
+    } break;
+    default:
+        break;
+    }
+}
+
+/* The attack run on unit t, or on the ground at (tx, ty) when t is
+ * NULL: the point it flies at and whether its weapon reaches. */
+static void run_attack_tick(Unit *u, int h, const UnitDef *def,
+                            const Unit *t, int32_t tx, int32_t ty,
+                            UnitAnimState *desired,
+                            int32_t *goal_x, int32_t *goal_y,
+                            int *in_range) {
+    if (u->hover_state < UNIT_RUN_IN) {
+        /* Stages 0 to 3: a new run has made no pass (legacy:28642-28716). */
+        hover_reset(u);
+        run_in(u, tx, ty);
+    }
+    if ((g_sim_tick & 1u) == 0) run_frame(u, h, def, tx, ty);
+    if (u->hover_state == UNIT_HOVER_NONE) {
+        /* Turned on another target this frame. */
+        *desired = UNIT_ANIM_IDLE;
+        return;
+    }
+    const UnitWeapon *wp = &def->weapons[hover_slot(u, def)];
+    int64_t range = weapon_effective_range(wp);
+    int64_t min_range = weapon_min_range(wp);
+    int64_t dx = (int64_t)tx - u->world_x, dy = (int64_t)ty - u->world_y;
+    int64_t d2 = t ? unit_reach_d2(u, t) : dx * dx + dy * dy;
+    *in_range = range > 0 && d2 <= range * range &&
+                (min_range <= 0 || d2 >= min_range * min_range);
+    *desired = UNIT_ANIM_MOVING;
+    run_point(u, def, goal_x, goal_y);
+}
+
+/* A shot from weapon slot at unit tgt or the attack-ground point, once
+ * its reload, its aim and its mana allow. */
+static void unit_fire_slot(Unit *u, int i, const UnitDef *def, int slot,
+                           int tgt, int ground) {
     UnitWeaponState *ws = &u->weapon_state[slot];
-    int ground = (u->cmd_kind == UNIT_CMD_ATTACK_GROUND);
     /* Attack-ground aims at the clicked point the same
      * way a unit target is aimed at. */
-    int aim_key = ground ? -2 : u->target;
+    int aim_key = ground ? -2 : tgt;
     int32_t aim_x = u->world_x, aim_y = u->world_y;
     if (ground) {
         aim_x = u->cmd_x; aim_y = u->cmd_y;
-    } else if (u->target >= 0 && u->target < g_unit_count) {
-        aim_x = g_units[u->target].world_x;
-        aim_y = g_units[u->target].world_y;
+    } else if (tgt >= 0 && tgt < g_unit_count) {
+        aim_x = g_units[tgt].world_x;
+        aim_y = g_units[tgt].world_y;
     }
     if (flyer_holds_fire(u, def) ||
-        !(ground || u->target < 0 || u->target >= g_unit_count ||
-          weapon_can_target_unit(&def->weapons[slot], &g_units[u->target])) ||
+        !(ground || tgt < 0 || tgt >= g_unit_count ||
+          weapon_can_target_unit(&def->weapons[slot], &g_units[tgt])) ||
         !unit_body_on_target(u, def, &def->weapons[slot], aim_x, aim_y))
         return;
     /* The aim runs whenever the target is in reach, reloading or not,
@@ -14010,22 +18082,23 @@ static void unit_fire_tick(Unit *u, int i, const UnitDef *def) {
          * drawn shot pays when it leaves
          * (legacy:249341-249342, legacy:249460-249461). */
         int draws = def->script_launches && u->cob &&
-                    !ground && u->target >= 0;
+                    (ground || tgt >= 0);
         int may_fire = 1;
         if (wp->mana_per_shot > 0) {
+            float cost = shot_mana_cost(u, def, wp);
             if (def->max_mana > 0) {
-                if (u->mana < (float)wp->mana_per_shot) may_fire = 0;
-                else if (!draws) u->mana -= (float)wp->mana_per_shot;
+                if (u->mana < cost) may_fire = 0;
+                else if (!draws) u->mana -= cost;
             } else {
                 GameWorld *w = World_Get();
                 if (!w) {
                     may_fire = 0;
                 } else if (draws) {
-                    if (Economy_GetMana(&w->economy, u->player_id) <
-                        wp->mana_per_shot) may_fire = 0;
+                    if ((float)Economy_GetMana(&w->economy, u->player_id) <
+                        cost) may_fire = 0;
                 } else if (!Economy_TrySpend(&w->economy,
                                              u->player_id,
-                                             wp->mana_per_shot)) {
+                                             (int32_t)cost)) {
                     may_fire = 0;
                 }
             }
@@ -14033,28 +18106,29 @@ static void unit_fire_tick(Unit *u, int i, const UnitDef *def) {
 
         if (may_fire) {
             ws->cooldown_ticks = wp->reload_ticks;
-            if (u->hover_state != UNIT_HOVER_NONE)
+            if (u->hover_state != UNIT_HOVER_NONE && u->hover_state < UNIT_RUN_IN)
                 u->hover_events |= UNIT_HOVER_EV_FIRED;
             /* A shot that leaves now has the script aim again for the
              * next (legacy:249457). A drawn one does as it is let go. */
             if (!draws) ws->aim_target = -1;
-            if (ground) {
-                fire_ground_shot(u, i, slot, wp);
-                return;
-            }
-            /* A script that releases its own shot draws
-             * now and lets go at port 23. */
+            /* A script that releases its own shot draws now and lets
+             * go at port 23, at a unit or a ground point alike
+             * (legacy:245894-245906, legacy:233903-233911). */
             if (draws) {
                 start_fire_script(u, slot);
                 ws->draw = UNIT_DRAW_DRAWN;
-                ws->draw_target = u->target;
+                ws->draw_target = ground ? UNIT_DRAW_GROUND : (int16_t)tgt;
                 return;
             }
-            fire_weapon_shot(u, i, slot, wp, u->target, 0, 1);
+            if (ground) {
+                fire_ground_shot(u, i, slot, wp, 1);
+                return;
+            }
+            fire_weapon_shot(u, i, slot, wp, tgt, 0, 1);
             int burst_count = wp->burst > 1 ? wp->burst : 1;
-            if (burst_count > 1 && u->target >= 0) {
+            if (burst_count > 1 && tgt >= 0) {
                 ws->burst_remaining = (int16_t)(burst_count - 1);
-                ws->burst_target = u->target;
+                ws->burst_target = (int16_t)tgt;
                 ws->burst_ticks = wp->burst_rate_ticks > 0
                                 ? wp->burst_rate_ticks : 1;
             }
@@ -14064,6 +18138,28 @@ static void unit_fire_tick(Unit *u, int i, const UnitDef *def) {
              * half a second rather than every tick. */
             ws->cooldown_ticks = 30;
         }
+    }
+}
+
+/* The weapon in hand: the one the Primary/Secondary/Special row picked,
+ * or the first. */
+static void unit_fire_tick(Unit *u, int i, const UnitDef *def) {
+    if (def->num_weapons <= 0) return;
+    unit_fire_slot(u, i, def, unit_pass_slot(u, def), unit_fire_target(u),
+                   u->cmd_kind == UNIT_CMD_ATTACK_GROUND);
+}
+
+/* The other weapons of a unit that fires them all, each at what it holds
+ * once that is in its reach (legacy:19247-19285, legacy:249255-249338). */
+static void unit_slots_fire(Unit *u, int i, const UnitDef *def) {
+    if (!unit_fires_all(def) || u->alive != UNIT_ALIVE_ACTIVE) return;
+    int hand = unit_pass_slot(u, def);
+    for (int s = 0; s < def->num_weapons && s < 3; s++) {
+        if (s == hand || !u->slot_id[s]) continue;
+        int t = Units_FindByStableId(u->slot_id[s]);
+        if (t >= 0 && g_units[t].alive == UNIT_ALIVE_ACTIVE &&
+            unit_weapon_reaches(u, def, s, &g_units[t]))
+            unit_fire_slot(u, i, def, s, t, 0);
     }
 }
 
@@ -14091,7 +18187,8 @@ static void cloak_hold(Unit *u, const UnitDef *def, int ticks) {
 static int g_cloak_near[TAK_MAX_UNITS];
 
 /* An enemy its side sees, built and not cloaked itself, inside
- * mincloakdistance (legacy:20826-20845, legacy:20536-20540). */
+ * mincloakdistance (legacy:20826-20845, legacy:20536-20540). A neutral
+ * seat is none, since every seat counts it an ally (legacy:177727-177734). */
 static int cloak_enemy_near(const Unit *u, const UnitDef *def) {
     int r = def->min_cloak_distance;
     if (r <= 0) return 0;
@@ -14103,7 +18200,9 @@ static int cloak_enemy_near(const Unit *u, const UnitDef *def) {
         const Unit *t = &g_units[n < 0 ? k : g_cloak_near[k]];
         if (t->alive != UNIT_ALIVE_ACTIVE || t->under_construction || t->cloaked)
             continue;
-        if (!unit_players_are_enemies(u->player_id, t->player_id)) continue;
+        if (!unit_players_are_enemies(u->player_id, t->player_id) ||
+            Units_HoldsFireOn(u->player_id, t->player_id))
+            continue;
         int64_t dx = (int64_t)t->world_x - u->world_x;
         int64_t dy = (int64_t)t->world_y - u->world_y;
         if (dx * dx + dy * dy > r2) continue;
@@ -14180,6 +18279,7 @@ static float caster_mana_available(const Unit *u, const UnitDef *def) {
  * from the current slot and commits the switch to the unit
  * (legacy:245905-245913, legacy:233957-233975), so the range check, the
  * aim and the magic button row all follow the slot that really fires.
+ * Like any switch it starts the new weapon's reload.
  * The walk is one way: mana coming back does not re-arm the dearer
  * spell, only the player or the AI picker does (legacy:19055-19082). */
 static void caster_weapon_fallback(Unit *u, const UnitDef *def) {
@@ -14188,13 +18288,14 @@ static void caster_weapon_fallback(Unit *u, const UnitDef *def) {
     if (slot < 0 || slot >= def->num_weapons) slot = 0;
     float mana = -1.0f;
     while (slot > 0) {
-        int32_t cost = def->weapons[slot].mana_per_shot;
-        if (cost <= 0) break;
+        if (def->weapons[slot].mana_per_shot <= 0) break;
         if (mana < 0.0f) mana = caster_mana_available(u, def);
-        if (mana >= (float)cost) break;
+        if (mana >= shot_mana_cost(u, def, &def->weapons[slot])) break;
         slot--;
     }
+    int from = u->weapon_slot;
     u->weapon_slot = (uint8_t)slot;
+    switch_reload(u, def, from);
 }
 
 /* Free self repair (legacy:236281-236286). Every unit and building with
@@ -14330,7 +18431,7 @@ static void transport_xfer_fx(const Unit *carrier, int32_t x, int32_t y,
     if (spin == -2) spin = proj_sprite_index("mindspin", "mindspin");
     if (swirl == -2) {
         swirl = proj_sprite_index("transportfx", "transswirl");
-        if (swirl >= 0) g_proj_sprites[swirl].fx_palette = 1;
+        fx_sheet(swirl, 1);
     }
     g_transport_sounds[unload ? 1 : 0]++;
     play_transport_sound(unload ? "UNLOAD" : "LOAD", x, y);
@@ -14445,48 +18546,107 @@ static void builder_summon_done(Unit *u, const UnitDef *ud, Unit *bt) {
     unit_clear_path(u);
 }
 
-/* A builder waiting to summon starts the frame once no unit stands on
- * its spot. A spot only units hold is waited for, the looks counted once
- * the builder is in reach, and anything else in the way, or no room for
- * one more unit, ends the order (legacy:12063-12124). */
+/* Does the builder hold a cell its own frame would take? It walks off
+ * them to its goal, on its side of the site, before it looks. */
+static int builder_on_site(const Unit *u, const UnitDef *def, int site_def,
+                           int32_t x, int32_t y, int facing) {
+    const UnitDef *sd = Units_GetDef(site_def);
+    if (!sd || (def->can_fly && !unit_is_mobile_occupant(u, def))) return 0;
+    facing = Units_DefFacing(site_def, facing);
+    Units_SnapBuildSiteFacing(site_def, facing, &x, &y);
+    int fx, fz, ufx = 1, ufz = 1;
+    build_site_cells(sd, facing, &fx, &fz);
+    unit_occ_fp(u, &ufx, &ufz);
+    int sc0 = (x - fx * 8) / 16, sr0 = (y - fz * 8) / 16;
+    int uc0 = floor_div16(u->world_x - ufx * 8 + 8);
+    int ur0 = floor_div16(u->world_y - ufz * 8 + 8);
+    return uc0 < sc0 + fx && uc0 + ufx > sc0 &&
+           ur0 < sr0 + fz && ur0 + ufz > sr0;
+}
+
+/* Its own side's frame of the same def on the spot, or -1. A builder that
+ * finds one joins it, which is ours: the original reports the target
+ * blocked (legacy:12096-12116). */
+static int builder_site_frame(int h, int def, int32_t x, int32_t y, int facing) {
+    Units_SnapBuildSiteFacing(def, Units_DefFacing(def, facing), &x, &y);
+    for (int i = 0; i < g_unit_count; i++) {
+        const Unit *f = &g_units[i];
+        if (f->alive != UNIT_ALIVE_ACTIVE || !f->under_construction ||
+            (int)f->def_idx != def)
+            continue;
+        int32_t gx = f->world_x, gy = f->world_y;
+        Units_SnapBuildSiteFacing(def, f->facing, &gx, &gy);
+        if (gx == x && gy == y && Units_CanHelpBuild(h, i)) return i;
+    }
+    return -1;
+}
+
+/* Its player's frame found on its site: the builder joins it and keeps
+ * its order's def and summons. 1 when it did. */
+static int builder_join_frame(int h, int frame, int def, int endless) {
+    g_leg_taking = 1;
+    int took = Units_OrderRepair(h, frame);
+    g_leg_taking = 0;
+    if (!took) return 0;
+    g_units[h].build_endless = (uint8_t)endless;
+    g_units[h].build_def = (int16_t)def;
+    return 1;
+}
+
+/* Its player's other builders still walking to the same site join the
+ * frame h has just raised there, so a group sent with one click builds
+ * it together, which is ours (M-013). */
+static void builder_site_joiners(int h, int def) {
+    int frame = g_units[h].build_target;
+    for (int j = 0; frame >= 0 && j < g_unit_count; j++) {
+        const Unit *o = &g_units[j];
+        if (j == h || o->alive != UNIT_ALIVE_ACTIVE ||
+            o->player_id != g_units[h].player_id || o->cmd_kind != UNIT_CMD_BUILD ||
+            o->build_target >= 0 || !o->build_held || o->build_def != def)
+            continue;
+        if (builder_site_frame(j, def, o->cmd_x, o->cmd_y, o->build_facing) == frame)
+            builder_join_frame(j, frame, def, o->build_endless);
+    }
+}
+
+/* A builder at its site starts the frame once no unit stands on it. A
+ * site only units hold is waited for and the looks counted, anything else
+ * in the way, or no room for one more unit, ends the order
+ * (legacy:12063-12124). */
 static void builder_summon_next(Unit *u, int h, int in_reach) {
     if (u->build_wait > 0 && --u->build_wait > 0) return;
-    int def = u->build_def, endless = u->build_endless;
+    if (!in_reach) return;
+    int def = u->build_def, endless = u->build_endless, facing = u->build_facing;
     int32_t x = u->cmd_x, y = u->cmd_y;
-    if (Units_IsBuildSiteFree(def, x, y)) {
+    const UnitDef *d = Units_GetDef(def);
+    if (Units_IsBuildSiteFreeFacing(def, x, y, facing)) {
         g_leg_taking = 1;
-        int took = Units_BeginBuildingForUnitFacing(h, def, x, y, 0) >= 0;
+        int took = Units_BeginBuildingForUnitFacing(h, def, x, y, facing) >= 0;
         g_leg_taking = 0;
         if (took) {
             u->build_endless = (uint8_t)endless;
             u->build_def = (int16_t)def;
             u->build_tries = 0;
             u->build_wait = 0;
+            builder_site_joiners(h, def);
             return;
         }
-    } else if (u->build_tries <= SUMMON_LOOKS &&
-               unit_spot_clear(Units_GetDef(def), x, y, 1)) {
-        if (in_reach) u->build_tries++;
-        u->build_wait = SUMMON_LOOK_TICKS;
-        return;
+    } else {
+        int frame = builder_site_frame(h, def, x, y, facing);
+        if (frame >= 0 && builder_join_frame(h, frame, def, endless)) return;
+        if (u->build_tries <= SUMMON_LOOKS &&
+            (build_def_walks(d) ? unit_spot_clear(d, x, y, 1)
+                                : build_site_test(def, x, y, facing, 0, 0))) {
+            u->build_tries++;
+            u->build_wait = SUMMON_LOOK_TICKS;
+            return;
+        }
     }
+    TAK_AI_NotifyGiveUp(h);
     u->cmd_kind = UNIT_CMD_NONE;
     u->build_endless = 0;
     u->build_held = 0;
     unit_clear_path(u);
-}
-
-/* Is the builder within reach of a frame of def at (x, y)? The same
- * stand back the build walk stops at. */
-static int builder_in_reach(const Unit *u, const UnitDef *def, int site_def,
-                            int32_t x, int32_t y) {
-    const UnitDef *sd = Units_GetDef(site_def);
-    int fx = sd && sd->footprint_x > 0 ? sd->footprint_x : 1;
-    int fz = sd && sd->footprint_z > 0 ? sd->footprint_z : 1;
-    int r = (int)(8.0f * sqrtf((float)(fx * fx + fz * fz))) + 12 +
-            (def->build_distance > 0 ? def->build_distance : 32);
-    int64_t dx = (int64_t)x - u->world_x, dy = (int64_t)y - u->world_y;
-    return dx * dx + dy * dy <= (int64_t)r * r;
 }
 
 /* Aim transportdistance less 34 short of the point so the approach
@@ -14701,6 +18861,25 @@ static UnitAnimState unit_board_tick(Unit *u, int idx, const UnitDef *def,
     return UNIT_ANIM_MOVING;
 }
 
+/* A flyer on guard never holds. It flies straight, and once past 544 px
+ * from its charge and heading away turns back to pass it 32 degrees off,
+ * the charge on its right, a triangle round it as the original's flies. */
+static void flyer_guard_leash(Unit *u, const Unit *t, int64_t d2) {
+    float wx = (float)(t->world_x - u->world_x), wy = (float)(t->world_y - u->world_y);
+    float gx = (float)(u->cmd_x - u->world_x), gy = (float)(u->cmd_y - u->world_y);
+    int away = gx * wx + gy * wy < 0.0f;
+    int reached = gx * gx + gy * gy < 32.0f * 32.0f;
+    if (!reached && !(away && d2 > (int64_t)GUARD_LEASH_PX * GUARD_LEASH_PX)) return;
+    float aim = tak_atan2f(wx, -wy) - 0.5585054f;
+    float nx = (float)u->world_x + tak_sinf(aim) * (float)(GUARD_LEASH_PX * 2);
+    float ny = (float)u->world_y - tak_cosf(aim) * (float)(GUARD_LEASH_PX * 2);
+    int32_t x = (int32_t)nx, y = (int32_t)ny;
+    air_rim_clamp(&x, &y);
+    u->cmd_x = x;
+    u->cmd_y = y;
+    unit_clear_path(u);
+}
+
 /* How near a guard keeps to its charge: the longer side of the
  * charge's footprint, five cells and its own footprint
  * (legacy:14011-14022). */
@@ -14777,6 +18956,13 @@ int    g_cmb_prof_on;
 static void Units_TickCombat(void) {
     const GameWorld *flight_world = World_Get();
     pace_table_build();
+    memset(g_side_live, 0, sizeof(g_side_live));
+    for (int i = 0; i < g_unit_count; i++) {
+        const Unit *c = &g_units[i];
+        if (c->alive == UNIT_ALIVE_ACTIVE && !c->under_construction &&
+            c->player_id <= TAK_MAX_PLAYERS)
+            g_side_live[c->player_id]++;
+    }
     for (int i = 0; i < g_unit_count; i++) {
         double cmb_t = g_cmb_prof_on ? eng_now_ms() : 0.0;
         Unit *u = &g_units[i];
@@ -14790,11 +18976,14 @@ static void Units_TickCombat(void) {
                 ugrid_note(i);
                 u->carried_by = -1;
             }
-            /* A carried unit gets no free self repair here. Whether the
-             * original keeps mending a passenger is unestablished: the
-             * attach does not clear the flag the heal gate reads
-             * (legacy:234562-234566), but the update loop was not
-             * traced. */
+            /* The update loop passes over nobody aboard, so a rider's
+             * reserve fills and its wounds mend (legacy:236025,
+             * legacy:236276-236288, legacy:8706-8709). */
+            const UnitDef *rd = Units_GetDef(u->def_idx);
+            if (rd && u->alive == UNIT_ALIVE_TRANSPORTED) {
+                caster_mana_tick(u, rd);
+                self_heal_tick(u, rd);
+            }
             continue;
         }
         /* Combat, orders and the mover are for the living. A dying unit
@@ -14839,14 +19028,17 @@ static void Units_TickCombat(void) {
             u->cur_speed_ppt = 0.0f;
             enter_state(u, UNIT_ANIM_IDLE);
             update_move_rate(u, def, 0);
+            bank_tick(u, i, def, 0.0f);
             continue;
         }
 
         CMB_MARK(0);
+        if (u->cmd_kind != UNIT_CMD_ATTACK && u->cmd_kind != UNIT_CMD_PATROL)
+            chase_walk_ends(u);
         /* An order from outside ends the walk back and a patrol's repairs. */
         if ((u->post_set == UNIT_POST_FIGHT && u->cmd_kind != UNIT_CMD_NONE &&
              u->cmd_kind != UNIT_CMD_PATROL &&
-             !(u->cmd_kind == UNIT_CMD_ATTACK && !u->attack_explicit)) ||
+             !(u->cmd_kind == UNIT_CMD_ATTACK && unit_attack_leashed(u))) ||
             (u->post_set == UNIT_POST_WORK && u->cmd_kind != UNIT_CMD_NONE &&
              u->cmd_kind != UNIT_CMD_REPAIR && u->cmd_kind != UNIT_CMD_BUILD))
             u->post_set = UNIT_POST_NONE;
@@ -14896,13 +19088,14 @@ static void Units_TickCombat(void) {
             }
             /* A fight it took on for itself ends once the unit stands its
              * leash from its post (legacy:11020, legacy:11380), unless the
-             * target is still in its reach. */
-            if (u->post_set == UNIT_POST_FIGHT && !u->attack_explicit &&
+             * target is still in its reach. A flyer's post is its guard's,
+             * and it would keep any target in reach, so its leash is all. */
+            if (u->post_set == UNIT_POST_FIGHT && unit_attack_leashed(u) &&
                 (u->cmd_kind == UNIT_CMD_ATTACK ||
                  u->cmd_kind == UNIT_CMD_PATROL) &&
                 u->target < g_unit_count && !friendly_target &&
                 !unit_post_inside(u, u->world_x, u->world_y) &&
-                !unit_post_may_take(u, def, &g_units[u->target]))
+                (def->can_fly || !unit_post_may_take(u, def, &g_units[u->target])))
                 unreachable = 1;
             if (u->target >= g_unit_count || g_units[u->target].alive != 1
                 || bad_relation || !target_allowed || unreachable
@@ -14944,44 +19137,62 @@ static void Units_TickCombat(void) {
 
         /* A fight it took on for itself, maneuvering or answering fire,
          * may run the standard search again at the end of each wait of
-         * the attack handler and take what it finds inside its leash
-         * (legacy:11485-11520). Holding position or not on fire at will
-         * it never does, nor on an attack order, nor without a mover or
-         * with canfly (legacy:11351-11355). Melee chases search on their
-         * own rule (legacy:11189-11195), not this one. */
-        if (u->target >= 0 && !u->attack_explicit &&
+         * the attack handler, but only while its target is out of reach.
+         * Holding position or not on fire at will it never does, nor on
+         * a player's order, nor without a mover or with canfly
+         * (legacy:11351-11355). */
+        if (u->target >= 0 && u->target < g_unit_count && unit_attack_own(u) &&
             (u->cmd_kind == UNIT_CMD_ATTACK ||
              u->cmd_kind == UNIT_CMD_PATROL) &&
             def->num_weapons > 0 &&
             def->max_velocity > 0.0f && !def->can_fly &&
-            !weapon_is_melee(&def->weapons[0]) &&
             u->aggro_mode == UNIT_AGGRO_OFFENSIVE &&
             def->sight_distance > 0) {
+            int look_slot = u->weapon_slot;
+            if (look_slot < 0 || look_slot >= def->num_weapons) look_slot = 0;
+            int melee = weapon_is_melee(&def->weapons[look_slot]);
             if (u->research_wait > 1) {
                 u->research_wait--;
             } else {
-                /* One draw of 2 before the search, and one of 10 only
-                 * for a different target inside the leash, so about 1
-                 * wait in 20 switches (legacy:11517-11520). */
-                if (u->research_wait == 1 && World_Rand(2) == 0u) {
-                    int64_t scan_radius = unit_search_radius(u, def);
-                    int pick = -1;
-                    if (scan_radius > 0)
-                        pick = def->fire_at_will_random
-                            ? ugrid_random_enemy(u, i, scan_radius, &def->weapons[0])
-                            : ugrid_nearest_enemy(u, i, scan_radius, &def->weapons[0]);
-                    if (pick >= 0 && pick != u->target &&
-                        unit_can_answer(u, def, &g_units[pick]) &&
-                        World_Rand(10) == 0u) {
-                        u->target = (int16_t)pick;
-                        unit_clear_path(u);
+                if (u->research_wait == 1 &&
+                    !unit_weapon_reaches(u, def, look_slot, &g_units[u->target])) {
+                    /* A blade: one draw of 2 before the search, and one
+                     * of 10 only for a different target inside the leash,
+                     * so about 1 wait in 20 switches (legacy:11517-11520).
+                     * Anything else: a target out of reach gets it off level
+                     * 0 (legacy:11109-11113), and it may look. */
+                    if (melee) {
+                        if (World_Rand(2) == 0u) {
+                            int64_t scan_radius = unit_search_radius(u, def);
+                            int pick = -1;
+                            if (scan_radius > 0)
+                                pick = def->fire_at_will_random
+                                    ? ugrid_random_enemy(u, i, scan_radius, &def->weapons[0])
+                                    : ugrid_nearest_enemy(u, i, scan_radius, &def->weapons[0]);
+                            if (pick >= 0 && pick != u->target &&
+                                unit_can_answer(u, def, &g_units[pick]) &&
+                                World_Rand(10) == 0u) {
+                                u->target = (int16_t)pick;
+                                u->attack_explicit = 0;
+                                unit_clear_path(u);
+                            }
+                        }
+                    } else {
+                        chase_for_target(u, &g_units[u->target]);
+                        int level = (int)CHASE_LEVEL(u);
+                        if (level == 0 && World_Rand(2) != 0u) chase_set_level(u, ++level);
+                        (void)chase_look_again(u, def, level);
                     }
                 }
-                u->research_wait = unit_attack_wait();
+                u->research_wait = melee ? unit_attack_wait()
+                                         : (uint8_t)((World_Rand(6) + 3u) * 2u);
             }
         } else {
             u->research_wait = 0;
         }
+
+        unit_pass_tick(u, i, def);
+        unit_slots_tick(u, i, def);
 
         /* Auto-acquire when idle (no manual command + no target). Per
          * recon, TAK fires `Unit_FindTargetById` searches within sight
@@ -15025,10 +19236,11 @@ static void Units_TickCombat(void) {
              * enemy monarchs do not idle forever. A placeholder until
              * the full AIBrain (legacy:15241+) lands. A human's idle
              * army is that human's to order, so this never moves one,
-             * whichever seat this machine plays. */
+             * whichever seat this machine plays, nor one a mission's list holds. */
             if (u->target < 0 && u->cmd_kind == UNIT_CMD_NONE &&
+                u->post_set == UNIT_POST_NONE &&
                 !unit_seat_is_human(u->player_id) &&
-                def->max_velocity > 0.0f)
+                def->max_velocity > 0.0f && !MissionOrders_Holds(i))
             {
                 int weapon_range = (def->num_weapons > 0)
                     ? weapon_effective_range(&def->weapons[0]) : 0;
@@ -15064,15 +19276,28 @@ static void Units_TickCombat(void) {
         int      hovering = 0;
         int64_t  target_d2 = 0;
         float    heading_at_entry = u->heading;
+        g_hover_glide[i] = 0;
+        int      relocating = 0;
+        int      passing = 0;
+        g_turn_left = 0.0f;
         /* A summons without end or one held belongs to the build order
          * in hand. */
         if (u->cmd_kind != UNIT_CMD_BUILD) {
             u->build_endless = 0;
             u->build_held = 0;
-            u->build_unseen = 0;
         }
 
-        if (u->cmd_kind == UNIT_CMD_GUARD && u->target >= 0) {
+        if (u->cmd_kind == UNIT_CMD_GUARD && u->target >= 0 && u->flying &&
+            unit_def_has_flight(def)) {
+            Unit *t = &g_units[u->target];
+            int64_t dx = (int64_t)(t->world_x - u->world_x);
+            int64_t dy = (int64_t)(t->world_y - u->world_y);
+            target_d2 = dx*dx + dy*dy;
+            flyer_guard_leash(u, t, target_d2);
+            desired = UNIT_ANIM_MOVING;
+            goal_x = u->cmd_x;
+            goal_y = u->cmd_y;
+        } else if (u->cmd_kind == UNIT_CMD_GUARD && u->target >= 0) {
             Unit *t = &g_units[u->target];
             int64_t dx = (int64_t)(t->world_x - u->world_x);
             int64_t dy = (int64_t)(t->world_y - u->world_y);
@@ -15088,10 +19313,11 @@ static void Units_TickCombat(void) {
             /* Immobile units never swing their base — legacy aims the
              * turret/bowmen PIECES via the COB AimWeapon script while
              * the structure itself stays put. A walker faces its target
-             * once there: on the way the walker owns the heading. */
-            if (desired != UNIT_ANIM_MOVING && (dx != 0 || dy != 0) &&
-                def->max_velocity > 0.0f)
-                u->heading = tak_atan2f((float)dx, -(float)dy);
+             * once there: on the way the walker owns the heading. A
+             * guard turns only at a turninplacerate over 999
+             * (legacy:14270-14283). */
+            if (desired != UNIT_ANIM_MOVING)
+                unit_face_work(u, def, dx, dy, 1000.0f);
         } else if ((u->cmd_kind == UNIT_CMD_RECLAIM ||
                     u->cmd_kind == UNIT_CMD_RESURRECT) &&
                    u->target < 0 && u->reclaim_tile_x >= 0) {
@@ -15135,9 +19361,8 @@ static void Units_TickCombat(void) {
                 } else {
                     desired = UNIT_ANIM_BUILDING;
                 }
-                if (desired != UNIT_ANIM_MOVING && (dx != 0 || dy != 0) &&
-                    def->max_velocity > 0.0f)
-                    u->heading = tak_atan2f((float)dx, -(float)dy);
+                if (desired != UNIT_ANIM_MOVING)
+                    unit_face_work(u, def, dx, dy, 1.0f);
             }
         } else if (u->cmd_kind == UNIT_CMD_LOAD && u->target >= 0 &&
                    (def->cap_flags & UNIT_CAP_TRANSPORT)) {
@@ -15190,15 +19415,20 @@ static void Units_TickCombat(void) {
              * turret/bowmen PIECES via the COB AimWeapon script while
              * the structure itself stays put. A walker faces its target
              * once there: on the way the walker owns the heading. */
-            if (desired != UNIT_ANIM_MOVING && (dx != 0 || dy != 0) &&
-                def->max_velocity > 0.0f)
-                u->heading = tak_atan2f((float)dx, -(float)dy);
+            if (desired != UNIT_ANIM_MOVING)
+                unit_face_work(u, def, dx, dy, 1.0f);
         } else if (u->target >= 0 &&
                    hover_attacks(u, def, &g_units[u->target])) {
             const Unit *t = &g_units[u->target];
             hovering = 1;
             hover_attack_tick(u, i, def, t, t->world_x, t->world_y,
                               &desired, &goal_x, &goal_y, &target_in_range);
+        } else if (u->target >= 0 &&
+                   run_attacks(u, def, &g_units[u->target])) {
+            const Unit *t = &g_units[u->target];
+            hovering = 1;
+            run_attack_tick(u, i, def, t, t->world_x, t->world_y,
+                            &desired, &goal_x, &goal_y, &target_in_range);
         } else if (u->target >= 0) {
             Unit *t = &g_units[u->target];
             int64_t dx = (int64_t)(t->world_x - u->world_x);
@@ -15226,20 +19456,30 @@ static void Units_TickCombat(void) {
                 (min_range <= 0 || target_d2 >= min_range_d2)) {
                 target_in_range = 1;
                 desired = UNIT_ANIM_ATTACKING;
+                relocating = unit_relocating(u, def, t, target_d2, &goal_x, &goal_y);
+                if (relocating) desired = UNIT_ANIM_MOVING;
             } else {
                 desired = UNIT_ANIM_MOVING;
                 goal_x = t->world_x;
                 goal_y = t->world_y;
+                int pt = unit_pass_target(u);
+                passing = pt >= 0 &&
+                          unit_weapon_reaches(u, def, unit_pass_slot(u, def), &g_units[pt]);
             }
             /* Turn onto the target only once in reach: on the approach
              * the walker owns the heading. A unit with no turn in place
              * leaves the aim to its pieces, as a structure does. */
-            if (target_in_range) unit_face_toward(u, def, dx, dy);
+            if (target_in_range && !relocating) unit_face_unit(u, def, t);
         } else if (u->cmd_kind == UNIT_CMD_ATTACK_GROUND &&
                    def->num_weapons > 0 && hover_attacks(u, def, NULL)) {
             hovering = 1;
             hover_attack_tick(u, i, def, NULL, u->cmd_x, u->cmd_y,
                               &desired, &goal_x, &goal_y, &target_in_range);
+        } else if (u->cmd_kind == UNIT_CMD_ATTACK_GROUND &&
+                   def->num_weapons > 0 && run_attacks(u, def, NULL)) {
+            hovering = 1;
+            run_attack_tick(u, i, def, NULL, u->cmd_x, u->cmd_y,
+                            &desired, &goal_x, &goal_y, &target_in_range);
         } else if (u->cmd_kind == UNIT_CMD_ATTACK_GROUND &&
                    def->num_weapons > 0) {
             /* Fire at a map point until a new order (legacy attack-
@@ -15264,7 +19504,10 @@ static void Units_TickCombat(void) {
             desired = UNIT_ANIM_MOVING;
             goal_x = u->cmd_x;
             goal_y = u->cmd_y;
-            if (def->can_fly) flyer_move_band(u, def, &goal_x, &goal_y);
+            if (def->can_fly) flyer_move_goal(u, def, &goal_x, &goal_y);
+            int pt = unit_pass_target(u);
+            passing = pt >= 0 &&
+                      unit_weapon_reaches(u, def, unit_pass_slot(u, def), &g_units[pt]);
         } else if (u->cmd_kind == UNIT_CMD_PATROL ||
                    (u->cmd_kind == UNIT_CMD_NONE &&
                     u->post_set == UNIT_POST_FIGHT)) {
@@ -15274,17 +19517,19 @@ static void Units_TickCombat(void) {
             desired = UNIT_ANIM_MOVING;
             goal_x = back ? u->post_x : u->cmd_x;
             goal_y = back ? u->post_y : u->cmd_y;
+            if (!back && u->cmd_kind == UNIT_CMD_PATROL && def->can_fly)
+                flyer_patrol_goal(u, &goal_x, &goal_y);
         } else if (u->cmd_kind == UNIT_CMD_UNLOAD) {
             desired = unit_unload_tick(u, i, def, &goal_x, &goal_y);
         } else if (u->cmd_kind == UNIT_CMD_BUILD && u->build_target < 0 &&
                    (u->build_endless || u->build_held)) {
             int reach = !(def->max_velocity > 0.0f) ||
-                        builder_in_reach(u, def, u->build_def, u->cmd_x,
-                                         u->cmd_y);
-            if (u->build_held && u->build_unseen)
-                builder_unseen_arrive(u, i, reach);
-            else builder_summon_next(u, i, reach);
-            /* While it waits it walks to the site (legacy:12063-12070). */
+                        (builder_in_reach(u, def, u->build_def, u->cmd_x,
+                                          u->cmd_y) &&
+                         !builder_on_site(u, def, u->build_def, u->cmd_x,
+                                          u->cmd_y, u->build_facing));
+            builder_summon_next(u, i, reach);
+            /* Until then it walks to the site (legacy:12063-12070). */
             if (u->cmd_kind == UNIT_CMD_BUILD && u->build_target < 0 &&
                 !reach) {
                 desired = UNIT_ANIM_MOVING;
@@ -15370,9 +19615,7 @@ static void Units_TickCombat(void) {
                 /* Face the building so the build animation plays
                  * facing the work, not whatever heading we approached
                  * from. Immobile builders stay put. */
-                if ((vx != 0 || vy != 0) && def->max_velocity > 0.0f) {
-                    u->heading = tak_atan2f((float)vx, -(float)vy);
-                }
+                unit_face_work(u, def, vx, vy, 1.0f);
             }
             if (arrived_at_site && target_alive_inprog) {
                 desired = UNIT_ANIM_BUILDING;
@@ -15385,6 +19628,9 @@ static void Units_TickCombat(void) {
 
         int air_leg_on = def->can_fly
             ? flyer_air_tick(u, i, def, &desired, &goal_x, &goal_y) : 0;
+        /* An air leg is flown as a move of its own, so the walk alone
+         * turns the flyer, not the order it set aside. */
+        if (air_leg_on) u->heading = heading_at_entry;
 
         CMB_MARK(2);
         enter_state(u, desired);
@@ -15395,30 +19641,35 @@ static void Units_TickCombat(void) {
                 /* Keep walk thread alive — many scripts loop once and
                  * RETURN; restart while still moving. */
                 ensure_thread(u, "walk", &u->walk_thread_slot, NULL, 0);
-                /* A hover attacker's weapons stay on its target as it
-                 * flies (legacy:30223-30253), and it holds itself turned
-                 * onto it while it moves (legacy:249301-249306). */
-                if (hovering && target_in_range && unit_faces_target(def)) {
-                    int32_t fx = u->cmd_x, fy = u->cmd_y;
-                    if (u->target >= 0 && u->target < g_unit_count) {
-                        fx = g_units[u->target].world_x;
-                        fy = g_units[u->target].world_y;
-                    }
-                    if (fx != u->world_x || fy != u->world_y) {
-                        g_walk_face_on = 1;
-                        g_walk_face = tak_atan2f((float)(fx - u->world_x),
-                                                 -(float)(fy - u->world_y));
-                    }
-                }
+                /* Its weapons stay on the target as it flies (legacy:30223-30253).
+                 * It faces its way, seen in the original against the reading of
+                 * legacy:241346-241351 (D-039). */
                 int arrived = walk_tick(u, def, goal_x, goal_y);
-                g_walk_face_on = 0;
-                if (hovering && target_in_range) unit_fire_tick(u, i, def);
-                if (arrived) {
-                    u->velocity = 0; u->cur_speed_ppt = 0.0f;
+                flyer_keep_height(u, def);
+                /* The weapon stays on its target through the walk, and
+                 * fires when the walk happens to face it
+                 * (legacy:249255-249310, legacy:249328-249338). */
+                if (((hovering || relocating) && target_in_range) || passing)
+                    unit_fire_tick(u, i, def);
+                if (arrived && relocating) {
+                    chase_walk_ends(u);
+                    unit_clear_path(u);
+                } else if (arrived) {
+                    /* Over a queued point a flyer goes on at the speed it
+                     * has, through the tick and without its move's hold. */
+                    float corner_next;
+                    int corner_on = !air_leg_on &&
+                                    flyer_corner(u, u->cmd_x, u->cmd_y, &corner_next) >= 0.0f;
+                    if (!corner_on) {
+                        u->velocity = 0; u->cur_speed_ppt = 0.0f;
+                    } else {
+                        flyer_coast(u);
+                        flyer_keep_height(u, def);
+                    }
                     if (air_leg_on) {
                         /* An air leg is no part of the order. */
                     } else if (u->cmd_kind == UNIT_CMD_MOVE && u->air_hold &&
-                               u->air_band) {
+                               u->air_band && !corner_on) {
                         /* A flyer's move waits out its frames there. */
                     } else if (u->cmd_kind == UNIT_CMD_MOVE) {
                         u->cmd_kind = UNIT_CMD_NONE;
@@ -15431,6 +19682,19 @@ static void Units_TickCombat(void) {
                         u->move_paced = 0;
                         if (u->face_mode == UNIT_FACE_ARRIVE)
                             u->face_mode = UNIT_FACE_HOLD;
+                        if (corner_on) unit_next_leg(u, i);
+                    } else if (u->cmd_kind == UNIT_CMD_BUILD &&
+                               u->build_target < 0 &&
+                               (!builder_in_reach(u, def, u->build_def,
+                                                  u->cmd_x, u->cmd_y) ||
+                                builder_on_site(u, def, u->build_def, u->cmd_x,
+                                                u->cmd_y, u->build_facing))) {
+                        /* The walk is over and it cannot work from here. Out
+                         * of reach the original drops the order
+                         * (legacy:12063-12070), still on the site is ours. */
+                        TAK_AI_NotifyGiveUp(i);
+                        u->cmd_kind = UNIT_CMD_NONE;
+                        unit_clear_path(u);
                     } else if (u->cmd_kind == UNIT_CMD_UNLOAD) {
                         unit_unload_arrived(u, def);
                     } else if (u->cmd_kind == UNIT_CMD_LOAD &&
@@ -15451,32 +19715,7 @@ static void Units_TickCombat(void) {
                          * reverse the route (legacy keeps the standing
                          * patrol order untouched while the sub-order
                          * runs, legacy:11565). */
-                        int32_t next_x = u->patrol_x;
-                        int32_t next_y = u->patrol_y;
-                        if (u->leg_count > 0 &&
-                            u->legs[0].kind == UNIT_LEG_PATROL) {
-                            /* Shift gave it more points: on to the
-                             * next, and the one it came from goes
-                             * round to the back of the route, which
-                             * is the patrol points at the head of the
-                             * queue and nothing queued after them. */
-                            int run = 1;
-                            while (run < u->leg_count &&
-                                   u->legs[run].kind == UNIT_LEG_PATROL) run++;
-                            UnitMoveLeg back = u->legs[0];
-                            next_x = back.x;
-                            next_y = back.y;
-                            for (int k = 1; k < run; k++)
-                                u->legs[k - 1] = u->legs[k];
-                            back.x = u->patrol_x;
-                            back.y = u->patrol_y;
-                            u->legs[run - 1] = back;
-                        }
-                        u->patrol_x = u->cmd_x;
-                        u->patrol_y = u->cmd_y;
-                        u->cmd_x = next_x;
-                        u->cmd_y = next_y;
-                        unit_clear_path(u);
+                        patrol_next_leg(u);
                     }
                     /* Don't clear target — combat will pick up on next
                      * tick when we transition to ATTACKING in range.
@@ -15506,11 +19745,10 @@ static void Units_TickCombat(void) {
                 if (u->cmd_kind == UNIT_CMD_RECLAIM && u->target < 0 &&
                     u->reclaim_tile_x >= 0) {
                     /* Feature sweep. Legacy counts a stored frame count
-                     * down and only then drops the feature record
-                     * (legacy:32318-32320, 32366-32371). We spend the
-                     * feature's hit points at the builder's workertime
-                     * per tick and pay its `energy` back as mana pro
-                     * rata (field parse legacy:127332). */
+                     * down two a step, then whites the feature out
+                     * (legacy:32318-32320, 32366-32371). Grabs give that
+                     * count as the feature's `energy`, whatever the
+                     * builder, paid back pro rata (legacy:127332). */
                     GameWorld *rw = World_Get();
                     int fi = unit_reclaim_feature_idx(u, rw);
                     const FeatureDef *ffd = (fi >= 0)
@@ -15527,12 +19765,11 @@ static void Units_TickCombat(void) {
                     /* Each step of work on a body restarts its rot
                      * countdown, as raising does (legacy:32394). */
                     Features_RefreshDecompose(rw, fi);
-                    float hp_max = (ffd->damage > 0)
-                                 ? (float)ffd->damage : 1.0f;
-                    float worker = (def && def->worker_time > 0.0f)
-                                 ? def->worker_time : 1.0f;
+                    float hp_max = ffd->energy > 0.0f
+                                 ? ffd->energy * FEATURE_SWEEP_TICKS_PER_ENERGY : 1.0f;
                     float prev = u->reclaim_accum;
-                    u->reclaim_accum += worker;
+                    u->reclaim_accum += 1.0f;
+                    sweep_sparkles(u, (int)(u - g_units), def);
                     cloak_hold(u, def, CLOAK_WORK_TICKS);
                     if (u->reclaim_accum > hp_max) u->reclaim_accum = hp_max;
                     if (ffd->energy > 0.0f) {
@@ -15542,7 +19779,7 @@ static void Units_TickCombat(void) {
                             Economy_EarnF(&rw->economy, u->player_id, paid);
                     }
                     if (u->reclaim_accum >= hp_max) {
-                        Features_SweepInstance(rw, fi);
+                        Features_BeginSweep(rw, fi);
                         u->cmd_kind = UNIT_CMD_NONE;
                         u->reclaim_tile_x = -1;
                         u->reclaim_tile_y = -1;
@@ -15600,6 +19837,9 @@ static void Units_TickCombat(void) {
                             }
                         }
                         rt->build_hp_accum += hp_per_tick_f;
+                        /* A mend sparkles in the healer's art (legacy:32675-32676). */
+                        if (rtd && rt->health < hp_max)
+                            build_sparkles(rt, u->target, rtd, def, u, (int)(u - g_units), def);
                         cloak_hold(u, def, CLOAK_WORK_TICKS);
                         int hp_per_tick = (int)floorf(rt->build_hp_accum);
                         if (hp_per_tick > 0) {
@@ -15695,7 +19935,8 @@ static void Units_TickCombat(void) {
                 bt->build_hp_accum += hp_per_tick_f;
                 cloak_hold(u, def, CLOAK_WORK_TICKS);
                 if (btd && bt->under_construction)
-                    build_sparkles(bt, (int)(bt - g_units), btd);
+                    build_sparkles(bt, (int)(bt - g_units), btd, btd, u,
+                                   (int)(u - g_units), def);
                 int hp_per_tick = (int)floorf(bt->build_hp_accum);
                 if (hp_per_tick > 0) {
                     bt->build_hp_accum -= (float)hp_per_tick;
@@ -15731,11 +19972,13 @@ static void Units_TickCombat(void) {
             } break;
 
             case UNIT_ANIM_ATTACKING: {
-                u->velocity = 0; u->cur_speed_ppt = 0.0f;
-                /* Multi-weapon: each slot fires independently when its
-                 * own cooldown is ready. For now we only have target
-                 * info for slot 0 (range tracking); future Phase G
-                 * extends per-weapon target acquisition. */
+                if (g_hover_glide[i]) {
+                    hover_glide(u, def, g_hover_glide[i] == 2, g_hover_bearing[i], g_hover_far[i]);
+                    flyer_keep_height(u, def);
+                } else {
+                    u->velocity = 0; u->cur_speed_ppt = 0.0f;
+                }
+                /* The weapon in hand. The others fire after the switch. */
                 if (target_in_range) unit_fire_tick(u, i, def);
             } break;
 
@@ -15754,11 +19997,13 @@ static void Units_TickCombat(void) {
                 u->velocity = 0; u->cur_speed_ppt = 0.0f;
                 break;
         }
+        unit_slots_fire(u, i, def);
         CMB_MARK(3);
         /* Locomotion signals, both edge-triggered on a cached value the
          * way legacy caches them (legacy:184448, legacy:183171). */
         update_move_rate(u, def, u->heading != heading_at_entry);
         update_turn_direction(u, heading_at_entry);
+        bank_tick(u, i, def, g_turn_left);
         (void)target_d2;
         CMB_MARK(4);
     }
@@ -15944,9 +20189,10 @@ int Units_GateState(int handle) {
     const Unit *u = &g_units[handle];
     if (u->alive != UNIT_ALIVE_ACTIVE) return -1;
     const UnitDef *d = Units_GetDef(u->def_idx);
-    /* The order buttons exist for onoffable defs (legacy:150430-150436);
-     * this API is scoped to gates. */
-    if (!d || !d->is_gate || !d->onoffable) return -1;
+    /* The order buttons exist for every onoffable def, a gate or such as
+     * the Sacred Fire, and light the state it is in (legacy:150430-150436,
+     * legacy:151449-151470). */
+    if (!d || !d->onoffable) return -1;
     return u->cob_activation ? 1 : 0;
 }
 
@@ -15954,9 +20200,40 @@ void Units_SetGateOpen(int handle, int open) {
     if (Units_GateState(handle) < 0) return;
     Unit *u = &g_units[handle];
     gate_issue_order(u, open);
-    /* Legacy re-evaluates on the next brain tick, which would undo a
-     * player's order immediately. Hold it long enough to be visible. */
-    u->gate_hold = GATE_HOLD_TICKS;
+    /* Legacy re-evaluates a gate on the next brain tick, which would undo
+     * a player's order immediately. Hold it long enough to be visible. */
+    if (Units_GetDef(u->def_idx)->is_gate) u->gate_hold = GATE_HOLD_TICKS;
+}
+
+/* The on/off order takes any onoffable unit, a gate or not, and runs its
+ * Activate or Deactivate (legacy:151449-151470, legacy:236390-236406). */
+int Units_OnOffState(int handle) {
+    if (handle < 0 || handle >= g_unit_count) return -1;
+    const Unit *u = &g_units[handle];
+    if (u->alive != UNIT_ALIVE_ACTIVE) return -1;
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!d || !d->onoffable) return -1;
+    return u->cob_activation ? 1 : 0;
+}
+
+void Units_SetOnOff(int handle, int on) {
+    if (Units_OnOffState(handle) < 0) return;
+    if (Units_GateState(handle) >= 0) { Units_SetGateOpen(handle, on); return; }
+    gate_issue_order(&g_units[handle], on);
+}
+
+/* As the original's panel lights the pair: one state when every
+ * switched unit selected agrees, 2 when they differ
+ * (legacy:150430-150436, legacy:150930-150950). */
+int Units_SelectedOnOffState(void) {
+    int state = -1;
+    for (int s = 0; s < g_selection_count; s++) {
+        int st = Units_OnOffState(g_selection[s]);
+        if (st < 0) continue;
+        if (state < 0) state = st;
+        else if (state != st) state = 2;
+    }
+    return state;
 }
 
 int Units_SelectedGateState(void) {
@@ -15992,13 +20269,119 @@ static void magic_death_tick(Unit *u, int i) {
     Cob_EngineFree(u->cob);
     tak_free(u->cob);
     u->cob = NULL;
+    unit_record_ends(u);
     u->alive = UNIT_ALIVE_DEAD;
     fprintf(stderr, "Units_TickEngines: unit %d despawned (whiteout done)\n", i);
 }
 
+/* A repair's applicator (legacy:39540-39580): `amt` build work against
+ * the target's buildtime is that share of its whole health, paid by
+ * `player` at its buildcost, and nothing for a unit already whole. */
+static void unit_heal_paid(int player, Unit *t, float amt) {
+    const UnitDef *td = Units_GetDef(t->def_idx);
+    if (!td || t->health >= t->max_health || amt <= 0.0f) return;
+    float bt = td->buildtime > 0.0f ? td->buildtime : 100.0f;
+    float cost = td->build_cost > 0 ? (float)td->build_cost : bt;
+    GameWorld *w = World_Get();
+    float paid = w ? Economy_SpendAtShare(&w->economy, player, cost * amt / bt) : 0.0f;
+    if (paid <= 0.0f) return;
+    float hp = (float)t->max_health * (paid / cost);
+    /* Past full is paid for and lost. Clamped first, a heal of a god's
+     * worth cannot overflow the fixed point. */
+    float missing = (float)(t->max_health - t->health);
+    if (hp > missing) hp = missing;
+    int64_t acc = (int64_t)t->heal_frac_256 * 256 + (int64_t)(hp * 65536.0f);
+    t->health += (int32_t)(acc >> 16);
+    t->heal_frac_256 = (uint8_t)((acc >> 8) & 0xff);
+    if (t->health > t->max_health) t->health = t->max_health;
+}
+
+/* How strongly an aura reaches a unit `d2` px squared away: its edge
+ * effectiveness at the centre, rising to the whole at its radius
+ * (legacy:237131-237139). */
+static float aura_reach(const UnitAura *a, int64_t d2) {
+    float d = sqrtf((float)d2);
+    return (1.0f - a->edge) * (d / (float)a->radius) + a->edge;
+}
+
+/* `t` is in the aura of `s`: another unit within its radius, on its own
+ * side and allies or, for an aura that affects enemies, on the other
+ * side alone (legacy:220374-220459, legacy:237117-237129). */
+static int aura_takes(const Unit *s, const UnitAura *a, const Unit *t, int64_t *out_d2) {
+    if (t == s || (t->alive != UNIT_ALIVE_ACTIVE && t->alive != UNIT_ALIVE_TRANSPORTED))
+        return 0;
+    int64_t dx = (int64_t)t->world_x - s->world_x, dy = (int64_t)t->world_y - s->world_y;
+    int64_t d2 = dx * dx + dy * dy;
+    /* Hulls hold two ships end on a hull's length apart where the
+     * original's cells let them close, so between ships it reaches from
+     * hull line to hull line (M-012). */
+    const UnitDef *sh = s->alive == UNIT_ALIVE_ACTIVE ? def_hull(s->def_idx) : NULL;
+    const UnitDef *th = sh && t->alive == UNIT_ALIVE_ACTIVE ? def_hull(t->def_idx) : NULL;
+    if (th) {
+        float lim = (float)a->radius + hull_reach(sh) + hull_reach(th);
+        if ((float)d2 < lim * lim) {
+            ShipHull hs, ht;
+            ship_hull_at(sh, s->world_x, s->world_y, s->heading, &hs);
+            ship_hull_at(th, t->world_x, t->world_y, t->heading, &ht);
+            int64_t l2 = (int64_t)ship_hull_d2(&hs, &ht);
+            if (l2 < d2) d2 = l2;
+        }
+    }
+    if (d2 > (int64_t)a->radius * a->radius) return 0;
+    int allied = !unit_players_are_enemies(s->player_id, t->player_id);
+    if (allied == (a->affects_enemy != 0)) return 0;
+    *out_d2 = d2;
+    return 1;
+}
+
+/* Each frame attack and armour start from 1 and each aura in reach scales
+ * them by (adjustment - 1) x reach + 1 (legacy:235814-235890). Once a
+ * second AdjustJoy heals, split over all it reaches (legacy:237192-237228). */
+static void tick_auras(void) {
+    for (int i = 0; i < g_unit_count; i++) {
+        g_units[i].aura_attack = 1.0f;
+        g_units[i].aura_armor = 1.0f;
+    }
+    int joy_frame = (g_sim_tick % 60u) == 0u;
+    for (int i = 0; i < g_unit_count; i++) {
+        const Unit *s = &g_units[i];
+        /* A rider's aura works from aboard (legacy:235853-235876). */
+        if ((s->alive != UNIT_ALIVE_ACTIVE && s->alive != UNIT_ALIVE_TRANSPORTED) ||
+            s->under_construction) continue;
+        const UnitDef *d = Units_GetDef(s->def_idx);
+        if (!d) continue;
+        for (int k = UNIT_AURA_ARMOR; k <= UNIT_AURA_ATTACK; k++) {
+            const UnitAura *a = &d->auras[k];
+            if (a->radius <= 0) continue;
+            for (int j = 0; j < g_unit_count; j++) {
+                Unit *t = &g_units[j];
+                int64_t d2 = 0;
+                if (!aura_takes(s, a, t, &d2)) continue;
+                float v = (a->adjustment - 1.0f) * aura_reach(a, d2) + 1.0f;
+                if (k == UNIT_AURA_ARMOR) t->aura_armor *= v;
+                else t->aura_attack *= v;
+            }
+        }
+        const UnitAura *a = &d->auras[UNIT_AURA_JOY];
+        if (!joy_frame || a->radius <= 0) continue;
+        int count = 0;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int j = 0; j < g_unit_count; j++) {
+                Unit *t = &g_units[j];
+                int64_t d2 = 0;
+                if (t->under_construction || !aura_takes(s, a, t, &d2)) continue;
+                if (pass == 0) count++;
+                else unit_heal_paid(s->player_id, t,
+                                    aura_reach(a, d2) * a->adjustment / (float)count);
+            }
+            if (count == 0) break;
+        }
+    }
+}
+
 void Units_TickEngines(void) {
     g_sim_tick++;
-    g_sound_tick++;
+    Cob_SetTick(g_sim_tick);
     /* Sprint 1: per-tick simulation step.
      *   1. Combat: auto-target + damage + movement.
      *   2. Projectiles: advance + hit-test.
@@ -16006,6 +20389,7 @@ void Units_TickEngines(void) {
     ugrid_rebuild();
     shot_flyers_rebuild();
     ships_rebuild();
+    tick_auras();
     /* Plans per tick. A* is a byte-array walk now (passability bitmap),
      * so this is cheap; keep it generous enough that a large squad
      * order does not queue for long. */
@@ -16014,6 +20398,7 @@ void Units_TickEngines(void) {
     double e0 = eng_now_ms();
     Units_TickCombat();
     if ((g_sim_tick & 1u) == 0) air_traffic_pass();
+    flyers_keep_height();
     double e1 = eng_now_ms();
     tick_projectiles();
     double e2 = eng_now_ms();
@@ -16031,7 +20416,19 @@ void Units_TickEngines(void) {
 
     for (int i = 0; i < g_unit_count; i++) {
         Unit *u = &g_units[i];
-        if ((u->alive != UNIT_ALIVE_ACTIVE && u->alive != UNIT_ALIVE_DYING) || !u->cob) continue;
+        if (u->alive != UNIT_ALIVE_ACTIVE && u->alive != UNIT_ALIVE_DYING) continue;
+        if (!u->cob) {
+            /* A mod's jammer with no script still comes on when built. */
+            const UnitDef *jd = Units_GetDef(u->def_idx);
+            if (jd && jd->activate_when_built &&
+                (jd->radar_jam_distance > 0 || jd->sight_jam_distance > 0) &&
+                !u->under_construction && u->alive == UNIT_ALIVE_ACTIVE &&
+                u->script_ev[UNIT_SCRIPT_EV_ACTIVATE] == 0) {
+                u->cob_activation = 1;
+                unit_start_script(u, "Activate", NULL, 0);
+            }
+            continue;
+        }
         /* activatewhenbuilt: the moment the unit is complete, legacy
          * raises the activation state bit, and that rising edge runs
          * Activate once (legacy:236402). Lodestones raise their crystal
@@ -16080,6 +20477,7 @@ void Units_TickEngines(void) {
             Cob_EngineFree(u->cob);
             tak_free(u->cob);
             u->cob = NULL;
+            unit_record_ends(u);
             u->alive = UNIT_ALIVE_DEAD;
             fprintf(stderr, "Units_TickEngines: unit %d despawned (Killed done)\n", i);
         }
@@ -16091,6 +20489,12 @@ void Units_TickEngines(void) {
         if (wind_heard) wind_world->wind_changed = 0;
         if ((g_sim_tick & 1u) == 0) Features_TickFrame(wind_world);
     }
+    /* The ships again as the tick leaves them: the next tick's orders run
+     * before its own gather, and a world loaded from here reads these. */
+    ships_rebuild();
+    /* What runs before the next pass, a mission's events among it, is
+     * in the next tick. */
+    Cob_SetTick(g_sim_tick + 1u);
     double e4 = eng_now_ms();
     g_eng_prof_ms[2] += e4 - e3;
     g_eng_prof_ms[3] += e3 - e2;
@@ -16114,20 +20518,6 @@ void Units_WarmPathCaches(const GameWorld *w) {
         unit_mobile_footprint(w, d, &fx, &fz);
         TAK_PathCacheWarm(w, mc, d->max_slope, fx, fz);
         TAK_PathCacheWarm(w, mc, d->max_slope, 0, 0);
-    }
-}
-
-void Units_DropAllMeshCaches(void) {
-    proj_model_drop_meshes();
-    corpse_art_drop_meshes();
-    if (!g_defs) return;
-    for (int i = 0; i < g_def_count; i++) {
-        for (int c = 0; c < 12; c++) {
-            if (g_defs[i].mesh_per_color[c]) {
-                Mesh_Free(g_defs[i].mesh_per_color[c]);
-                g_defs[i].mesh_per_color[c] = NULL;
-            }
-        }
     }
 }
 
@@ -16163,6 +20553,7 @@ int Units_DebugSetDefs(const UnitDef *defs, int count) {
          * caller's: a synthetic def has none. */
         g_defs[i].cob_script = NULL;
         g_defs[i].yardmap = NULL;
+        g_defs[i].yard_floats = 0;
         for (int c = 0; c < 12; c++) g_defs[i].mesh_per_color[c] = NULL;
     }
     g_def_cap = count;
@@ -16203,6 +20594,19 @@ int Units_DebugSetDefScript(int def_idx, const uint32_t *code, int words,
     if (d->cob_script) Cob_Free(d->cob_script);
     d->cob_script = cs;
     d->script_launches = (uint8_t)cob_sets_launch_port(cs);
+    d->script_walks = (uint8_t)cob_walks_itself(cs);
+    g_def_gen++;
+    return 0;
+}
+
+int Units_DebugSetDefScriptPieces(int def_idx, const char *const *pieces, int n) {
+    if (def_idx < 0 || def_idx >= g_def_count || !pieces || n <= 0) return -1;
+    CobScript *cs = g_defs[def_idx].cob_script;
+    if (!cs || cs->piece_names) return -1;
+    cs->piece_names = (char **)tak_calloc((size_t)n, sizeof(char *));
+    if (!cs->piece_names) return -1;
+    for (int i = 0; i < n; i++) cs->piece_names[i] = tak_strdup(pieces[i]);
+    cs->num_pieces = (uint16_t)n;
     g_def_gen++;
     return 0;
 }
@@ -16243,6 +20647,7 @@ int Units_DebugSetYardmap(int def_idx, const char *spec) {
     d->yardmap_sacred = 0;
     for (int i = 0; i < d->footprint_x * d->footprint_z; i++)
         if (d->yardmap[i] & TAK_YARD_SACRED) d->yardmap_sacred = 1;
+    d->yard_floats = yard_has_no_ground(d);
     return 0;
 }
 
@@ -16439,7 +20844,8 @@ static void compose_node_xforms_ex(const UnitMesh *m,
      * uses right-handed Euler formulas and the model->world map has
      * det = -1, so rotations conjugate as R(A·n, -θ): negate the
      * angle scale or every TURN plays backwards (BOS oracle table in
-     * docs/digs). MOVE x and z flip as well, see the piece loop. */
+     * docs/notes/2026-09-09-cob-entry-points.md). MOVE x and z flip as
+     * well, see the piece loop. */
     const float ANGLE_TO_RAD = -6.28318530718f / 65536.0f;
     /* COB linear values share the raw 3DO fixed-point space of the
      * mesh offsets (move [-0.6] compiles to -98304; Hip y=1894644):
@@ -16604,8 +21010,7 @@ static int unit_piece_offset(Unit *u, int32_t piece, float *out_dx,
 
 /* Where a weapon fires from: the piece its QueryWeapon script names
  * (legacy:185941-185948). 0 when the unit has no such script or piece. */
-static int unit_weapon_muzzle(Unit *u, int slot, float *out_dx,
-                              float *out_dy, float *out_up) {
+static int unit_weapon_piece(Unit *u, int slot, int32_t *out_piece) {
     if (!u || !u->cob || !u->cob->script) return 0;
     char name[32];
     if (!resolve_weapon_script_name(u, "QueryWeapon", slot, name,
@@ -16614,7 +21019,15 @@ static int unit_weapon_muzzle(Unit *u, int slot, float *out_dx,
     /* Out-arg first, then the weapon index (legacy:185941-185948). */
     int32_t qa[2] = { 0, slot };
     if (Cob_RunScriptSync(u->cob, name, qa, 2) != 0) return 0;
-    return unit_piece_offset(u, qa[0], out_dx, out_dy, out_up);
+    *out_piece = qa[0];
+    return 1;
+}
+
+static int unit_weapon_muzzle(Unit *u, int slot, float *out_dx,
+                              float *out_dy, float *out_up) {
+    int32_t piece = 0;
+    if (!unit_weapon_piece(u, slot, &piece)) return 0;
+    return unit_piece_offset(u, piece, out_dx, out_dy, out_up);
 }
 
 /* How high on a unit a shot aims: its SweetSpot piece, or piece 0 when
@@ -16666,24 +21079,46 @@ static int debug_find_node(const UnitMesh *m, const char *piece_name) {
     return -1;
 }
 
+/* Every TDF in gamedata/damageflames adds the gaf and anim of each of
+ * its smallflame, mediumflame and largeflame sections to that size's
+ * list, an anim with no pictures left out (legacy:202524-202640). */
 static void load_damage_flames(void) {
     if (g_damage_flames_loaded) return;
     g_damage_flames_loaded = 1;
-    for (int i = 0; i < 3; i++) g_damage_flame_sprites[i] = -1;
-    TDFFile *tdf = TDF_Open("gamedata/damageflames/damageflames.tdf");
-    if (!tdf) return;
-    if (TDF_Load(tdf) == 0) {
-        static const char *sections[] = {"smallflame", "mediumflame", "largeflame"};
-        for (int i = 0; i < 3; i++) {
-            if (TDF_PushSection(tdf, sections[i]) != 0) continue;
-            int si = proj_sprite_index(TDF_ReadString(tdf, "gaf", ""),
-                                       TDF_ReadString(tdf, "anim", ""));
-            g_damage_flame_sprites[i] = si;
-            if (si >= 0) g_proj_sprites[si].fx_palette = 1;
-            TDF_PopSection(tdf);
+    for (int i = 0; i < 3; i++) g_damage_flame_anim_count[i] = 0;
+    static const char *sizes[] = {"smallflame", "mediumflame", "largeflame"};
+    char **paths = NULL;
+    int n_paths = 0;
+    if (VFS_ListFiles("gamedata/damageflames/*.tdf", &paths, &n_paths) != 0) return;
+    for (int pi = 0; pi < n_paths; pi++) {
+        TDFFile *tdf = TDF_Open(paths[pi]);
+        tak_free(paths[pi]);
+        if (!tdf) continue;
+        if (TDF_Load(tdf) == 0) {
+            /* One shared section cursor, so the names first, each read
+             * where it stands so a size named twice adds both. */
+            char names[16][40];
+            int n_names = 0;
+            for (const char *sec = TDF_GetFirstSection(tdf); sec && n_names < 16;
+                 sec = TDF_GetNextSection(tdf))
+                snprintf(names[n_names++], sizeof(names[0]), "%s", sec);
+            for (int ni = 0; ni < n_names; ni++) {
+                int size = -1;
+                for (int k = 0; k < 3 && size < 0; k++)
+                    if (strcmp(names[ni], sizes[k]) == 0) size = k;
+                if (size < 0 || g_damage_flame_anim_count[size] >= DAMAGE_FLAME_ANIMS_MAX ||
+                    TDF_PushSectionAt(tdf, ni) != 0) continue;
+                int si = proj_sprite_index(TDF_ReadString(tdf, "gaf", ""),
+                                           TDF_ReadString(tdf, "anim", ""));
+                TDF_PopSection(tdf);
+                if (si < 0 || proj_sprite_frames(si) <= 0) continue;
+                fx_sheet(si, 1);
+                g_damage_flame_anims[size][g_damage_flame_anim_count[size]++] = si;
+            }
         }
+        TDF_Close(tdf);
     }
-    TDF_Close(tdf);
+    tak_free(paths);
 }
 
 static const UnitMesh *damage_flame_mesh(const Unit *u) {
@@ -16720,85 +21155,247 @@ static int damage_flame_position(ProjectileEffect *e, const Unit *u) {
 static void load_smoke_sprites(void) {
     if (g_smoke_loaded) return;
     g_smoke_loaded = 1;
-    /* White smoke is the bigsmoke TAF, black is smoke01 in smoke.gaf
-     * (legacy:161419-161424). */
+    /* White smoke is the bigsmoke TAF, black is smoke01 in smoke.gaf,
+     * steam the steam TAF (legacy:161416-161424). */
     g_smoke_sprites[0] = proj_sprite_index("bigsmoke", "bigsmoke");
     g_smoke_sprites[1] = proj_sprite_index("smoke", "Smoke01");
-    if (g_smoke_sprites[1] >= 0) g_proj_sprites[g_smoke_sprites[1]].fx_palette = 1;
+    g_smoke_sprites[2] = proj_sprite_index("steam", "steam");
+    fx_sheet(g_smoke_sprites[1], 0);
 }
 
-/* Presentation budgets. Dropping a request never changes the script,
- * its random draws, or gameplay state. */
-#define DAMAGE_FLAME_BUDGET  (TAK_MAX_PROJ_EFFECTS / 4)
-#define SMOKE_BUDGET         (TAK_MAX_PROJ_EFFECTS / 8)
+/* A unit keeps at most 40 flames (legacy:215116) and 10 puffs
+ * (legacy:214686). A request past that is dropped without touching the
+ * script, its random draws, or gameplay state. */
+#define UNIT_FLAMES_MAX 40
+#define UNIT_PUFFS_MAX  10
 
+static int unit_effects_live(const Unit *u, int puffs) {
+    int live = 0;
+    for (int i = 0; i < g_proj_effect_count; i++) {
+        const ProjectileEffect *e = &g_proj_effects[i];
+        if (e->alive && (puffs ? e->puff_owner_id : e->damage_owner_id) == u->stable_id)
+            live++;
+    }
+    return live;
+}
+
+/* A damage flame burns 30 ticks whatever its anim, as the original's do
+ * (captures, docs/notes/2026-09-04-rendering-visuals.md). */
+#define DAMAGE_FLAME_TICKS 30
+
+/* A new flame takes one of its size's anims at random
+ * (legacy:202452-202461). */
 static void emit_damage_flame(const Unit *u, int node, int32_t type) {
     ProjectileEffect attachment = {0};
     attachment.damage_node = (int16_t)node;
     if (!damage_flame_position(&attachment, u)) return;
-    int live = 0;
-    for (int i = 0; i < g_proj_effect_count; i++)
-        if (g_proj_effects[i].alive && g_proj_effects[i].damage_owner_id) live++;
-    if (live >= DAMAGE_FLAME_BUDGET) return;
+    if (unit_effects_live(u, 0) >= UNIT_FLAMES_MAX) return;
     load_damage_flames();
-    ProjectileEffect *e = spawn_unit_fx_moving(g_damage_flame_sprites[type - 0x104],
+    int size = (int)(type - 0x104);
+    int n = g_damage_flame_anim_count[size];
+    if (n <= 0) return;
+    ProjectileEffect *e = spawn_unit_fx_moving(g_damage_flame_anims[size][fx_rand(n)],
         attachment.world_x, attachment.world_y, attachment.height, 0);
     if (!e) return;
+    if (e->life_ticks > DAMAGE_FLAME_TICKS) e->life_ticks = DAMAGE_FLAME_TICKS;
     e->owner = (int16_t)(u - g_units);
     e->damage_owner_id = u->stable_id;
     e->damage_node = (int16_t)node;
 }
 
-/* A puff rises a quarter pixel a tick (16.16) over its 10 or 16
- * pictures at 4 ticks each. */
-#define SMOKE_RISE_FP  (65536 / 4)
+/* A puff rises 0x1fdb*4 a frame (legacy:201855), half that a tick, in
+ * 16.16. */
+#define PUFF_RISE_FP  (0x1fdb * 2)
 
-static int is_smoke_sprite(int si) {
-    return g_smoke_loaded &&
-           (si == g_smoke_sprites[0] || si == g_smoke_sprites[1]);
-}
-
-static void emit_smoke(const Unit *u, int node, int32_t type) {
+/* A puff at the piece, its first picture held 8 frames, ending at random
+ * (legacy:201928-201962). White smoke adds, as a burning keep's (a capture). */
+static void emit_puff(const Unit *u, int node, int kind) {
     ProjectileEffect pos = {0};
     pos.damage_node = (int16_t)node;
     if (!damage_flame_position(&pos, u)) return;
+    if (unit_effects_live(u, 1) >= UNIT_PUFFS_MAX) return;
     load_smoke_sprites();
-    int live = 0;
-    for (int i = 0; i < g_proj_effect_count; i++)
-        if (g_proj_effects[i].alive && is_smoke_sprite(g_proj_effects[i].sprite_idx))
-            live++;
-    if (live >= SMOKE_BUDGET) return;
-    int idx = (type == 0x102) ? 1 : 0;
-    ProjectileEffect *e = spawn_unit_fx_moving(g_smoke_sprites[idx],
-        pos.world_x, pos.world_y, pos.height, SMOKE_RISE_FP);
+    int sprite = g_smoke_sprites[kind];
+    int pics = proj_sprite_pics(sprite);
+    int end = fx_rand(pics - 3) + 2;
+    ProjectileEffect *e = spawn_unit_fx_moving(sprite, pos.world_x, pos.world_y,
+                                               pos.height, PUFF_RISE_FP);
     if (!e) return;
+    if (end < 1) end = 1;
+    if (end > pics) end = pics;
     e->owner = (int16_t)(u - g_units);
+    e->puff_owner_id = u->stable_id;
+    e->add = kind == 0;
+    e->stop_fp = INT32_MAX;
+    e->life_ticks = 0;
+    e->pic = 0;
+    e->pic_end = (uint8_t)(end < 255 ? end : 255);
+    e->pic_left = 16;
 }
 
+/* One step of a puff: the wind carries it, 8 times its parts a frame
+ * (legacy:201854-201857), and once its picture has held it takes the
+ * next for a random 4 to 7 frames, gone at its last (legacy:201858-201869). */
+static void tick_puff(ProjectileEffect *e) {
+    const GameWorld *w = World_Get();
+    e->vx_fp = w ? w->wind_x * 4 : 0;
+    e->vy_fp = w ? w->wind_z * 4 : 0;
+    if (e->pic_left > 1) {
+        e->pic_left--;
+        return;
+    }
+    e->pic_left = (uint16_t)(2 * (fx_rand(4) + 4));
+    if (++e->pic >= e->pic_end) e->alive = 0;
+}
+
+/* A wake point's colour at each of its six stages, as the original's
+ * ARGB (legacy:201707, legacy:201746). */
+static const uint32_t k_wake_argb[6] = {
+    0xff29dedeu, 0xff25c2c2u, 0xff1f9d9du, 0xff186d6du, 0xff134c4cu, 0xff0f2f2fu
+};
+/* A unit keeps at most 100 wake points (legacy:214947). */
+#define UNIT_WAKES_MAX 100
+
+static int unit_wakes_live(const Unit *u) {
+    int live = 0;
+    for (int i = 0; i < g_proj_effect_count; i++)
+        if (g_proj_effects[i].alive && g_proj_effects[i].wake_owner_id == u->stable_id)
+            live++;
+    return live;
+}
+
+/* A point of a posed piece in the world, in pixels: across, up, and
+ * down the map, as a flame's node is placed. */
+static void piece_point_world(const Unit *u, const NodeXform *x, const float v[3],
+                              float out[3]) {
+    float p0 = x->rot[0] * v[0] + x->rot[1] * v[1] + x->rot[2] * v[2] + x->trans[0];
+    float p1 = x->rot[3] * v[0] + x->rot[4] * v[1] + x->rot[5] * v[2] + x->trans[1];
+    float p2 = x->rot[6] * v[0] + x->rot[7] * v[1] + x->rot[8] * v[2] + x->trans[2];
+    float ch = tak_cosf(u->heading), sh = tak_sinf(u->heading);
+    out[0] = (float)u->world_x - (ch * p0 + sh * p2) * UNIT_MODEL_TO_WORLD;
+    out[1] = (float)unit_base_height(World_Get(), u) + p1 * UNIT_MODEL_TO_WORLD;
+    out[2] = (float)u->world_y - (sh * p0 - ch * p2) * UNIT_MODEL_TO_WORLD;
+}
+
+/* Wakes and thrust, types 2 to 5: a point that starts at the piece's
+ * first vertex, or its second for 4 and 5, give or take 3 px each way,
+ * and moves half a pixel a frame toward the other. It holds each of its
+ * six colours 16 frames, or 8 for 3 and 5 (legacy:223617-223628,
+ * legacy:201754-201843, legacy:201731-201750). */
+static void emit_wake(const Unit *u, int node, int32_t type) {
+    NodeXform xf[UNIT_MESH_MAX_NODES];
+    const UnitMesh *m = damage_flame_pose(u, xf);
+    if (!m || node >= m->node_count || m->nodes[node].emit_count < 2) return;
+    if (unit_wakes_live(u) >= UNIT_WAKES_MAX) return;
+    float a[3], b[3];
+    int back = type == 4 || type == 5;
+    piece_point_world(u, &xf[node], m->nodes[node].emit[back ? 1 : 0], a);
+    piece_point_world(u, &xf[node], m->nodes[node].emit[back ? 0 : 1], b);
+    float d[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+    float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (!(len > 0.0f)) return;
+    for (int k = 0; k < 3; k++) a[k] += (float)(fx_rand(7) - 3);
+    ProjectileEffect *e = proj_effect_slot();
+    if (!e) return;
+    /* Half a pixel a frame is a quarter a tick, in 16.16. */
+    float step = 0.25f * 65536.0f / len;
+    int32_t x_fp = (int32_t)floorf(a[0] * 65536.0f);
+    int32_t y_fp = (int32_t)floorf(a[2] * 65536.0f);
+    e->world_x = x_fp >> 16;
+    e->x_acc = x_fp & 0xffff;
+    e->world_y = y_fp >> 16;
+    e->y_acc = y_fp & 0xffff;
+    e->height_fp = (int32_t)floorf(a[1] * 65536.0f);
+    e->height = e->height_fp >> 16;
+    e->vx_fp = (int32_t)(d[0] * step);
+    e->rise = (int32_t)(d[1] * step);
+    e->vy_fp = (int32_t)(d[2] * step);
+    e->sprite_idx = -1;
+    e->owner = (int16_t)(u - g_units);
+    e->wake_owner_id = u->stable_id;
+    e->argb = k_wake_argb[0];
+    e->wake_stage = 0;
+    e->wake_hold = (uint8_t)((type == 2 || type == 4) ? 32 : 16);
+    e->wake_left = e->wake_hold;
+    e->alive = 1;
+}
+
+/* One step of a wake point: it moves, is gone over ground at or above
+ * the sea, and once its colour has held it takes the next, gone after
+ * the sixth (legacy:201685-201712). */
+static void tick_wake(ProjectileEffect *e) {
+    e->x_acc += e->vx_fp; e->world_x += e->x_acc >> 16; e->x_acc &= 0xffff;
+    e->y_acc += e->vy_fp; e->world_y += e->y_acc >> 16; e->y_acc &= 0xffff;
+    e->height_fp += e->rise;
+    e->height = e->height_fp >> 16;
+    const GameWorld *w = World_Get();
+    if (w && Terrain_SampleHeight(w, e->world_x, e->world_y) >= w->water_height) {
+        e->alive = 0;
+        return;
+    }
+    if (--e->wake_left > 0) return;
+    e->wake_left = e->wake_hold;
+    if (++e->wake_stage >= 6) {
+        e->alive = 0;
+        return;
+    }
+    e->argb = k_wake_argb[e->wake_stage];
+}
+
+/* 0x107 plays purpledeath from deathmagic.gaf and 0x108 the pillar of
+ * light once where the piece stands (legacy:223651-223663,
+ * legacy:161490-161496). */
+static void emit_one_shot(const Unit *u, int node, int32_t type) {
+    static int purple = -2, pillar = -2;
+    if (purple == -2) {
+        purple = proj_sprite_index("deathmagic", "purpledeath");
+        fx_sheet(purple, 1);
+    }
+    if (pillar == -2) pillar = proj_sprite_index("pillaroflight", "pillaroflight");
+    ProjectileEffect pos = {0};
+    pos.damage_node = (int16_t)node;
+    if (!damage_flame_position(&pos, u)) return;
+    ProjectileEffect *e = spawn_unit_fx_moving(type == 0x107 ? purple : pillar,
+                                               pos.world_x, pos.world_y, pos.height, 0);
+    if (e) e->owner = (int16_t)(u - g_units);
+}
+
+/* Effects only for a unit the local player can see (legacy:223583,
+ * legacy:206797). Bubbles, 0x103, ask for nothing in the original, and
+ * types 0 and 1, which no shipped script asks for, are not drawn. */
 static void cob_host_emit_sfx(void *user, int node, int32_t type) {
     const Unit *u = (const Unit *)user;
     if (!u || (u->alive != UNIT_ALIVE_ACTIVE && u->alive != UNIT_ALIVE_DYING) ||
         u->under_construction || node < 0 || node >= UNIT_MESH_MAX_NODES) return;
+    if (!unit_visible_to_local_player(World_Get(), u)) return;
+    g_fx_unit_emit = 1;
     if (type >= 0x104 && type <= 0x106) emit_damage_flame(u, node, type);
-    else if (type == 0x101 || type == 0x102) emit_smoke(u, node, type);
+    else if (type == 0x101) emit_puff(u, node, 0);
+    else if (type == 0x102) emit_puff(u, node, 1);
+    else if (type == 0x109) emit_puff(u, node, 2);
+    else if (type == 0x107 || type == 0x108) emit_one_shot(u, node, type);
+    else if (type >= 2 && type <= 5) emit_wake(u, node, type);
+    g_fx_unit_emit = 0;
 }
 
-/* Follow the animated attachment until the emitted animation finishes.
- * Health and flame size belong to the script, not this update. A batch
- * lands in neighbouring slots, so one pose serves a run of them. */
+/* A unit's flames, puffs and wakes go with it (legacy:236203-236218). A
+ * batch lands in neighbouring slots, so one pose serves a run of them. */
 static void tick_attached_flames(void) {
     NodeXform xf[UNIT_MESH_MAX_NODES];
     const UnitMesh *m = NULL;
     uint32_t posed = 0;
     for (int i = 0; i < g_proj_effect_count; i++) {
         ProjectileEffect *e = &g_proj_effects[i];
-        if (!e->alive || !e->damage_owner_id) continue;
+        uint32_t id = e->damage_owner_id ? e->damage_owner_id :
+                      e->puff_owner_id ? e->puff_owner_id : e->wake_owner_id;
+        if (!e->alive || !id) continue;
         const Unit *u = e->owner >= 0 && e->owner < g_unit_count ? &g_units[e->owner] : NULL;
-        if (!u || u->stable_id != e->damage_owner_id ||
+        if (!u || u->stable_id != id ||
             (u->alive != UNIT_ALIVE_ACTIVE && u->alive != UNIT_ALIVE_DYING)) {
             e->alive = 0;
             continue;
         }
+        if (!e->damage_owner_id) continue;
         if (posed != u->stable_id) {
             m = damage_flame_pose(u, xf);
             posed = u->stable_id;
@@ -16914,6 +21511,113 @@ static uint32_t underwater_colour(uint32_t c) {
     return (c & 0xFF000000u) | r | (g << 8) | (b << 16);
 }
 
+/* The light in a posed model's frame: the inverse of the draw's roll,
+ * pitch and mirrored heading applied to the light (tak_tex_atlas.h). */
+static void model_light_in_frame(float heading, float pitch, float roll, float out[3]) {
+    const float n = sqrtf(MODEL_LIGHT_X * MODEL_LIGHT_X + MODEL_LIGHT_Y * MODEL_LIGHT_Y +
+                          MODEL_LIGHT_Z * MODEL_LIGHT_Z);
+    const float lx = MODEL_LIGHT_X / n, ly = MODEL_LIGHT_Y / n, lz = MODEL_LIGHT_Z / n;
+    const float ch = tak_cosf(heading), sh = tak_sinf(heading);
+    const float cp = tak_cosf(pitch),   sp = tak_sinf(pitch);
+    const float cr = tak_cosf(roll),    sr = tak_sinf(roll);
+    const float tx = -ch * lx - sh * lz, ty = ly, tz = -sh * lx + ch * lz;
+    const float uy = cp * ty + sp * tz, uz = -sp * ty + cp * tz;
+    out[0] = cr * tx + sr * uy;
+    out[1] = -sr * tx + cr * uy;
+    out[2] = uz;
+}
+
+/* How a mesh takes the model light: `part` of the way from 15 to the
+ * level its `scale` and `ambient` give. */
+typedef struct FaceLight { float part; int scale, ambient; } FaceLight;
+
+/* All of the light for a building (bmcode 0), UNIT_LIGHT_FACTOR for a
+ * mobile unit, whose shading is painted in, as in the original. */
+static FaceLight face_light(int mobile, int statue) {
+    FaceLight fl = { mobile ? UNIT_LIGHT_FACTOR : 1.0f,
+                     statue ? STATUE_LIGHT_SCALE : MODEL_LIGHT_SCALE,
+                     statue ? STATUE_LIGHT_AMBIENT : MODEL_LIGHT_AMBIENT };
+    return fl;
+}
+
+static FaceLight model_def_light(const UnitDef *d) {
+    return face_light(d && d->bmcode != 0, 0);
+}
+
+/* A stone or ice statue takes the light at its own scale and ambient: the
+ * original's statues reach brighter rows than its buildings. */
+static FaceLight feature_light(const FeatureDef *fd) {
+    return face_light(0, fd && (fd->is_stone || fd->is_frozen));
+}
+
+/* A face's level: the scaled cosine rounded plus the ambient, 15 with
+ * DONT-SHADE (legacy:197710-197791), `part` of the way from 15. */
+static int model_face_level(const float n[3], const float l[3], int shade_off,
+                            const FaceLight *fl) {
+    if (shade_off) return TEX_SHADE_IDENTITY;
+    const float dot = n[0] * l[0] + n[1] * l[1] + n[2] * l[2];
+    int level = (int)floorf(dot * (float)fl->scale + 0.5f) + fl->ambient;
+    if (level < 0) level = 0;
+    if (level > TEX_SHADE_LEVELS - 1) level = TEX_SHADE_LEVELS - 1;
+    if (fl->part < 1.0f)
+        level = TEX_SHADE_IDENTITY +
+                (int)floorf(fl->part * (float)(level - TEX_SHADE_IDENTITY) + 0.5f);
+    return level;
+}
+
+/* Light each face of `m` posed by `xf` into g_lit_color and g_lit_dv, and a
+ * played texture's u shift into g_lit_du. No faces keeps the unlit colours. */
+static void light_mesh_faces(const UnitMesh *m, const NodeXform *xf,
+                             const CobPiece *pieces, int piece_count,
+                             float heading, float pitch, float roll, FaceLight fl) {
+    const int V = m->vert_count;
+    if (!m->faces) {
+        for (int v = 0; v < V; v++) {
+            g_lit_color[v] = m->colors[v];
+            g_lit_dv[v] = 0.0f;
+            g_lit_du[v] = 0.0f;
+            g_lit_row[v] = TEX_SHADE_IDENTITY;
+        }
+        return;
+    }
+    float l[3], node_l[UNIT_MESH_MAX_NODES][3];
+    model_light_in_frame(heading, pitch, roll, l);
+    /* Into each node's frame through its rotation's transpose. */
+    for (int i = 0; i < m->node_count; i++) {
+        const float *r = xf[i].rot;
+        node_l[i][0] = r[0] * l[0] + r[3] * l[1] + r[6] * l[2];
+        node_l[i][1] = r[1] * l[0] + r[4] * l[1] + r[7] * l[2];
+        node_l[i][2] = r[2] * l[0] + r[5] * l[1] + r[8] * l[2];
+    }
+    for (int f = 0; f < m->face_count; f++) {
+        const UnitMeshFace *fc = &m->faces[f];
+        const int shade_off = pieces && fc->node < piece_count && pieces[fc->node].shade_off;
+        const int level = model_face_level(fc->normal, node_l[fc->node], shade_off, &fl);
+        const UnitMeshBatch *b = &m->batches[fc->batch];
+        uint32_t rgb;
+        float dv = 0.0f;
+        int band = 0;
+        if (b->atlas_tex) {
+            const uint32_t g = b->shade.grey[level];
+            rgb = g | (g << 8) | (g << 16);
+            band = b->shade.band[level];
+            dv = TexAtlas_ShadeBandV(&b->shade, level);
+        } else if (m->flat_ramp) {
+            rgb = m->flat_ramp[level * 256 + fc->flat_idx] & 0x00FFFFFFu;
+        } else {
+            rgb = m->colors[fc->first_vert] & 0x00FFFFFFu;
+        }
+        const float du = TexAtlas_AnimU(fc->anim);
+        for (int k = 0; k < fc->vert_count; k++) {
+            const int v = fc->first_vert + k;
+            g_lit_color[v] = (m->colors[v] & 0xFF000000u) | rgb;
+            g_lit_dv[v] = dv;
+            g_lit_du[v] = du;
+            g_lit_row[v] = (uint8_t)(TEX_SHADE_IDENTITY + band);
+        }
+    }
+}
+
 /* Transform one unit's mesh into the scratch buffers at vertex offset
  * `v_off`: per-piece COB transform, heading rotation, projection, plus
  * the per-vertex height key the draw order needs. */
@@ -16931,19 +21635,13 @@ static void transform_unit_verts(const UnitMesh *m, const struct GameWorld *worl
     const float ch = tak_cosf(u->heading);
     const float sh = tak_sinf(u->heading);
     const float cp = tak_cosf(u->pitch), sp = tak_sinf(u->pitch);
-    const float cr = tak_cosf(u->roll),  sr = tak_sinf(u->roll);
+    const float roll = Units_DrawRoll(u);
+    const float cr = tak_cosf(roll),  sr = tak_sinf(roll);
     const int   V  = m->vert_count;
 
     /* A body being built draws opaque or not at all (legacy:197474).
      * A ghost or a cloaked unit draws half see through. */
-    uint32_t alpha_mul = (uint32_t)Units_DrawnAlpha(u);
-    /* The whiteout: the model rasterised as one solid block of white
-     * (legacy:197033-197035) and blended out with the fade
-     * (legacy:211265-211295). */
-    const int whiteout = u->magic_death != 0;
-    if (whiteout) {
-        alpha_mul = alpha_mul * u->magic_death_fade / UNIT_MAGIC_DEATH_TICKS;
-    }
+    const uint32_t alpha_mul = (uint32_t)Units_DrawnAlpha(u);
 
     /* A unit standing below the sea is drawn through the underwater
      * remap wherever it lies under the surface (legacy:197018-197027). */
@@ -16954,6 +21652,9 @@ static void transform_unit_verts(const UnitMesh *m, const struct GameWorld *worl
     /* Per-piece transforms for THIS unit. Animation gives each unit its
      * own piece state, so this is recomputed per unit. */
     compose_node_xforms(m, u->cob ? u->cob->pieces : NULL, g_scratch_node_xform);
+    light_mesh_faces(m, g_scratch_node_xform, u->cob ? u->cob->pieces : NULL,
+                     u->cob ? u->cob->piece_count : 0, u->heading, u->pitch,
+                     Units_DrawRoll(u), model_def_light(Units_GetDef(u->def_idx)));
 
     for (int v = 0; v < V; v++) {
         const NodeXform *x = &g_scratch_node_xform[m->vert_node_idx[v]];
@@ -17004,8 +21705,7 @@ static void transform_unit_verts(const UnitMesh *m, const struct GameWorld *worl
         g_scratch_hkey[i]       = model_height_key(my);
         g_scratch_wet[i]        = (uint8_t)(wet && wy <= sea);
         /* Colour is RGBA8888 little-endian (A in the high byte). */
-        uint32_t c = m->colors[v];
-        if (whiteout) c |= 0x00FFFFFFu;
+        uint32_t c = g_lit_color[v];
         if (alpha_mul != 255) {
             uint32_t a = (c >> 24) & 0xFFu;
             a = (a * alpha_mul) / 255u;
@@ -17013,8 +21713,9 @@ static void transform_unit_verts(const UnitMesh *m, const struct GameWorld *worl
         }
         if (g_scratch_wet[i]) c = underwater_colour(c);
         g_scratch_color[i] = c;
-        g_scratch_uv[2 * i + 0] = m->uvs[2 * v + 0];
-        g_scratch_uv[2 * i + 1] = m->uvs[2 * v + 1];
+        g_scratch_uv[2 * i + 0] = m->uvs[2 * v + 0] + g_lit_du[v];
+        g_scratch_uv[2 * i + 1] = m->uvs[2 * v + 1] + g_lit_dv[v];
+        g_scratch_row[i] = g_lit_row[v];
     }
 }
 
@@ -17090,9 +21791,10 @@ static int tri_depth_at(const TriSort *t, float x, float y, float *out) {
 
 /* The middle of the screen area triangles `p` and `q` share: `p` cut by
  * each of `q`'s edges. 0 when they share less than a pixel. */
-static int tri_overlap_centre(const TriSort *p, const TriSort *q, float *cx, float *cy) {
+static int tri_overlap_centre(const TriSort *p, const TriSort *q, float *cx, float *cy,
+                              float px[9], float py[9], int *pn) {
     const uint16_t pv[3] = { p->i0, p->i1, p->i2 }, qv[3] = { q->i0, q->i1, q->i2 };
-    float px[9], py[9], tx[9], ty[9];
+    float tx[9], ty[9];
     int n = 3;
     for (int k = 0; k < 3; k++) {
         px[k] = g_scratch_xy[2 * pv[k]];
@@ -17134,18 +21836,35 @@ static int tri_overlap_centre(const TriSort *p, const TriSort *q, float *cx, flo
     if (fabsf(ar) < 2.0f) return 0;
     *cx = sx / (3.0f * ar);
     *cy = sy / (3.0f * ar);
+    *pn = n;
     return 1;
 }
 
-/* -1 when `p` lies behind `q` where they overlap on screen, 1 when in
- * front, 0 when level there, 2 when they do not overlap. */
+/* Where `p` lies against `q` where they overlap: -1 behind, 1 in front,
+ * at the middle or else at every corner, 2 no overlap. Neither: 0 if
+ * within OV_LEVEL all over the overlap, else 3, crossing. */
+#define OV_LEVEL 4.0f
+/* Past float noise, which reaches about 0.026 on coplanar steep faces. */
+#define OV_APART 0.05f
 static int tri_overlap_side(const TriSort *p, const TriSort *q) {
-    float cx, cy, dp, dq;
-    if (!tri_overlap_centre(p, q, &cx, &cy)) return 2;
+    float cx, cy, dp, dq, px[9], py[9];
+    int pn = 0;
+    if (!tri_overlap_centre(p, q, &cx, &cy, px, py, &pn)) return 2;
     if (!tri_depth_at(p, cx, cy, &dp) || !tri_depth_at(q, cx, cy, &dq)) return 2;
     if (dp < dq - 0.5f) return -1;
     if (dp > dq + 0.5f) return 1;
-    return 0;
+    /* One face above the other at every corner of the overlap is in front
+     * however close, as a per pixel key shows it: cards a fraction apart. */
+    float lo = dp - dq, hi = dp - dq;
+    for (int i = 0; i < pn; i++) {
+        float a, b;
+        if (!tri_depth_at(p, px[i], py[i], &a) || !tri_depth_at(q, px[i], py[i], &b)) return 2;
+        lo = fminf(lo, a - b);
+        hi = fmaxf(hi, a - b);
+    }
+    if (lo > OV_APART) return 1;
+    if (hi < -OV_APART) return -1;
+    return fmaxf(-lo, hi) > OV_LEVEL ? 3 : 0;
 }
 
 /* ── Overlap order ───────────────────────────────────────────────────
@@ -17153,15 +21872,16 @@ static int tri_overlap_side(const TriSort *p, const TriSort *q) {
  * its per pixel height key (legacy:265317). Ordering whole triangles by
  * their tallest key gets that wrong when a tall face stands behind a
  * short one: the Veruna bastion's inner fins painted over its front
- * walls. So for a building, wherever two of its triangles overlap on
- * screen, the one lower at the middle of the overlap goes first, two
- * level there keep the key order, and the rest is free to keep to one
- * texture. A building keeps what it found and works out again only the
- * triangles that moved since, a waving flag or a turning turret.
+ * walls. So for a building or a ship, wherever two of its triangles
+ * overlap on screen, the one lower all over the overlap, else at its
+ * middle, goes first, of two level there the one the original draws
+ * first stays on top as its key test keeps it, and the rest is free to
+ * keep to one texture. A unit keeps what it found and works out again
+ * only the triangles that moved since, a waving flag or a turning turret.
  * Walkers keep the key order: every step moves most of their faces. */
 /* A triangle's id is its second vertex: a 3DO face is a fan over
  * vertices of its own, so no two triangles share it. */
-#define OV_SLOTS 256
+#define OV_SLOTS 512
 #define OV_HIDDEN 1e30f
 typedef struct OverlapMemo {
     const UnitMesh *m;
@@ -17173,13 +21893,26 @@ typedef struct OverlapMemo {
     int       n_edges, cap_edges;
     uint16_t *order;         /* the last order found, triangle ids */
     int       n_order;
+    uint32_t  made;          /* the frame a ship's order was found */
+    uint32_t  pose;          /* and the pose it was found in */
 } OverlapMemo;
 static OverlapMemo g_ov_memo[OV_SLOTS];
 static uint32_t    g_ov_clock;
-/* The unit the run being emitted starts with and its screen anchor,
- * unit -1 for a draw that keeps the key order. */
+/* The memo the unit being ordered keys and its screen anchor, -1 for a
+ * draw that keeps the key order. */
 static int   g_emit_unit = -1;
 static float g_emit_ax, g_emit_ay, g_emit_ah;
+/* A ship's order is its type's for its heading, one of OV_BUCKETS a turn,
+ * kept while the same pieces show and found again after about
+ * OV_SHIP_LIFE frames. Its memo is keyed past the unit handles. */
+#define OV_BUCKETS   64
+#define OV_SHIP_LIFE 60u
+static int      g_emit_bucketed;
+static uint32_t g_emit_pose;
+static uint32_t g_ov_frame;
+/* Where the copy being ordered sits in the scratch buffers. Triangle ids
+ * and the memo are the mesh's own, counted from there. */
+static int      g_ov_voff;
 
 /* Scratch for one ordering: per kept triangle a box (x0, x1, y0, y1,
  * low, high), then the sweep, indegree, heads, heap, output and fill. */
@@ -17203,16 +21936,17 @@ static TriSort *ov_tmp(int n) {
     return g_ov_tmp;
 }
 
+static void ov_memo_clear(OverlapMemo *o) {
+    if (o->rel) tak_free(o->rel);
+    if (o->seen) tak_free(o->seen);
+    if (o->edges) tak_free(o->edges);
+    if (o->order) tak_free(o->order);
+    memset(o, 0, sizeof(*o));
+    o->unit = -1;
+}
+
 static void overlap_order_free(void) {
-    for (int i = 0; i < OV_SLOTS; i++) {
-        OverlapMemo *o = &g_ov_memo[i];
-        if (o->rel) tak_free(o->rel);
-        if (o->seen) tak_free(o->seen);
-        if (o->edges) tak_free(o->edges);
-        if (o->order) tak_free(o->order);
-        memset(o, 0, sizeof(*o));
-        o->unit = -1;
-    }
+    for (int i = 0; i < OV_SLOTS; i++) ov_memo_clear(&g_ov_memo[i]);
     if (g_ov_box) tak_free(g_ov_box);
     if (g_ov_ints) tak_free(g_ov_ints);
     if (g_ov_pos) tak_free(g_ov_pos);
@@ -17307,38 +22041,62 @@ static void ov_test_pair(OverlapMemo *o, int a, int b) {
     if (ba[0] == ba[1] || ba[2] == ba[3] || bb[0] == bb[1] || bb[2] == bb[3]) return;
     int side = tri_overlap_side(&g_ov_tri[a], &g_ov_tri[b]);
     if (side == 2) return;
-    /* Level where they meet: the key order decides, as before. */
-    if (side == 0) side = a < b ? -1 : 1;
-    const int ta = g_ov_tri[a].i1, tb = g_ov_tri[b].i1;
+    /* Nearly level: the original's whole unit keys mostly tie and its
+     * textured fill keeps the first drawn (legacy:265317). Crossing: the
+     * key order. OV_LEVEL is ours, set by measuring against that rule. */
+    if (side == 0) side = g_ov_tri[a].key < g_ov_tri[b].key ? 1 : -1;
+    if (side == 3) side = a < b ? -1 : 1;
+    const int ta = g_ov_tri[a].i1 - g_ov_voff, tb = g_ov_tri[b].i1 - g_ov_voff;
     ov_add_edge(o, side < 0 ? ta : tb, side < 0 ? tb : ta);
 }
 
-/* Reorders the `n` key sorted triangles at `tri`, the run's first unit's
- * faces toward the eye, so none goes out after one it lies behind where
- * they overlap. A cycle, which faces cutting through each other make,
- * falls back to the key order. */
+/* Orders the `n` triangles at `tri`, one unit's, so none goes out after
+ * one it lies behind where they overlap. A cycle, which faces cutting
+ * through each other make, falls back to the key order. */
 static void order_by_overlap(const UnitMesh *m, TriSort *tri, int n) {
-    if (n < 2 || g_emit_unit < 0) return;
+    const int vo = g_ov_voff;
+    if (n < 2) return;
+    OverlapMemo *o = NULL;
     g_ov_tri = tri;
+    if (g_emit_unit < 0) goto key_order;
     if (n > g_ov_cap) {
         if (g_ov_box) tak_free(g_ov_box);
         if (g_ov_ints) tak_free(g_ov_ints);
         g_ov_box = (float *)tak_malloc(sizeof(float) * 6 * (size_t)n);
         g_ov_ints = (int *)tak_malloc(sizeof(int) * 6 * ((size_t)n + 1));
         g_ov_cap = (g_ov_box && g_ov_ints) ? n : 0;
-        if (!g_ov_cap) return;
+        if (!g_ov_cap) goto key_order;
     }
-    if (!ov_tmp(n)) return;
+    if (!ov_tmp(n)) goto key_order;
     if (m->vert_count > g_ov_pos_cap) {
         if (g_ov_pos) tak_free(g_ov_pos);
         if (g_ov_moved) tak_free(g_ov_moved);
         g_ov_pos = (int *)tak_malloc(sizeof(int) * (size_t)m->vert_count);
         g_ov_moved = (uint8_t *)tak_malloc((size_t)m->vert_count);
         g_ov_pos_cap = (g_ov_pos && g_ov_moved) ? m->vert_count : 0;
-        if (!g_ov_pos_cap) return;
+        if (!g_ov_pos_cap) goto key_order;
     }
-    OverlapMemo *o = ov_memo_for(g_emit_unit, m);
-    if (!o) return;
+    o = ov_memo_for(g_emit_unit, m);
+    if (!o) goto key_order;
+    if (g_emit_bucketed) {
+        /* A ship takes its bucket's order while it is fresh and holds
+         * the same triangles and shown pieces, and else finds it whole. */
+        for (int t = 0; t < m->vert_count; t++) g_ov_pos[t] = -1;
+        for (int k = 0; k < n; k++) g_ov_pos[tri[k].i1 - vo] = k;
+        int ok = o->n_order == n && o->pose == g_emit_pose &&
+                 g_ov_frame - o->made < OV_SHIP_LIFE + ((uint32_t)g_emit_unit & 15u);
+        for (int k = 0; ok && k < n; k++) ok = g_ov_pos[o->order[k]] >= 0;
+        if (ok) {
+            for (int k = 0; k < n; k++) g_ov_tmp[k] = tri[g_ov_pos[o->order[k]]];
+            memcpy(tri, g_ov_tmp, sizeof(TriSort) * (size_t)n);
+            return;
+        }
+        for (int v = 0; v < 3 * m->vert_count; v++) o->rel[v] = -OV_HIDDEN;
+        memset(o->seen, 0, (size_t)m->vert_count);
+        o->n_edges = 0;
+        o->made = g_ov_frame;
+        o->pose = g_emit_pose;
+    }
 
     /* What moved since the last look: a vertex off by more than a
      * hundredth of a pixel, or a triangle turning to or from the eye. */
@@ -17348,15 +22106,15 @@ static void order_by_overlap(const UnitMesh *m, TriSort *tri, int n) {
     for (int v = 0; v < V; v++) {
         /* A hidden piece's vertices sit on the screen origin: hiding one
          * counts as a move, staying hidden does not. */
-        if (g_scratch_color[v] == 0) {
+        if (g_scratch_color[vo + v] == 0) {
             vmoved[v] = o->rel[3 * v] != OV_HIDDEN;
             o->rel[3 * v] = OV_HIDDEN;
             moved_v += vmoved[v];
             continue;
         }
-        const float rx = g_scratch_xy[2 * v] - g_emit_ax;
-        const float ry = g_scratch_xy[2 * v + 1] - g_emit_ay;
-        const float rh = g_scratch_wy[v] - g_emit_ah;
+        const float rx = g_scratch_xy[2 * (vo + v)] - g_emit_ax;
+        const float ry = g_scratch_xy[2 * (vo + v) + 1] - g_emit_ay;
+        const float rh = g_scratch_wy[vo + v] - g_emit_ah;
         float *c = &o->rel[3 * v];
         vmoved[v] = fabsf(rx - c[0]) > 0.01f || fabsf(ry - c[1]) > 0.01f || fabsf(rh - c[2]) > 0.01f;
         if (vmoved[v]) { c[0] = rx; c[1] = ry; c[2] = rh; moved_v++; }
@@ -17365,7 +22123,7 @@ static void order_by_overlap(const UnitMesh *m, TriSort *tri, int n) {
     int moved_t = 0;
     for (int k = 0; k < n; k++) {
         const TriSort *tr = &tri[k];
-        g_ov_pos[tr->i1] = k;
+        g_ov_pos[tr->i1 - vo] = k;
     }
     for (int t = 0; t < m->vert_count; t++) {
         const int kept = g_ov_pos[t] >= 0;
@@ -17374,18 +22132,21 @@ static void order_by_overlap(const UnitMesh *m, TriSort *tri, int n) {
     }
     for (int k = 0; k < n; k++) {
         const TriSort *tr = &tri[k];
-        if (moved_v && (vmoved[tr->i0] || vmoved[tr->i1] || vmoved[tr->i2])) g_ov_moved[tr->i1] = 1;
-        if (g_ov_moved[tr->i1]) moved_t++;
+        if (moved_v && (vmoved[tr->i0 - vo] || vmoved[tr->i1 - vo] || vmoved[tr->i2 - vo]))
+            g_ov_moved[tr->i1 - vo] = 1;
+        if (g_ov_moved[tr->i1 - vo]) moved_t++;
     }
     for (int t = 0; t < m->vert_count; t++) if (g_ov_moved[t] && g_ov_pos[t] < 0) moved_t++;
 
-    /* Nothing moved: the same triangles in the same key order, so the
-     * order found last time stands. */
+    /* Nothing moved: the same triangles, so the order found last time
+     * stands. Else the triangles go in key order to be looked at. */
     if (moved_t == 0 && o->n_order == n) {
         for (int k = 0; k < n; k++) g_ov_tmp[k] = tri[g_ov_pos[o->order[k]]];
         memcpy(tri, g_ov_tmp, sizeof(TriSort) * (size_t)n);
         return;
     }
+    qsort(tri, (size_t)n, sizeof(TriSort), tri_cmp_far_first);
+    for (int k = 0; k < n; k++) g_ov_pos[tri[k].i1 - vo] = k;
     o->n_order = 0;
     int *sweep = g_ov_ints, *indeg = sweep + (n + 1), *head = indeg + (n + 1);
     int *heap = head + (n + 1), *out = heap + (n + 1), *fill = out + (n + 1);
@@ -17420,14 +22181,14 @@ static void order_by_overlap(const UnitMesh *m, TriSort *tri, int n) {
                 for (int j = i + 1; j < n; j++) {
                     if (g_ov_box[6 * sweep[j]] >= g_ov_box[6 * sweep[i] + 1]) break;
                     const int a = sweep[i], b = sweep[j];
-                    if (g_ov_moved[tri[a].i1] || g_ov_moved[tri[b].i1])
+                    if (g_ov_moved[tri[a].i1 - vo] || g_ov_moved[tri[b].i1 - vo])
                         ov_test_pair(o, a, b);
                 }
         } else {
             for (int a = 0; a < n; a++) {
-                if (!g_ov_moved[tri[a].i1]) continue;
+                if (!g_ov_moved[tri[a].i1 - vo]) continue;
                 for (int b = 0; b < n; b++) {
-                    if (b == a || (g_ov_moved[tri[b].i1] && b < a)) continue;
+                    if (b == a || (g_ov_moved[tri[b].i1 - vo] && b < a)) continue;
                     ov_test_pair(o, a, b);
                 }
             }
@@ -17497,41 +22258,53 @@ static void order_by_overlap(const UnitMesh *m, TriSort *tri, int n) {
     }
     for (int k = 0; k < n; k++) g_ov_tmp[k] = tri[out[k]];
     memcpy(tri, g_ov_tmp, sizeof(TriSort) * (size_t)n);
-    for (int k = 0; k < n; k++) o->order[k] = tri[k].i1;
+    for (int k = 0; k < n; k++) o->order[k] = (uint16_t)(tri[k].i1 - vo);
     o->n_order = n;
+    return;
+key_order:
+    qsort(tri, (size_t)n, sizeof(TriSort), tri_cmp_far_first);
 }
 
-/* Moves the sorted triangles the first copy shows its back to ahead of
- * the rest, each part in its order. Returns how many went ahead. */
-static int faces_away_first(int n) {
-    if (!ov_tmp(n)) return 0;
-    int away = 0;
-    for (int k = 0; k < n; k++) {
-        const TriSort *t = &g_scratch_tri[k];
-        if (!tri_faces_camera(t->i0, t->i1, t->i2)) g_ov_tmp[away++] = *t;
-    }
-    int w = away;
-    for (int k = 0; k < n; k++) {
-        const TriSort *t = &g_scratch_tri[k];
-        if (tri_faces_camera(t->i0, t->i1, t->i2)) g_ov_tmp[w++] = *t;
-    }
-    memcpy(g_scratch_tri, g_ov_tmp, sizeof(TriSort) * (size_t)n);
-    return away;
+/* A ship: a floater, not a hover, with the naval armour of a hull. A sea
+ * creature's faces move every frame, so it keeps the key order as
+ * walkers do. Our own rule. */
+static int def_is_ship(const UnitDef *d) {
+    return d && d->max_velocity > 0.0f && d->floater && !d->can_hover &&
+           tak_stricmp(d->damage_category, "naval") == 0;
 }
 
-/* Picks the overlap order for the next draw when `handle` is a
- * building, anchored where it stands on screen; the key order else. */
+/* Buildings and ships draw in overlap order. */
+static int unit_overlap_ordered(const Unit *u) {
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    return d && (!(d->max_velocity > 0.0f) || def_is_ship(d));
+}
+
+/* Picks the overlap order for the next draw when `handle` is a building
+ * or a ship, anchored where it stands on screen, else the key order. A
+ * ship's memo is its heading's bucket. */
 static void overlap_order_for(const struct GameWorld *world, int handle) {
     g_emit_unit = -1;
+    g_emit_bucketed = 0;
     if (handle < 0 || handle >= g_unit_count || !world) return;
     const Unit *u = &g_units[handle];
-    const UnitDef *d = Units_GetDef(u->def_idx);
-    if (!d || d->max_velocity > 0.0f) return;
+    if (!unit_overlap_ordered(u)) return;
     g_emit_ah = (float)Terrain_SampleHeight(world, u->world_x, u->world_y) +
                 Units_DrawnAlt(world, u);
     g_emit_ax = (float)(u->world_x - world->cam_x);
     g_emit_ay = (float)(u->world_y - world->cam_y) - g_emit_ah * g_tan_tilt;
     g_emit_unit = handle;
+    if (def_is_ship(Units_GetDef(u->def_idx))) {
+        const float turn = u->heading * (float)OV_BUCKETS / 6.2831853f;
+        const int b = (int)floorf(turn + 0.5f) & (OV_BUCKETS - 1);
+        g_emit_unit = TAK_MAX_UNITS + b;
+        g_emit_bucketed = 1;
+        /* Which of its pieces show, which a bucket's order has to match.
+         * A hidden piece sits at the screen origin and orders nowhere. */
+        uint32_t h = 2166136261u;
+        for (int i = 0; u->cob && i < u->cob->piece_count; i++)
+            h = (h ^ (u->cob->pieces[i].hidden ? 1u : 0u) ^ ((uint32_t)i << 8)) * 16777619u;
+        g_emit_pose = h;
+    }
 }
 
 /* Tall scenery drawn among the units, defined with the features below. */
@@ -17541,12 +22314,11 @@ static int  tall_feature_before(int row);
 static int  unit_draw_row(const Unit *u);
 static void note_drawn_box(const UnitMesh *m, int v_off);
 
-/* Set for the run being emitted when its units are in the whiteout:
- * the triangles go out untextured, one block of the vertex white. */
-static int g_submit_solid_white = 0;
-
 static void submit_intangible_mass(TAK_Platform *plat, const UnitMesh *m,
                                    const Unit *u, const UnitDef *def, int n_verts);
+static void submit_whiteout(TAK_Platform *plat, const UnitMesh *m,
+                            const Unit *u, int n_verts);
+static void silhouette_close(TAK_Platform *plat);
 
 /* A new vertex `t` of the way from `a` to `b`, in colour `c`. */
 static int split_vert(int n, int a, int b, float t, uint32_t c) {
@@ -17554,6 +22326,8 @@ static int split_vert(int n, int a, int b, float t, uint32_t c) {
     g_scratch_xy[2 * n + 1] = g_scratch_xy[2 * a + 1] + t * (g_scratch_xy[2 * b + 1] - g_scratch_xy[2 * a + 1]);
     g_scratch_uv[2 * n + 0] = g_scratch_uv[2 * a + 0] + t * (g_scratch_uv[2 * b + 0] - g_scratch_uv[2 * a + 0]);
     g_scratch_uv[2 * n + 1] = g_scratch_uv[2 * a + 1] + t * (g_scratch_uv[2 * b + 1] - g_scratch_uv[2 * a + 1]);
+    g_scratch_wy[n] = g_scratch_wy[a] + t * (g_scratch_wy[b] - g_scratch_wy[a]);
+    g_scratch_row[n] = g_scratch_row[a];
     g_scratch_color[n] = c;
     return n;
 }
@@ -17593,13 +22367,76 @@ static int emit_tri(int i0, int i1, int i2, int w, int *nv) {
     return w + 9;
 }
 
+static float    *g_cmp_xy, *g_cmp_uv;
+static uint32_t *g_cmp_color;
+static uint16_t *g_cmp_idx;
+static uint32_t *g_cmp_stamp;
+static uint16_t *g_cmp_map;
+static int       g_cmp_vcap, g_cmp_icap;
+static uint32_t  g_cmp_clock;
+
+static void cmp_free(void) {
+    tak_free(g_cmp_xy); tak_free(g_cmp_uv); tak_free(g_cmp_color);
+    tak_free(g_cmp_idx); tak_free(g_cmp_stamp); tak_free(g_cmp_map);
+    g_cmp_xy = g_cmp_uv = NULL; g_cmp_color = NULL; g_cmp_idx = NULL;
+    g_cmp_stamp = NULL; g_cmp_map = NULL;
+    g_cmp_vcap = g_cmp_icap = 0;
+}
+
+/* Draws the `w` indices at g_scratch_idx over the first `nv` scratch
+ * vertices, handing SDL only the ones they use, as it looks over every
+ * vertex a draw is given. */
+static void depth_close(void);
+
+static void draw_used(TAK_Platform *plat, const GPU_Texture *tex, int nv, int w) {
+    depth_close();
+    if (nv > g_cmp_vcap || w > g_cmp_icap) {
+        const int vc = nv > g_cmp_vcap ? nv * 2 : g_cmp_vcap, ic = w > g_cmp_icap ? w * 2 : g_cmp_icap;
+        cmp_free();
+        g_cmp_xy = (float *)tak_malloc(sizeof(float) * 2 * (size_t)vc);
+        g_cmp_uv = (float *)tak_malloc(sizeof(float) * 2 * (size_t)vc);
+        g_cmp_color = (uint32_t *)tak_malloc(sizeof(uint32_t) * (size_t)vc);
+        g_cmp_stamp = (uint32_t *)tak_calloc((size_t)vc, sizeof(uint32_t));
+        g_cmp_map = (uint16_t *)tak_malloc(sizeof(uint16_t) * (size_t)vc);
+        g_cmp_idx = (uint16_t *)tak_malloc(sizeof(uint16_t) * (size_t)ic);
+        if (!g_cmp_xy || !g_cmp_uv || !g_cmp_color || !g_cmp_stamp || !g_cmp_map || !g_cmp_idx) {
+            cmp_free();
+            GPU_DrawGeometryRaw(plat, tex, g_scratch_xy, g_scratch_color, g_scratch_uv,
+                                nv, g_scratch_idx, w);
+            return;
+        }
+        g_cmp_vcap = vc;
+        g_cmp_icap = ic;
+        g_cmp_clock = 0;
+    }
+    if (++g_cmp_clock == 0) {
+        memset(g_cmp_stamp, 0, sizeof(uint32_t) * (size_t)g_cmp_vcap);
+        g_cmp_clock = 1;
+    }
+    int n = 0;
+    for (int i = 0; i < w; i++) {
+        const int v = g_scratch_idx[i];
+        if (g_cmp_stamp[v] != g_cmp_clock) {
+            g_cmp_stamp[v] = g_cmp_clock;
+            g_cmp_map[v] = (uint16_t)n;
+            g_cmp_xy[2 * n] = g_scratch_xy[2 * v];
+            g_cmp_xy[2 * n + 1] = g_scratch_xy[2 * v + 1];
+            g_cmp_uv[2 * n] = g_scratch_uv[2 * v];
+            g_cmp_uv[2 * n + 1] = g_scratch_uv[2 * v + 1];
+            g_cmp_color[n] = g_scratch_color[v];
+            n++;
+        }
+        g_cmp_idx[i] = g_cmp_map[v];
+    }
+    GPU_DrawGeometryRaw(plat, tex, g_cmp_xy, g_cmp_color, g_cmp_uv, n, g_cmp_idx, w);
+}
+
 /* Draw `n_inst` transformed copies of one mesh, sitting at vertex
  * offsets 0, V, 2V and on in the scratch buffers, in one height
  * ordered pass. The first copy's triangles are sorted by height key
  * with the authored order breaking ties (legacy:265317,
- * legacy:197658), a building's then by where they overlap, and every
- * copy reuses that order, so one draw goes out per contiguous same
- * batch stretch and carries every copy.
+ * legacy:197658), and every copy reuses that order, so one draw goes
+ * out per contiguous same batch stretch and carries every copy.
  * Backfaces are tested per copy (legacy:197804), since copies can face
  * different ways. A lone copy is culled up front, which keeps its
  * stretches as long as they can be. */
@@ -17608,10 +22445,6 @@ static void emit_height_ordered(TAK_Platform *plat, const UnitMesh *m,
     const int V = m->vert_count;
     int kept = build_unit_tri_list_ex(m, 0, n_inst == 1);
     if (kept > 1) qsort(g_scratch_tri, kept, sizeof(TriSort), tri_cmp_far_first);
-    /* The first copy's faces away from the eye go first, so the faces
-     * toward it keep the order a lone copy would give them. */
-    const int away = n_inst > 1 && g_emit_unit >= 0 ? faces_away_first(kept) : 0;
-    order_by_overlap(m, g_scratch_tri + away, kept - away);
     int s = 0;
     int nv = total_verts;
     while (s < kept) {
@@ -17628,15 +22461,397 @@ static void emit_height_ordered(TAK_Platform *plat, const UnitMesh *m,
                 w = emit_tri(i0, i1, i2, w, &nv);
             }
         }
-        if (w > 0) {
-            GPU_DrawGeometryRaw(plat,
-                g_submit_solid_white ? NULL
-                    : m->batches[g_scratch_tri[s].batch].atlas_tex,
-                g_scratch_xy, g_scratch_color, g_scratch_uv,
-                nv, g_scratch_idx, w);
-        }
+        if (w > 0)
+            draw_used(plat, m->batches[g_scratch_tri[s].batch].atlas_tex, nv, w);
         s = e;
     }
+}
+
+/* Each copy's own overlap ordered front faces, by local index, end to
+ * end: copy ci's start at g_run_off[ci] and number g_run_n[ci]. */
+static TriSort *g_run_tri;
+static int      g_run_cap;
+static int     *g_run_off, *g_run_n, *g_run_at;
+static int      g_run_copies_cap;
+
+static void run_orders_free(void) {
+    if (g_run_tri) tak_free(g_run_tri);
+    if (g_run_off) tak_free(g_run_off);
+    g_run_tri = NULL;
+    g_run_off = g_run_n = g_run_at = NULL;
+    g_run_cap = g_run_copies_cap = 0;
+}
+
+/* The front faces of the unit transformed at offset v_off, in the order
+ * it draws them, left in g_scratch_tri. Returns how many. */
+static int order_unit_front(const struct GameWorld *world, int handle, const UnitMesh *m,
+                            int v_off) {
+    overlap_order_for(world, handle);
+    /* A ship orders every face, so one order fits its whole bucket. */
+    int kept = build_unit_tri_list_ex(m, v_off, !g_emit_bucketed);
+    g_ov_voff = v_off;
+    order_by_overlap(m, g_scratch_tri, kept);
+    g_ov_voff = 0;
+    int w = 0;
+    for (int k = 0; k < kept; k++) {
+        const TriSort t = g_scratch_tri[k];
+        if (tri_faces_camera(t.i0, t.i1, t.i2)) g_scratch_tri[w++] = t;
+    }
+    g_emit_unit = -1;
+    g_emit_bucketed = 0;
+    return w;
+}
+
+/* Two units of one mesh standing and animated alike draw in one order. */
+static int unit_same_pose(const Unit *a, const Unit *b) {
+    if (a->heading != b->heading || a->pitch != b->pitch ||
+        Units_DrawRoll(a) != Units_DrawRoll(b) ||
+        a->facing != b->facing || !a->cob != !b->cob)
+        return 0;
+    if (!a->cob) return 1;
+    if (a->cob->piece_count != b->cob->piece_count) return 0;
+    for (int i = 0; i < a->cob->piece_count; i++) {
+        const CobPiece *p = &a->cob->pieces[i], *q = &b->cob->pieces[i];
+        if (memcmp(p->rot, q->rot, sizeof p->rot) || memcmp(p->pos, q->pos, sizeof p->pos) ||
+            p->hidden != q->hidden)
+            return 0;
+    }
+    return 1;
+}
+
+/* Finds each building's or ship's order on its own verts, laid out at
+ * offsets 0, V, 2V and on. A copy posed as an earlier one takes its
+ * order. 0 when there is no room. */
+static int find_copy_orders(const struct GameWorld *world, const UnitMesh *m,
+                            const int *units, int n) {
+    const int T = m->tri_count;
+    if ((size_t)n * (size_t)T > (size_t)g_run_cap) {
+        if (g_run_tri) tak_free(g_run_tri);
+        g_run_tri = (TriSort *)tak_malloc(sizeof(TriSort) * (size_t)n * (size_t)T);
+        g_run_cap = g_run_tri ? n * T : 0;
+        if (!g_run_tri) return 0;
+    }
+    if (n > g_run_copies_cap) {
+        if (g_run_off) tak_free(g_run_off);
+        g_run_off = (int *)tak_malloc(sizeof(int) * 3 * (size_t)n);
+        g_run_copies_cap = g_run_off ? n : 0;
+        if (!g_run_off) return 0;
+    }
+    g_run_n = g_run_off + n;
+    g_run_at = g_run_n + n;
+    const int V = m->vert_count;
+    int w = 0;
+    for (int ci = 0; ci < n; ci++) {
+        const Unit *u = &g_units[units[ci]];
+        int twin = -1;
+        for (int cj = ci - 1; cj >= 0 && twin < 0; cj--)
+            if (unit_same_pose(&g_units[units[cj]], u)) twin = cj;
+        g_run_off[ci] = w;
+        if (twin >= 0) {
+            const int shift = (ci - twin) * V;
+            for (int k = 0; k < g_run_n[twin] && w < g_run_cap; k++) {
+                TriSort t = g_run_tri[g_run_off[twin] + k];
+                t.i0 = (uint16_t)(t.i0 + shift);
+                t.i1 = (uint16_t)(t.i1 + shift);
+                t.i2 = (uint16_t)(t.i2 + shift);
+                g_run_tri[w++] = t;
+            }
+        } else {
+            const int kept = order_unit_front(world, units[ci], m, ci * V);
+            for (int k = 0; k < kept && w < g_run_cap; k++) g_run_tri[w++] = g_scratch_tri[k];
+        }
+        g_run_n[ci] = w - g_run_off[ci];
+    }
+    return 1;
+}
+
+/* Draws the copies laid out at offsets 0, V, 2V and on, each in its own
+ * order. A draw takes the texture the most copies go on to next, or the
+ * backmost one's that has waited OV_RUN_WAIT draws, so none lags far. */
+#define OV_RUN_WAIT 2
+static void emit_copy_orders(TAK_Platform *plat, const UnitMesh *m, int n_inst,
+                             int total_verts) {
+    int nv = total_verts;
+    for (int ci = 0; ci < n_inst; ci++) g_run_at[ci] = 0;
+    static uint8_t waited[65536];
+    for (int ci = 0; ci < n_inst; ci++) waited[ci] = 0;
+    for (;;) {
+        int count[UNIT_MESH_MAX_BATCHES] = { 0 };
+        int best = -1, forced = -1;
+        for (int ci = 0; ci < n_inst; ci++) {
+            if (g_run_at[ci] >= g_run_n[ci]) continue;
+            const int b = g_run_tri[g_run_off[ci] + g_run_at[ci]].batch;
+            if (forced < 0 && waited[ci] >= OV_RUN_WAIT) forced = b;
+            if (++count[b] > (best < 0 ? 0 : count[best])) best = b;
+        }
+        if (best < 0) break;
+        if (forced >= 0) best = forced;
+        int w = 0;
+        for (int ci = 0; ci < n_inst; ci++) {
+            if (g_run_at[ci] >= g_run_n[ci]) continue;
+            if (g_run_tri[g_run_off[ci] + g_run_at[ci]].batch != best) {
+                if (waited[ci] < 255) waited[ci]++;
+                continue;
+            }
+            waited[ci] = 0;
+            const TriSort *t = &g_run_tri[g_run_off[ci]];
+            while (g_run_at[ci] < g_run_n[ci] && t[g_run_at[ci]].batch == best) {
+                const TriSort *u = &t[g_run_at[ci]++];
+                w = emit_tri(u->i0, u->i1, u->i2, w, &nv);
+            }
+        }
+        if (w > 0)
+            draw_used(plat, m->batches[best].atlas_tex, nv, w);
+    }
+}
+
+/* ── Depth per model ──────────────────────────────────────────────────
+ * Each model is depth tested in its own slice, later slices nearer: a
+ * unit's own key buffer (legacy:265317), rows between units (legacy:210555). */
+
+/* Model heights one slice holds, in DEPTH_STEPS steps. Ours. */
+#define DEPTH_SPAN  640.0f
+#define DEPTH_STEPS 16384
+
+static float Units_DepthKey(int slot, int slots, float height, float base) {
+    /* Whole steps, so a key is exact in a float whatever the slice; the
+     * first step stays nearer than a cleared buffer. */
+    int k = 1 + (int)floorf((height - base) * ((float)DEPTH_STEPS / DEPTH_SPAN));
+    if (k < 1) k = 1;
+    if (k > DEPTH_STEPS - 1) k = DEPTH_STEPS - 1;
+    if (slots < 1) slots = 1;
+    return (float)(slot * DEPTH_STEPS + k) / (float)(slots * DEPTH_STEPS);
+}
+
+/* Slices of DEPTH_STEPS a buffer of `bits` holds, 0 under 16 bits. */
+static int Units_DepthSlots(int bits) {
+    if (bits < 16) return 0;
+    return 1 << (bits - 14 > 10 ? 10 : bits - 14);
+}
+
+/* Copies the next group of a run takes. A see-through copy goes alone,
+ * so its colour pass lands before the next copy writes depth over it. */
+static int Units_DepthGroupSize(int remaining, int free_slots, int translucent) {
+    int n = translucent ? 1 : remaining;
+    if (n > remaining) n = remaining;
+    if (n > free_slots) n = free_slots;
+    return n;
+}
+
+/* 1 when the GL helper has to be started (again): a cached yes holds only
+ * while the helper is up on this renderer, as the 3D view shuts it down. */
+static int Units_DepthNeedsInit(int state, int gl_ready, int same_renderer) {
+    if (state < 0) return 0;
+    return state == 0 || !gl_ready || !same_renderer;
+}
+
+static int       g_depth_state;     /* 0 untried, 1 on, -1 off for this renderer */
+static uint32_t  g_depth_gen;
+static int       g_depth_open;
+static int       g_depth_slot, g_depth_slots;
+static float    *g_dv;              /* GL3D_CLASSIC_FLOATS a vertex */
+static uint16_t *g_di;
+static uint32_t *g_dstamp;
+static uint16_t *g_dmap;
+static float    *g_dbase;           /* per copy: its lowest point */
+static int      *g_dsplit;          /* per copy: its first cut vertex */
+static int       g_dvcap, g_dicap, g_dccap;
+static uint32_t  g_dclock;
+
+static void depth_free(void) {
+    tak_free(g_dv); tak_free(g_di); tak_free(g_dstamp); tak_free(g_dmap);
+    tak_free(g_dbase); tak_free(g_dsplit);
+    g_dv = NULL; g_di = NULL; g_dstamp = NULL; g_dmap = NULL;
+    g_dbase = NULL; g_dsplit = NULL;
+    g_dvcap = g_dicap = g_dccap = 0;
+    g_dclock = 0;
+}
+
+/* 1 when this renderer draws through GL. TAK_MODEL_DEPTH=0 keeps the
+ * sort, to compare the two. */
+static int depth_ready(TAK_Platform *plat) {
+    if (g_depth_gen != plat->renderer_gen) {
+        g_depth_gen = plat->renderer_gen;
+        g_depth_state = 0;
+    }
+    if (!Units_DepthNeedsInit(g_depth_state, GL3D_Available(),
+                              GL3D_Renderer() == plat->renderer))
+        return g_depth_state > 0;
+    g_depth_state = -1;
+    const char *opt = getenv("TAK_MODEL_DEPTH");
+    if (opt && opt[0] == '0') return 0;
+    SDL_RendererInfo info;
+    if (SDL_GetRendererInfo(plat->renderer, &info) != 0 || !info.name ||
+        strncmp(info.name, "opengl", 6) != 0)
+        return 0;
+    if (GL3D_Init(plat->window, plat->renderer) != 0) return 0;
+    if (GL3D_Renderer() != plat->renderer) return 0;
+    g_depth_state = 1;
+    return 1;
+}
+
+int Units_ModelDepthReady(TAK_Platform *plat) {
+    return plat && plat->renderer && depth_ready(plat);
+}
+
+/* A session never outlives the call that opened it, but for Units_Submit's
+ * runs: an SDL draw or target switch inside one breaks SDL's GL state cache. */
+static void depth_close(void) {
+    if (!g_depth_open) return;
+    GL3D_ClassicEnd();
+    g_depth_open = 0;
+}
+
+/* Opens a session with a free slice, clearing the buffer when none is
+ * left or the frame has not cleared it yet. */
+static int depth_open(TAK_Platform *plat) {
+    if (g_depth_open && g_depth_slot < g_depth_slots) return 0;
+    depth_close();
+    if (!depth_ready(plat)) return -1;
+    const int clear = g_depth_slot == 0 || g_depth_slot >= g_depth_slots;
+    if (GL3D_ClassicBegin(plat->renderer, clear) != 0) {
+        const int bits = GL3D_ClassicDepthBits();
+        if (bits != 0 && bits < 16) g_depth_state = -1;
+        return -1;
+    }
+    g_depth_slots = Units_DepthSlots(GL3D_ClassicDepthBits());
+    if (clear) g_depth_slot = 0;
+    g_depth_open = 1;
+    return 0;
+}
+
+static int depth_grow(int nv, int w, int copies) {
+    if (nv > g_dvcap) {
+        const int cap = nv * 2;
+        float *v = (float *)tak_malloc(sizeof(float) * GL3D_CLASSIC_FLOATS * (size_t)cap);
+        uint32_t *st = (uint32_t *)tak_calloc((size_t)cap, sizeof(uint32_t));
+        uint16_t *mp = (uint16_t *)tak_malloc(sizeof(uint16_t) * (size_t)cap);
+        if (!v || !st || !mp) { tak_free(v); tak_free(st); tak_free(mp); return -1; }
+        tak_free(g_dv); tak_free(g_dstamp); tak_free(g_dmap);
+        g_dv = v; g_dstamp = st; g_dmap = mp;
+        g_dvcap = cap;
+        g_dclock = 0;
+    }
+    if (w > g_dicap) {
+        uint16_t *ix = (uint16_t *)tak_malloc(sizeof(uint16_t) * (size_t)w * 2);
+        if (!ix) return -1;
+        tak_free(g_di);
+        g_di = ix;
+        g_dicap = w * 2;
+    }
+    if (copies + 1 > g_dccap) {
+        float *b = (float *)tak_malloc(sizeof(float) * (size_t)(copies + 1));
+        int *sp = (int *)tak_malloc(sizeof(int) * (size_t)(copies + 1));
+        if (!b || !sp) { tak_free(b); tak_free(sp); return -1; }
+        tak_free(g_dbase); tak_free(g_dsplit);
+        g_dbase = b; g_dsplit = sp;
+        g_dccap = copies + 1;
+    }
+    return 0;
+}
+
+/* Hands GL the `w` indices at g_scratch_idx, each vertex keyed into the
+ * slice of its copy. Copies c0 on sit at vertex offsets c0 * V on; a
+ * cut vertex past `total` belongs to the copy g_dsplit places it in. */
+static void depth_draw(const GPU_Texture *tex, int nv, int w, int total, int V,
+                       int c0, int n, int slot0, GL3D_ClassicPass pass) {
+    if (depth_grow(nv, w, n) != 0) return;
+    if (++g_dclock == 0) {
+        memset(g_dstamp, 0, sizeof(uint32_t) * (size_t)g_dvcap);
+        g_dclock = 1;
+    }
+    int out = 0;
+    for (int i = 0; i < w; i++) {
+        const int v = g_scratch_idx[i];
+        if (g_dstamp[v] != g_dclock) {
+            int ci = 0;
+            if (v < total) ci = v / V - c0;
+            else while (ci + 1 < n && v >= g_dsplit[ci + 1]) ci++;
+            g_dstamp[v] = g_dclock;
+            g_dmap[v] = (uint16_t)out;
+            float *o = &g_dv[GL3D_CLASSIC_FLOATS * out];
+            o[0] = g_scratch_xy[2 * v];
+            o[1] = g_scratch_xy[2 * v + 1];
+            o[2] = Units_DepthKey(slot0 + ci, g_depth_slots, g_scratch_wy[v], g_dbase[ci]);
+            o[3] = g_scratch_uv[2 * v];
+            o[4] = g_scratch_uv[2 * v + 1];
+            const uint32_t c = g_scratch_color[v];
+            for (int q = 0; q < 4; q++) o[5 + q] = (float)((c >> (8 * q)) & 0xFFu) * (1.0f / 255.0f);
+            o[9] = (float)g_scratch_row[v];
+            out++;
+        }
+        g_di[i] = g_dmap[v];
+    }
+    const GL3D_Texture *index = NULL, *ramp = NULL;
+    if (tex) (void)TexAtlas_GpuShade(tex, &index, &ramp);
+    GL3D_ClassicDraw(tex ? GPU_TextureSDL(tex) : NULL, index, ramp, g_dv, out, g_di, w, pass);
+}
+
+/* Draws the copies at vertex offsets 0, V, 2V on, each in its own slice;
+ * a see-through one blends once after its depth. -1: nothing drawn. */
+static int emit_depth(TAK_Platform *plat, const UnitMesh *m, int n_inst,
+                      int total_verts, int translucent) {
+    const int V = m->vert_count;
+    for (int c0 = 0; c0 < n_inst;) {
+        if (depth_open(plat) != 0) return c0 == 0 ? -1 : 0;
+        const int n = Units_DepthGroupSize(n_inst - c0, g_depth_slots - g_depth_slot, translucent);
+        if (depth_grow(1, 1, n) != 0) return c0 == 0 ? -1 : 0;
+        for (int ci = 0; ci < n; ci++) {
+            float base = 1e30f;
+            const int off = (c0 + ci) * V;
+            for (int v = 0; v < V; v++)
+                if (g_scratch_color[off + v] && g_scratch_wy[off + v] < base) base = g_scratch_wy[off + v];
+            g_dbase[ci] = base < 1e29f ? base : 0.0f;
+        }
+        const int slot0 = g_depth_slot;
+        g_depth_slot += n;
+        GL3D_ClassicPass pass = translucent ? GL3D_CLASSIC_DEPTH : GL3D_CLASSIC_OPAQUE;
+        for (;;) {
+            for (int b = 0; b < m->batch_count; b++) {
+                const UnitMeshBatch *batch = &m->batches[b];
+                const uint16_t *src = m->indices + batch->first_index;
+                const uint32_t *seq = m->tri_seq ? m->tri_seq + batch->first_index / 3 : NULL;
+                int w = 0, nv = total_verts;
+                for (int ci = 0; ci < n; ci++) {
+                    const int off = (c0 + ci) * V;
+                    g_dsplit[ci] = nv;
+                    /* A tie keeps the first drawn: nodes last to first within
+                     * a batch, as the original walks (legacy:197658, :197944). */
+                    for (int end = batch->index_count / 3; end > 0;) {
+                        int start = 0;
+                        if (seq) {
+                            start = end - 1;
+                            while (start > 0 && (seq[start - 1] >> 12) == (seq[end - 1] >> 12)) start--;
+                        }
+                        for (int t = start; t < end; t++) {
+                            const int i0 = off + src[3 * t], i1 = off + src[3 * t + 1];
+                            const int i2 = off + src[3 * t + 2];
+                            if (!tri_faces_camera(i0, i1, i2)) continue;
+                            w = emit_tri(i0, i1, i2, w, &nv);
+                        }
+                        end = start;
+                    }
+                }
+                g_dsplit[n] = nv;
+                if (w > 0)
+                    depth_draw(batch->atlas_tex, nv, w,
+                               total_verts, V, c0, n, slot0, pass);
+            }
+            if (pass != GL3D_CLASSIC_DEPTH) break;
+            pass = GL3D_CLASSIC_COLOUR;
+        }
+        c0 += n;
+    }
+    return 0;
+}
+
+/* 1 when any unit of the run draws see through. */
+static int run_translucent(const int *units, int n) {
+    for (int i = 0; i < n; i++) {
+        const Unit *u = &g_units[units[i]];
+        if (u->magic_death || Units_DrawnAlpha(u) != 255) return 1;
+    }
+    return 0;
 }
 
 /* Submit a coalesced run: a contiguous slice of g_draw_order in which
@@ -17648,9 +22863,9 @@ static void emit_height_ordered(TAK_Platform *plat, const UnitMesh *m,
  * uint16 indices cap each draw call at 65535 verts, so we sub-chunk
  * the run if N × vert_count exceeds the budget.
  *
- * The triangle order is sorted once per run, from the first unit's
- * transformed verts, and reused for every unit in it. Every unit in a
- * run shares one baked mesh, so one sort covers them all. */
+ * The key order is sorted once per run, from the first unit's
+ * transformed verts, and reused for every unit in it. A building or a
+ * ship takes an overlap order of its own. */
 static void submit_run(TAK_Platform *plat, const struct GameWorld *world,
                        uint16_t def_idx, uint8_t color_idx,
                        const int *unit_indices, int n_units)
@@ -17707,18 +22922,30 @@ static void submit_run(TAK_Platform *plat, const struct GameWorld *world,
          * archer.
          *
          * Every unit in a run shares one baked mesh, so the first
-         * unit's ordering serves the whole run and the coalescing
-         * survives (emit_height_ordered). */
+         * unit's key order serves the whole run and the coalescing
+         * survives (emit_height_ordered). A building or a ship, which a
+         * door open or a turn sets apart, goes in its own overlap order
+         * with its draws shared (emit_copy_orders). */
         const Unit *u0 = &g_units[unit_indices[chunk_start]];
-        g_submit_solid_white = u0->magic_death != 0;
-        overlap_order_for(world, unit_indices[chunk_start]);
-        if (Units_NanoframeBodyShown(u0))
-            emit_height_ordered(plat, m, chunk_n, total_verts);
-        g_emit_unit = -1;
-        g_submit_solid_white = 0;
-        /* A frame is a run of one, so the scratch holds just its verts. */
-        if (u0->under_construction)
+        /* A whiteout or a frame is a run of one, so the scratch holds
+         * just its verts. A run drawn with depth skips the sort. */
+        if (Units_NanoframeBodyShown(u0)) {
+            if (u0->magic_death) {
+                depth_close();
+                submit_whiteout(plat, m, u0, total_verts);
+            } else if (emit_depth(plat, m, chunk_n, total_verts,
+                                  run_translucent(unit_indices + chunk_start, chunk_n)) != 0) {
+                if (unit_overlap_ordered(u0) &&
+                    find_copy_orders(world, m, unit_indices + chunk_start, chunk_n))
+                    emit_copy_orders(plat, m, chunk_n, total_verts);
+                else
+                    emit_height_ordered(plat, m, chunk_n, total_verts);
+            }
+        }
+        if (u0->under_construction) {
+            depth_close();
             submit_intangible_mass(plat, m, u0, def, total_verts);
+        }
     }
 }
 
@@ -17787,11 +23014,13 @@ int Units_DebugSubmitOrder(int handle, const struct GameWorld *world,
     const UnitMesh *m = debug_transform_unit(handle, world);
     if (!m || !out_nodes || max_tris <= 0) return -1;
 
-    int kept = build_unit_tri_list(m, 0);
-    if (kept > 1) qsort(g_scratch_tri, kept, sizeof(TriSort), tri_cmp_far_first);
-    overlap_order_for(world, handle);
-    order_by_overlap(m, g_scratch_tri, kept);
-    g_emit_unit = -1;
+    int kept;
+    if (unit_overlap_ordered(&g_units[handle])) {
+        kept = order_unit_front(world, handle, m, 0);
+    } else {
+        kept = build_unit_tri_list(m, 0);
+        if (kept > 1) qsort(g_scratch_tri, kept, sizeof(TriSort), tri_cmp_far_first);
+    }
     if (kept > max_tris) kept = max_tris;
     for (int t = 0; t < kept; t++) {
         out_nodes[t] = m->vert_node_idx[g_scratch_tri[t].i0];
@@ -17843,11 +23072,13 @@ int Units_DebugOrderMismatch(int handle, const struct GameWorld *world, int *out
     if (out_covered) *out_covered = 0;
     const UnitMesh *m = debug_transform_unit(handle, world);
     if (!m) return -1;
-    int kept = build_unit_tri_list(m, 0);
-    if (kept > 1) qsort(g_scratch_tri, kept, sizeof(TriSort), tri_cmp_far_first);
-    overlap_order_for(world, handle);
-    order_by_overlap(m, g_scratch_tri, kept);
-    g_emit_unit = -1;
+    int kept;
+    if (unit_overlap_ordered(&g_units[handle])) {
+        kept = order_unit_front(world, handle, m, 0);
+    } else {
+        kept = build_unit_tri_list(m, 0);
+        if (kept > 1) qsort(g_scratch_tri, kept, sizeof(TriSort), tri_cmp_far_first);
+    }
     float bx0 = 1e30f, by0 = 1e30f, bx1 = -1e30f, by1 = -1e30f;
     for (int k = 0; k < kept; k++) {
         const uint16_t v[3] = { g_scratch_tri[k].i0, g_scratch_tri[k].i1, g_scratch_tri[k].i2 };
@@ -18188,11 +23419,33 @@ void Units_RenderBuildGhost(TAK_Platform *plat,
                                  world_x, world_y, alpha255, valid, 0);
 }
 
+static void render_build_ghost(TAK_Platform *plat, const struct GameWorld *world,
+                               int def_idx, int color_idx,
+                               int32_t world_x, int32_t world_y,
+                               uint8_t alpha255, int valid, int facing, int snap);
+
 void Units_RenderBuildGhostFacing(TAK_Platform *plat,
                                   const struct GameWorld *world,
                                   int def_idx, int color_idx,
                                   int32_t world_x, int32_t world_y,
                                   uint8_t alpha255, int valid, int facing) {
+    render_build_ghost(plat, world, def_idx, color_idx, world_x, world_y,
+                       alpha255, valid, facing, 1);
+}
+
+void Units_RenderBuildGhostFree(TAK_Platform *plat,
+                                const struct GameWorld *world,
+                                int def_idx, int color_idx,
+                                int32_t world_x, int32_t world_y,
+                                uint8_t alpha255, int valid, int facing) {
+    render_build_ghost(plat, world, def_idx, color_idx, world_x, world_y,
+                       alpha255, valid, facing, 0);
+}
+
+static void render_build_ghost(TAK_Platform *plat, const struct GameWorld *world,
+                               int def_idx, int color_idx,
+                               int32_t world_x, int32_t world_y,
+                               uint8_t alpha255, int valid, int facing, int snap) {
     if (!plat || !plat->renderer || !world) return;
     g_live_renderer_gen = plat->renderer_gen;
     UnitDef *def = (UnitDef *)Units_GetDef(def_idx);
@@ -18207,18 +23460,17 @@ void Units_RenderBuildGhostFacing(TAK_Platform *plat,
     const int V = m->vert_count;
     if (ensure_scratch(V, m->tri_count * 3) != 0) return;
 
-    /* Draw the preview on the cell the build will occupy, with the
-     * terrain lift a live unit gets, so the ghost and the finished
-     * building sit on exactly the same pixels (legacy:184168). */
+    /* A placed or queued ghost sits on the cell the build will occupy
+     * (legacy:184168), the cursor's on the free pointer, as in the original. */
     facing = Units_DefFacing(def_idx, facing);
-    Units_SnapBuildSiteFacing(def_idx, facing, &world_x, &world_y);
+    if (snap) Units_SnapBuildSiteFacing(def_idx, facing, &world_x, &world_y);
     const float cam_x = (float)world->cam_x;
     const float cam_y = (float)world->cam_y;
     const float ta    = g_ta_scale;
     const float tilt  = g_tan_tilt;
     const float ux = (float)world_x;
     const float uz = (float)world_y;
-    const float uh = (float)Terrain_SampleHeight(world, world_x, world_y);
+    const float uh = Units_SiteHeight(world, def_idx, world_x, world_y);
     const float heading = Units_BuildHeadingFacing(def_idx, facing);
     const float ch = tak_cosf(heading), sh = tak_sinf(heading);
     const float y_scale = render_y_scale_for_def(def);
@@ -18233,6 +23485,8 @@ void Units_RenderBuildGhostFacing(TAK_Platform *plat,
     if (deferred) return;
     const CobPiece *gpieces = gcob ? gcob->pieces : NULL;
     compose_node_xforms(m, gpieces, g_scratch_node_xform);
+    light_mesh_faces(m, g_scratch_node_xform, gpieces, gcob ? gcob->piece_count : 0,
+                     heading, 0.0f, 0.0f, model_def_light(def));
 
     /* Per-vertex tint: green-ish if valid, red-ish if blocked, none for
      * a queued building, plus the requested alpha. Multiply with each
@@ -18276,7 +23530,7 @@ void Units_RenderBuildGhostFacing(TAK_Platform *plat,
         g_scratch_hkey[v]       = model_height_key(my);
         /* Blend authored vertex colour with the tint and the ghost
          * alpha. RGB = mix(authored, tint, 0.5); A = authored.A * alpha255. */
-        uint32_t c = m->colors[v];
+        uint32_t c = g_lit_color[v];
         uint32_t cr = (c >>  0) & 0xFFu;
         uint32_t cg = (c >>  8) & 0xFFu;
         uint32_t cb = (c >> 16) & 0xFFu;
@@ -18288,18 +23542,44 @@ void Units_RenderBuildGhostFacing(TAK_Platform *plat,
         }
         ca = (ca * alpha255) / 255u;
         g_scratch_color[v] = cr | (cg << 8) | (cb << 16) | (ca << 24);
-        g_scratch_uv[2 * v + 0] = m->uvs[2 * v + 0];
-        g_scratch_uv[2 * v + 1] = m->uvs[2 * v + 1];
+        g_scratch_uv[2 * v + 0] = m->uvs[2 * v + 0] + g_lit_du[v];
+        g_scratch_uv[2 * v + 1] = m->uvs[2 * v + 1] + g_lit_dv[v];
+        g_scratch_row[v] = g_lit_row[v];
     }
 
-    /* One ordered pass over every triangle, the rule the live submit
-     * uses: back facing tris dropped (legacy:197804), the rest ordered
-     * by height key with the authored order breaking ties
-     * (legacy:265317, legacy:197658), then emitted as contiguous same
-     * batch stretches. Ordering whole batches instead put a tower's
-     * masonry over the crew standing in it. */
-    emit_height_ordered(plat, m, 1, V);
+    /* As a live unit: depth tested on GL, blended once; else by height key,
+     * authored order on ties (legacy:265317, :197658), back faces dropped (:197804). */
+    if (emit_depth(plat, m, 1, V, alpha255 != 255) != 0)
+        emit_height_ordered(plat, m, 1, V);
+    depth_close();
 }
+
+/* Units in this frame's draw order that own far ring particles, which
+ * draw just before them. */
+static uint8_t g_fx_behind_owner[TAK_MAX_UNITS];
+
+static void mark_behind_owners(int n) {
+    static uint8_t drawn[TAK_MAX_UNITS];
+    memset(drawn, 0, sizeof(drawn));
+    memset(g_fx_behind_owner, 0, sizeof(g_fx_behind_owner));
+    for (int k = 0; k < n; k++)
+        if (g_draw_order[k] >= 0 && g_draw_order[k] < TAK_MAX_UNITS)
+            drawn[g_draw_order[k]] = 1;
+    for (int i = 0; i < g_proj_effect_count; i++) {
+        const ProjectileEffect *e = &g_proj_effects[i];
+        if (e->alive && e->behind && e->owner >= 0 && e->owner < TAK_MAX_UNITS &&
+            drawn[e->owner])
+            g_fx_behind_owner[e->owner] = 1;
+    }
+}
+
+static void render_projectile_effects(const struct GameWorld *world,
+                                      TAK_Platform *plat, int owner);
+
+/* The unit draw lays a wall's shadow in its row. */
+static int  unit_shadow_in_row(const Unit *u, const UnitDef *d);
+static void render_unit_shadows(const struct GameWorld *world, TAK_Platform *plat,
+                                const int *order, int n, int in_row);
 
 /* Walk Y-sorted draw order, group consecutive units sharing
  * (def_idx, color_idx) into runs, submit each run as one coalesced
@@ -18310,24 +23590,41 @@ static void Units_Submit(TAK_Platform *plat, const struct GameWorld *world,
                          int n) {
     if (!plat || !plat->renderer || !world) return;
     memset(g_debug_run_size, 0, sizeof(g_debug_run_size));
-    if (n <= 0) return;
-
     collect_tall_features(world);
+    if (n <= 0) {
+        /* A tall whiteout goes down with no walker on screen too. */
+        flush_tall_features(plat, INT_MAX);
+        return;
+    }
+    g_ov_frame++;
+
     int run_start = 0;
     while (run_start < n) {
         const Unit *u0 = &g_units[g_draw_order[run_start]];
+        /* An open whiteout group goes down before anything else draws. */
+        if (!u0->magic_death || tall_feature_before(unit_draw_row(u0)))
+            silhouette_close(plat);
         flush_tall_features(plat, unit_draw_row(u0));
+        const int in_row = unit_shadow_in_row(u0, Units_GetDef(u0->def_idx));
+        if (in_row) {
+            /* A whiteout group must not stay bound under the shadow mask. */
+            silhouette_close(plat);
+            render_unit_shadows(world, plat, g_draw_order + run_start, 1, 1);
+        }
         int run_end = run_start + 1;
-        while (run_end < n) {
+        while (!in_row && run_end < n) {
             const Unit *uk = &g_units[g_draw_order[run_end]];
             /* A tall feature between the two rows goes down between them. */
             if (tall_feature_before(unit_draw_row(uk))) break;
             if (uk->def_idx        != u0->def_idx)        break;
             if (uk->team_color_idx != u0->team_color_idx) break;
-            /* A whiteout draws untextured, so it is its own run. */
-            if ((uk->magic_death != 0) != (u0->magic_death != 0)) break;
+            /* A whiteout fades on its own, so it is a run of one. */
+            if (uk->magic_death || u0->magic_death) break;
             /* A frame being built draws its own mass over its body. */
             if (uk->under_construction || u0->under_construction) break;
+            /* Far ring particles go down just before their unit. */
+            if (g_fx_behind_owner[g_draw_order[run_end]] ||
+                g_fx_behind_owner[g_draw_order[run_start]]) break;
             run_end++;
         }
         int run_len = run_end - run_start;
@@ -18336,11 +23633,18 @@ static void Units_Submit(TAK_Platform *plat, const struct GameWorld *world,
             if (idx >= 0 && idx < TAK_MAX_UNITS)
                 g_debug_run_size[idx] = (uint8_t)(run_len > 255 ? 255 : run_len);
         }
+        if (g_fx_behind_owner[g_draw_order[run_start]]) {
+            silhouette_close(plat);
+            depth_close();
+            render_projectile_effects(world, plat, g_draw_order[run_start]);
+        }
         submit_run(plat, world, u0->def_idx, u0->team_color_idx,
                    g_draw_order + run_start, run_end - run_start);
         run_start = run_end;
     }
+    silhouette_close(plat);
     flush_tall_features(plat, INT_MAX);
+    depth_close();
 }
 
 /* How many units shared the coalesced run this one was drawn in on the
@@ -18407,86 +23711,115 @@ static void render_health_bars(const struct GameWorld *world, TAK_Platform *plat
     }
 }
 
-/* Draw a dashed selection ring at each selected unit's foot.
- * Decomp pattern (the legacy reference ~227938): 8 line segments
- * forming the visible portion of an oval — the gaps between them
- * give the characteristic dashed look. Colour = unit's team_color_idx
- * so a yellow Aramon unit gets a yellow ring, blue Zhon gets blue,
- * matching the legacy screenshots. */
+/* A ring's half axes over its quad's half extents, as captures of the
+ * original's rings measure them. */
+#define SELECT_RING_SCALE 1.2f
+
+/* Round the root's selection quad, or the footprint for a model that
+ * has none, buildings and flyers alike (captures of the original's rings). */
+int Units_SelectionRing(int handle, UnitSelectRing *out) {
+    if (!out || handle < 0 || handle >= g_unit_count) return 0;
+    const Unit *u = &g_units[handle];
+    if (u->alive != 1 || selection_find(handle) < 0) return 0;
+    if (!unit_visible_to_local_player(World_Get(), u)) return 0;
+    /* Loads the def's selection quad on first use. */
+    int lo, hi;
+    def_body_span(u->def_idx, &lo, &hi);
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!d) return 0;
+    float x0, x1, z0, z1;
+    if (d->body_quad_set) {
+        x0 = z0 = 1e30f;
+        x1 = z1 = -1e30f;
+        for (int k = 0; k < 4; k++) {
+            float x = (float)d->body_quad[k][0] * UNIT_MODEL_TO_WORLD;
+            float z = (float)d->body_quad[k][1] * UNIT_MODEL_TO_WORLD;
+            x0 = fminf(x0, x);
+            x1 = fmaxf(x1, x);
+            z0 = fminf(z0, z);
+            z1 = fmaxf(z1, z);
+        }
+    } else {
+        x1 = (float)(d->footprint_x > 0 ? d->footprint_x : 1) * 8.0f;
+        z1 = (float)(d->footprint_z > 0 ? d->footprint_z : 1) * 8.0f;
+        x0 = -x1;
+        z0 = -z1;
+    }
+    out->cx = (x0 + x1) * 0.5f;
+    out->cz = (z0 + z1) * 0.5f;
+    out->hx = (x1 - x0) * 0.5f * SELECT_RING_SCALE;
+    out->hz = (z1 - z0) * 0.5f * SELECT_RING_SCALE;
+    /* The whole model's own tilt, no script piece's, as in the original. */
+    out->pitch = u->pitch;
+    out->roll = u->roll;
+    return 1;
+}
+
+/* Roll, pitch, then heading, as transform_unit_verts. Ground depth goes to
+ * the screen 1:1 and height by the tilt (legacy:197689). */
+void Units_SelectRingPoint(const UnitSelectRing *r, float heading, float t,
+                           float *dx, float *dy) {
+    float mx = r->cx + tak_cosf(t) * r->hx;
+    float mz = r->cz + tak_sinf(t) * r->hz;
+    float cr = tak_cosf(r->roll), sr = tak_sinf(r->roll);
+    float cp = tak_cosf(r->pitch), sp = tak_sinf(r->pitch);
+    float ax = cr * mx, ay = sr * mx;
+    float by = cp * ay - sp * mz;
+    float bz = sp * ay + cp * mz;
+    float ch = tak_cosf(heading), sh = tak_sinf(heading);
+    *dx = -(ch * ax + sh * bz);
+    *dy = -(sh * ax - ch * bz) - by * g_tan_tilt;
+}
+
+/* A selection ring at each selected unit's foot, coloured by health. */
 static void render_selection_rings(const struct GameWorld *world, TAK_Platform *plat) {
     if (g_selection_count == 0) return;
     SDL_Renderer *r = plat->renderer;
     if (!r) return;
 
-    const float tilt = g_tan_tilt;
     for (int s = 0; s < g_selection_count; s++) {
         int h = g_selection[s];
-        if (h < 0 || h >= g_unit_count || g_units[h].alive != 1) continue;
+        UnitSelectRing ring;
+        if (!Units_SelectionRing(h, &ring)) continue;
         const Unit *u = &g_units[h];
-        if (!unit_visible_to_local_player(world, u)) continue;
         const UnitDef *def = Units_GetDef(u->def_idx);
-        /* Tight ring just past the unit's footprint. Reference shots
-         * (image #77 etc) show the ring sitting close to the feet —
-         * roughly the unit's silhouette half-width plus a few pixels. */
-        float radius_x = 20.0f;
-        if (def) {
-            const UnitMesh *m = def->mesh_per_color[u->team_color_idx];
-            if (m) {
-                float ax = m->aabb_max[0] - m->aabb_min[0];
-                float az = m->aabb_max[2] - m->aabb_min[2];
-                float wider = ax > az ? ax : az;
-                radius_x = wider * 0.5f * g_ta_scale + 3.0f;
-            }
-        }
-        const float radius_y = radius_x * tilt;
 
-        /* Ring colour is tied to the unit's HEALTH percentage:
-         *   ≥50% → green, ≥25% → yellow, else red.
-         * Same convention as the floating per-unit health bar; gives
-         * the player at-a-glance status of every selected unit. */
+        /* Red to yellow below half health, yellow to pure green above
+         * (legacy:210961-210969, captures at full health). */
         int max_hp = u->max_health > 0 ? u->max_health : 1;
-        int pct    = u->health * 100 / max_hp;
-        if (pct >= 50) {
-            SDL_SetRenderDrawColor(r,  60, 220,  60, 255);   /* green */
-        } else if (pct >= 25) {
-            SDL_SetRenderDrawColor(r, 230, 200,  40, 255);   /* yellow */
-        } else {
-            SDL_SetRenderDrawColor(r, 230,  40,  30, 255);   /* red */
-        }
+        int ramp = (int)((int64_t)u->health * 510 / max_hp);
+        if (ramp < 0) ramp = 0;
+        if (ramp > 510) ramp = 510;
+        SDL_SetRenderDrawColor(r, (Uint8)(ramp < 255 ? 255 : 510 - ramp),
+                               (Uint8)(ramp < 255 ? ramp : 255), 0, 255);
 
         float fx = (float)(u->world_x - world->cam_x);
         float fy = (float)(u->world_y - world->cam_y)
                  - ((float)Terrain_SampleHeight(world, u->world_x, u->world_y)
-                    + Units_DrawnAlt(world, u)) * tilt;
+                    + Units_DrawnAlt(world, u)) * g_tan_tilt;
 
-        /* Eight dashes = 8 short polyline arcs, each spanning 1/16
-         * of the circle, with 1/16 gaps between. Gives the dashed-oval
-         * silhouette TAK's renderer produces. */
-        /* Draw each dash three times with tiny offsets to fake a
-         * thicker (~3 px) line — SDL2's renderer doesn't expose
-         * line width otherwise. */
-        #define DASHES   8
-        #define DASH_SEG 4
-        static const float thick_dx[3] = { 0.0f, 0.0f,  1.0f };
-        static const float thick_dy[3] = { 0.0f, 1.0f,  0.0f };
-        for (int d = 0; d < DASHES; d++) {
-            float a0 = ((float)d / (float)DASHES) * 6.2831853f;
-            float a1 = a0 + (6.2831853f / (float)(DASHES * 2));
-            for (int pass = 0; pass < 3; pass++) {
-                SDL_FPoint pts[DASH_SEG + 1];
-                for (int i = 0; i <= DASH_SEG; i++) {
-                    float t = (float)i / (float)DASH_SEG;
-                    float a = a0 + (a1 - a0) * t;
-                    pts[i].x = fx + tak_cosf(a) * radius_x + thick_dx[pass];
-                    pts[i].y = fy + tak_sinf(a) * radius_y + thick_dy[pass];
-                }
-                SDL_RenderDrawLinesF(r, pts, DASH_SEG + 1);
-            }
+        /* Twelve chords in two sets of six that turn opposite ways, each
+         * 0xccc long, from the unit's id and the clock, a turn in 4 s
+         * (legacy:211001-211030). Ours is the battle's clock. */
+        float phase = (float)((2u * u->stable_id + g_sim_tick) % 240u)
+                    * (6.2831853f / 240.0f);
+        #define SEL_STEP  (6.2831853f / 6.0f)
+        #define SEL_CHORD (3276.0f * 6.2831853f / 65536.0f)
+        for (int i = 0; i < 6; i++) {
+            float a = phase + (float)i * SEL_STEP;
+            float b = -phase - (float)i * SEL_STEP;
+            float x0, y0, x1, y1;
+            Units_SelectRingPoint(&ring, u->heading, a, &x0, &y0);
+            Units_SelectRingPoint(&ring, u->heading, a - SEL_CHORD, &x1, &y1);
+            SDL_RenderDrawLineF(r, fx + x0, fy + y0, fx + x1, fy + y1);
+            Units_SelectRingPoint(&ring, u->heading, b, &x0, &y0);
+            Units_SelectRingPoint(&ring, u->heading, b + SEL_CHORD, &x1, &y1);
+            SDL_RenderDrawLineF(r, fx + x0, fy + y0, fx + x1, fy + y1);
         }
-        #undef DASHES
-        #undef DASH_SEG
+        #undef SEL_STEP
+        #undef SEL_CHORD
         /* Your own cloaked unit shows how near an enemy may come
-         * (legacy:180534-180536). */
+         * (legacy:180534-180536). Drawn 1:1 as the ring is, inferred. */
         if (def && u->cloaked && u->player_id == g_local_player &&
             def->min_cloak_distance > 0) {
             SDL_FPoint pts[49];
@@ -18494,7 +23827,7 @@ static void render_selection_rings(const struct GameWorld *world, TAK_Platform *
             for (int k = 0; k <= 48; k++) {
                 float a = (float)k / 48.0f * 6.2831853f;
                 pts[k].x = fx + tak_cosf(a) * cr;
-                pts[k].y = fy + tak_sinf(a) * cr * tilt;
+                pts[k].y = fy + tak_sinf(a) * cr;
             }
             SDL_SetRenderDrawColor(r, 255, 255, 255, 255);
             SDL_RenderDrawLinesF(r, pts, 49);
@@ -18541,9 +23874,7 @@ static const UnitMesh *proj_model_mesh(int model_idx, int color_idx) {
         fprintf(stderr, "Projectiles: no model %s\n", path);
         return NULL;
     }
-    GameWorld *world = World_Get();
-    const uint32_t *palette = world ? world->terrain_rgba : NULL;
-    UnitMesh *m = Mesh_Bake(obj, palette, color_idx);
+    UnitMesh *m = Mesh_Bake(obj, flat_ramp(NULL), color_idx);
     Obj3D_Close(obj);
     if (!m) { pm->failed[color_idx] = 1; return NULL; }
     pm->mesh_per_color[color_idx] = m;
@@ -18567,6 +23898,68 @@ typedef struct StaticMeshInstance {
     float heading, pitch, roll;
 } StaticMeshInstance;
 
+/* One instance's verts into the scratch buffers from `v_off`, through
+ * the node transforms in g_scratch_node_xform. */
+static void static_mesh_project(const struct GameWorld *world, const UnitMesh *m,
+                                const StaticMeshInstance *p, FaceLight fl, int v_off)
+{
+    const int V = m->vert_count;
+    const float cam_x = (float)world->cam_x;
+    const float cam_y = (float)world->cam_y;
+    const float ta    = g_ta_scale;
+    const float tilt  = g_tan_tilt;
+    const float ux = p->world_x;
+    const float uz = p->world_y;
+    const float uh = p->height;
+    const float ch = tak_cosf(p->heading), sh = tak_sinf(p->heading);
+    const float cp = tak_cosf(p->pitch),   sp = tak_sinf(p->pitch);
+    const float cr = tak_cosf(p->roll),    sr = tak_sinf(p->roll);
+    light_mesh_faces(m, g_scratch_node_xform, NULL, 0, p->heading, p->pitch, p->roll, fl);
+    for (int v = 0; v < V; v++) {
+        const uint16_t node = m->vert_node_idx[v];
+        const NodeXform *x  = &g_scratch_node_xform[node];
+        const int i = v_off + v;
+        if (x->hidden) {
+            g_scratch_xy[2*i+0] = 0.0f;
+            g_scratch_xy[2*i+1] = 0.0f;
+            g_scratch_wy[i]     = 0.0f;
+            g_scratch_wet[i]    = 0;
+            g_scratch_hkey[i]   = 0.0f;
+            g_scratch_color[i]  = 0;
+            g_scratch_uv[2*i+0] = 0.0f;
+            g_scratch_uv[2*i+1] = 0.0f;
+            continue;
+        }
+        const float lx = m->positions[3*v+0];
+        const float ly = m->positions[3*v+1];
+        const float lz = m->positions[3*v+2];
+        const float mx = x->rot[0]*lx + x->rot[1]*ly + x->rot[2]*lz + x->trans[0];
+        const float my = x->rot[3]*lx + x->rot[4]*ly + x->rot[5]*lz + x->trans[1];
+        const float mz = x->rot[6]*lx + x->rot[7]*ly + x->rot[8]*lz + x->trans[2];
+        /* Roll about the model's forward axis, then pitch the
+         * nose, then the same yaw + handedness mirror the unit
+         * path uses (see submit_run). */
+        const float ax = cr*mx - sr*my;
+        const float ay = sr*mx + cr*my;
+        const float by = cp*ay - sp*mz;
+        const float bz = sp*ay + cp*mz;
+        const float rx = -(ch * ax + sh * bz);
+        const float rz = -(sh * ax - ch * bz);
+        const float wx = ux + rx * ta;
+        const float wy =      by * ta + uh;
+        const float wz = uz + rz * ta;
+        g_scratch_xy[2*i+0] = wx - cam_x;
+        g_scratch_xy[2*i+1] = wz - cam_y - wy * tilt;
+        g_scratch_wy[i]     = wy;
+        g_scratch_wet[i]    = 0;
+        g_scratch_hkey[i]   = model_height_key(by);
+        g_scratch_color[i]  = g_lit_color[v];
+        g_scratch_uv[2*i+0] = m->uvs[2*v+0] + g_lit_du[v];
+        g_scratch_uv[2*i+1] = m->uvs[2*v+1] + g_lit_dv[v];
+        g_scratch_row[i]    = g_lit_row[v];
+    }
+}
+
 /* One merged run: every instance here shares a mesh, so the whole
  * group goes out in one height ordered pass, the same rule the
  * unit path draws by (emit_height_ordered). */
@@ -18577,7 +23970,7 @@ static void submit_static_mesh_run(TAK_Platform *plat,
                                    const struct GameWorld *world,
                                    const UnitMesh *m,
                                    const StaticMeshInstance *inst, int n,
-                                   int all_pieces)
+                                   int all_pieces, FaceLight fl)
 {
     if (!m || m->vert_count == 0 || n <= 0) return;
     const int V = m->vert_count;
@@ -18591,72 +23984,20 @@ static void submit_static_mesh_run(TAK_Platform *plat,
     if (ensure_scratch(V, m->tri_count * 3) != 0) return;
     compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !all_pieces);
 
-    const float cam_x = (float)world->cam_x;
-    const float cam_y = (float)world->cam_y;
-    const float ta    = g_ta_scale;
-    const float tilt  = g_tan_tilt;
-
     for (int start = 0; start < n; start += per_chunk) {
         int cn = n - start;
         if (cn > per_chunk) cn = per_chunk;
         const int total_verts = cn * V;
         if (ensure_scratch(total_verts, cn * m->tri_count * 3) != 0) continue;
 
-        for (int ci = 0; ci < cn; ci++) {
-            const StaticMeshInstance *p = &inst[start + ci];
-            const float ux = p->world_x;
-            const float uz = p->world_y;
-            const float uh = p->height;
-            const float ch = tak_cosf(p->heading), sh = tak_sinf(p->heading);
-            const float cp = tak_cosf(p->pitch),   sp = tak_sinf(p->pitch);
-            const float cr = tak_cosf(p->roll),    sr = tak_sinf(p->roll);
-            const int v_off = ci * V;
-            for (int v = 0; v < V; v++) {
-                const uint16_t node = m->vert_node_idx[v];
-                const NodeXform *x  = &g_scratch_node_xform[node];
-                const int i = v_off + v;
-                if (x->hidden) {
-                    g_scratch_xy[2*i+0] = 0.0f;
-                    g_scratch_xy[2*i+1] = 0.0f;
-                    g_scratch_wy[i]     = 0.0f;
-                    g_scratch_wet[i]    = 0;
-                    g_scratch_hkey[i]   = 0.0f;
-                    g_scratch_color[i]  = 0;
-                    g_scratch_uv[2*i+0] = 0.0f;
-                    g_scratch_uv[2*i+1] = 0.0f;
-                    continue;
-                }
-                const float lx = m->positions[3*v+0];
-                const float ly = m->positions[3*v+1];
-                const float lz = m->positions[3*v+2];
-                const float mx = x->rot[0]*lx + x->rot[1]*ly + x->rot[2]*lz + x->trans[0];
-                const float my = x->rot[3]*lx + x->rot[4]*ly + x->rot[5]*lz + x->trans[1];
-                const float mz = x->rot[6]*lx + x->rot[7]*ly + x->rot[8]*lz + x->trans[2];
-                /* Roll about the model's forward axis, then pitch the
-                 * nose, then the same yaw + handedness mirror the unit
-                 * path uses (see submit_run). */
-                const float ax = cr*mx - sr*my;
-                const float ay = sr*mx + cr*my;
-                const float by = cp*ay - sp*mz;
-                const float bz = sp*ay + cp*mz;
-                const float rx = -(ch * ax + sh * bz);
-                const float rz = -(sh * ax - ch * bz);
-                const float wx = ux + rx * ta;
-                const float wy =      by * ta + uh;
-                const float wz = uz + rz * ta;
-                g_scratch_xy[2*i+0] = wx - cam_x;
-                g_scratch_xy[2*i+1] = wz - cam_y - wy * tilt;
-                g_scratch_wy[i]     = wy;
-                g_scratch_wet[i]    = 0;
-                g_scratch_hkey[i]   = model_height_key(by);
-                g_scratch_color[i]  = m->colors[v];
-                g_scratch_uv[2*i+0] = m->uvs[2*v+0];
-                g_scratch_uv[2*i+1] = m->uvs[2*v+1];
-            }
-        }
+        for (int ci = 0; ci < cn; ci++)
+            static_mesh_project(world, m, &inst[start + ci], fl, ci * V);
 
-        emit_height_ordered(plat, m, cn, total_verts);
+        if (emit_depth(plat, m, cn, total_verts, 0) != 0)
+            emit_height_ordered(plat, m, cn, total_verts);
     }
+    /* Whatever SDL draws next must not land inside the session. */
+    depth_close();
 }
 
 /* Gathered placements for one run. Shared by the projectile and corpse
@@ -18680,7 +24021,7 @@ static void submit_projectile_run(TAK_Platform *plat,
         g_static_inst[i].pitch   = p->pitch;
         g_static_inst[i].roll    = p->roll;
     }
-    submit_static_mesh_run(plat, world, m, g_static_inst, n, 0);
+    submit_static_mesh_run(plat, world, m, g_static_inst, n, 0, model_def_light(NULL));
 }
 
 static void submit_projectile_models(TAK_Platform *plat,
@@ -18803,6 +24144,59 @@ const char *Units_FeaturePaint(const FeatureDef *fd) {
     return paint[0] ? paint : NULL;
 }
 
+/* The brightest level a mesh lit by `fl` reaches: a face square to the light. */
+static int face_light_top(FaceLight fl) {
+    const float n[3] = { 1.0f, 0.0f, 0.0f };
+    return model_face_level(n, n, 0, &fl);
+}
+
+static void note_node_tops(const Obj3DNode *nd, int top) {
+    for (; nd; nd = nd->next_sibling) {
+        for (int p = 0; p < nd->num_primitives; p++)
+            if (nd->primitives[p].texture_name[0])
+                TexAtlas_NoteShadeTop(nd->primitives[p].texture_name, top);
+        note_node_tops(nd->first_child, top);
+    }
+}
+
+static void note_model_tops(const char *object_name, int top) {
+    char obj_lc[TAK_UNITDEF_OBJ_MAX], path[TAK_UNITDEF_OBJ_MAX + 16];
+    lowercase_into(obj_lc, sizeof(obj_lc), object_name);
+    snprintf(path, sizeof(path), "objects3d/%s.3do", obj_lc);
+    Obj3DFile *obj = NULL;
+    if (Obj3D_Load(&obj, path) == 0 && obj) note_node_tops(obj->root, top);
+    Obj3D_Close(obj);
+}
+
+void Units_PlanShadeBands(void) {
+    if (!TexAtlas_ShadePlanWanted()) return;
+    const uint64_t t0 = SDL_GetPerformanceCounter();
+    const int shot_top = face_light_top(model_def_light(NULL));
+    for (int d = 0; d < g_def_count; d++) {
+        const UnitDef *def = &g_defs[d];
+        if (def->objectname[0])
+            note_model_tops(def->objectname, face_light_top(model_def_light(def)));
+        for (int w = 0; w < def->num_weapons + 2; w++) {
+            const int k = w - def->num_weapons;
+            const UnitWeapon *wp = k < 0 ? &def->weapons[w]
+                                 : (def->death_weapon_set >> k) & 1u ? &def->death_weapons[k] : NULL;
+            if (!wp || wp->art_kind != UNIT_WEAPON_ART_MODEL) continue;
+            note_model_tops(wp->art_name, shot_top);
+            if (wp->veteran_art_name[0]) note_model_tops(wp->veteran_art_name, shot_top);
+        }
+    }
+    for (int f = 0; f < Features_GetCount(); f++) {
+        const FeatureDef *fd = Features_GetByIndex(f);
+        if (!fd || !fd->object[0]) continue;
+        const char *paint = Units_FeaturePaint(fd);
+        if (paint) TexAtlas_NoteShadeTop(paint, face_light_top(feature_light(fd)));
+        else note_model_tops(fd->object, face_light_top(feature_light(fd)));
+    }
+    TexAtlas_PlanShades();
+    fprintf(stderr, "Units_PlanShadeBands: %.0f ms%c",
+            (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency(), 10);
+}
+
 static const UnitMesh *corpse_model_mesh(int feat_idx, int color_idx) {
     const FeatureDef *fd = Features_GetByIndex(feat_idx);
     if (!fd || !fd->object[0]) return NULL;
@@ -18832,9 +24226,7 @@ static const UnitMesh *corpse_model_mesh(int feat_idx, int color_idx) {
         fprintf(stderr, "Corpses: no model %s\n", path);
         return NULL;
     }
-    GameWorld *world = World_Get();
-    const uint32_t *palette = world ? world->terrain_rgba : NULL;
-    UnitMesh *m = Mesh_BakePainted(obj, palette, color_idx,
+    UnitMesh *m = Mesh_BakePainted(obj, flat_ramp(NULL), color_idx,
                                    Units_FeaturePaint(fd));
     Obj3D_Close(obj);
     if (!m) { ca->failed[color_idx] = 1; return NULL; }
@@ -18879,8 +24271,7 @@ static void submit_corpse_models(TAK_Platform *plat,
         if (!fd || !fd->object[0]) continue;
         if (mf->world_x < left || mf->world_x > right) continue;
         if (mf->world_y < top  || mf->world_y > bottom) continue;
-        if (Fog_StateAt(world, mf->world_x, mf->world_y) == TAK_FOG_UNEXPLORED)
-            continue;
+        if (!Features_InstanceShown(world, i)) continue;
         int c = (mf->color_idx >= 0 && mf->color_idx <= 11) ? mf->color_idx : 0;
         g_proj_draw[n] = i;
         g_proj_key[n]  = mf->global_idx * 12 + c;
@@ -18915,8 +24306,8 @@ static void submit_corpse_models(TAK_Platform *plat,
             si->roll    = angle16_to_heading(mf->roll);
         }
         if (m && run > 0)
-            submit_static_mesh_run(plat, world, m, g_static_inst, run,
-                                   CORPSE_ALL_PIECES);
+            submit_static_mesh_run(plat, world, m, g_static_inst, run, CORPSE_ALL_PIECES,
+                                   feature_light(Features_GetByIndex(key / 12)));
     }
 }
 
@@ -18975,7 +24366,6 @@ static const uint32_t *proj_sprite_palette(const ProjSpriteArt *ps,
     return world ? world->features_rgba : NULL;
 }
 
-/* Decodes the art once into its strip; 0 with the strip ready. */
 static int proj_sprite_decode(ProjSpriteArt *ps) {
     if (!ps->tried) {
         ps->tried = 1;
@@ -18998,7 +24388,7 @@ static int proj_sprite_decode(ProjSpriteArt *ps) {
             GAF_Close(gaf);
             return -1;
         }
-        int cw = 1, chh = 1;
+        int cw = 1, chh = 1, flag = -1;
         for (int f = 0; f < nf; f++) {
             FrameHeader *fh = NULL;
             pix[f] = NULL;
@@ -19007,6 +24397,8 @@ static int proj_sprite_decode(ProjSpriteArt *ps) {
                 continue;
             pix[f] = is_taf ? TAF_DecodeFrameRGBA(gaf, fh)
                             : GAF_DecodeFrameRGBA(gaf, fh, pal);
+            /* Byte 11 of a frame header, the high byte of its last word. */
+            if (flag < 0) flag = ((uint16_t)fh->subframes >> 8) & 0xff;
             ps->fw[f] = fh->width;
             ps->fh[f] = fh->height;
             ps->ox[f] = fh->offset_x;
@@ -19032,6 +24424,11 @@ static int proj_sprite_decode(ProjSpriteArt *ps) {
             ps->num_frames = nf;
             ps->cell_w     = cw;
             ps->cell_h     = chh;
+            /* A TAF sheet adds when header byte 11 is 0, as in the original.
+             * Paletted fire and magic add too. */
+            ps->add        = is_taf ? flag == 0 : ps->fx_palette && ps->fx_light;
+            ps->alpha      = (!is_taf && ps->fx_palette && !ps->fx_light)
+                           ? FX_PALETTED_ALPHA : 255;
         }
         for (int f = 0; f < nf; f++) if (pix[f]) tak_free(pix[f]);
         tak_free(pix);
@@ -19043,8 +24440,9 @@ static int proj_sprite_decode(ProjSpriteArt *ps) {
     return 0;
 }
 
-static int proj_sprite_ensure(SDL_Renderer *r, int sprite_idx) {
+static int proj_sprite_ensure(TAK_Platform *plat, int sprite_idx) {
     if (sprite_idx < 0 || sprite_idx >= g_proj_sprite_count) return -1;
+    SDL_Renderer *r = plat->renderer;
     ProjSpriteArt *ps = &g_proj_sprites[sprite_idx];
     /* A texture belongs to the renderer that made it and dies with it,
      * so on a renderer swap drop the handle and re-upload from the
@@ -19057,6 +24455,7 @@ static int proj_sprite_ensure(SDL_Renderer *r, int sprite_idx) {
     if (g_live_renderer_gen == 0) return -1;
     if (ps->strip && (ps->owner != r || ps->epoch != g_proj_art_epoch ||
                       ps->owner_gen != g_live_renderer_gen)) {
+        GPU_AbandonTexture(ps->strip);
         ps->strip = NULL;
         ps->owner = NULL;
         ps->owner_gen = 0;
@@ -19065,20 +24464,20 @@ static int proj_sprite_ensure(SDL_Renderer *r, int sprite_idx) {
 
     if (proj_sprite_decode(ps) != 0) return -1;
 
-    SDL_Texture *strip = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32,
-                                           SDL_TEXTUREACCESS_STATIC,
-                                           ps->cell_w * ps->num_frames,
-                                           ps->cell_h);
+    GPU_Texture *strip = GPU_UploadRGBA(plat, ps->pixels,
+                                        ps->cell_w * ps->num_frames, ps->cell_h);
     if (!strip) return -1;
-    SDL_SetTextureBlendMode(strip, SDL_BLENDMODE_BLEND);
-    SDL_UpdateTexture(strip, NULL, ps->pixels,
-                      ps->cell_w * ps->num_frames * 4);
+    GPU_SetTextureBlend(strip, GPU_BLEND_ALPHA);
     ps->strip = strip;
     ps->owner = r;
     ps->owner_gen = g_live_renderer_gen;
     ps->epoch = g_proj_art_epoch;
     return 0;
 }
+
+/* The provisional flash's pictures and the renderer they were made for. */
+static GPU_Texture *g_glow_tex[2];
+static uint32_t     g_glow_gen;
 
 /* Drop every cached strip texture and retire the epoch. Called from
  * Units_ClearInstances, which runs during world teardown with the
@@ -19089,16 +24488,23 @@ static void proj_art_release_textures(void) {
         ProjSpriteArt *ps = &g_proj_sprites[i];
         if (ps->strip && ps->epoch == g_proj_art_epoch &&
             ps->owner_gen == g_live_renderer_gen && g_live_renderer_gen != 0) {
-            SDL_DestroyTexture(ps->strip);
+            SDL_DestroyTexture(GPU_TextureSDL(ps->strip));
         }
+        GPU_AbandonTexture(ps->strip);
         ps->strip = NULL;
         ps->owner = NULL;
         ps->owner_gen = 0;
     }
+    for (int k = 0; k < 2; k++) {
+        if (g_glow_tex[k] && g_glow_gen == g_live_renderer_gen && g_live_renderer_gen != 0)
+            SDL_DestroyTexture(GPU_TextureSDL(g_glow_tex[k]));
+        GPU_AbandonTexture(g_glow_tex[k]);
+        g_glow_tex[k] = NULL;
+    }
     g_proj_art_epoch++;
 }
 
-static void blit_proj_sprite(SDL_Renderer *r, int sprite_idx, int frame,
+static void blit_proj_sprite(TAK_Platform *plat, int sprite_idx, int frame,
                              int sx, int sy) {
     if (sprite_idx < 0 || sprite_idx >= g_proj_sprite_count) return;
     const ProjSpriteArt *ps = &g_proj_sprites[sprite_idx];
@@ -19108,7 +24514,24 @@ static void blit_proj_sprite(SDL_Renderer *r, int sprite_idx, int frame,
     SDL_Rect src = { frame * ps->cell_w, 0, ps->fw[frame], ps->fh[frame] };
     SDL_Rect dst = { sx - ps->ox[frame], sy - ps->oy[frame],
                      ps->fw[frame], ps->fh[frame] };
-    SDL_RenderCopy(r, ps->strip, &src, &dst);
+    GPU_DrawToWindow(plat, ps->strip, &src, &dst);
+}
+
+/* The same about its hot spot at scale16 sixteenths of its size. */
+static void blit_proj_sprite_scaled(TAK_Platform *plat, int sprite_idx, int frame,
+                                    int sx, int sy, int scale16) {
+    if (scale16 <= 0 || scale16 == 16) {
+        blit_proj_sprite(plat, sprite_idx, frame, sx, sy);
+        return;
+    }
+    if (sprite_idx < 0 || sprite_idx >= g_proj_sprite_count) return;
+    const ProjSpriteArt *ps = &g_proj_sprites[sprite_idx];
+    if (!ps->strip || frame < 0 || frame >= ps->num_frames) return;
+    if (ps->fw[frame] <= 0 || ps->fh[frame] <= 0) return;
+    SDL_Rect src = { frame * ps->cell_w, 0, ps->fw[frame], ps->fh[frame] };
+    SDL_Rect dst = { sx - ps->ox[frame] * scale16 / 16, sy - ps->oy[frame] * scale16 / 16,
+                     ps->fw[frame] * scale16 / 16, ps->fh[frame] * scale16 / 16 };
+    GPU_DrawToWindow(plat, ps->strip, &src, &dst);
 }
 
 /* weaponart projectiles. Legacy steps the sequence once per engine
@@ -19116,50 +24539,294 @@ static void blit_proj_sprite(SDL_Renderer *r, int sprite_idx, int frame,
 static void render_projectile_sprites(const struct GameWorld *world,
                                       TAK_Platform *plat) {
     if (!plat || !plat->renderer) return;
-    SDL_Renderer *r = plat->renderer;
     for (int i = 0; i < g_projectile_count; i++) {
         const Projectile *p = &g_projectiles[i];
         if (!p->alive || p->is_beam || p->hidden) continue;
         if (p->art_kind != UNIT_WEAPON_ART_SPRITE || p->art_idx < 0) continue;
         if (!projectile_visible_to_local_player(world, p)) continue;
-        if (proj_sprite_ensure(r, p->art_idx) != 0) continue;
+        if (proj_sprite_ensure(plat, p->art_idx) != 0) continue;
         const ProjSpriteArt *ps = &g_proj_sprites[p->art_idx];
         int frame = ps->num_frames > 1
             ? (int)((p->age_ticks / 2) % (uint16_t)ps->num_frames) : 0;
         int sx = p->world_x - world->cam_x;
         int sy = p->world_y - world->cam_y - (int)(p->height * g_tan_tilt);
-        blit_proj_sprite(r, p->art_idx, frame, sx, sy);
+        /* A shot draws as its sheet does. */
+        int add = ps->add;
+        if (add) GPU_SetTextureBlend(ps->strip, GPU_BLEND_ADD);
+        blit_proj_sprite(plat, p->art_idx, frame, sx, sy);
+        if (add) GPU_SetTextureBlend(ps->strip, GPU_BLEND_ALPHA);
     }
 }
 
-/* explosionclass impact sprites (legacy:245025). */
-static void render_projectile_effects(const struct GameWorld *world,
-                                      TAK_Platform *plat) {
+/* A sparkle fades over the ticks before its height ends it (R-009). */
+#define SPARKLE_FADE_TICKS 16
+
+/* The ticks a sparkle has left, this one counted, see tick_projectiles. */
+static int sparkle_ticks_left(const ProjectileEffect *e) {
+    if (!e->rise) return SPARKLE_FADE_TICKS + 1;
+    const int64_t gap = e->rise > 0 ? (int64_t)e->stop_fp - e->height_fp
+                                    : (int64_t)e->height_fp - e->stop_fp - 1;
+    const int64_t step = e->rise > 0 ? e->rise : -(int64_t)e->rise;
+    return gap < 0 ? 1 : (int)(gap / step) + 2;
+}
+
+/* A sparkle draws added at its art's size (R-009). */
+static void blit_sparkle(TAK_Platform *plat, const ProjSpriteArt *ps,
+                         const ProjectileEffect *e, int frame, int sx, int sy) {
+    const int left = sparkle_ticks_left(e);
+    const int a = left > SPARKLE_FADE_TICKS ? 255 : 255 * left / (SPARKLE_FADE_TICKS + 1);
+    GPU_SetTextureBlend(ps->strip, GPU_BLEND_ADD);
+    GPU_SetTextureMod(ps->strip, 255, 255, 255, (uint8_t)a);
+    blit_proj_sprite(plat, e->sprite_idx, frame, sx, sy);
+    GPU_SetTextureMod(ps->strip, 255, 255, 255, 255);
+    GPU_SetTextureBlend(ps->strip, GPU_BLEND_ALPHA);
+}
+
+/* A damage flame lies over the ground at half strength, letting it
+ * through as the original's do, fitted on a burning ARAKEEP. */
+#define DAMAGE_FLAME_ALPHA 128
+
+/* The flash's white halo bell (0) and a body's flatter bloom (1),
+ * stretched to each. The halo's square is 1.25 of its 10% reach. */
+#define GLOW_TEX 64
+#define GLOW_TEX_REACH 1.25f
+
+static GPU_Texture *glow_texture(TAK_Platform *plat, int which) {
+    if (g_live_renderer_gen == 0) return NULL;
+    if (g_glow_gen != g_live_renderer_gen) {
+        for (int k = 0; k < 2; k++) {
+            GPU_AbandonTexture(g_glow_tex[k]);
+            g_glow_tex[k] = NULL;
+        }
+        g_glow_gen = g_live_renderer_gen;
+    }
+    if (g_glow_tex[which]) return g_glow_tex[which];
+    static uint32_t px[GLOW_TEX * GLOW_TEX];
+    for (int y = 0; y < GLOW_TEX; y++)
+        for (int x = 0; x < GLOW_TEX; x++) {
+            const float fx = ((float)x + 0.5f) / (GLOW_TEX / 2) - 1.0f;
+            const float fy = ((float)y + 0.5f) / (GLOW_TEX / 2) - 1.0f;
+            const float r = sqrtf(fx * fx + fy * fy);
+            float v = 0.0f;
+            const float rr = r * GLOW_TEX_REACH;
+            if (r < 1.0f) v = glow_falloff(which ? rr * rr * rr : rr * rr);
+            const uint32_t a = (uint32_t)(255.0f * v + 0.5f);
+            px[y * GLOW_TEX + x] = (a << 24) | 0x00FFFFFFu;
+        }
+    g_glow_tex[which] = GPU_UploadRGBA(plat, px, GLOW_TEX, GLOW_TEX);
+    if (!g_glow_tex[which]) return NULL;
+    GPU_SetTextureFilter(g_glow_tex[which], 1);
+    GPU_SetTextureBlend(g_glow_tex[which], GPU_BLEND_ALPHA);
+    return g_glow_tex[which];
+}
+
+static void blit_glow(TAK_Platform *plat, const struct GameWorld *world,
+                      const ProjectileEffect *e) {
+    const int lift = glow_alpha(e->age_ticks, e->glow_root16);
+    if (lift <= 0) return;
+    const int sx = e->world_x - world->cam_x;
+    const int sy = e->world_y - world->cam_y - (int)((float)e->height * g_tan_tilt);
+    GPU_Texture *halo = glow_texture(plat, e->glow_flat ? 1 : 0);
+    if (halo) {
+        const int w = (int)((float)e->glow_w * GLOW_TEX_REACH *
+                            (float)glow_reach256(e->age_ticks, 0) / 256.0f);
+        const int h = (int)((float)e->glow_h * GLOW_TEX_REACH *
+                            (float)glow_reach256(e->age_ticks, 1) / 256.0f);
+        /* Lifts the fitted grass's middle by `lift`, lighter ground less. */
+        const int a = lift * 255 / (255 - FX_GLOW_GROUND);
+        SDL_Rect dst = { sx - w, sy - h, 2 * w, 2 * h };
+        GPU_SetTextureMod(halo, 255, 255, 255, (uint8_t)(a > 255 ? 255 : a));
+        GPU_DrawToWindow(plat, halo, NULL, &dst);
+    }
+}
+
+/* One effect's picture where it stands, blended or added as it asks. */
+static void blit_effect(TAK_Platform *plat, const struct GameWorld *world,
+                        const ProjectileEffect *e) {
+    if (proj_sprite_ensure(plat, e->sprite_idx) != 0) return;
+    const ProjSpriteArt *ps = &g_proj_sprites[e->sprite_idx];
+    int frame = Units_EffectPicture(e);
+    if (frame >= ps->num_frames) {
+        if (!e->loops || ps->num_frames <= 0) return;   /* played out */
+        frame %= ps->num_frames;
+    }
+    int sx = e->world_x - world->cam_x + e->pic_dx;
+    int sy = e->world_y - world->cam_y - (int)((float)e->height * g_tan_tilt) - e->pic_dy;
+    if (ps->sparkle) {
+        blit_sparkle(plat, &g_proj_sprites[e->sprite_idx], e, frame, sx, sy);
+        return;
+    }
+    const int flame = e->damage_owner_id != 0;
+    int add = !flame && (e->add || ps->add);
+    GPU_SetTextureBlend(ps->strip, add ? GPU_BLEND_ADD : GPU_BLEND_ALPHA);
+    GPU_SetTextureMod(ps->strip, 255, 255, 255,
+                      flame ? (uint8_t)DAMAGE_FLAME_ALPHA
+                      : ps->alpha);
+    blit_proj_sprite(plat, e->sprite_idx, frame, sx, sy);
+    GPU_SetTextureBlend(ps->strip, GPU_BLEND_ALPHA);
+    GPU_SetTextureMod(ps->strip, 255, 255, 255, 255);
+}
+
+/* An effect's pass: in front (owner -2), one unit's far ring particles
+ * (owner), or far ones whose unit is not drawn (owner -1). */
+static int effect_in_pass(const ProjectileEffect *e, int owner) {
+    if (e->ground) return 0;
+    if (owner == -2) return !e->behind;
+    if (!e->behind) return 0;
+    int placed = e->owner >= 0 && e->owner < TAK_MAX_UNITS &&
+                 g_fx_behind_owner[e->owner];
+    return owner < 0 ? !placed : placed && e->owner == owner;
+}
+
+/* A cast's nimbus, flat and untilted: ground depth goes to the screen
+ * 1:1, as the selection ring's does (legacy:197689). */
+static void render_ground_effects(const struct GameWorld *world,
+                                  TAK_Platform *plat) {
     if (!plat || !plat->renderer) return;
-    SDL_Renderer *r = plat->renderer;
     for (int i = 0; i < g_proj_effect_count; i++) {
         const ProjectileEffect *e = &g_proj_effects[i];
-        if (!e->alive || e->delay_ticks) continue;
-        /* The same gate again (legacy:215736-215749). */
-        if (!Fog_ShowsAt(world, e->world_x, e->world_y)) continue;
-        if (proj_sprite_ensure(r, e->sprite_idx) != 0) continue;
+        if (!e->alive || !e->ground || !Units_EffectShows(world, e)) continue;
+        if (proj_sprite_ensure(plat, e->sprite_idx) != 0) continue;
         const ProjSpriteArt *ps = &g_proj_sprites[e->sprite_idx];
-        int frame = e->age_ticks /
-                    (e->ticks_per_frame ? e->ticks_per_frame : 2);
-        if (frame >= ps->num_frames) {
-            if (!e->loops || ps->num_frames <= 0) continue;   /* played out */
-            frame %= ps->num_frames;
-        }
+        int frame = Units_EffectPicture(e);
+        if (frame >= ps->num_frames) continue;
         int sx = e->world_x - world->cam_x;
-        int sy = e->world_y - world->cam_y
-               - (int)((float)e->height * g_tan_tilt);
-        blit_proj_sprite(r, e->sprite_idx, frame, sx, sy);
+        int sy = e->world_y - world->cam_y - (int)((float)e->height * g_tan_tilt);
+        GPU_SetTextureBlend(ps->strip, NIMBUS_ADD ? GPU_BLEND_ADD : GPU_BLEND_ALPHA);
+        GPU_SetTextureMod(ps->strip, 255, 255, 255, NIMBUS_ALPHA);
+        blit_proj_sprite_scaled(plat, e->sprite_idx, frame, sx, sy, NIMBUS_SCALE16);
+        GPU_SetTextureBlend(ps->strip, GPU_BLEND_ALPHA);
+        GPU_SetTextureMod(ps->strip, 255, 255, 255, 255);
     }
 }
 
-/* Draw the projectiles that have no art of their own: beams, and the
- * fallback bright disc for weapons with neither `model` nor
- * `weaponart` (melee-adjacent and Remote Effect entries). */
+/* explosionclass impact sprites (legacy:245025), and every other effect
+ * of one pass, see effect_in_pass. */
+static void render_projectile_effects(const struct GameWorld *world,
+                                      TAK_Platform *plat, int owner) {
+    if (!plat || !plat->renderer) return;
+    SDL_Renderer *r = plat->renderer;
+    /* A lit weapon's flash under every picture of the pass. */
+    for (int i = 0; i < g_proj_effect_count; i++) {
+        const ProjectileEffect *e = &g_proj_effects[i];
+        if (!e->alive || e->delay_ticks || !e->glow_w || !e->under ||
+            !effect_in_pass(e, owner) || !Units_EffectShows(world, e)) continue;
+        blit_glow(plat, world, e);
+    }
+    /* A burst's fire first, so a dying building's dust hides it but for
+     * glints, as in captures of the original. */
+    for (int k = 0; k < 2 * g_proj_effect_count; k++) {
+        const int i = k % g_proj_effect_count;
+        const ProjectileEffect *e = &g_proj_effects[i];
+        if (!e->alive || e->delay_ticks || e->glow_w || !effect_in_pass(e, owner)) continue;
+        if ((e->under != 0) != (k < g_proj_effect_count)) continue;
+        if (e->wake_owner_id) {
+            /* One pixel of its colour, while its unit shows
+             * (legacy:215190-215228, legacy:201715-201725). */
+            if (!Units_EffectShows(world, e)) continue;
+            SDL_SetRenderDrawColor(r, (Uint8)(e->argb >> 16), (Uint8)(e->argb >> 8),
+                                   (Uint8)e->argb, (Uint8)(e->argb >> 24));
+            SDL_RenderDrawPoint(r, e->world_x - world->cam_x,
+                                e->world_y - world->cam_y -
+                                (int)((float)e->height * g_tan_tilt));
+            continue;
+        }
+        /* The same gate again (legacy:215736-215749). */
+        if (!Units_EffectShows(world, e)) continue;
+        blit_effect(plat, world, e);
+    }
+    /* Blooms go over every picture of the pass, washing out the fire
+     * under them, as in the original. */
+    for (int i = 0; i < g_proj_effect_count; i++) {
+        const ProjectileEffect *e = &g_proj_effects[i];
+        if (!e->alive || e->delay_ticks || !e->glow_w || e->under ||
+            !effect_in_pass(e, owner) || !Units_EffectShows(world, e)) continue;
+        blit_glow(plat, world, e);
+    }
+}
+
+/* Draw the beams, and the bright disc that stands in for a shot whose
+ * weapon names a model or a picture that would not load. */
+
+/* A bolt's inner colour laid over, a 1 px core at 0.88 and a soft band to
+ * 16 px either side, as captures of the original measure it. */
+static const uint8_t k_bolt_alpha[17] = {
+    217, 120, 89, 74, 65, 60, 52, 45, 39, 33, 29, 23, 18, 14, 11, 9, 6
+};
+
+/* A bolt holds, then fades over its last 3 frames. */
+int Units_BoltStrength(int age, int life) {
+    static const int fade[3] = { 84, 108, 169 };
+    int left = (life - age + 1) / 2;
+    return left >= 1 && left <= 3 ? fade[left - 1] : 256;
+}
+
+static void draw_bolt(const struct GameWorld *world, TAK_Platform *plat,
+                      SDL_Renderer *r, const Projectile *p, int seed,
+                      int age, int life) {
+    int sx = p->world_x - world->cam_x;
+    int sy = p->world_y - world->cam_y - (int)(p->height * g_tan_tilt);
+    /* From the firing piece, in the air for a hovering caster, to where
+     * it stopped (legacy:247277, :246220-246225), jitter reseeded a frame. */
+    int ax = p->src_x - world->cam_x;
+    int ay = p->src_y - world->cam_y - (int)(Units_BeamStartHeight(p) * g_tan_tilt);
+    float dx = (float)(sx - ax), dy = (float)(sy - ay);
+    float len = sqrtf(dx * dx + dy * dy);
+    float nx = len > 0.001f ? -dy / len : 0.0f;
+    float ny = len > 0.001f ?  dx / len : 0.0f;
+    enum { SEG = 10 };
+    int px[SEG + 1], py[SEG + 1];
+    for (int s = 0; s <= SEG; s++) {
+        float t = (float)s / (float)SEG;
+        float jit = 0.0f;
+        if (s > 0 && s < SEG) {
+            uint32_t n = unit_deterministic_noise((uint32_t)seed,
+                                                  (uint32_t)g_construct_anim_tick,
+                                                  (uint32_t)s);
+            jit = ((float)(n & 0xffffu) / 65535.0f) * 12.0f - 6.0f;
+        }
+        px[s] = ax + (int)(dx * t + nx * jit);
+        py[s] = ay + (int)(dy * t + ny * jit);
+    }
+    /* It holds, then fades over its last 3 frames, slower 1 to 3 px from
+     * the middle, and its band grows over its first 3. */
+    static const int fade_in[3] = { 146, 166, 207 };
+    static const int grow[3] = { 154, 205, 256 };
+    int left = (life - age + 1) / 2;
+    int fading = left >= 1 && left <= 3;
+    int band = grow[age / 2 < 2 ? age / 2 : 2];
+    /* Offsets step across the line on its minor axis, a pixel apiece. */
+    int across_y = fabsf(dx) >= fabsf(dy);
+    GPU_Blend was = GPU_SetDrawBlend(plat, GPU_BLEND_ALPHA);
+    for (int d = 16; d >= 0; d--) {
+        int whole = (fading && d >= 1 && d <= 3) ? fade_in[left - 1]
+                                                 : Units_BoltStrength(age, life);
+        int a = k_bolt_alpha[d] * whole / 256;
+        if (d >= 2) a = a * band / 256;
+        if (a <= 0) continue;
+        SDL_SetRenderDrawColor(r, p->beam_rgb[0][0], p->beam_rgb[0][1],
+                               p->beam_rgb[0][2], (uint8_t)a);
+        for (int side = d ? -1 : 1; side <= 1; side += 2) {
+            int ox = across_y ? 0 : side * d, oy = across_y ? side * d : 0;
+            for (int s = 0; s < SEG; s++)
+                SDL_RenderDrawLine(r, px[s] + ox, py[s] + oy,
+                                   px[s + 1] + ox, py[s + 1] + oy);
+        }
+    }
+    GPU_SetDrawBlend(plat, was);
+}
+
+/* A weapon that names no art flies unseen, as in the original, which
+ * draws a shot's shadow, model and picture and nothing else
+ * (legacy:246697-246791, legacy:247017-247093). The disc is ours, kept
+ * for art that is named but missing, a mod's lost file say. */
+static int proj_art_missing(TAK_Platform *plat, const Projectile *p) {
+    if (p->art_kind == UNIT_WEAPON_ART_MODEL)
+        return p->art_idx < 0 || !proj_model_mesh(p->art_idx, p->color_idx);
+    if (p->art_kind == UNIT_WEAPON_ART_SPRITE)
+        return p->art_idx < 0 || proj_sprite_ensure(plat, p->art_idx) != 0;
+    return 0;
+}
 
 static void render_projectiles(const struct GameWorld *world,
                                 TAK_Platform *plat) {
@@ -19173,57 +24840,13 @@ static void render_projectiles(const struct GameWorld *world,
         if (!p->alive || p->hidden) continue;
         if (p->is_beam && p->visual_kind == UNIT_PROJECTILE_VIS_FLAME) continue;
         if (!p->is_beam && p->visual_kind == UNIT_PROJECTILE_VIS_REMOTE) continue;
-        /* Model and sprite projectiles are drawn by their own passes. */
-        if (!p->is_beam && (p->art_kind == UNIT_WEAPON_ART_MODEL ||
-                            p->art_kind == UNIT_WEAPON_ART_SPRITE)) continue;
+        /* Art that loads is drawn by its own pass. */
+        if (!p->is_beam && !proj_art_missing(plat, p)) continue;
         if (!projectile_visible_to_local_player(world, p)) continue;
         /* A beam ends where its ray stopped, a shot is where it flies. */
         int sx = p->world_x - world->cam_x;
         int sy = p->world_y - world->cam_y - (int)(p->height * g_tan_tilt);
-        if (p->is_beam) {
-            /* Jagged ray from the firing piece, in the air for a hovering
-             * caster, to where it stopped (legacy:247277, :246220-246225).
-             * Three passes outer to inner, jitter reseeded per frame. */
-            int ax = p->src_x - world->cam_x;
-            int ay = p->src_y - world->cam_y
-                   - (int)(Units_BeamStartHeight(p) * g_tan_tilt);
-            float dx = (float)(sx - ax), dy = (float)(sy - ay);
-            float len = sqrtf(dx * dx + dy * dy);
-            float nx = len > 0.001f ? -dy / len : 0.0f;
-            float ny = len > 0.001f ?  dx / len : 0.0f;
-            #define BEAM_SEG 10
-            int px[BEAM_SEG + 1], py[BEAM_SEG + 1];
-            const int SEG = BEAM_SEG;
-            for (int s = 0; s <= SEG; s++) {
-                float t = (float)s / (float)SEG;
-                float jit = 0.0f;
-                if (s > 0 && s < SEG) {
-                    uint32_t n = unit_deterministic_noise(
-                        (uint32_t)i, (uint32_t)g_construct_anim_tick,
-                        (uint32_t)s);
-                    jit = ((float)(n & 0xffffu) / 65535.0f) * 12.0f - 6.0f;
-                }
-                px[s] = ax + (int)(dx * t + nx * jit);
-                py[s] = ay + (int)(dy * t + ny * jit);
-            }
-            static const int pass_off[3] = { 2, 1, 0 };
-            static const int pass_alpha[3] = { 90, 170, 255 };
-            for (int pass = 0; pass < 3; pass++) {
-                int ci = 2 - pass;   /* outer, middle, inner */
-                SDL_SetRenderDrawColor(r, p->beam_rgb[ci][0],
-                                       p->beam_rgb[ci][1],
-                                       p->beam_rgb[ci][2],
-                                       (uint8_t)pass_alpha[pass]);
-                int off = pass_off[pass];
-                for (int o = -off; o <= off; o++) {
-                    for (int s = 0; s < SEG; s++) {
-                        SDL_RenderDrawLine(r, px[s] + o, py[s],
-                                           px[s + 1] + o, py[s + 1]);
-                    }
-                }
-            }
-            continue;
-        }
+        if (p->is_beam) continue;   /* drawn as bolts below */
         uint8_t hr = 255, hg = 220, hb = 90;
         uint8_t cr = 255, cg = 180, cb = 40;
         int halo_max = 14;
@@ -19261,6 +24884,13 @@ static void render_projectiles(const struct GameWorld *world,
         SDL_SetRenderDrawColor(r, 255, 240, 180, 255);
         SDL_Rect spark = { sx - 1, sy - 1, 2, 2 };
         SDL_RenderFillRect(r, &spark);
+    }
+    const int bolts = Units_GetBoltCount();
+    for (int i = 0; i < bolts; i++) {
+        int age = 0, life = 0;
+        const Projectile *p = Units_GetBolt(i, &age, &life);
+        if (!p || !projectile_visible_to_local_player(world, p)) continue;
+        draw_bolt(world, plat, r, p, p->src_x * 31 + p->world_y, age, life);
     }
     SDL_SetRenderDrawBlendMode(r, prev_blend);
 }
@@ -19346,15 +24976,6 @@ int Units_DebugBuildSparkles(int handle) {
     return build_sparkles_live(handle);
 }
 
-int Units_DebugBuildSparkleCap(int handle) {
-    if (handle < 0 || handle >= g_unit_count) return 0;
-    const UnitDef *d = Units_GetDef(g_units[handle].def_idx);
-    if (!d) return 0;
-    int radius, count, height;
-    sparkle_ring(d, &radius, &count, &height);
-    return count;
-}
-
 int Units_DebugBuildSparkleRadius(int handle) {
     if (handle < 0 || handle >= g_unit_count) return 0;
     const UnitDef *d = Units_GetDef(g_units[handle].def_idx);
@@ -19386,27 +25007,68 @@ static void render_construction_effects(const struct GameWorld *world,
  * first sight we open the GAF, decode every frame of the named sequence
  * into RGBA buffers using the kingdom palette (world->terrain_rgba —
  * the same one Build_PaletteRGBATable produced for the active map's
- * kingdom). Animated features cycle frames on the same global tick the
- * construct effect uses; static ones (animating=0) just hold frame 0.
+ * kingdom). A sequence of more than one picture plays by the game
+ * clock (feature_frame_now).
  *
  * Cache key is (filename, seqname). Same filename, different seqname is
- * a separate entry — we open the GAF once but each sequence is its own
- * frame array. Capacity 256 handles all veruna / aramon / taros / zhon
- * sprites a single map could plausibly hit. */
+ * a separate entry, each sequence its own frame array, and the file is
+ * closed once its frames are decoded. The table grows as it needs and
+ * goes with the battle, so the next map decodes its art against its own
+ * palette. */
 typedef struct FeatureSprite {
     char       filename[40];
     char       seqname[40];
-    GAFFile   *gaf;
     int        num_frames;
     uint32_t **frame_pixels;
     int       *frame_w;
     int       *frame_h;
     int       *frame_off_x;
     int       *frame_off_y;
+    uint16_t  *hold;               /* original frames each picture shows */
     int        loaded_ok;          /* 1 if frames[*] valid; 0 = load failed, don't retry */
 } FeatureSprite;
-static FeatureSprite g_feat_sprites[256];
-static int           g_feat_sprite_count = 0;
+/* Each entry is its own allocation, so a pointer to one holds while the
+ * table grows. */
+static FeatureSprite **g_feat_sprites;
+static int             g_feat_sprite_count, g_feat_sprite_cap;
+
+static FeatureSprite *feature_sprite_new(const char *filename, const char *seqname) {
+    if (g_feat_sprite_count >= g_feat_sprite_cap) {
+        int cap = g_feat_sprite_cap ? g_feat_sprite_cap * 2 : 256;
+        FeatureSprite **grown = (FeatureSprite **)tak_realloc(g_feat_sprites,
+                                                              sizeof(*grown) * (size_t)cap);
+        if (!grown) return NULL;
+        g_feat_sprites = grown;
+        g_feat_sprite_cap = cap;
+    }
+    FeatureSprite *fs = (FeatureSprite *)tak_calloc(1, sizeof(*fs));
+    if (!fs) return NULL;
+    snprintf(fs->filename, sizeof(fs->filename), "%s", filename);
+    snprintf(fs->seqname,  sizeof(fs->seqname),  "%s", seqname);
+    g_feat_sprites[g_feat_sprite_count++] = fs;
+    return fs;
+}
+
+static void tall_tex_forget_sprites(void);
+
+static void feature_sprites_free(void) {
+    tall_tex_forget_sprites();
+    for (int i = 0; i < g_feat_sprite_count; i++) {
+        FeatureSprite *fs = g_feat_sprites[i];
+        if (fs->frame_pixels)
+            for (int f = 0; f < fs->num_frames; f++) tak_free(fs->frame_pixels[f]);
+        tak_free(fs->frame_pixels);
+        tak_free(fs->frame_w);
+        tak_free(fs->frame_h);
+        tak_free(fs->frame_off_x);
+        tak_free(fs->frame_off_y);
+        tak_free(fs->hold);
+        tak_free(fs);
+    }
+    tak_free(g_feat_sprites);
+    g_feat_sprites = NULL;
+    g_feat_sprite_count = g_feat_sprite_cap = 0;
+}
 
 static FeatureSprite *load_feature_sprite(const char *filename,
                                            const char *seqname,
@@ -19414,18 +25076,14 @@ static FeatureSprite *load_feature_sprite(const char *filename,
     if (!filename || !*filename || !seqname || !*seqname) return NULL;
     /* Cache. */
     for (int i = 0; i < g_feat_sprite_count; i++) {
-        if (tak_stricmp(g_feat_sprites[i].filename, filename) == 0 &&
-            tak_stricmp(g_feat_sprites[i].seqname, seqname) == 0) {
-            return g_feat_sprites[i].loaded_ok ? &g_feat_sprites[i] : NULL;
+        FeatureSprite *c = g_feat_sprites[i];
+        if (tak_stricmp(c->filename, filename) == 0 &&
+            tak_stricmp(c->seqname, seqname) == 0) {
+            return c->loaded_ok ? c : NULL;
         }
     }
-    if (g_feat_sprite_count >= (int)(sizeof(g_feat_sprites)/sizeof(g_feat_sprites[0]))) {
-        return NULL;
-    }
-    FeatureSprite *fs = &g_feat_sprites[g_feat_sprite_count++];
-    memset(fs, 0, sizeof(*fs));
-    snprintf(fs->filename, sizeof(fs->filename), "%s", filename);
-    snprintf(fs->seqname,  sizeof(fs->seqname),  "%s", seqname);
+    FeatureSprite *fs = feature_sprite_new(filename, seqname);
+    if (!fs) return NULL;
 
     char gaf_path[128];
     snprintf(gaf_path, sizeof(gaf_path), "data/anims/%s.gaf", filename);
@@ -19444,19 +25102,21 @@ static FeatureSprite *load_feature_sprite(const char *filename,
     uint16_t num_frames = *(const uint16_t *)(gaf->data + seq_off);
     if (num_frames == 0) { GAF_Close(gaf); return NULL; }
 
-    fs->gaf          = gaf;
     fs->num_frames   = num_frames;
     fs->frame_pixels = (uint32_t **)tak_malloc(sizeof(uint32_t *) * num_frames);
     fs->frame_w      = (int *)tak_malloc(sizeof(int) * num_frames);
     fs->frame_h      = (int *)tak_malloc(sizeof(int) * num_frames);
     fs->frame_off_x  = (int *)tak_malloc(sizeof(int) * num_frames);
     fs->frame_off_y  = (int *)tak_malloc(sizeof(int) * num_frames);
+    fs->hold         = (uint16_t *)tak_malloc(sizeof(uint16_t) * num_frames);
     if (!fs->frame_pixels || !fs->frame_w || !fs->frame_h ||
-        !fs->frame_off_x || !fs->frame_off_y) {
+        !fs->frame_off_x || !fs->frame_off_y || !fs->hold) {
+        fs->num_frames = 0;
         GAF_Close(gaf);
         return NULL;
     }
     for (int f = 0; f < num_frames; f++) {
+        fs->hold[f] = (uint16_t)GAF_FrameHold(gaf, (uint32_t)seq_off, f);
         FrameHeader *fh = NULL;
         if (GAF_GetFrameInfo(gaf, (uint32_t)seq_off, f, &fh) != 0 || !fh) {
             fs->frame_pixels[f] = NULL;
@@ -19468,6 +25128,7 @@ static FeatureSprite *load_feature_sprite(const char *filename,
         fs->frame_off_x[f]  = fh->offset_x;
         fs->frame_off_y[f]  = fh->offset_y;
     }
+    GAF_Close(gaf);
     fs->loaded_ok = 1;
     fprintf(stderr, "FeatureSprite: %s/%s loaded (%d frames, frame0 %dx%d off=%d,%d)\n",
             filename, seqname, num_frames,
@@ -19482,15 +25143,11 @@ static FeatureSprite *load_flame_sprite(const char *name) {
     char key[40];
     snprintf(key, sizeof(key), "*%s", name);
     for (int i = 0; i < g_feat_sprite_count; i++) {
-        if (tak_stricmp(g_feat_sprites[i].filename, key) == 0)
-            return g_feat_sprites[i].loaded_ok ? &g_feat_sprites[i] : NULL;
+        FeatureSprite *c = g_feat_sprites[i];
+        if (tak_stricmp(c->filename, key) == 0) return c->loaded_ok ? c : NULL;
     }
-    if (g_feat_sprite_count >= (int)(sizeof(g_feat_sprites)/sizeof(g_feat_sprites[0])))
-        return NULL;
-    FeatureSprite *fs = &g_feat_sprites[g_feat_sprite_count++];
-    memset(fs, 0, sizeof(*fs));
-    snprintf(fs->filename, sizeof(fs->filename), "%s", key);
-    snprintf(fs->seqname, sizeof(fs->seqname), "%s", name);
+    FeatureSprite *fs = feature_sprite_new(key, name);
+    if (!fs) return NULL;
     ProjSpriteArt art;
     memset(&art, 0, sizeof(art));
     snprintf(art.file, sizeof(art.file), "%s", name);
@@ -19501,7 +25158,6 @@ static FeatureSprite *load_flame_sprite(const char *name) {
     if (seq_off < 0) return NULL;
     int n = *(const uint16_t *)(gaf->data + seq_off);
     if (n <= 0) { GAF_Close(gaf); return NULL; }
-    fs->gaf = gaf;
     fs->num_frames = n;
     fs->frame_pixels = (uint32_t **)tak_calloc((size_t)n, sizeof(uint32_t *));
     fs->frame_w = (int *)tak_calloc((size_t)n, sizeof(int));
@@ -19509,7 +25165,10 @@ static FeatureSprite *load_flame_sprite(const char *name) {
     fs->frame_off_x = (int *)tak_calloc((size_t)n, sizeof(int));
     fs->frame_off_y = (int *)tak_calloc((size_t)n, sizeof(int));
     if (!fs->frame_pixels || !fs->frame_w || !fs->frame_h ||
-        !fs->frame_off_x || !fs->frame_off_y) return NULL;
+        !fs->frame_off_x || !fs->frame_off_y) {
+        GAF_Close(gaf);
+        return NULL;
+    }
     const GameWorld *w = World_Get();
     for (int f = 0; f < n; f++) {
         FrameHeader *fh = NULL;
@@ -19521,6 +25180,7 @@ static FeatureSprite *load_flame_sprite(const char *name) {
         fs->frame_off_x[f] = fh->offset_x;
         fs->frame_off_y[f] = fh->offset_y;
     }
+    GAF_Close(gaf);
     fs->loaded_ok = 1;
     return fs;
 }
@@ -19549,6 +25209,52 @@ static void blit_feature_frame(SDL_Renderer *r,
     SDL_Rect dst = { dx, dy, w, h };
     SDL_RenderCopy(r, tex, NULL, &dst);
     SDL_DestroyTexture(tex);
+}
+
+/* The whiteout's alpha of a swept feature, fading with its countdown. */
+static int swept_alpha(const struct MapFeature *mf) {
+    const int a = 255 * mf->swept / FEATURE_SWEPT_TICKS;
+    return a > 255 ? 255 : a;
+}
+
+/* 1 when feature `i` draws: shown, or swept and where the fog would
+ * show it standing, as its whiteout. */
+static int feature_drawn(const struct GameWorld *world, int i) {
+    return Features_InstanceInSight(world, i);
+}
+
+/* A copy of the frame in white with its own coverage kept, to free. */
+static uint8_t *feature_frame_white(const FeatureSprite *fs, int f) {
+    const uint32_t *pix = fs->frame_pixels[f];
+    const int w = fs->frame_w[f], h = fs->frame_h[f];
+    if (!pix || w <= 0 || h <= 0) return NULL;
+    const size_t bytes = (size_t)w * (size_t)h * 4u;
+    uint8_t *white = (uint8_t *)tak_malloc(bytes);
+    if (!white) return NULL;
+    memcpy(white, pix, bytes);
+    for (size_t p = 0; p < bytes; p += 4) white[p] = white[p + 1] = white[p + 2] = 255;
+    return white;
+}
+
+/* A swept feature's whiteout: the frame in white, faded by `alpha`. */
+static void blit_feature_frame_white(SDL_Renderer *r, const FeatureSprite *fs,
+                                     int frame_idx, int sx, int sy, int alpha) {
+    if (alpha <= 0) return;
+    uint8_t *white = feature_frame_white(fs, frame_idx);
+    if (!white) return;
+    const int w = fs->frame_w[frame_idx], h = fs->frame_h[frame_idx];
+    SDL_Texture *tex = SDL_CreateTexture(r,
+        SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (tex) {
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureAlphaMod(tex, (Uint8)alpha);
+        SDL_UpdateTexture(tex, NULL, white, w * 4);
+        const SDL_Rect dst = { sx - fs->frame_off_x[frame_idx],
+                               sy - fs->frame_off_y[frame_idx], w, h };
+        SDL_RenderCopy(r, tex, NULL, &dst);
+        SDL_DestroyTexture(tex);
+    }
+    tak_free(white);
 }
 
 /* A feature dying or burning shows the frame the simulation has reached
@@ -19609,14 +25315,21 @@ static int feature_screen_anchor(const struct GameWorld *world, int i,
     if (sx < -128 || sy < -128 ||
         sx > world->viewport_w + 128 ||
         sy > world->viewport_h + 128) return 0;
-    if (Fog_StateAt(world, wx, wy) == TAK_FOG_UNEXPLORED) return 0;
+    if (!feature_drawn(world, i)) return 0;
     *out_sx = sx;
     *out_sy = sy;
     return 1;
 }
 
+/* A map feature plays its sequence by the game clock in the original's
+ * frames, each picture for its own count (legacy:255756-255795). */
 static int feature_frame_now(const FeatureSprite *fs) {
-    return fs->num_frames > 1 ? (int)((g_construct_anim_tick / 4) % fs->num_frames) : 0;
+    return GAF_LoopPicture(fs->hold, fs->num_frames, Units_ViewFrame());
+}
+
+/* Scenery 10 high or more, which the row pass draws among the units. */
+static int feature_tall(const FeatureDef *fd) {
+    return (fd->height & 0xff) >= 10;
 }
 
 static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
@@ -19655,6 +25368,13 @@ static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
             continue;
         }
         const struct MapFeature *mf = &world->features[i];
+        if (mf->swept) {
+            /* Its whiteout, where it stood, casting no shadow. A tall one
+             * fades once in its row instead. */
+            if (!feature_tall(fd))
+                blit_feature_frame_white(r, fs, feature_frame_now(fs), sx, sy, swept_alpha(mf));
+            continue;
+        }
         if (mf->fx == FEATURE_FX_DYING || mf->fx == FEATURE_FX_BURNING) {
             render_feature_at_work(world, r, fd, mf, sx, sy);
             continue;
@@ -19684,18 +25404,20 @@ static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
  * row (legacy:210713-210733). The height kept is the low byte of the
  * feature's `height` (legacy:127053-127054). The classic view lays all
  * scenery under the fog before any unit, so a tall feature goes down
- * again, body only, over each unit that stood behind it. */
+ * again, body only, over each unit that stood behind it. A swept one
+ * is not laid with the ground and goes down once, in its row. */
 typedef struct TallFeature {
     int            row;       /* map row of the anchor cell */
     int            idx;       /* world->features index, for ties */
     int            sx, sy;
     int            frame;
+    int            fade;      /* swept: its whiteout's alpha, else 0 */
     FeatureSprite *fs;
     SDL_Rect       rect;      /* where the sprite lands */
 } TallFeature;
 static TallFeature *g_tall;
 static int          g_tall_cap, g_tall_count, g_tall_next;
-/* Screen boxes of the walkers drawn so far this frame. */
+/* Screen boxes of the walkers and tall whiteouts drawn so far this frame. */
 static SDL_Rect     g_drawn_box[TAK_MAX_UNITS];
 static int          g_drawn_count;
 
@@ -19723,7 +25445,7 @@ static void collect_tall_features(const struct GameWorld *world) {
         if (mf->tile_x * 16 < x0 || mf->tile_x * 16 > x1 ||
             mf->tile_z * 16 < y0 || mf->tile_z * 16 > y1) continue;
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-        if (!fd || fd->object[0] || (fd->height & 0xff) < 10) continue;
+        if (!fd || fd->object[0] || !feature_tall(fd)) continue;
         if (mf->fx == FEATURE_FX_DYING || mf->fx == FEATURE_FX_BURNING) continue;
         int sx = 0, sy = 0;
         if (!feature_screen_anchor(world, i, &sx, &sy)) continue;
@@ -19749,6 +25471,7 @@ static void collect_tall_features(const struct GameWorld *world) {
         t->sx = sx;
         t->sy = sy;
         t->frame = f;
+        t->fade = mf->swept ? swept_alpha(mf) : 0;
         t->fs = fs;
         t->rect.x = sx - fs->frame_off_x[f];
         t->rect.y = sy - fs->frame_off_y[f];
@@ -19765,6 +25488,7 @@ static void collect_tall_features(const struct GameWorld *world) {
 typedef struct TallTex {
     const FeatureSprite *fs;
     int           frame;
+    int           white;      /* the frame in white, for a whiteout */
     SDL_Texture  *tex;
     SDL_Renderer *owner;
     uint32_t      owner_gen, epoch, used;
@@ -19772,14 +25496,18 @@ typedef struct TallTex {
 static TallTex  g_tall_tex[TALL_TEX_SLOTS];
 static uint32_t g_tall_tex_clock;
 
-static SDL_Texture *tall_tex_for(SDL_Renderer *r, const FeatureSprite *fs, int f) {
+static SDL_Texture *tall_tex_for(SDL_Renderer *r, const FeatureSprite *fs, int f,
+                                 int white) {
     if (g_live_renderer_gen == 0 || !fs->frame_pixels[f]) return NULL;
     TallTex *free_slot = NULL, *oldest = NULL;
     for (int i = 0; i < TALL_TEX_SLOTS; i++) {
         TallTex *t = &g_tall_tex[i];
         const int live = t->tex && t->owner == r && t->owner_gen == g_live_renderer_gen &&
                          t->epoch == g_proj_art_epoch;
-        if (live && t->fs == fs && t->frame == f) { t->used = ++g_tall_tex_clock; return t->tex; }
+        if (live && t->fs == fs && t->frame == f && t->white == white) {
+            t->used = ++g_tall_tex_clock;
+            return t->tex;
+        }
         if (!live) {
             t->tex = NULL;   /* another renderer's, never touched */
             if (!free_slot) free_slot = t;
@@ -19795,15 +25523,25 @@ static SDL_Texture *tall_tex_for(SDL_Renderer *r, const FeatureSprite *fs, int f
                                          fs->frame_w[f], fs->frame_h[f]);
     if (!tex) return NULL;
     SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-    SDL_UpdateTexture(tex, NULL, fs->frame_pixels[f], fs->frame_w[f] * 4);
+    uint8_t *pix = white ? feature_frame_white(fs, f) : NULL;
+    if (white && !pix) { SDL_DestroyTexture(tex); return NULL; }
+    SDL_UpdateTexture(tex, NULL, white ? (const void *)pix : fs->frame_pixels[f],
+                      fs->frame_w[f] * 4);
+    tak_free(pix);
     pick->fs = fs;
     pick->frame = f;
+    pick->white = white;
     pick->tex = tex;
     pick->owner = r;
     pick->owner_gen = g_live_renderer_gen;
     pick->epoch = g_proj_art_epoch;
     pick->used = ++g_tall_tex_clock;
     return tex;
+}
+
+/* The feature art goes: no slot may match a sprite by its old address. */
+static void tall_tex_forget_sprites(void) {
+    for (int i = 0; i < TALL_TEX_SLOTS; i++) g_tall_tex[i].fs = NULL;
 }
 
 /* Runs at world teardown with the renderer still up, just before the
@@ -19818,9 +25556,12 @@ static void tall_tex_release(void) {
     }
 }
 
-/* Lays the tall features of every row before `row` over the walkers
- * drawn so far, clipped to each walker's box so nothing else moves. */
+/* Lays the tall features of every row before `row` over the walkers and
+ * whiteouts drawn so far, clipped to each one's box so nothing else moves.
+ * A swept one's whiteout is not on the ground, so it goes down once, whole. */
 static void flush_tall_features(TAK_Platform *plat, int row) {
+    if (!tall_feature_before(row)) return;
+    depth_close();
     SDL_Renderer *r = plat->renderer;
     SDL_Rect prev;
     const SDL_bool clipped = SDL_RenderIsClipEnabled(r);
@@ -19828,11 +25569,25 @@ static void flush_tall_features(TAK_Platform *plat, int row) {
     int changed = 0;
     for (; g_tall_next < g_tall_count && g_tall[g_tall_next].row < row; g_tall_next++) {
         const TallFeature *t = &g_tall[g_tall_next];
+        if (t->fade > 0) {
+            if (changed) SDL_RenderSetClipRect(r, clipped ? &prev : NULL);
+            changed = 0;
+            /* A tall feature of a later row goes down again over it. */
+            if (g_drawn_count < TAK_MAX_UNITS) g_drawn_box[g_drawn_count++] = t->rect;
+            SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame, 1);
+            if (!tex) {
+                blit_feature_frame_white(r, t->fs, t->frame, t->sx, t->sy, t->fade);
+                continue;
+            }
+            SDL_SetTextureAlphaMod(tex, (Uint8)t->fade);
+            SDL_RenderCopy(r, tex, NULL, &t->rect);
+            continue;
+        }
         for (int k = 0; k < g_drawn_count; k++) {
             SDL_Rect cut;
             if (!SDL_IntersectRect(&t->rect, &g_drawn_box[k], &cut)) continue;
             if (clipped && !SDL_IntersectRect(&cut, &prev, &cut)) continue;
-            SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame);
+            SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame, 0);
             if (!tex) continue;
             SDL_RenderSetClipRect(r, &cut);
             SDL_RenderCopy(r, tex, NULL, &t->rect);
@@ -19922,15 +25677,38 @@ static int shadow_ground_height(const struct GameWorld *world, const Unit *u) {
     return h;
 }
 
+/* Which pass lays a unit's ground shadow: none, the ground pass before any
+ * body, or its own row just before its body. */
+enum { UNITS_SHADOW_NONE = 0, UNITS_SHADOW_GROUND = 1, UNITS_SHADOW_IN_ROW = 2 };
+
+/* A wall (isfeature) casts its shadow as the feature it becomes, whatever its
+ * noshadow, just before its own body so it falls across the wall behind, as in
+ * the original. Every other shadow goes down before any body. A whiteout
+ * casts none: grabs of the original show bare ground through the fade. */
+static int Units_ShadowPass(const Unit *u, const UnitDef *d) {
+    if (!d || d->floater || u->under_construction || u->magic_death) return UNITS_SHADOW_NONE;
+    if (d->no_shadow && !d->is_feature) return UNITS_SHADOW_NONE;
+    return d->is_feature ? UNITS_SHADOW_IN_ROW : UNITS_SHADOW_GROUND;
+}
+
 static int unit_casts_shadow(const Unit *u, const UnitDef *d) {
-    if (!d || d->no_shadow || d->floater) return 0;
-    if (u->under_construction) return 0;
-    return 1;
+    return Units_ShadowPass(u, d) != UNITS_SHADOW_NONE;
+}
+
+static int unit_shadow_in_row(const Unit *u, const UnitDef *d) {
+    return Units_ShadowPass(u, d) == UNITS_SHADOW_IN_ROW;
+}
+
+/* A model feature casts a silhouette unless its file says noshadow, as in
+ * the original. A sprite feature's shadow is its GAF's. */
+static int Units_FeatureCastsShadow(const struct FeatureDef *fd) {
+    return fd && fd->object[0] && !fd->no_shadow;
 }
 
 /* Point the renderer at a cleared shadow mask. Returns 0 and the
  * target to restore, or -1 when the mask cannot be made. */
 static int shadow_mask_begin(TAK_Platform *plat, SDL_Texture **prev) {
+    depth_close();   /* no depth session may span a target switch */
     SDL_Renderer *r = plat->renderer;
     int w = 0, h = 0;
     /* Same rule as the strip cache: with no generation to match, the
@@ -20020,22 +25798,36 @@ static void shadow_area_add(SDL_Rect *area, float x0, float y0,
  * blended once at an alpha that peaks at half built
  * (legacy:197480-197489, legacy:198241-198271). The silhouette goes
  * into an offscreen target first, so overlapping faces blend once.
+ * Before the turn the mass alone shows the ground through it, after it
+ * the opaque body shows through the fading mass.
  */
 
 #define MASS_NOISE_SIZE 256
 
+/* Percent built at which the body appears and the mass is strongest
+ * (legacy:197474-197476, legacy:197483). */
+#define MASS_TURN_PCT 50
+/* The mass's alpha at the turn. */
+#define MASS_PEAK_ALPHA 255
+/* The marble: how far the smooth table swings the palette index either
+ * way, and how many of its waves span the 256 px tile. */
+#define MASS_MARBLE_DEPTH 56
+#define MASS_MARBLE_WAVES 3
+
 int Units_IntangibleMassAlpha(const Unit *u) {
     if (!u || !u->under_construction || u->max_health <= 0) return 0;
-    int32_t hp = u->health, max = u->max_health;
+    int64_t hp = u->health, max = u->max_health;
     if (hp < 0) hp = 0;
     if (hp > max) hp = max;
-    const int32_t lo = hp < max - hp ? hp : max - hp;
-    return (int)((int64_t)lo * 510 / max);
+    /* Shares in hundredths of max keep the original's whole number steps. */
+    if (hp * 100 <= max * MASS_TURN_PCT)
+        return (int)(hp * 100 * MASS_PEAK_ALPHA / (max * MASS_TURN_PCT));
+    return (int)((max - hp) * 100 * MASS_PEAK_ALPHA / (max * (100 - MASS_TURN_PCT)));
 }
 
 int Units_NanoframeBodyShown(const Unit *u) {
     if (!u || !u->under_construction || u->max_health <= 0) return 1;
-    return (int64_t)u->health * 2 > (int64_t)u->max_health;
+    return (int64_t)u->health * 100 > (int64_t)u->max_health * MASS_TURN_PCT;
 }
 
 typedef struct MassPalette {
@@ -20078,35 +25870,30 @@ const uint32_t *Units_BuildPaletteRGBA(const char *side_prefix) {
     return p->rgba;
 }
 
-/* Our own fixed shuffle of 0..255 stands in for the hash's table. */
-static uint8_t g_mass_perm[256];
-static int     g_mass_perm_ready;
+/* The hash's table: one turn of a sine, depth either way. */
+static int g_mass_wave[256];
+static int g_mass_wave_depth = -1;
 
-static void mass_perm_init(void) {
-    if (g_mass_perm_ready) return;
-    for (int i = 0; i < 256; i++) g_mass_perm[i] = (uint8_t)i;
-    uint32_t x = 0x9E3779B9u;
-    for (int i = 255; i > 0; i--) {
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        const int j = (int)(x % (uint32_t)(i + 1));
-        const uint8_t t = g_mass_perm[i];
-        g_mass_perm[i] = g_mass_perm[j];
-        g_mass_perm[j] = t;
-    }
-    g_mass_perm_ready = 1;
+static void mass_wave_init(int depth) {
+    if (depth == g_mass_wave_depth) return;
+    for (int i = 0; i < 256; i++)
+        g_mass_wave[i] = (int)floorf((float)depth * tak_sinf((float)i * (6.2831853f / 256.0f)) + 0.5f);
+    g_mass_wave_depth = depth;
 }
+
+#define MASS_WAVE(i) g_mass_wave[(unsigned)(i) & 0xffu]
 
 /* Index 0x20 plus a hash of column, row and the 30 Hz game tick. */
 static void mass_noise_fill(uint32_t *px, const uint32_t *pal, uint32_t t) {
-    mass_perm_init();
+    mass_wave_init(MASS_MARBLE_DEPTH);
+    const int k = MASS_MARBLE_WAVES;
     for (int y = 0; y < MASS_NOISE_SIZE; y++) {
-        const int py = g_mass_perm[y & 0xff];
+        const int py = MASS_WAVE(k * y);
         for (int x = 0; x < MASS_NOISE_SIZE; x++) {
-            const int a = g_mass_perm[(g_mass_perm[((t + (uint32_t)x) >> 1) & 0xffu] + y) & 0xff];
-            const int b = g_mass_perm[(py + x) & 0xff];
-            px[y * MASS_NOISE_SIZE + x] = pal[(a + b + (int)(t >> 2)) & 0x7f];
+            /* Whole steps in x keep the term periodic in the tile. */
+            const int a = MASS_WAVE(MASS_WAVE(k * (int)((t >> 1) + (uint32_t)x)) + k * y);
+            const int b = MASS_WAVE(py + k * x);
+            px[y * MASS_NOISE_SIZE + x] = pal[(unsigned)(a + b + (int)(t >> 2)) & 0x7fu];
         }
     }
 }
@@ -20176,9 +25963,22 @@ static SDL_Texture *mass_noise_texture(SDL_Renderer *r, const uint32_t *pal,
     return n->tex;
 }
 
-/* Point the renderer at the mass target with `box` cleared. Returns 0
- * with the target to restore, or -1 when there is nothing to draw. */
-static int mass_target_begin(TAK_Platform *plat, SDL_Rect *box, SDL_Texture **prev) {
+/* The silhouette group open in the mass target. Consecutive whiteouts
+ * at one fade share a round trip, and a mass has its own. */
+static struct {
+    int             open;
+    int             alpha;
+    const uint32_t *pal;       /* build palette of a mass, NULL for white */
+    SDL_Rect        box;       /* what the group drew, clipped to the target */
+    SDL_Texture    *prev;
+    SDL_BlendMode   was;
+    Uint8           cr, cg, cb, ca;
+} g_sil;
+static SDL_Rect g_mass_dirty;  /* left white by the last group */
+
+/* Bind the mass target, clearing what the last group left. */
+static int silhouette_open(TAK_Platform *plat) {
+    depth_close();   /* no depth session may span a target switch */
     SDL_Renderer *r = plat->renderer;
     int w = 0, h = 0;
     if (plat->renderer_gen == 0) return -1;
@@ -20190,51 +25990,71 @@ static int mass_target_begin(TAK_Platform *plat, SDL_Rect *box, SDL_Texture **pr
             SDL_DestroyTexture(g_mass_target);
         g_mass_target = NULL;
     }
+    int fresh = 0;
     if (!g_mass_target) {
-        g_mass_target = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32,
+        /* The renderers' own byte order keeps the software copies fast. */
+        g_mass_target = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888,
                                           SDL_TEXTUREACCESS_TARGET, w, h);
         if (!g_mass_target) return -1;
+        SDL_SetTextureBlendMode(g_mass_target, SDL_BLENDMODE_BLEND);
         g_mass_target_owner = r;
         g_mass_target_gen = plat->renderer_gen;
         g_mass_target_w = w;
         g_mass_target_h = h;
+        fresh = 1;
     }
-    if (box->x < 0) { box->w += box->x; box->x = 0; }
-    if (box->y < 0) { box->h += box->y; box->y = 0; }
-    if (box->x + box->w > w) box->w = w - box->x;
-    if (box->y + box->h > h) box->h = h - box->y;
-    if (box->w <= 0 || box->h <= 0) return -1;
-    *prev = SDL_GetRenderTarget(r);
+    SDL_GetRenderDrawBlendMode(r, &g_sil.was);
+    SDL_GetRenderDrawColor(r, &g_sil.cr, &g_sil.cg, &g_sil.cb, &g_sil.ca);
+    g_sil.prev = SDL_GetRenderTarget(r);
     if (SDL_SetRenderTarget(r, g_mass_target) != 0) return -1;
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
     SDL_SetRenderDrawColor(r, 0, 0, 0, 0);
-    SDL_RenderFillRect(r, box);
+    if (fresh) SDL_RenderClear(r);
+    else if (g_mass_dirty.w > 0 && g_mass_dirty.h > 0) SDL_RenderFillRect(r, &g_mass_dirty);
+    g_mass_dirty.w = g_mass_dirty.h = 0;
+    g_sil.open = 1;
+    g_sil.box.w = g_sil.box.h = 0;
     return 0;
 }
 
-static void submit_intangible_mass(TAK_Platform *plat, const UnitMesh *m,
-                                   const Unit *u, const UnitDef *def, int n_verts) {
-    const int alpha = Units_IntangibleMassAlpha(u);
-    if (alpha <= 0 || !plat || !plat->renderer || !def) return;
-    const uint32_t *pal = Units_BuildPaletteRGBA(def->side);
-    if (!pal) return;
+/* Force the group's covered pixels white, colour a mass with its build
+ * palette, and blend the group over the scene once. */
+static void silhouette_close(TAK_Platform *plat) {
+    if (!g_sil.open) return;
+    g_sil.open = 0;
     SDL_Renderer *r = plat->renderer;
-
-    int w = 0;
-    for (int b = 0; b < m->batch_count; b++) {
-        const UnitMeshBatch *batch = &m->batches[b];
-        const int n_tri = batch->index_count / 3;
-        const uint16_t *src = m->indices + batch->first_index;
-        for (int t = 0; t < n_tri; t++) {
-            if (!tri_faces_camera(src[3 * t], src[3 * t + 1], src[3 * t + 2])) continue;
-            g_scratch_idx[w++] = src[3 * t];
-            g_scratch_idx[w++] = src[3 * t + 1];
-            g_scratch_idx[w++] = src[3 * t + 2];
+    const SDL_Rect box = g_sil.box;
+    if (box.w > 0 && box.h > 0) {
+        /* Additive white saturates the colour and leaves the coverage alone. */
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_ADD);
+        SDL_SetRenderDrawColor(r, 255, 255, 255, 255);
+        SDL_RenderFillRect(r, &box);
+        SDL_Texture *noise = g_sil.pal ? mass_noise_texture(r, g_sil.pal, g_sim_tick / 2u) : NULL;
+        for (int ty = 0; noise && ty < box.h; ty += MASS_NOISE_SIZE) {
+            for (int tx = 0; tx < box.w; tx += MASS_NOISE_SIZE) {
+                SDL_Rect s = { 0, 0, box.w - tx, box.h - ty };
+                if (s.w > MASS_NOISE_SIZE) s.w = MASS_NOISE_SIZE;
+                if (s.h > MASS_NOISE_SIZE) s.h = MASS_NOISE_SIZE;
+                SDL_Rect d = { box.x + tx, box.y + ty, s.w, s.h };
+                SDL_RenderCopy(r, noise, &s, &d);
+            }
         }
     }
+    SDL_SetRenderTarget(r, g_sil.prev);
+    SDL_SetRenderDrawBlendMode(r, g_sil.was);
+    SDL_SetRenderDrawColor(r, g_sil.cr, g_sil.cg, g_sil.cb, g_sil.ca);
+    if (box.w <= 0 || box.h <= 0) return;
+    SDL_SetTextureAlphaMod(g_mass_target, (Uint8)g_sil.alpha);
+    SDL_RenderCopy(r, g_mass_target, &box, &box);
+    g_mass_dirty = box;
+}
+
+/* The unit's screen box, and its vertex colours in white with their
+ * alpha kept. -1 when every piece is hidden. */
+static int silhouette_prepare(const UnitMesh *m, int n_verts, SDL_Rect *box) {
     float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
     for (int v = 0; v < n_verts; v++) {
-        g_scratch_color[v] = 0xFFFFFFFFu;
+        g_scratch_color[v] = m->colors[v] | 0x00FFFFFFu;
         if (g_scratch_node_xform[m->vert_node_idx[v]].hidden) continue;
         const float sx = g_scratch_xy[2 * v], sy = g_scratch_xy[2 * v + 1];
         if (sx < x0) x0 = sx;
@@ -20242,35 +26062,84 @@ static void submit_intangible_mass(TAK_Platform *plat, const UnitMesh *m,
         if (sy < y0) y0 = sy;
         if (sy > y1) y1 = sy;
     }
-    if (w == 0 || x1 < x0) return;
-    SDL_Rect box = { (int)floorf(x0) - 1, (int)floorf(y0) - 1, 0, 0 };
-    box.w = (int)ceilf(x1) + 2 - box.x;
-    box.h = (int)ceilf(y1) + 2 - box.y;
+    if (x1 < x0) return -1;
+    box->x = (int)floorf(x0) - 1;
+    box->y = (int)floorf(y0) - 1;
+    box->w = (int)ceilf(x1) + 2 - box->x;
+    box->h = (int)ceilf(y1) + 2 - box->y;
+    return 0;
+}
 
-    SDL_BlendMode was = SDL_BLENDMODE_BLEND;
-    SDL_GetRenderDrawBlendMode(r, &was);
-    SDL_Texture *prev = NULL;
-    if (mass_target_begin(plat, &box, &prev) != 0) {
-        SDL_SetRenderDrawBlendMode(r, was);
+/* The unit's front faces, batch by batch with its texture or with none.
+ * Textured, a keyed texel stays clear, as in the shadow pass. */
+static void silhouette_draw(TAK_Platform *plat, const UnitMesh *m, int n_verts,
+                            int textured) {
+    for (int b = 0; b < m->batch_count; b++) {
+        const UnitMeshBatch *batch = &m->batches[b];
+        const int n_tri = batch->index_count / 3;
+        const uint16_t *src = m->indices + batch->first_index;
+        int w = 0;
+        for (int t = 0; t < n_tri; t++) {
+            if (!tri_faces_camera(src[3 * t], src[3 * t + 1], src[3 * t + 2])) continue;
+            g_scratch_idx[w++] = src[3 * t];
+            g_scratch_idx[w++] = src[3 * t + 1];
+            g_scratch_idx[w++] = src[3 * t + 2];
+        }
+        if (w > 0) draw_used(plat, textured ? batch->atlas_tex : NULL, n_verts, w);
+    }
+}
+
+/* Add the unit's raster to the open group. Every pixel it covers is
+ * forced white at the close (legacy:211228-211323, legacy:198241-198271). */
+static void silhouette_add(TAK_Platform *plat, const UnitMesh *m, int n_verts,
+                           SDL_Rect box) {
+    const SDL_Rect all = { 0, 0, g_mass_target_w, g_mass_target_h };
+    if (!SDL_IntersectRect(&box, &all, &box)) return;
+    silhouette_draw(plat, m, n_verts, 1);
+    if (g_sil.box.w > 0 && g_sil.box.h > 0) SDL_UnionRect(&g_sil.box, &box, &g_sil.box);
+    else g_sil.box = box;
+}
+
+static void submit_intangible_mass(TAK_Platform *plat, const UnitMesh *m,
+                                   const Unit *u, const UnitDef *def, int n_verts) {
+    const int alpha = Units_IntangibleMassAlpha(u);
+    if (alpha <= 0 || !plat || !plat->renderer || !def) return;
+    const uint32_t *pal = Units_BuildPaletteRGBA(def->side);
+    SDL_Rect box;
+    if (!pal || silhouette_prepare(m, n_verts, &box) != 0) return;
+    silhouette_close(plat);
+    if (silhouette_open(plat) != 0) return;
+    g_sil.alpha = alpha;
+    g_sil.pal = pal;
+    silhouette_add(plat, m, n_verts, box);
+    silhouette_close(plat);
+}
+
+/* The whiteout: the silhouette in white, faded out (legacy:197033-197035,
+ * legacy:211228-211323). Units_Submit closes the group. */
+static void submit_whiteout(TAK_Platform *plat, const UnitMesh *m,
+                            const Unit *u, int n_verts) {
+    if (!plat || !plat->renderer) return;
+    const int alpha = Units_DrawnAlpha(u) * u->magic_death_fade / UNIT_MAGIC_DEATH_TICKS;
+    SDL_Rect box;
+    if (alpha <= 0 || silhouette_prepare(m, n_verts, &box) != 0) return;
+    if (g_sil.open && (g_sil.pal || g_sil.alpha != alpha)) silhouette_close(plat);
+    if (!g_sil.open && silhouette_open(plat) != 0) {
+        /* No offscreen target: white faces straight onto the scene. */
+        for (int v = 0; v < n_verts; v++) {
+            const uint32_t a = (g_scratch_color[v] >> 24) * (uint32_t)alpha / 255u;
+            g_scratch_color[v] = (a << 24) | 0x00FFFFFFu;
+        }
+        SDL_BlendMode was = SDL_BLENDMODE_BLEND;
+        SDL_GetRenderDrawBlendMode(plat->renderer, &was);
+        SDL_SetRenderDrawBlendMode(plat->renderer, SDL_BLENDMODE_BLEND);
+        silhouette_draw(plat, m, n_verts, 0);
+        SDL_SetRenderDrawBlendMode(plat->renderer, was);
         return;
     }
-    GPU_DrawGeometryRaw(plat, NULL, g_scratch_xy, g_scratch_color, g_scratch_uv,
-                        n_verts, g_scratch_idx, w);
-    SDL_Texture *noise = mass_noise_texture(r, pal, g_sim_tick / 2u);
-    for (int ty = 0; noise && ty < box.h; ty += MASS_NOISE_SIZE) {
-        for (int tx = 0; tx < box.w; tx += MASS_NOISE_SIZE) {
-            SDL_Rect s = { 0, 0, box.w - tx, box.h - ty };
-            if (s.w > MASS_NOISE_SIZE) s.w = MASS_NOISE_SIZE;
-            if (s.h > MASS_NOISE_SIZE) s.h = MASS_NOISE_SIZE;
-            SDL_Rect d = { box.x + tx, box.y + ty, s.w, s.h };
-            SDL_RenderCopy(r, noise, &s, &d);
-        }
-    }
-    SDL_SetRenderTarget(r, prev);
-    SDL_SetRenderDrawBlendMode(r, was);
-    SDL_SetTextureBlendMode(g_mass_target, SDL_BLENDMODE_BLEND);
-    SDL_SetTextureAlphaMod(g_mass_target, (Uint8)alpha);
-    SDL_RenderCopy(r, g_mass_target, &box, &box);
+    g_sil.alpha = alpha;
+    g_sil.pal = NULL;
+    silhouette_add(plat, m, n_verts, box);
 }
 
 /* Project one unit's pieces onto the ground, into the scratch buffers
@@ -20317,9 +26186,56 @@ static void transform_shadow_verts(const UnitMesh *m,
     }
 }
 
-/* One silhouette draw per mesh batch for a run of units that share a
- * mesh. Texels keep the body pass's alpha test, so a keyed texel casts
- * no shadow. */
+/* Draw the silhouettes of `chunk_n` copies of `m` already projected into
+ * the scratch buffers, keeping the body pass's alpha test, so a keyed
+ * texel casts no shadow. */
+static void submit_shadow_chunk(TAK_Platform *plat, const UnitMesh *m, int chunk_n,
+                                SDL_Rect *area)
+{
+    const int V = m->vert_count;
+    const int total_verts = chunk_n * V;
+    for (int b = 0; b < m->batch_count; b++) {
+        const UnitMeshBatch *batch = &m->batches[b];
+        if (batch->index_count == 0) continue;
+        const int n_tri = batch->index_count / 3;
+        const uint16_t *src_idx = m->indices + batch->first_index;
+        int w = 0;
+        for (int ci = 0; ci < chunk_n; ci++) {
+            const int v_off = ci * V;
+            for (int t = 0; t < n_tri; t++) {
+                const int i0 = v_off + src_idx[t * 3 + 0];
+                const int i1 = v_off + src_idx[t * 3 + 1];
+                const int i2 = v_off + src_idx[t * 3 + 2];
+                const float sx0 = g_scratch_xy[2*i0+0], sy0 = g_scratch_xy[2*i0+1];
+                const float sx1 = g_scratch_xy[2*i1+0], sy1 = g_scratch_xy[2*i1+1];
+                const float sx2 = g_scratch_xy[2*i2+0], sy2 = g_scratch_xy[2*i2+1];
+                if (g_backface_cull_on) {
+                    /* The body's rule, on the shadow's own
+                     * projection (legacy:198043). */
+                    const float cross = (sy0 - sy1) * (sx2 - sx1)
+                                      - (sy2 - sy1) * (sx0 - sx1);
+                    if (g_backface_cull_invert) { if (cross > 0.0f) continue; }
+                    else                        { if (cross < 0.0f) continue; }
+                }
+                g_scratch_idx[w++] = (uint16_t)i0;
+                g_scratch_idx[w++] = (uint16_t)i1;
+                g_scratch_idx[w++] = (uint16_t)i2;
+                float lo_x = sx0 < sx1 ? sx0 : sx1, hi_x = sx0 > sx1 ? sx0 : sx1;
+                float lo_y = sy0 < sy1 ? sy0 : sy1, hi_y = sy0 > sy1 ? sy0 : sy1;
+                if (sx2 < lo_x) lo_x = sx2;
+                if (sx2 > hi_x) hi_x = sx2;
+                if (sy2 < lo_y) lo_y = sy2;
+                if (sy2 > hi_y) hi_y = sy2;
+                shadow_area_add(area, lo_x, lo_y, hi_x, hi_y);
+            }
+        }
+        if (w == 0) continue;
+        GPU_DrawGeometryRaw(plat, batch->atlas_tex,
+            g_scratch_xy, g_scratch_color, g_scratch_uv,
+            total_verts, g_scratch_idx, w);
+    }
+}
+
 static void submit_shadow_run(TAK_Platform *plat, const struct GameWorld *world,
                               uint16_t def_idx, uint8_t color_idx,
                               const int *unit_indices, int n_units,
@@ -20351,69 +26267,109 @@ static void submit_shadow_run(TAK_Platform *plat, const struct GameWorld *world,
                                    y_scale, ci * V);
         }
 
-        for (int b = 0; b < m->batch_count; b++) {
-            const UnitMeshBatch *batch = &m->batches[b];
-            if (batch->index_count == 0) continue;
-            const int n_tri = batch->index_count / 3;
-            const uint16_t *src_idx = m->indices + batch->first_index;
-            int w = 0;
-            for (int ci = 0; ci < chunk_n; ci++) {
-                const int v_off = ci * V;
-                for (int t = 0; t < n_tri; t++) {
-                    const int i0 = v_off + src_idx[t * 3 + 0];
-                    const int i1 = v_off + src_idx[t * 3 + 1];
-                    const int i2 = v_off + src_idx[t * 3 + 2];
-                    const float sx0 = g_scratch_xy[2*i0+0], sy0 = g_scratch_xy[2*i0+1];
-                    const float sx1 = g_scratch_xy[2*i1+0], sy1 = g_scratch_xy[2*i1+1];
-                    const float sx2 = g_scratch_xy[2*i2+0], sy2 = g_scratch_xy[2*i2+1];
-                    if (g_backface_cull_on) {
-                        /* The body's rule, on the shadow's own
-                         * projection (legacy:198043). */
-                        const float cross = (sy0 - sy1) * (sx2 - sx1)
-                                          - (sy2 - sy1) * (sx0 - sx1);
-                        if (g_backface_cull_invert) { if (cross > 0.0f) continue; }
-                        else                        { if (cross < 0.0f) continue; }
-                    }
-                    g_scratch_idx[w++] = (uint16_t)i0;
-                    g_scratch_idx[w++] = (uint16_t)i1;
-                    g_scratch_idx[w++] = (uint16_t)i2;
-                    float lo_x = sx0 < sx1 ? sx0 : sx1, hi_x = sx0 > sx1 ? sx0 : sx1;
-                    float lo_y = sy0 < sy1 ? sy0 : sy1, hi_y = sy0 > sy1 ? sy0 : sy1;
-                    if (sx2 < lo_x) lo_x = sx2;
-                    if (sx2 > hi_x) hi_x = sx2;
-                    if (sy2 < lo_y) lo_y = sy2;
-                    if (sy2 > hi_y) hi_y = sy2;
-                    shadow_area_add(area, lo_x, lo_y, hi_x, hi_y);
-                }
-            }
-            if (w == 0) continue;
-            GPU_DrawGeometryRaw(plat, batch->atlas_tex,
-                g_scratch_xy, g_scratch_color, g_scratch_uv,
-                total_verts, g_scratch_idx, w);
-        }
+        submit_shadow_chunk(plat, m, chunk_n, area);
     }
 }
 
-/* A unit with a shadowgaf and a shadowart blits that sprite. The
- * legacy shadow animation steps only while the unit moves
- * (legacy:197225). */
-static void blit_unit_shadow_sprite(SDL_Renderer *r,
+/* A model feature's silhouette: its body's pose (submit_static_mesh_run),
+ * then the unit shadow's projection (transform_shadow_verts). */
+static void transform_feature_shadow_verts(const UnitMesh *m, const struct GameWorld *world,
+                                           const StaticMeshInstance *p, int ground)
+{
+    const float ta = g_ta_scale;
+    const float base_x = p->world_x - (float)world->cam_x + 5.0f;
+    const float base_y = p->world_y - (float)world->cam_y - (float)(ground >> 1);
+    const float ch = tak_cosf(p->heading), sh = tak_sinf(p->heading);
+    const float cp = tak_cosf(p->pitch),   sp = tak_sinf(p->pitch);
+    const float cr = tak_cosf(p->roll),    sr = tak_sinf(p->roll);
+    for (int v = 0; v < m->vert_count; v++) {
+        const NodeXform *x = &g_scratch_node_xform[m->vert_node_idx[v]];
+        if (x->hidden) {
+            g_scratch_xy[2 * v + 0] = g_scratch_xy[2 * v + 1] = 0.0f;
+            g_scratch_color[v] = 0;
+            g_scratch_uv[2 * v + 0] = g_scratch_uv[2 * v + 1] = 0.0f;
+            continue;
+        }
+        const float lx = m->positions[3 * v + 0];
+        const float ly = m->positions[3 * v + 1];
+        const float lz = m->positions[3 * v + 2];
+        const float mx = x->rot[0]*lx + x->rot[1]*ly + x->rot[2]*lz + x->trans[0];
+        const float my = x->rot[3]*lx + x->rot[4]*ly + x->rot[5]*lz + x->trans[1];
+        const float mz = x->rot[6]*lx + x->rot[7]*ly + x->rot[8]*lz + x->trans[2];
+        const float ax = cr*mx - sr*my, ay = sr*mx + cr*my;
+        const float by = cp*ay - sp*mz, bz = sp*ay + cp*mz;
+        const float rx = -(ch * ax + sh * bz);
+        const float rz = -(sh * ax - ch * bz);
+        const float lean = by * ta * 0.25f;
+        g_scratch_xy[2 * v + 0] = base_x + rx * ta + lean;
+        g_scratch_xy[2 * v + 1] = base_y + rz * ta - lean;
+        g_scratch_color[v] = 0xFF000000u;   /* opaque black coverage */
+        g_scratch_uv[2 * v + 0] = m->uvs[2 * v + 0];
+        g_scratch_uv[2 * v + 1] = m->uvs[2 * v + 1];
+    }
+}
+
+/* Model features without noshadow, statues and many corpses, cast a
+ * silhouette as a unit does, before the features' bodies. */
+static void render_feature_shadows(const struct GameWorld *world, TAK_Platform *plat)
+{
+    if (!g_shadows_on || !plat || !plat->renderer || !world || !world->features) return;
+    const int32_t margin = 256;
+    SDL_Texture *prev = NULL;
+    int open = 0;
+    SDL_Rect area = { 0, 0, 0, 0 };
+    for (int i = 0; i < world->feature_count; i++) {
+        const struct MapFeature *mf = &world->features[i];
+        const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
+        if (!Units_FeatureCastsShadow(fd)) continue;
+        if (mf->world_x < world->cam_x - margin ||
+            mf->world_x > world->cam_x + world->viewport_w + margin) continue;
+        if (mf->world_y < world->cam_y - margin ||
+            mf->world_y > world->cam_y + world->viewport_h + margin) continue;
+        if (!Features_InstanceShown(world, i)) continue;
+        const int c = (mf->color_idx >= 0 && mf->color_idx <= 11) ? mf->color_idx : 0;
+        const UnitMesh *m = corpse_model_mesh(mf->global_idx, c);
+        if (!m || m->vert_count == 0 || ensure_scratch(m->vert_count, m->tri_count * 3) != 0)
+            continue;
+        if (!open) {
+            if (shadow_mask_begin(plat, &prev) != 0) return;
+            open = 1;
+        }
+        StaticMeshInstance p;
+        p.world_x = (float)mf->world_x;
+        p.world_y = (float)mf->world_y;
+        p.height  = 0.0f;
+        p.heading = angle16_to_heading(mf->heading);
+        p.pitch   = angle16_to_heading(mf->pitch);
+        p.roll    = angle16_to_heading(mf->roll);
+        compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !CORPSE_ALL_PIECES);
+        transform_feature_shadow_verts(m, world, &p, (int)corpse_ground_height(world, mf));
+        submit_shadow_chunk(plat, m, 1, &area);
+    }
+    if (open) shadow_mask_end(plat, prev, &area);
+}
+
+/* A shadowart sprite, stepping only while the unit moves (legacy:197225),
+ * each picture for its own frames of the game clock. */
+static void blit_unit_shadow_sprite(TAK_Platform *plat,
                                     const struct GameWorld *world,
                                     const Unit *u, const UnitDef *d,
                                     SDL_Rect *area)
 {
     int idx = proj_sprite_index(d->shadow_gaf, d->shadow_art);
-    if (idx < 0 || proj_sprite_ensure(r, idx) != 0) return;
+    if (idx < 0 || proj_sprite_ensure(plat, idx) != 0) return;
     const ProjSpriteArt *ps = &g_proj_sprites[idx];
     if (ps->num_frames <= 0 || !ps->strip) return;
-    int frame = (ps->num_frames > 1 && u->velocity != 0)
-        ? (int)((g_construct_anim_tick / 2) % (uint32_t)ps->num_frames) : 0;
+    const int loop = sheet_ticks(idx);
+    int frame = (ps->num_frames > 1 && u->velocity != 0 && loop > 0)
+        ? sheet_picture(idx, (int)(g_sim_tick % (uint32_t)loop)) : 0;
+    if (frame >= ps->num_frames) frame = 0;
     const int sx = u->world_x - world->cam_x + 5;
     const int sy = u->world_y - world->cam_y
                  - (shadow_ground_height(world, u) >> 1);
-    SDL_SetTextureColorMod(ps->strip, 0, 0, 0);
-    blit_proj_sprite(r, idx, frame, sx, sy);
-    SDL_SetTextureColorMod(ps->strip, 255, 255, 255);
+    GPU_SetTextureMod(ps->strip, 0, 0, 0, 255);
+    blit_proj_sprite(plat, idx, frame, sx, sy);
+    GPU_SetTextureMod(ps->strip, 255, 255, 255, 255);
     shadow_area_add(area,
                     (float)(sx - ps->ox[frame]), (float)(sy - ps->oy[frame]),
                     (float)(sx - ps->ox[frame] + ps->fw[frame]),
@@ -20431,14 +26387,14 @@ static int projectile_casts_shadow(const struct GameWorld *world,
 
 /* One blit per shot in flight, on the ground under the shot rather
  * than at the shot's own height (legacy:246738-246745). */
-static void blit_projectile_shadows(SDL_Renderer *r,
+static void blit_projectile_shadows(TAK_Platform *plat,
                                     const struct GameWorld *world,
                                     SDL_Rect *area)
 {
     for (int i = 0; i < g_projectile_count; i++) {
         const Projectile *p = &g_projectiles[i];
         if (!projectile_casts_shadow(world, p)) continue;
-        if (proj_sprite_ensure(r, p->shadow_idx) != 0) continue;
+        if (proj_sprite_ensure(plat, p->shadow_idx) != 0) continue;
         const ProjSpriteArt *ps = &g_proj_sprites[p->shadow_idx];
         if (ps->num_frames <= 0 || !ps->strip) continue;
         /* The sequence steps once per engine update, which is every
@@ -20452,9 +26408,9 @@ static void blit_projectile_shadows(SDL_Renderer *r,
         const int sy = p->world_y - world->cam_y
             - (int)((float)Terrain_SampleHeight(world, p->world_x,
                                                 p->world_y) * g_tan_tilt);
-        SDL_SetTextureColorMod(ps->strip, 0, 0, 0);
-        blit_proj_sprite(r, p->shadow_idx, frame, sx, sy);
-        SDL_SetTextureColorMod(ps->strip, 255, 255, 255);
+        GPU_SetTextureMod(ps->strip, 0, 0, 0, 255);
+        blit_proj_sprite(plat, p->shadow_idx, frame, sx, sy);
+        GPU_SetTextureMod(ps->strip, 255, 255, 255, 255);
         shadow_area_add(area,
                         (float)(sx - ps->ox[frame]), (float)(sy - ps->oy[frame]),
                         (float)(sx - ps->ox[frame] + ps->fw[frame]),
@@ -20462,18 +26418,20 @@ static void blit_projectile_shadows(SDL_Renderer *r,
     }
 }
 
-/* Every ground shadow of the frame, the units and the shots in flight,
- * drawn before any unit body. */
-static void render_ground_shadows(const struct GameWorld *world,
-                                  TAK_Platform *plat, int n)
+/* The shadows of the units `order` lists whose shadow goes in the row
+ * pass (`in_row`) or the ground pass, and the shots' with the ground
+ * pass, through one mask. */
+static void render_unit_shadows(const struct GameWorld *world, TAK_Platform *plat,
+                                const int *order, int n, int in_row)
 {
     if (!g_shadows_on || !plat || !plat->renderer) return;
     int any = 0;
     for (int i = 0; i < n && !any; i++) {
-        const Unit *u = &g_units[g_draw_order[i]];
-        if (unit_casts_shadow(u, Units_GetDef(u->def_idx))) any = 1;
+        const Unit *u = &g_units[order[i]];
+        const UnitDef *d = Units_GetDef(u->def_idx);
+        if (unit_casts_shadow(u, d) && unit_shadow_in_row(u, d) == in_row) any = 1;
     }
-    for (int i = 0; i < g_projectile_count && !any; i++) {
+    for (int i = 0; i < g_projectile_count && !any && !in_row; i++) {
         if (projectile_casts_shadow(world, &g_projectiles[i])) any = 1;
     }
     if (!any) return;
@@ -20484,28 +26442,37 @@ static void render_ground_shadows(const struct GameWorld *world,
 
     int i = 0;
     while (i < n) {
-        const Unit *u0 = &g_units[g_draw_order[i]];
+        const Unit *u0 = &g_units[order[i]];
         const UnitDef *d0 = Units_GetDef(u0->def_idx);
-        if (!unit_casts_shadow(u0, d0)) { i++; continue; }
+        if (!unit_casts_shadow(u0, d0) || unit_shadow_in_row(u0, d0) != in_row) { i++; continue; }
         if (d0->shadow_gaf[0] && d0->shadow_art[0]) {
-            blit_unit_shadow_sprite(plat->renderer, world, u0, d0, &area);
+            blit_unit_shadow_sprite(plat, world, u0, d0, &area);
             i++;
             continue;
         }
         int j = i + 1;
         while (j < n) {
-            const Unit *uk = &g_units[g_draw_order[j]];
+            const Unit *uk = &g_units[order[j]];
+            const UnitDef *dk = Units_GetDef(uk->def_idx);
             if (uk->def_idx != u0->def_idx ||
                 uk->team_color_idx != u0->team_color_idx) break;
-            if (!unit_casts_shadow(uk, Units_GetDef(uk->def_idx))) break;
+            if (!unit_casts_shadow(uk, dk) || unit_shadow_in_row(uk, dk) != in_row) break;
             j++;
         }
         submit_shadow_run(plat, world, u0->def_idx, u0->team_color_idx,
-                          g_draw_order + i, j - i, &area);
+                          order + i, j - i, &area);
         i = j;
     }
-    blit_projectile_shadows(plat->renderer, world, &area);
+    if (!in_row) blit_projectile_shadows(plat, world, &area);
     shadow_mask_end(plat, prev, &area);
+}
+
+/* Every ground shadow of the frame but the walls', the units and the
+ * shots in flight, drawn before any unit body. */
+static void render_ground_shadows(const struct GameWorld *world,
+                                  TAK_Platform *plat, int n)
+{
+    render_unit_shadows(world, plat, g_draw_order, n, 0);
 }
 
 /* Map features (lodestones, rocks, trees) parsed from the TNT feature
@@ -20518,20 +26485,76 @@ void Units_RenderFeatures(const struct GameWorld *world, TAK_Platform *plat) {
     render_features(world, plat);
 }
 
+/* A swept model feature's whiteout, in white and faded out through the
+ * silhouette group a unit's whiteout uses, in the pass that draws the
+ * standing ones. A swept sprite fades in the sprite and row passes. */
+static void submit_swept_models(TAK_Platform *plat, const struct GameWorld *world) {
+    if (!plat || !plat->renderer || !world->features) return;
+    for (int i = 0; i < world->feature_count; i++) {
+        const struct MapFeature *mf = &world->features[i];
+        if (!mf->swept) continue;
+        const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
+        if (!fd || !fd->object[0]) continue;
+        const int32_t x = mf->world_x, y = mf->world_y;
+        if (x < world->cam_x - 256 || x > world->cam_x + world->viewport_w + 256 ||
+            y < world->cam_y - 256 || y > world->cam_y + world->viewport_h + 256)
+            continue;
+        if (!feature_drawn(world, i)) continue;
+        const int alpha = swept_alpha(mf);
+        const int c = (mf->color_idx >= 0 && mf->color_idx <= 11) ? mf->color_idx : 0;
+        const UnitMesh *m = corpse_model_mesh(mf->global_idx, c);
+        if (!m || m->vert_count == 0 ||
+            ensure_scratch(m->vert_count, m->tri_count * 3) != 0) continue;
+        const StaticMeshInstance si = { (float)x, (float)y,
+            corpse_ground_height(world, mf), angle16_to_heading(mf->heading),
+            angle16_to_heading(mf->pitch), angle16_to_heading(mf->roll) };
+        compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !CORPSE_ALL_PIECES);
+        static_mesh_project(world, m, &si, feature_light(fd), 0);
+        SDL_Rect box;
+        if (silhouette_prepare(m, m->vert_count, &box) != 0) continue;
+        if (silhouette_open(plat) != 0) {
+            /* No offscreen target: white faces straight onto the scene. */
+            for (int v = 0; v < m->vert_count; v++) {
+                const uint32_t va = (g_scratch_color[v] >> 24) * (uint32_t)alpha / 255u;
+                g_scratch_color[v] = (va << 24) | 0x00FFFFFFu;
+            }
+            SDL_BlendMode was = SDL_BLENDMODE_BLEND;
+            SDL_GetRenderDrawBlendMode(plat->renderer, &was);
+            SDL_SetRenderDrawBlendMode(plat->renderer, SDL_BLENDMODE_BLEND);
+            silhouette_draw(plat, m, m->vert_count, 0);
+            SDL_SetRenderDrawBlendMode(plat->renderer, was);
+            continue;
+        }
+        g_sil.alpha = alpha;
+        g_sil.pal = NULL;
+        silhouette_add(plat, m, m->vert_count, box);
+        silhouette_close(plat);
+    }
+}
+
 void Units_Render(const struct GameWorld *world, TAK_Platform *plat) {
     if (!world || !plat) return;
     g_live_renderer_gen = plat->renderer_gen;
+    /* A new frame clears the depth on its first model. */
+    g_depth_slot = 0;
     /* Selection ring goes UNDER unit meshes — they draw on top of
      * the ring where they overlap, so only the ground-visible part
      * of the ring shows around the unit's feet. */
     render_selection_rings(world, plat);
     /* Corpses lie on the ground under everything that walks over them,
-     * so their models go out before the units. */
+     * so their models go out before the units, their shadows first. */
+    render_feature_shadows(world, plat);
     submit_corpse_models(plat, world);
+    submit_swept_models(plat, world);
     /* Shadows go down before any unit body, the order the original
      * draws them in per unit (legacy:197243). */
     const int draw_n = build_draw_order(world);
     render_ground_shadows(world, plat, draw_n);
+    render_ground_effects(world, plat);
+    /* Ring particles behind their unit draw just before its model, the
+     * rest after it (legacy:201487-201543). */
+    mark_behind_owners(draw_n);
+    render_projectile_effects(world, plat, -1);
     Units_Submit(plat, world, draw_n);
     /* Projectile models ride the same batched geometry path as units
      * (legacy draws them through the model renderer, legacy:246780). */
@@ -20541,7 +26564,7 @@ void Units_Render(const struct GameWorld *world, TAK_Platform *plat) {
     }
     render_projectile_sprites(world, plat);
     render_projectiles(world, plat);
-    render_projectile_effects(world, plat);
+    render_projectile_effects(world, plat, -2);
     render_construction_effects(world, plat);
 }
 
@@ -20561,9 +26584,7 @@ UnitMesh *Units_BakeObjectMeshPainted(const char *object_name, int color_idx,
     snprintf(path, sizeof(path), "objects3d/%s.3do", obj_lc);
     Obj3DFile *obj = NULL;
     if (Obj3D_Load(&obj, path) != 0 || !obj) return NULL;
-    GameWorld *world = World_Get();
-    UnitMesh *m = Mesh_BakePainted(obj, world ? world->terrain_rgba : NULL,
-                                   color_idx, paint);
+    UnitMesh *m = Mesh_BakePainted(obj, flat_ramp(NULL), color_idx, paint);
     Obj3D_Close(obj);
     return m;
 }
@@ -20695,6 +26716,37 @@ int Units_SpriteArtSlot(const char *file) {
     return proj_sprite_index(lc, lc);
 }
 
+/* A lightning beam from a save has no record in g_bolts: it draws from
+ * the pool for its remaining hold. */
+static int restored_bolt(int i) {
+    return g_projectiles[i].alive && !g_projectiles[i].hidden && g_projectiles[i].is_beam &&
+           g_projectiles[i].visual_kind != UNIT_PROJECTILE_VIS_FLAME && g_proj_def[i] < 0;
+}
+
+int Units_GetBoltCount(void) {
+    int n = g_bolt_count;
+    for (int i = 0; i < g_projectile_count; i++) n += restored_bolt(i);
+    return n;
+}
+
+const Projectile *Units_GetBolt(int i, int *out_age, int *out_life) {
+    if (i < 0) return NULL;
+    if (i < g_bolt_count) {
+        if (out_age) *out_age = g_bolts[i].age;
+        if (out_life) *out_life = g_bolts[i].life;
+        return &g_bolts[i].p;
+    }
+    i -= g_bolt_count;
+    for (int k = 0; k < g_projectile_count; k++) {
+        if (!restored_bolt(k) || i-- > 0) continue;
+        const Projectile *p = &g_projectiles[k];
+        if (out_age) *out_age = p->age_ticks;
+        if (out_life) *out_life = p->age_ticks + p->ttl_ticks;
+        return p;
+    }
+    return NULL;
+}
+
 int Units_DebugFireGround(int handle, int slot, int32_t x, int32_t y) {
     if (handle < 0 || handle >= g_unit_count) return 0;
     Unit *u = &g_units[handle];
@@ -20702,7 +26754,7 @@ int Units_DebugFireGround(int handle, int slot, int32_t x, int32_t y) {
     if (u->alive != UNIT_ALIVE_ACTIVE || !d || slot < 0 || slot >= d->num_weapons) return 0;
     u->cmd_x = x;
     u->cmd_y = y;
-    fire_ground_shot(u, handle, slot, &d->weapons[slot]);
+    fire_ground_shot(u, handle, slot, &d->weapons[slot], 1);
     return 1;
 }
 

@@ -4,6 +4,8 @@
 #include "tak_cob_vm.h"
 #include "tak_economy.h"
 #include "tak_mission_script.h"
+#include "tak_map_scenario.h"
+#include "tak_rules.h"
 #include "tak_sim_rand.h"
 #include "tak_unit.h"
 #include "tak_world.h"
@@ -28,6 +30,7 @@ static uint32_t hash_weapon(uint32_t h, const UnitWeaponState *ws) {
     h = TAK_HashI32(h, ws->aim_thread_slot);
     h = TAK_HashI32(h, ws->aim_ticks);
     h = TAK_HashI32(h, ws->aim_target);
+    h = TAK_HashI32(h, ws->aim_heading);
     h = TAK_HashI32(h, ws->aim_ready);
     h = TAK_HashI32(h, ws->draw);
     h = TAK_HashI32(h, ws->draw_target);
@@ -204,6 +207,13 @@ static uint32_t hash_unit(uint32_t h, const Unit *u) {
         h = TAK_HashI32(h, u->hover_x);
         h = TAK_HashI32(h, u->hover_y);
     }
+    /* Only a flyer in the air adds its course, and the floor it flew
+     * over. */
+    if (u->flying) {
+        h = TAK_HashI32(h, 0xd00);
+        h = TAK_HashU32(h, u->course);
+    }
+    if (u->air_floor) h = TAK_HashI32(h, 0xe00 | u->air_floor);
     /* Only a unit counting down to its self destruct adds to the hash. */
     if (u->selfd_ticks) h = TAK_HashI32(h, 0x1000 | u->selfd_ticks);
     if (u->cloak_want || u->cloaked || u->cloak_wait)
@@ -232,13 +242,23 @@ static uint32_t hash_unit(uint32_t h, const Unit *u) {
     /* Only a summons without end or one held adds to the hash. */
     if (u->build_endless || u->build_held) {
         h = TAK_HashI32(h, 0x300 | u->build_endless | (u->build_held << 1) |
-                           (u->build_held && u->build_unseen
-                                ? 4 | ((u->build_facing & 3) << 3) : 0));
+                           (u->build_held
+                                ? (u->build_facing & 3) << 3 : 0));
         h = TAK_HashI32(h, u->build_def);
         h = TAK_HashI32(h, u->build_tries);
         h = TAK_HashI32(h, u->build_wait);
     }
     h = TAK_HashI32(h, u->research_wait);
+    /* Only a unit whose weapons took something on a move order adds it. */
+    if (u->pass_id) {
+        h = TAK_HashI32(h, 0xa00);
+        h = TAK_HashU32(h, u->pass_id);
+    }
+    /* Only a unit whose other weapons took something adds them. */
+    if (u->slot_id[0] | u->slot_id[1] | u->slot_id[2]) {
+        h = TAK_HashI32(h, 0xb00);
+        for (int s = 0; s < 3; s++) h = TAK_HashU32(h, u->slot_id[s]);
+    }
     /* Only a unit with a post to walk back to, or a patrol to go on
      * with, adds to the hash. */
     if (u->post_set) {
@@ -413,6 +433,11 @@ static uint32_t hash_projectiles(uint32_t h) {
         h = TAK_HashI32(h, p[i].path_flags);
         /* What its blast does to scenery. */
         if (p[i].blast_flags) h = TAK_HashI32(h, 0x200 | p[i].blast_flags);
+        /* How fast a guided shot turns onto its target. */
+        if (p[i].turn_rate) {
+            h = TAK_HashI32(h, 0x400);
+            h = TAK_HashI32(h, p[i].turn_rate);
+        }
         h = TAK_HashI32(h, p[i].dest_x);
         h = TAK_HashI32(h, p[i].dest_y);
         h = TAK_HashI32(h, p[i].is_beam);
@@ -509,6 +534,7 @@ static uint32_t hash_features(uint32_t h, const GameWorld *w) {
         }
         if (f->rubble) h = TAK_HashI32(h, 0x400);
         if (f->sparks) h = TAK_HashI32(h, 0x800 | f->sparks);
+        if (f->swept) h = TAK_HashI32(h, 0x1000 | f->swept);
     }
     /* The wind and the frames the scenery keeps, where a map blows or
      * a feature has been set to work. */
@@ -589,6 +615,8 @@ static uint32_t hash_world(uint32_t h, const GameWorld *w) {
         h = TAK_HashI32(h, w->mission_cond_met[i]);
         h = TAK_HashI32(h, w->mission_cond_celebrated[i]);
     }
+    for (int i = 0; i < w->mission.objective_count; i++)
+        h = TAK_HashI32(h, w->mission.objectives[i].kills);
     h = TAK_HashI32(h, w->water_height);
     /* Diplomacy and resignation. They arrive as commands every machine
      * applies, so two peers agree about them, and they decide who
@@ -611,7 +639,11 @@ static uint32_t hash_world(uint32_t h, const GameWorld *w) {
     h = TAK_HashI32(h, w->cfg.line_of_sight);
     h = TAK_HashI32(h, w->cfg.map_revealed);
     /* The remastered rules decide what breaks, blocks and burns. */
-    if (w->cfg.remastered) h = TAK_HashI32(h, 0x52454d53);
+    if (TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED)) h = TAK_HashI32(h, 0x52454d53);
+    /* The other enhancements, only when there are any, so a battle on the
+     * original's rules, or the remastered ones alone, hashes as before. */
+    uint32_t enh = TAK_Rules_SimMask(w->cfg.enhancements) & ~(1u << TAK_ENH_REMASTERED);
+    if (enh) h = TAK_HashU32(TAK_HashI32(h, 0x454e4843), enh);
     h = TAK_HashI32(h, w->console.double_shot);
     h = TAK_HashI32(h, w->console.half_shot);
     for (int p = 0; p <= TAK_MAX_PLAYERS; p++) {
@@ -680,5 +712,6 @@ uint32_t TAK_SimHash(void) {
     h = hash_economy(h, w);
     h = TAK_SimHash_AI(h);
     h = TAK_SimHash_Mission(h);
+    h = TAK_SimHash_Scenario(h);
     return h;
 }

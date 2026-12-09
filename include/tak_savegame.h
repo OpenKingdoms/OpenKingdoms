@@ -57,6 +57,8 @@
 #define TAK_SECT_CMDQ TAK_SAVE_ID('C', 'M', 'D', 'Q')
 /* A campaign mission's script and order lists. Only a mission has it. */
 #define TAK_SECT_MSCR TAK_SAVE_ID('M', 'S', 'C', 'R')
+/* A scripted map's rules, timers and tallies. Only such a map has it. */
+#define TAK_SECT_SCEN TAK_SAVE_ID('S', 'C', 'E', 'N')
 /* What an end screen reads beyond the tallies (tak_battle_record.h).
  * Nothing in the simulation reads it, so it is optional and an older
  * reader skips it. */
@@ -67,17 +69,18 @@
  * corrupting saves. */
 #define TAK_DEFS_RECORD_BYTES  12u
 #define TAK_CFGB_BYTES        548u
-/* What this build writes: the record, then each seat's claimed start and
- * a flags byte. A section without them is from before claims. */
-#define TAK_CFGB_WRITE_BYTES  (TAK_CFGB_BYTES + 9u)
+/* What this build writes: the record, then each seat's claimed start, a
+ * flags byte and the sim enhancements. A section without the starts is
+ * from before claims, one without the enhancements plays Classic. */
+#define TAK_CFGB_WRITE_BYTES  (TAK_CFGB_BYTES + 13u)
 #define TAK_WRLD_BYTES        829u
-/* What this build writes: the record, then the engine tick and what
- * the console's commands changed, which a reader that stops at
- * TAK_WRLD_BYTES never sees. */
-#define TAK_WRLD_WRITE_BYTES  (TAK_WRLD_BYTES + 4u + 2u + 11u * (TAK_MAX_PLAYERS + 1) + 39u)
+/* What this build writes: the record, then the engine tick, the console's
+ * changes and a kill count for each of 18 conditions, which a reader that
+ * stops at TAK_WRLD_BYTES never sees. */
+#define TAK_WRLD_WRITE_BYTES  (TAK_WRLD_BYTES + 4u + 2u + 11u * (TAK_MAX_PLAYERS + 1) + 39u + 72u)
 #define TAK_CAMR_BYTES          8u
-#define TAK_UNIT_RECORD_BYTES 1062u
-#define TAK_PROJ_RECORD_BYTES 279u
+#define TAK_UNIT_RECORD_BYTES 1477u
+#define TAK_PROJ_RECORD_BYTES 281u
 #define TAK_FEAT_RECORD_BYTES  56u
 #define TAK_ECON_BYTES        324u
 #define TAK_FOGV_HEADER_BYTES  16u
@@ -86,8 +89,8 @@
 #define TAK_CMDQ_HEADER_BYTES  16u
 #define TAK_CMDQ_ENTRY_BYTES   28u
 /* One COB piece and the fixed half of one COB thread. A thread's
- * stack follows at its live depth only: the words above the stack
- * pointer are whatever a deeper call left there. */
+ * whole stack follows, since a COB local can sit above the stack
+ * pointer. */
 #define TAK_COB_PIECE_BYTES   100u
 #define TAK_COB_THREAD_BYTES   24u
 
@@ -121,7 +124,15 @@ typedef struct TAK_SaveInfo {
  * back. Returns 0, or -1 with a reason in `err`. */
 int Save_Write(const char *path, char *err, size_t err_cap);
 
+/* The same battle as bytes, for a match snapshot: no camera and no
+ * picture, since both belong to whoever looks. The caller frees with
+ * tak_free. NULL with a reason in `err`. */
+uint8_t *Save_WriteMemory(size_t *out_len, char *err, size_t err_cap);
+
 typedef struct TAK_SaveGame TAK_SaveGame;
+
+/* Save_Read over bytes in memory, which are copied. */
+TAK_SaveGame *Save_ReadMemory(const void *bytes, size_t len, char *err, size_t err_cap);
 
 /* Open a save and decode the light state. The world does not have to
  * exist yet. A save whose map is missing, or whose terrain has changed

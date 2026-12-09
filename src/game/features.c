@@ -15,12 +15,15 @@
  */
 
 #include "tak_features.h"
+#include "tak_rules.h"
+#include "tak_fog.h"
 #include "tak_world.h"
 #include "tak_pathing.h"
 #include "tak_tdf.h"
 #include "tak_memory.h"
 #include "tak_util.h"
 #include "tak_hpi.h"
+#include "tak_gaf.h"
 #include "tak_sim_rand.h"
 #include "tak_terrain.h"
 #include "tak_unit.h"
@@ -80,6 +83,9 @@ static int parse_feature_tdf(const char *vfs_path) {
                 FeatureDef *f = &g_feats[g_feat_count];
                 memset(f, 0, sizeof(*f));
                 copy_str(f->name,     sizeof(f->name),     name);
+                copy_str(f->description, sizeof(f->description),
+                         TDF_ReadString(t, "description", ""));
+                f->no_display_info = (uint8_t)(TDF_ReadInt(t, "nodisplayinfo", 0) & 1);
                 copy_str(f->world,    sizeof(f->world),
                          TDF_ReadString(t, "world",    ""));
                 copy_str(f->category, sizeof(f->category),
@@ -92,6 +98,7 @@ static int parse_feature_tdf(const char *vfs_path) {
                          TDF_ReadString(t, "seqnameshad", ""));
                 f->shadtrans      = TDF_ReadInt(t, "shadtrans",      0);
                 f->no_shadow      = TDF_ReadInt(t, "noshadow",       0);
+                f->no_draw_under_gray = TDF_ReadInt(t, "nodrawundergray", 0);
                 /* `object` names a 3DO and rules out the sprite path.
                  * Legacy reads it first and only reaches filename +
                  * seqname when it is absent (legacy:127098, 127136). */
@@ -308,7 +315,7 @@ static int feat_footprint_hit(const FeatureDef *fd,
  * and every cursor check reads the instance bit as well as the def's
  * (legacy:129476-129480, 129501-129505). */
 static int feat_instance_rotting(const struct MapFeature *mf) {
-    return mf->sink_ticks > 0;
+    return mf->sink_ticks > 0 || mf->swept > 0;
 }
 
 #define FEAT_WANT_RECLAIM   0
@@ -346,6 +353,23 @@ static int find_offering_at(const struct GameWorld *world,
     return best;
 }
 
+int Features_InfoAt(const struct GameWorld *world, int32_t world_x, int32_t world_y) {
+    if (!world || !world->features) return -1;
+    int best = -1;
+    int64_t best_d2 = 0;
+    for (int i = 0; i < world->feature_count; i++) {
+        const FeatureDef *fd = Features_GetByIndex(world->features[i].global_idx);
+        if (!fd || fd->no_display_info) continue;
+        if (!feat_footprint_hit(fd, &world->features[i], world_x, world_y)) continue;
+        int32_t cx, cy;
+        if (Features_InstanceCentre(world, i, &cx, &cy) != 0) continue;
+        int64_t dx = cx - world_x, dy = cy - world_y;
+        int64_t d2 = dx * dx + dy * dy;
+        if (best < 0 || d2 < best_d2) { best = i; best_d2 = d2; }
+    }
+    return best;
+}
+
 int Features_FindReclaimableAt(const struct GameWorld *world,
                                int32_t world_x, int32_t world_y) {
     return find_offering_at(world, world_x, world_y, FEAT_WANT_RECLAIM);
@@ -372,6 +396,25 @@ int Features_InstanceCentre(const struct GameWorld *world, int idx,
     return 0;
 }
 
+int Features_InstanceShown(const struct GameWorld *world, int idx) {
+    if (!Features_InstanceInSight(world, idx)) return 0;
+    return !world->features[idx].swept;   /* drawn as its whiteout */
+}
+
+int Features_InstanceInSight(const struct GameWorld *world, int idx) {
+    if (!world || !world->features) return 0;
+    if (idx < 0 || idx >= world->feature_count) return 0;
+    const struct MapFeature *mf = &world->features[idx];
+    const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
+    int fp_x, fp_z;
+    Features_InstanceFootprint(world, idx, &fp_x, &fp_z);
+    int32_t x0 = (int32_t)mf->tile_x * 16, z0 = (int32_t)mf->tile_z * 16;
+    /* On the height of its first cell, as the original reads it
+     * (legacy:210620-210622). */
+    return Fog_ShowsFeatureAt(world, fd ? fd->no_draw_under_gray : 0, x0, z0,
+                              fp_x, fp_z, Terrain_SampleHeight(world, x0, z0));
+}
+
 /* decompose_time holds the original's 30 Hz frames, counted down once
  * per frame (legacy:128400-128402). Our tick is twice as fine. */
 static int32_t decompose_ticks_for(const FeatureDef *fd) {
@@ -393,7 +436,7 @@ int Features_InstanceBlocks(const struct GameWorld *world, int idx) {
     if (!world || !world->features || idx < 0 || idx >= world->feature_count) return 0;
     const FeatureDef *fd = Features_GetByIndex(world->features[idx].global_idx);
     if (fd && fd->blocking) return 1;
-    return world->features[idx].rubble && world->cfg.remastered;
+    return world->features[idx].rubble && TAK_Rules_On(&world->cfg, TAK_ENH_REMASTERED);
 }
 
 int Features_AddInstance(struct GameWorld *world, int global_idx,
@@ -405,6 +448,7 @@ int Features_AddInstance(struct GameWorld *world, int global_idx,
 }
 
 static int  feat_top_current(const struct GameWorld *w);
+static void feat_top_stale(struct GameWorld *w);
 static void feat_top_stamp(struct GameWorld *w, int i, int x0, int z0,
                            int x1, int z1);
 
@@ -447,6 +491,8 @@ int Features_AddInstanceFacing(struct GameWorld *world, int global_idx,
         Features_RemoveInstance(world, i);
     }
     int grid_current = feat_top_current(world);
+    const void *was_src = world->features;
+    int was_count = world->feature_count;
 
     if (world->feature_count >= world->feature_cap) {
         int cap = world->feature_cap ? world->feature_cap * 2 : 64;
@@ -480,13 +526,16 @@ int Features_AddInstanceFacing(struct GameWorld *world, int global_idx,
     if (fd->sacred_site > 0.0f) Features_NoteListReplaced();
     int idx = world->feature_count++;
     g_spark_cells_ok = 0;
+    int bx1 = Features_InstanceBlocks(world, idx) ? cell_x + fp_x - 1 : cell_x - 1;
+    Terrain_FeaturesChanged(world, was_src, was_count, cell_x, cell_z, bx1,
+                            cell_z + fp_z - 1);
     /* The shot grid takes the new feature in place when it was current. */
     if (grid_current) {
         feat_top_stamp(world, idx, 0, 0, world->feat_top_w, world->feat_top_h);
         world->feat_top_count = world->feature_count;
         world->feat_top_src = world->features;
     } else {
-        Features_MarkChanged(world);
+        feat_top_stale(world);
     }
     /* Route planning caches terrain blocking, so a body that blocks
      * has to tell it (the original's placement tells the pathfinder
@@ -514,6 +563,10 @@ void Features_TickDecompose(struct GameWorld *world) {
      * keeps the untouched entries where they are. */
     for (int i = world->feature_count - 1; i >= 0; i--) {
         struct MapFeature *mf = &world->features[i];
+        if (mf->swept) {
+            if (--mf->swept == 0) Features_SweepInstance(world, i);
+            continue;
+        }
         if (mf->decompose_ticks > 0 && --mf->decompose_ticks == 0) {
             /* Rotted: the body starts sinking and takes no more
              * orders (legacy:128403-128405). */
@@ -543,13 +596,18 @@ int Features_InstanceSinkTicks(const struct GameWorld *world, int idx) {
 
 static uint32_t g_sacred_gen;
 uint32_t Features_SacredGeneration(void) { return g_sacred_gen; }
-void     Features_NoteListReplaced(void) { g_sacred_gen++; }
+void     Features_NoteListReplaced(void) {
+    g_sacred_gen++;
+    Terrain_FeaturesReplaced();
+}
 
 int Features_RemoveInstance(struct GameWorld *world, int idx) {
     if (!world || !world->features) return -1;
     if (idx < 0 || idx >= world->feature_count) return -1;
     if (g_remove_kind >= 0)
         feat_event(world, g_remove_kind, idx, world->features[idx].global_idx, -1, 0, 0, 0);
+    const void *was_src = world->features;
+    int was_count = world->feature_count;
     const FeatureDef *fd =
         Features_GetByIndex(world->features[idx].global_idx);
     int blocked = Features_InstanceBlocks(world, idx);
@@ -575,13 +633,13 @@ int Features_RemoveInstance(struct GameWorld *world, int idx) {
         if (rx1 > world->feat_top_w) rx1 = world->feat_top_w;
         if (rz1 > world->feat_top_h) rz1 = world->feat_top_h;
     }
-    /* Compact rather than tombstone: every consumer (walkability,
-     * rendering, sacred-site scan) walks the array live, so the cleared
-     * cell stops blocking on the next query with no other edits. */
+    /* Compact rather than tombstone: rendering and the sacred-site scan
+     * walk the array live, and the walkable grid is patched here. */
     for (int i = idx; i + 1 < world->feature_count; i++)
         world->features[i] = world->features[i + 1];
     world->feature_count--;
     hold_note_removed(idx);
+    Terrain_FeaturesChanged(world, was_src, was_count, bx0, bz0, bx1, bz1);
     /* The shot grid gives up the feature's cells to whatever else stands
      * on them, in place when it was current. */
     if (grid_current) {
@@ -598,7 +656,7 @@ int Features_RemoveInstance(struct GameWorld *world, int idx) {
         }
         world->feat_top_count = world->feature_count;
     } else {
-        Features_MarkChanged(world);
+        feat_top_stale(world);
     }
     if (blocked) TAK_PathCacheFeatureChanged(world, bx0, bz0, bx1, bz1);
     return 0;
@@ -611,8 +669,29 @@ int Features_SweepInstance(struct GameWorld *world, int idx) {
     return r;
 }
 
+static void fx_clear(struct MapFeature *mf);
+
+int Features_BeginSweep(struct GameWorld *world, int idx) {
+    if (!world || !world->features) return -1;
+    if (idx < 0 || idx >= world->feature_count) return -1;
+    /* A death or a burn under way stops: the feature only fades now. */
+    fx_clear(&world->features[idx]);
+    world->features[idx].swept = FEATURE_SWEPT_TICKS;
+    return 0;
+}
+
+int Features_InstanceSwept(const struct GameWorld *world, int idx) {
+    if (!world || !world->features) return 0;
+    if (idx < 0 || idx >= world->feature_count) return 0;
+    return world->features[idx].swept;
+}
+
+static void feat_top_stale(struct GameWorld *w) { w->feat_top_clean = 0; }
+
 void Features_MarkChanged(struct GameWorld *world) {
-    if (world) world->feat_top_clean = 0;
+    if (!world) return;
+    feat_top_stale(world);
+    Terrain_FeaturesReplaced();
 }
 
 /* The grid is built and matches the feature list. */
@@ -828,6 +907,7 @@ static int seq_read_file(const char *path, const char *key) {
     int added = 0;
     if (size >= 12 && rd32(b) == 0x00010100u) {
         uint32_t n = rd32(b + 4);
+        const GAFFile view = { (uint8_t *)data, size, n };
         for (uint32_t e = 0; e < n && 12 + 4 * (e + 1) <= size; e++) {
             uint32_t off = rd32(b + 12 + 4 * e);
             if (off + 40 > size) continue;
@@ -839,7 +919,7 @@ static int seq_read_file(const char *path, const char *key) {
             uint16_t dur[512];
             if (frames > 512) frames = 512;
             for (int f = 0; f < frames; f++)
-                dur[f] = (uint16_t)rd32(b + off + 40 + 8 * (uint32_t)f + 4);
+                dur[f] = (uint16_t)GAF_FrameHold(&view, off, f);
             if (seq_add(key, name, frames, dur) >= 0) added++;
         }
     }
@@ -1015,6 +1095,24 @@ static int remaster_breakable_hp(const FeatureDef *fd) {
     return 0;
 }
 
+/* The same health feat_hit counts a blast against. */
+int Features_InstanceHealth(const struct GameWorld *world, int idx,
+                            int *out_hp, int *out_max) {
+    if (out_hp) *out_hp = 0;
+    if (out_max) *out_max = 0;
+    if (!world || idx < 0 || idx >= world->feature_count) return 0;
+    const struct MapFeature *mf = &world->features[idx];
+    const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
+    if (!fd) return 0;
+    int hp = fd->damage & 0xffff;
+    if (fd->indestructible)
+        hp = TAK_Rules_On(&world->cfg, TAK_ENH_REMASTERED) ? remaster_breakable_hp(fd) : 0;
+    if (hp <= 0) return 0;
+    if (out_max) *out_max = hp;
+    if (out_hp) *out_hp = hp > mf->damage_taken ? hp - mf->damage_taken : 0;
+    return 1;
+}
+
 /* A wall, a model wall or a building leaves rubble that blocks. */
 static int remaster_leaves_rubble(const FeatureDef *fd) {
     if (!fd) return 0;
@@ -1028,7 +1126,7 @@ static int remaster_leaves_rubble(const FeatureDef *fd) {
 /* The cells of [x0, x1) by [z0, z1) take their shot heights again from
  * whatever stands on them. */
 static void feat_top_refresh(struct GameWorld *w, int x0, int z0, int x1, int z1) {
-    if (!feat_top_current(w)) { Features_MarkChanged(w); return; }
+    if (!feat_top_current(w)) { feat_top_stale(w); return; }
     if (x0 < 0) x0 = 0;
     if (z0 < 0) z0 = 0;
     if (x1 > w->feat_top_w) x1 = w->feat_top_w;
@@ -1106,7 +1204,7 @@ static void feat_replace(struct GameWorld *w, int idx, int next, int kind) {
     int was_blocking = Features_InstanceBlocks(w, idx);
     /* A wall's or a building's next stage that would let units through
      * blocks until it is swept, under the remastered rules (D-036). */
-    uint8_t rubble = (uint8_t)(w->cfg.remastered && !nd->blocking &&
+    uint8_t rubble = (uint8_t)(TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED) && !nd->blocking &&
                                (mf->rubble || remaster_leaves_rubble(od)));
     mf->global_idx = next;
     /* A stage drawn from a GAF stands on its cells' centre, a model
@@ -1118,12 +1216,16 @@ static void feat_replace(struct GameWorld *w, int idx, int next, int kind) {
     if (!nd->object[0]) mf->heading = mf->pitch = mf->roll = 0;
     mf->decompose_ticks = decompose_ticks_for(nd);
     mf->sink_ticks = 0;
+    mf->swept = 0;
     fx_clear(mf);
     mf->rubble = rubble;
     int fx_w = ofx > nfx ? ofx : nfx, fx_h = ofz > nfz ? ofz : nfz;
     feat_top_refresh(w, tx, tz, tx + fx_w, tz + fx_h);
-    if (was_blocking || Features_InstanceBlocks(w, idx))
+    if (was_blocking || Features_InstanceBlocks(w, idx)) {
+        Terrain_FeaturesChanged(w, w->features, w->feature_count,
+                                tx, tz, tx + fx_w - 1, tz + fx_h - 1);
         TAK_PathCacheFeatureChanged(w, tx, tz, tx + fx_w - 1, tz + fx_h - 1);
+    }
     feat_event(w, kind, idx, old, next, 0, 0, 0);
 }
 
@@ -1154,8 +1256,8 @@ static void feat_ignite(struct GameWorld *w, int idx) {
     mf->fx = FEATURE_FX_BURNING;
     mf->fx_serial = ++w->feat_fx_serial;
     mf->damage_taken = 0;
-    mf->spark = spark_delay(fd, w->cfg.remastered);
-    mf->sparks = (uint8_t)(w->cfg.remastered ? FEATURE_SPARKS - 1 : 0);
+    mf->spark = spark_delay(fd, TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED));
+    mf->sparks = (uint8_t)(TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED) ? FEATURE_SPARKS - 1 : 0);
     anim_start(x->seq[FSEQ_BURN], &mf->anim_on, &mf->anim_frame, &mf->anim_wait);
     anim_start(x->seq[FSEQ_FRONT], &mf->front_on, &mf->front_frame, &mf->front_wait);
     anim_start(x->seq[FSEQ_BACK], &mf->back_on, &mf->back_frame, &mf->back_wait);
@@ -1193,10 +1295,10 @@ static void feat_kill(struct GameWorld *w, int idx) {
 static void feat_hit(struct GameWorld *w, int idx, int damage, int fire) {
     struct MapFeature *mf = &w->features[idx];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-    if (!fd) return;
+    if (!fd || mf->swept) return;   /* swept: it only fades now */
     uint32_t hp = (uint32_t)fd->damage & 0xffffu;
     if (fd->indestructible) {
-        int breakable = w->cfg.remastered ? remaster_breakable_hp(fd) : 0;
+        int breakable = TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED) ? remaster_breakable_hp(fd) : 0;
         if (!breakable) {
             feat_event(w, FEATURE_EVENT_HIT, idx, mf->global_idx, -1, 0, 0, 0);
             return;
@@ -1274,6 +1376,7 @@ void Features_Blast(struct GameWorld *w, int32_t x, int32_t y, float height,
     for (int i = 0; i < ww * wh; i++) cell[i] = -1;
     for (int i = 0; i < w->feature_count; i++) {
         const struct MapFeature *mf = &w->features[i];
+        if (mf->swept) continue;
         int fx, fz;
         inst_fp(Features_GetByIndex(mf->global_idx), mf, &fx, &fz);
         int ax = mf->tile_x > x0 ? mf->tile_x : x0;
@@ -1357,7 +1460,7 @@ static void spark_try(struct GameWorld *w, int x, int z) {
     if (j < 0) return;
     const struct MapFeature *mf = &w->features[j];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-    if (!fx_is_sprite(fd) || mf->fx != FEATURE_FX_NONE || !fd->flamable) return;
+    if (!fx_is_sprite(fd) || mf->fx != FEATURE_FX_NONE || !fd->flamable || mf->swept) return;
     if ((int)World_Rand(100) < (fd->spread_chance & 0xff)) feat_ignite(w, j);
 }
 
@@ -1392,7 +1495,7 @@ static int spark_can_catch(const struct GameWorld *w, int j) {
     const struct MapFeature *mf = &w->features[j];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
     const FeatFxDef *x = fx_def(mf->global_idx);
-    return fx_is_sprite(fd) && mf->fx == FEATURE_FX_NONE && fd->flamable && x &&
+    return fx_is_sprite(fd) && mf->fx == FEATURE_FX_NONE && !mf->swept && fd->flamable && x &&
            x->seq[FSEQ_BURN] >= 0 && (fd->spread_chance & 0xff) != 0;
 }
 
@@ -1659,7 +1762,7 @@ void Features_TickFrame(struct GameWorld *w) {
         anim_step(x->seq[FSEQ_BACK], 0, &mf->back_on, &mf->back_frame, &mf->back_wait);
         /* Under the remastered rules a fire burns on until its spark, a
          * flame that ends starting over, so the spark spreads it (D-036). */
-        if (w->cfg.remastered && mf->spark != 0) {
+        if (TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED) && mf->spark != 0) {
             if (x->seq[FSEQ_FRONT] >= 0 && !mf->front_on)
                 anim_start(x->seq[FSEQ_FRONT], &mf->front_on, &mf->front_frame, &mf->front_wait);
             if (x->seq[FSEQ_BACK] >= 0 && !mf->back_on)
@@ -1674,12 +1777,13 @@ void Features_TickFrame(struct GameWorld *w) {
         }
         /* Under the remastered rules the fire hurts what stands in it,
          * the TreeBurn the files name and never define (D-036). */
-        if (w->cfg.remastered && (w->feat_frame + mf->fx_serial) % FEATURE_BURN_EVERY == 0) {
+        if (TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED) &&
+            (w->feat_frame + mf->fx_serial) % FEATURE_BURN_EVERY == 0) {
             int32_t bx, by;
             if (Features_InstanceCentre(w, i, &bx, &by) == 0)
                 Units_ScorchAt(bx, by, FEATURE_BURN_REACH, FEATURE_BURN_DAMAGE);
         }
-        if (!w->cfg.remastered) {
+        if (!TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED)) {
             if (mf->spark != 0 && --mf->spark == 0) {
                 int sx = mf->tile_x, sz = mf->tile_z;
                 feat_spread(w, sx, sz);

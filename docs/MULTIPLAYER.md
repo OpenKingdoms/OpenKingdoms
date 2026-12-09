@@ -147,21 +147,26 @@ the rest of this document is still design.
   60 ticks, and the main menu plays one back through the same queue.
   Playback refuses a file from another engine build, other game data or
   another copy of the map, and says so when the hash leaves the
-  recording. See docs/notes/2026-09-30-replays.md.
+  recording. See docs/notes/2026-09-04-multiplayer-hapinet.md, Replays.
 - Watching a match under way. Select Game offers Watch on a running
-  game, the watcher replays the turn log a window at a time and then
-  follows live, sees the whole map and looks through each player's eyes
+  game, the watcher takes a snapshot of a player's world and the turns
+  after it, or replays the turn log a window at a time when it is older
+  than protocol 10 or no world can give a snapshot, and then follows
+  live, sees the whole map and looks through each player's eyes
   with Tab, and gives no order. Its world never counts when the players'
   worlds are compared, and its arrival moves no turn. The players see
-  who is watching. See docs/notes/2026-09-30-watching-a-match.md.
+  who is watching. A player beaten while the others fight on watches the
+  same way. The beaten client gives its seat up to watch, so from then on
+  its world is checked like a watcher's and never counts. See
+  docs/notes/2026-09-04-multiplayer-hapinet.md, Watching a match.
 - Co-op against the computer with drop in seats (#292, N-010). A
   hosted room lets players drop in. A leaving player's army goes to the
   computer when the seat was a computer's at the start or a human of the
   leaver's team plays on, and is removed otherwise, as in the original.
   The host may start alone against computer players. A
-  player who joins the match later takes a computer seat, replays the
-  turn log from turn 0 like a rejoin, and is handed the seat through the
-  turn stream on the turn after they catch up. The client acts on every
+  player who joins the match later takes a computer seat, catches up
+  like a rejoin, and is handed the seat through the turn stream on the
+  turn after they catch up. The client acts on every
   seat entry the relay puts in a turn. See "Drop in" below.
 
 Two browsers have now played one match. One Edge page hosts a game on
@@ -222,13 +227,19 @@ can skip it.
   expansion flag, a 128 bit device token, the display name, the client kind
   and a server access key when one is needed. From protocol 4 it also
   names the mod set the client mounted and its version, "Vanilla" for the
-  game itself.
+  game itself. From protocol 8 it carries how many models the game folder's
+  objects3d holds and their hash. Engine build 53 on sends 0 for both,
+  since a match reads no such model.
 - WELCOME from the server carries the session id, the server name and flags,
   the message of the day, the protocol range it supports and the newest
   client build it knows about, which drives the update notice.
 - REJECT carries a reason code. The codes reuse the original's vocabulary and
   add data mismatch, engine version, server password, banned and rate
-  limited.
+  limited. A data mismatch names the group that differs, or with its top
+  bit set says the game folder models differ and carries the host's count
+  of them. Only builds before 53 are told that. The relay checks the
+  password, then the engine build, then the data, so a player on another
+  build is told to reload or update before anything about the data.
 - PING and PONG go every 2 seconds, the original's heartbeat cadence,
   carrying timestamps. The round trip fills the battle room's Ping column.
   These are application messages because a browser page cannot send a
@@ -248,7 +259,8 @@ can skip it.
   fingerprint, as one block a room after the pings. A game under way is
   listed as closed to players, and from protocol 5 as a data mismatch
   instead to a client whose data differs, since that client could not
-  watch it.
+  watch it. From protocol 8 each room carries its host's count and hash of
+  game folder models, after the mod sets. From engine build 53 both are 0.
 - CREATE_ROOM, JOIN_ROOM by id or by a six character code with an optional
   password and a watcher flag, and LEAVE_ROOM.
 - ROOM_EDIT changes one field. The server checks it against the editor's
@@ -263,6 +275,11 @@ can skip it.
   class of drift bugs. From protocol 5 it names the watchers after the
   starts, 16 bytes each, which is what tells the players who is watching.
 - CHAT with a scope of room, everyone, team or one player.
+- From protocol 11 the host's client says in a ROOM_EDIT whether the
+  room's map may be sent, and the room state carries that word and each
+  seat's word on how much of the map has come to it. A player without
+  the map asks for it with MAP_REQUEST, a 16 KB piece at a time, and the
+  host answers each with MAP_DATA. See "Sending a map" below.
 - START from the host, which the server gates on the original's rules.
 
 ### Match start
@@ -300,13 +317,25 @@ can skip it.
   hashes from different clients without holding any simulation of its own.
 - PACE carries the speed level, the paused flag, the reason and the lagging
   seat. Pacing is timing only and never enters the hash.
+- SNAP_REQUEST, SNAP_DATA and SNAP_RESULT rebuild a world that parted
+  (protocol 9). The relay asks a sound client for its world, which that
+  client saves in memory between two ticks on its next hashed tick or
+  the turn's end where it waits for the next turn, whichever comes first,
+  and sends up in pieces of 16 KB, no faster than its connection
+  empties. The
+  relay passes the pieces on to the parted client, no faster than that
+  connection takes them. The parted client answers whether it can read
+  them, and the relay then sends GO for the snapshot's own turn and the
+  turns after it. "Catching a desync" below has the rest.
 - PLAYER_STATUS carries connected, lagging, lost, catching up or dropped,
   with the countdown when one is running. The client keeps the last
   status of every seat. While the governor slows the turns for players
   who lag, the battle's message line says "Slowing down to wait for" and
   names them. While the turns stop for a player, a lost one or one the
   pace names with the clock paused, it says "Waiting for" and the name,
-  with the seconds left when a countdown runs.
+  with the seconds left when a countdown runs. When no more turns will
+  come, because the server halted the match on a desync or the
+  connection is gone, it says which rather than stand still.
 - The server injects system commands into the turn stream so every simulation
   applies them on the same tick. Those are a player leaving with its
   disposition, a returning player reclaiming their army from the computer,
@@ -319,13 +348,20 @@ can skip it.
   tallies for every seat and which seats still stood. The relay keeps the
   first report from a seat as the game's record for the leaderboard and
   checks every later one against it. See
-  docs/notes/2026-09-14-multiplayer-leaderboard.md.
+  docs/notes/2026-09-04-multiplayer-hapinet.md, The leaderboard.
 
 Chat rides its own channel rather than the turn stream, so it is never
 delayed by a turn and cannot affect the hash. The server stamps each line
 with the turn number and writes it into the server side replay. The
 original's rules stay: 256 characters, watcher chat reaching only watchers,
-direct messages, and the 30 line ring.
+direct messages, and the 30 line ring. In a battle the console sends each
+line to everyone in the match, as the original's default goes to every
+other human player, and
+the battle takes the lines that came each frame. The client holds the last
+eight for it and drops the room's talk when the match starts. The copy the
+relay hands back to the sender is dropped, since the sender already shows
+its own line. A line never takes more than half the link's out queue, so
+the turns always have room, and one refused is noted for its sender.
 
 ### Versioning
 
@@ -343,11 +379,17 @@ has TAK_ROOMF_DROP_IN, and adds the seat takeover to the turn stream. It
 changes the layout of no message. The relay honours drop in only from a
 host and a joiner of 6, and an older client is refused a seat in a
 match under way and sees such a room greyed, byte for byte as before.
-The relay speaks 1 to 6 and writes every client the version its HELLO
+Version 11 added the map's share and each seat's map state to the end of
+ROOM_STATE, and MAP_REQUEST and MAP_DATA. The relay asks the host for a
+map only when the host said hello with 11, so an older host is never
+sent a message it does not know.
+The relay speaks 1 to 11 and writes every client the version its HELLO
 named, so a relay deployed before the clients that use it still serves
 the older ones, and it must be deployed first. A room holds clients that
 read a room the same way. Versions 3 to 6 changed nothing a simulation
-reads, so 2 to 6 share a room and 1 has rooms of its own. A player
+reads, so 2 to 6 share a room and 1 has rooms of its own. Versions 7 to
+10 are told where they are used: 7 and 9 with desyncs, 8 with the data
+fingerprint and 10 with rejoining. 2 to 11 share a room. A player
 returning to a match must come back on the
 build and class the match is playing, and on a protocol that reads its
 room, or it is a new session rather than a rejoin.
@@ -436,10 +478,53 @@ Every client hashes at ticks divisible by 60 and keeps a 60 tick ring of per
 subsystem hashes. The server compares them. On a mismatch it names the tick
 and the disagreeing seats. With three or more seated players, the majority
 continues and the outlier is put into catch up, which resyncs it by
-replaying the turn log from the start. With only two, the match halts with a
-report rather than letting two diverged worlds play on. A watcher's world
+replaying the turn log from the start. With only two, or no majority, every
+disagreeing world is resynced the same way, since the log replays alike on
+every machine: a GO in the middle of a match makes the client build its
+world again and replay the log to the present (protocol 7). A match halts
+with a report only when a client is too old to do that, or after four such
+resyncs. From protocol 9 the parted world is rebuilt from a snapshot of a
+sound one instead, so it replays seconds of turns rather than the whole
+match. An outlier takes the world of a client that agreed, one keeping up
+before one that lags and a player's before a watcher's. Two worlds that a
+vote cannot tell apart take the world of whoever hosts, once a match: a
+second split is settled by the log as before, and so is one whose snapshot
+fails, by replaying both worlds. Once the log no longer reaches turn 0,
+every such split is settled by the host's snapshot. Since a host could rewrite a battle that
+way, a game settled by a host's snapshot is kept in the ledger but left
+out of the standings. The snapshot is a save of the whole world held in
+memory, without the camera or the picture, taken between two ticks at
+the donor's next hashed tick or turn's end it waits at, whichever comes
+first, and loaded the way a save is loaded. It is
+the donor's world, trusted because the donor agreed, not a state the
+relay checked. The parted client checks that the loaded world hashes as
+the snapshot says, forgets the donor's own verdict on its seat, begins
+the match at the snapshot's turn and drops the orders its queue held,
+which come again with the turns. From the moment the relay asks for the
+snapshot the parted world stops behind "Rejoining the battle", and the
+relay hears no hash, order, resignation or result from it. The donor
+sends its pieces no faster than one every 50 milliseconds and only while
+its socket keeps up, so its acks and orders are not held behind them.
+A world that parts a second time is rebuilt from the log, which nothing a
+save leaves out can fool. The whole log from turn 0 is also the answer
+when the donor goes or sends nothing for 30 seconds, when the snapshot
+cannot be read, will not apply, loads as another world or stops arriving
+for 60 seconds, when the parted client has no room for it or drops before
+it arrives, or when a client is older than protocol 9. Once the relay's
+window of the log no longer holds turn 0, described below, a world that
+needs the log takes another snapshot instead, three in a row at most,
+and one that still cannot be brought in is let go with "the game is
+closed" while the computer plays a seat it held. Its battle stops there
+and says so. A two world split that no snapshot can settle, once turn 0
+is gone, halts the match as a desync did before resyncs. A client older than
+protocol 9 that parts then is left to watch as below. A watcher's world
 never counts: its hash is checked against what the players agreed, and a
-watcher that differs is resynced alone. Each client writes a desync bundle locally holding the replay, its hash
+watcher that differs is resynced alone. A rebuilt world keeps the
+player's camera and selection, and the others are never paused for it.
+A battle rebuilt from a snapshot is not recorded as a replay from there
+on, since a replay starts from the seed. A world that is rebuilt twice
+and parts again is never sent round a loop. It is no longer checked, the
+computer plays a seat it held, and the player is told so and watches. Each client writes a desync bundle locally holding the replay, its hash
 trace and the per subsystem breakdown at the mismatch tick, which is a
 complete reproducer.
 
@@ -472,7 +557,19 @@ greeting, the five the protocol carries:
 | ai | `ai/*.txt` |
 
 Each file is read through the VFS, so a loose file that overrides an archive
-is the one hashed. Its path is case folded and loses a leading `data/`, so
+is the one hashed. A model in the game folder's own objects3d is not.
+Some installs ship such a folder (the GOG one has 20 building models in
+it) and others do not, and a unit's model decides where a blast reaches
+it. Outside a match the model loader reads that folder first (#202). A
+match reads the archives' models alone, and so do its watchers, a world
+rebuilt from a snapshot and a replay of the match, so two players who
+differ only in that folder play the same battle and are not kept apart.
+Releases 0.5.4 and 0.5.5 hashed those models instead and refused such a
+pair in the lobby. The fingerprint still counts them and hashes them
+apart, and a replay of a battle outside a match records that hash, so it
+plays only with the same models. A replay records whether its battle
+read the folder, and plays back reading the models the same way. Each
+file's path is case folded and loses a leading `data/`, so
 the loose and archive layouts agree, and the files go in sorted by path, so
 how an archive is packed changes nothing. Text files lose their carriage
 returns, which the parsers ignore anyway, and scripts and models are
@@ -502,7 +599,7 @@ group that differs, which the lobby names: "the units differ" points at a
 unit file or a mod, "the scripts differ" at a script. A finished game's
 result is filed under the host's mod set and fingerprint, so each mod set
 keeps a leaderboard of its own (#287,
-docs/notes/2026-09-14-multiplayer-leaderboard.md). `--data-report` prints a
+docs/notes/2026-09-04-multiplayer-hapinet.md). `--data-report` prints a
 line per file with its hash and then the group totals, so two players can
 find the single file at fault. The game also logs the fingerprint once per
 mount, as `Data fingerprint: content ...`. A full install gives the same
@@ -562,6 +659,40 @@ The relay never computes a fingerprint. It carries the 32 bytes the host's
 client computed, in the room state and in START_GAME, and a room cannot
 start until it has one.
 
+### Sending a map
+
+A player who lacks the room's map gets the host's copy before the battle
+when the host's copy is a map a player made (N-011). A map the game, The
+Iron Plague or Cavedog's own map packs ship is never sent. The host's
+client knows one by its fingerprint, from a table of the shipped maps'
+fingerprints in `src/game/shipped_maps.c`, or by its files coming out of
+one of the game folder's own `.hpi` archives, and the room names what a
+player without it needs instead. `map_inspect --shipped-table` makes the
+table from a clean install.
+
+What goes is the map's own files, the `.tnt`, `.ota`, `.crt` and `.tdf`
+and the blurb, as one compressed bundle of at most 4 MB, in pieces of
+16 KB. The player asks for four pieces at a time. The relay keeps who
+asked for which piece and nothing of the map: it passes a request to the
+host no more often than once in 25 ms for each player, passes a piece on
+only to the player who asked for it and only once, and lets a request the
+host never answers go after 10 s. No more than twice the largest map is
+asked for one player in a minute, whatever map the room is on, no more
+than 1 MB a second for one room and 2 MB a second for all of them, and a
+request past any of these waits its turn. A piece it would queue behind a player who is not
+reading is dropped, and the player asks again.
+
+The player checks the fingerprint of what came against the room's before
+anything is written, keeps it as a `.kmp` map pack in a folder of its own,
+`maps` under the preference directory or, in a browser, beside the game
+files the page keeps, and mounts it at once. It is never put over a map
+of that name the player has from anywhere else, and any copy of that
+name the player adds later is read in its place. Then it tells the room
+it has the map, and the host may start. A map named as a shipped map is
+not sent either, so a shipped map edited by a byte stays home, and the
+room says so. A received `.tnt` must describe a map of at most 2048
+tiles a side, where the largest shipped is 544.
+
 ---
 
 ## Drops, stalls and reconnect
@@ -576,8 +707,9 @@ player issuing orders against a stale view, so we react sooner.
 
 Silence for five seconds means a lost connection. The server pauses the match
 and opens the original's reject dialog with its countdown, which the room
-option bounds to the original's 30 to 150 seconds. The countdown is server
-owned, so no two clients can disagree about the outcome. The host may reject
+option bounds to the original's 30 to 150 seconds. A room this build hosts
+asks for 60. The countdown is server owned, so no two clients can disagree
+about the outcome. The host may reject
 early. If the player returns inside the window, the match resumes at once and
 they catch up from the turn log.
 
@@ -592,13 +724,43 @@ strength and a versus game that someone walks out of ends with the one
 who stayed as the winner.
 
 A dropped player can rejoin later. Select Game offers Rejoin for their device
-token, and they fast forward the whole turn log with no rendering behind the
-load screen's progress bar, without pausing anyone else, then reclaim their
-seat from the computer. From protocol 5 the relay sends that log, to a
+token. From protocol 10 the relay asks a sound client for a snapshot of its
+world, the same way a parted world is rebuilt, and START_GAME carries
+TAK_STARTF_SNAPSHOT so the returning client builds nothing until the
+snapshot has come and GO names its turn. The client loads the snapshot,
+checks its hash and replays the turns after it. With no world able to give
+one, or for an older client, they fast forward the turn log from turn 0
+instead, with no rendering behind the load screen's progress bar. Either
+way nobody else is paused, and they reclaim their seat from the computer
+once caught up. A watcher and a drop in arrive the same way.
+
+### The turn log window
+
+The relay keeps a window of each match's turn log rather than all of it,
+in 4 MB and 131,072 entries a room. When less than an eighth of either
+is left, the oldest turns go until a quarter is free, keeping at least
+the last 6,000 turns, five minutes at the normal pace, and every turn a
+catch up still has to stream. A log tight even so keeps only the last 64
+turns, and a catch up that needed what went takes a snapshot instead. A
+match therefore plays on, and can be rejoined and watched, however long
+it runs. Turn 0 stays in the log until the first trim, which an ordinary
+match never reaches, so a client older than protocol 10 can rejoin or
+watch by the log until then and is told the game is closed after. Such a
+client is also why the window waits for the log to fill rather than
+trimming as soon as the turns are older than five minutes. From protocol 5 the relay sends that log, to a
 returning player or a watcher, no faster than the client acknowledges it,
 at most 128 turns ahead, because a browser page holds 256 KB of messages
 between frames. Live turns wait in the log until the
 stream reaches them.
+
+A battle whose connection drops does not wait for the player to notice.
+It goes back through Select Game, which connects again and is handed the
+match the same way, and the relay counts that connection's orders from 1
+again, as the client does. A browser tab in the background, or a window
+covered or on another desktop, gets no animation frames, so whenever they
+stop a worker's clock runs the frames instead. The player stays heard and
+keeps up rather than stopping the match for everyone after 5 seconds of
+silence.
 
 The client keeps a run of empty turns as one entry and holds as much as
 the relay's own log, about an hour of an eight seat match, so even a log
@@ -614,10 +776,11 @@ takes the lowest computer seat nobody holds, or the seat of a player who
 has gone and left it to the computer. The room shows the newcomer in
 that seat with its side, colour, team and start unchanged, because the
 world was built with them. START_GAME describes the seats as they were
-when the match went, not as they are now, so the newcomer builds the
-world everyone built at turn 0 with the computer in the seat, then
-replays the log. The relay keeps that copy of the seats for every late
-arrival, a rejoin or a watcher included.
+when the match went, not as they are now. From protocol 10 the newcomer
+takes a sound player's snapshot and the turns after it. An older one
+builds the world everyone built at turn 0 with the computer in the seat,
+then replays the log. The relay keeps that copy of the seats for every
+late arrival, a rejoin or a watcher included.
 
 While it catches up, the newcomer holds nothing: its orders are
 refused, it cannot pause, it pauses nobody by going quiet, and if it

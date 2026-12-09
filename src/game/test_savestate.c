@@ -404,6 +404,8 @@ static const char *unit_field_at(size_t o) {
         { offsetof(Unit, air_mode), 1, "air_mode" },
         { offsetof(Unit, air_band), 1, "air_band" },
         { offsetof(Unit, air_hold), 1, "air_hold" },
+        { offsetof(Unit, air_floor), 1, "air_floor" },
+        { offsetof(Unit, course), 2, "course" },
         { offsetof(Unit, air_x), 4, "air_x" },
         { offsetof(Unit, air_ox), 4, "air_ox" },
         { offsetof(Unit, hover_state), 1, "hover_state" },
@@ -421,7 +423,6 @@ static const char *unit_field_at(size_t o) {
         { offsetof(Unit, cloaked), 1, "cloaked" },
         { offsetof(Unit, cloak_wait), 2, "cloak_wait" },
         { offsetof(Unit, paralyzed_ticks), 2, "paralyzed_ticks" },
-        { offsetof(Unit, build_unseen), 1, "build_unseen" },
         { offsetof(Unit, build_facing), 1, "build_facing" },
         { offsetof(Unit, hit_by), 4, "hit_by" },
         { offsetof(Unit, hit_tick), 4, "hit_tick" },
@@ -931,9 +932,9 @@ TEST(a_save_with_shots_in_the_air_keeps_them_flying) {
     GameWorld *w = NULL;
     ASSERT_EQ_INT(0, boot_battle(&plat, &cfg, &w));
 
-    /* The longest ranged ground weapon that throws something, beams
-     * excepted: a beam applies its damage at the moment of firing and
-     * what it leaves behind is a drawing. */
+    /* The longest ranged ground weapon that throws something, Line of
+     * Sight ones excepted: most of those are beams held for their
+     * drawing. */
     int shooter_def = -1, best_range = 0;
     int n = Units_GetDefCount();
     for (int i = 0; i < n; i++) {
@@ -1069,6 +1070,102 @@ TEST(a_save_taken_mid_build_finishes_the_building) {
     int rc = save_then_replay(&plat, STATE_TICKS, err, sizeof(err));
     if (rc != 0) { report(rc); printf("%s ", err); }
     ASSERT_EQ_INT(0, rc);
+
+    end_battle(&plat);
+    UI_Shutdown();
+    teardown_platform(&plat);
+    VFS_Shutdown();
+}
+
+static int is_on_its_way(const Unit *u) {
+    return u->alive == UNIT_ALIVE_ACTIVE && u->cmd_kind == UNIT_CMD_BUILD &&
+           u->build_held && u->build_target < 0;
+}
+
+/* Units still on their way to a build at (x, y), the computer's later
+ * orders aside. */
+static int units_on_their_way_to(int32_t x, int32_t y) {
+    int n = 0, hits = 0;
+    const Unit *u = Units_GetActive(&n);
+    for (int i = 0; i < n && u; i++)
+        if (is_on_its_way(&u[i]) && abs(u[i].cmd_x - x) <= 16 && abs(u[i].cmd_y - y) <= 16)
+            hits++;
+    return hits;
+}
+
+/* Whether a unit of def stands within 16 px of (x, y). */
+static int unit_of_def_near(int def, int32_t x, int32_t y) {
+    int n = 0;
+    const Unit *u = Units_GetActive(&n);
+    for (int i = 0; i < n && u; i++)
+        if (u[i].alive == UNIT_ALIVE_ACTIVE && u[i].def_idx == def &&
+            abs(u[i].world_x - x) <= 16 && abs(u[i].world_y - y) <= 16)
+            return 1;
+    return 0;
+}
+
+static int units_of_def(int def) {
+    int n = 0, hits = 0;
+    const Unit *u = Units_GetActive(&n);
+    for (int i = 0; i < n && u; i++)
+        if (u[i].alive == UNIT_ALIVE_ACTIVE && u[i].def_idx == def) hits++;
+    return hits;
+}
+
+/* A build order on its way has no frame yet, only the order: what goes up,
+ * where, turned how, and the looks made so far all have to come back. */
+TEST(a_save_with_a_builder_on_its_way_still_raises_its_frame) {
+    if (setup_vfs() != 0) { SKIP_MARK("no game data"); return; }
+    TAK_Platform plat;
+    if (setup_platform(&plat) != 0) { VFS_Shutdown(); return; }
+    ASSERT_EQ_INT(0, UI_Init());
+
+    BattleConfig cfg;
+    GameWorld *w = NULL;
+    ASSERT_EQ_INT(0, boot_battle(&plat, &cfg, &w));
+
+    /* A monarch sent a walk off, close enough to get there in the window. */
+    int count = 0, h = -1;
+    const Unit *units = Units_GetActive(&count);
+    for (int i = 0; i < count && h < 0; i++) {
+        const UnitDef *d = Units_GetDef(units[i].def_idx);
+        if (units[i].alive == UNIT_ALIVE_ACTIVE && units[i].player_id == 1 &&
+            d && (d->cap_flags & UNIT_CAP_BUILDER) && d->max_velocity > 0.0f)
+            h = i;
+    }
+    ASSERT(h >= 0);
+    int menu[32];
+    int n = Units_GetBuildables(units[h].def_idx, menu, 32);
+    int def = -1, ordered = 0;
+    for (int m = 0; m < n && def < 0; m++) {
+        const UnitDef *d = Units_GetDef(menu[m]);
+        if (d && d->max_velocity <= 0.0f && !d->yardmap_sacred) def = menu[m];
+    }
+    ASSERT(def >= 0);
+    int before = units_of_def(def);
+    int32_t site_x = 0, site_y = 0;
+    for (int a = 0; a < 16 && !ordered; a++) {
+        static const int dir[8][2] = { {1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1} };
+        int r = a < 8 ? 240 : 180;
+        int32_t x = units[h].world_x + dir[a % 8][0] * r;
+        int32_t y = units[h].world_y + dir[a % 8][1] * r;
+        if (Units_IsBuildSiteFree(def, x, y))
+            ordered = Units_OrderBuild(h, def, x, y, 1, 0);
+        if (ordered) { site_x = x; site_y = y; }
+    }
+    ASSERT_EQ_INT(1, ordered);
+    ASSERT_EQ_INT(1, units_with(is_on_its_way));
+    ASSERT_EQ_INT(1, units_on_their_way_to(site_x, site_y));
+
+    char err[TAK_SAVE_ERR_MAX] = { 0 };
+    int rc = save_then_replay(&plat, STATE_TICKS, err, sizeof(err));
+    if (rc != 0) { report(rc); printf("%s ", err); }
+    ASSERT_EQ_INT(0, rc);
+    /* It got there on the loaded side, inside the window the hashes cover,
+     * and put the frame up rather than dropping the order. */
+    ASSERT_EQ_INT(0, units_on_their_way_to(site_x, site_y));
+    ASSERT_EQ_INT(before + 1, units_of_def(def));
+    ASSERT_EQ_INT(1, unit_of_def_near(def, site_x, site_y));
 
     end_battle(&plat);
     UI_Shutdown();
@@ -1243,6 +1340,7 @@ int main(int argc, char **argv) {
     RUN(a_save_with_shots_in_the_air_keeps_them_flying);
     RUN(a_save_with_an_order_still_in_hand_still_carries_it_out);
     RUN(a_save_taken_mid_build_finishes_the_building);
+    RUN(a_save_with_a_builder_on_its_way_still_raises_its_frame);
     RUN(a_save_with_a_loaded_transport_keeps_its_passengers);
     RUN(a_save_taken_mid_raise_keeps_the_work_owed);
     remove(SCRATCH);

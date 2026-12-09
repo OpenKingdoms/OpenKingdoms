@@ -9,19 +9,24 @@
 
 #include "test_framework.h"
 
+#include "tak_obj3d.h"
 #include "tak_ai.h"
 #include "tak_battle_config.h"
+#include "tak_battle_record.h"
 #include "tak_command_emit.h"
 #include "tak_command_exec.h"
 #include "tak_command_queue.h"
 #include "tak_commands.h"
 #include "tak_console_cmd.h"
 #include "tak_economy.h"
+#include "tak_features.h"
 #include "tak_fog.h"
+#include "tak_game_sound.h"
 #include "tak_hud.h"
 #include "tak_ingame.h"
 #include "tak_memory.h"
 #include "tak_mission.h"
+#include "tak_mission_script.h"
 #include "tak_moveinfo.h"
 #include "tak_occupancy.h"
 #include "tak_pathing.h"
@@ -30,6 +35,8 @@
 #include "tak_net_match.h"
 #include "tak_net_relay.h"
 #include "tak_bytes.h"
+#include "tak_chat.h"
+#include "tak_settings.h"
 #include "tak_paths.h"
 #include "tak_replay_session.h"
 #include "tak_savelist.h"
@@ -37,6 +44,7 @@
 #include "test_hpi_builder.h"
 #include "tak_sim_rand.h"
 #include "tak_sim_hash.h"
+#include "tak_terrain.h"
 #include "tak_unit.h"
 #include "tak_view_shake.h"
 #include "tak_world.h"
@@ -45,6 +53,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ── the harness ───────────────────────────────────────────────────── */
@@ -54,7 +63,8 @@
 
 enum { CP_DEF_WALKER = 0, CP_DEF_ARCHER, CP_DEF_BUILDER, CP_DEF_CARRIER,
        CP_DEF_HARPY, CP_DEF_GUARDED, CP_DEF_MONARCH, CP_DEF_MINDMAGE,
-       CP_DEF_POOLMAGE, CP_DEF_SQUAD2, CP_DEF_SQUAD3, CP_DEF_DART, CP_DEF_COUNT };
+       CP_DEF_POOLMAGE, CP_DEF_SQUAD2, CP_DEF_SQUAD3, CP_DEF_DART, CP_DEF_HALL,
+       CP_DEF_ACOLYTE, CP_DEF_COUNT };
 
 static void cp_fill_def(UnitDef *d, const char *name, const char *mclass,
                         float velocity, int health) {
@@ -117,6 +127,7 @@ static void cp_add_pool_spells(UnitDef *d) {
     cheap->damage = 10;
     cheap->velocity_pps = 400;
     cheap->mana_per_shot = 100;
+    cheap->switch_reload_ticks = 120;
     UnitWeapon *dear = &d->weapons[1];
     strncpy(dear->name, "TESTDEAR", sizeof(dear->name) - 1);
     dear->range = 300;
@@ -124,7 +135,28 @@ static void cp_add_pool_spells(UnitDef *d) {
     dear->damage = 40;
     dear->velocity_pps = 400;
     dear->mana_per_shot = 400;
+    dear->switch_reload_ticks = 240;
     d->max_mana = 0;
+    d->cap_flags |= UNIT_CAP_ATTACK | UNIT_CAP_W_SWITCH;
+}
+
+/* The Acolyte's three spells, 250, 600 and 750 mana a shot out of its
+ * own reserve of 1000, which refills at 10 a second. */
+static void cp_add_reserve_spells(UnitDef *d) {
+    static const int cost[3] = { 250, 600, 750 };
+    d->num_weapons = 3;
+    for (int i = 0; i < 3; i++) {
+        UnitWeapon *w = &d->weapons[i];
+        snprintf(w->name, sizeof(w->name), "TESTSPELL%d", i);
+        w->range = 300;
+        w->reload_ticks = 60;
+        w->damage = 10;
+        w->velocity_pps = 400;
+        w->mana_per_shot = cost[i];
+        w->switch_reload_ticks = 90;
+    }
+    d->max_mana = 1000;
+    d->mana_recharge_per_sec = 10.0f;
     d->cap_flags |= UNIT_CAP_ATTACK | UNIT_CAP_W_SWITCH;
 }
 
@@ -226,7 +258,15 @@ static GameWorld *cp_world(void) {
     cp_fill_def(&defs[CP_DEF_SQUAD3], "TESTHORSE", "TESTTHREE", 1.4f, 300);
     defs[CP_DEF_SQUAD3].footprint_x = defs[CP_DEF_SQUAD3].footprint_z = 3;
     cp_add_pool_spells(&defs[CP_DEF_POOLMAGE]);
+    /* A two by two building that stands on the occupancy. */
+    cp_fill_def(&defs[CP_DEF_HALL], "TESTHALL", "", 0.0f, 600);
+    defs[CP_DEF_HALL].bmcode = 0;
+    defs[CP_DEF_HALL].cap_flags = 0;
+    defs[CP_DEF_HALL].footprint_x = defs[CP_DEF_HALL].footprint_z = 2;
+    cp_fill_def(&defs[CP_DEF_ACOLYTE], "TESTACOLY", "TESTSMALL", 1.2f, 300);
+    cp_add_reserve_spells(&defs[CP_DEF_ACOLYTE]);
     if (Units_DebugSetDefs(defs, CP_DEF_COUNT) != CP_DEF_COUNT) return NULL;
+    if (Units_DebugSetYardmap(CP_DEF_HALL, "oooo") != 0) return NULL;
 
     Units_SetLocalPlayer(1);
     TAK_CmdQueue_Reset(0);
@@ -267,6 +307,30 @@ static void cp_cmd_unit(int handle) {
     g_cmd.unit_ids[g_cmd.unit_count++] = Units_GetStableId(handle);
 }
 
+/* ── the on/off pair ───────────────────────────────────────────────── */
+
+/* Active and Inactive switch any onoffable unit, not only a gate: the
+ * order flips its activation and runs Activate or Deactivate
+ * (legacy:151449-151470, legacy:236390-236406). */
+TEST(the_on_off_order_switches_a_unit_that_is_not_a_gate) {
+    ASSERT_NOT_NULL(cp_world());
+    UnitDef *d = (UnitDef *)Units_GetDef(CP_DEF_GUARDED);
+    d->onoffable = 1;
+    int fire = Units_Spawn(CP_DEF_GUARDED, 1, 0, 800, 800);
+    ASSERT(fire >= 0);
+    ASSERT_EQ_INT(0, (int)cp_unit(fire)->cob_activation);
+    cp_cmd(TAK_CMD_GATE, 1);
+    g_cmd.arg = 1;
+    cp_cmd_unit(fire);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(1, (int)cp_unit(fire)->cob_activation);
+    g_cmd.arg = 0;
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(0, (int)cp_unit(fire)->cob_activation);
+    d->onoffable = 0;
+    cp_end();
+}
+
 /* ── the ownership check ───────────────────────────────────────────── */
 
 /* One command from seat 1 naming a unit of seat 1 and a unit of seat 2.
@@ -297,6 +361,56 @@ TEST(a_command_moves_only_the_units_its_seat_owns) {
     ASSERT_EQ_INT(UNIT_CMD_MOVE, (int)cp_unit(theirs)->cmd_kind);
     ASSERT_EQ_INT(400, cp_unit(theirs)->cmd_x);
     ASSERT_EQ_INT(1600, cp_unit(mine)->cmd_x);
+    cp_end();
+}
+
+/* Flyers sent to one point each take a slot of their own round it, a
+ * footprint and a cell apart, and a flyer sent alone takes the point
+ * (M-017). */
+TEST(flyers_sent_to_one_point_take_slots_round_it) {
+    enum { N = 8 };
+    ASSERT_NOT_NULL(cp_world());
+    UnitDef *d = (UnitDef *)Units_GetDef(CP_DEF_WALKER);
+    cp_cmd(TAK_CMD_MOVE, 1);
+    g_cmd.target_x = 1600;
+    g_cmd.target_y = 1600;
+    int wide = d->footprint_x > d->footprint_z ? d->footprint_x : d->footprint_z;
+    int spacing = wide * 16 + 16;
+    int fly[N];
+    d->can_fly = 1;
+    for (int i = 0; i < N; i++) {
+        fly[i] = Units_Spawn(CP_DEF_WALKER, 1, 0, 800 + 40 * i, 800);
+        ASSERT(fly[i] >= 0);
+        cp_cmd_unit(fly[i]);
+    }
+    int sent = TAK_CommandExec_Apply(&g_cmd);
+    d->can_fly = 0;
+    ASSERT_EQ_INT(N, sent);
+    int32_t x[N], y[N];
+    for (int i = 0; i < N; i++) {
+        x[i] = cp_unit(fly[i])->cmd_x;
+        y[i] = cp_unit(fly[i])->cmd_y;
+    }
+    /* Slot 0 is the point, six lie one spacing out and the rest two. */
+    for (int i = 0; i < N; i++) {
+        int ring = i == 0 ? 0 : i < 7 ? 1 : 2;
+        int64_t dx = x[i] - 1600, dy = y[i] - 1600;
+        int64_t lo = ring * spacing - 1, hi = ring * spacing + 1;
+        ASSERT(dx * dx + dy * dy >= (lo > 0 ? lo * lo : 0));
+        ASSERT(dx * dx + dy * dy <= hi * hi);
+        for (int k = 0; k < i; k++) {
+            int64_t ex = x[i] - x[k], ey = y[i] - y[k];
+            ASSERT(ex * ex + ey * ey >= (int64_t)(spacing - 2) * (spacing - 2));
+        }
+    }
+    /* One flyer alone is sent to the point itself. */
+    cp_cmd(TAK_CMD_MOVE, 1);
+    g_cmd.target_x = 2000;
+    g_cmd.target_y = 1200;
+    cp_cmd_unit(fly[3]);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(2000, cp_unit(fly[3])->cmd_x);
+    ASSERT_EQ_INT(1200, cp_unit(fly[3])->cmd_y);
     cp_end();
 }
 
@@ -502,7 +616,8 @@ static void cp_code(uint8_t seat, unsigned code, unsigned param) {
 }
 
 /* The first word names the command whatever its case, the rest are
- * its arguments, and developer tooling is not in the table. */
+ * its arguments, and developer tooling D-008 leaves out is not in the
+ * table. */
 TEST(a_typed_line_names_its_command) {
     ConsoleCmdLine l;
     ASSERT_EQ_INT(CONSOLE_CMD_NOW_I_SEE, ConsoleCmd_Parse("NOWISEE", &l));
@@ -528,6 +643,8 @@ TEST(a_typed_line_names_its_command) {
     ASSERT_EQ_STR("Game Time : 01:02:05", clock);
 }
 
+static int cp_find_owned(int def_idx, int seat);
+
 /* A room without power codes sends none and runs none, even from a
  * client that sends one anyway. The sharing settings are open to all. */
 TEST(a_power_code_is_refused_unless_the_room_allows_it) {
@@ -545,9 +662,29 @@ TEST(a_power_code_is_refused_unless_the_room_allows_it) {
         cp_code(1, code, code == TAK_CODE_VIEW ? 2u : 0u);
         ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
     }
+    /* A unit's name and +AI, well formed, are refused alike. */
+    cp_code(1, TAK_CODE_UNIT, 0);
+    g_cmd.build_type_id = CP_DEF_WALKER;
+    g_cmd.target_x = 800;
+    g_cmd.target_y = 900;
+    g_cmd.target_unit_id = 1;
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(-1, cp_find_owned(CP_DEF_WALKER, 1));
+    cp_code(1, TAK_CODE_AI, 2);
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(TAK_SLOT_HUMAN, (int)w->cfg.players[1].kind);
+    ASSERT_EQ_INT(CONSOLE_RAN_REFUSED, ConsoleCmd_Run(Units_GetDef(CP_DEF_WALKER)->unitname));
+    ASSERT_EQ_INT(CONSOLE_RAN_REFUSED, ConsoleCmd_Run("AI 1"));
+    ASSERT_EQ_INT(CONSOLE_RAN_REFUSED, ConsoleCmd_Run("Control 1"));
+    ASSERT_EQ_INT(1, Units_LocalPlayer());
+    ASSERT_EQ_INT(0, TAK_CmdQueue_Pending());
     ASSERT_EQ_INT(0, (int)w->console.double_shot);
     ASSERT_EQ_INT(0, (int)w->cfg.line_of_sight);
     ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run("ShareManaLimit 0.25"));
+    /* The last line that took is run again by the backslash key. One
+     * that did not take is not kept. */
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("ShareManaLimit 7"));
+    ASSERT_EQ_STR("ShareManaLimit 0.25", ConsoleCmd_LastLine());
     cp_tick();
     ASSERT(w->console.share_limit[1] == 0.25f);
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("ShareManaPct 2"));
@@ -653,6 +790,183 @@ TEST(each_power_code_does_what_the_original_did) {
     ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
     ASSERT(w->console.share_pct[3] == 0.5f);
     ASSERT(w->console.share_pct[1] == ECONOMY_SHARE_PCT);
+
+    /* AI hands a seat to the computer and back, which the hash sees
+     * (legacy:36198-36220). A closed seat and no seat have none. */
+    cp_code(1, TAK_CODE_AI, 2);
+    uint32_t before = TAK_SimHash();
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(TAK_SLOT_AI, (int)w->cfg.players[1].kind);
+    ASSERT(TAK_SimHash() != before);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(TAK_SLOT_HUMAN, (int)w->cfg.players[1].kind);
+    cp_code(1, TAK_CODE_AI, 6);
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    cp_code(1, TAK_CODE_AI, 0);
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    /* Typed, the player is read from 0 as the original reads it: +AI
+     * alone is the typist's own seat, +Control alone is player 0
+     * (legacy:36534-36561), and words after the player are let be. */
+    Units_SetLocalPlayer(2);
+    ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run("AI"));
+    cp_tick();
+    ASSERT_EQ_INT(TAK_SLOT_AI, (int)w->cfg.players[1].kind);
+    ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run("AI 1 2"));
+    cp_tick();
+    ASSERT_EQ_INT(TAK_SLOT_HUMAN, (int)w->cfg.players[1].kind);
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("AI 4"));
+    ASSERT_EQ_INT(CONSOLE_RAN_LOCAL, ConsoleCmd_Run("Control"));
+    ASSERT_EQ_INT(1, Units_LocalPlayer());
+    ASSERT_EQ_INT(CONSOLE_RAN_LOCAL, ConsoleCmd_Run("Control 1 typo"));
+    ASSERT_EQ_INT(2, Units_LocalPlayer());
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Control 4"));
+    ASSERT_EQ_INT(2, Units_LocalPlayer());
+    Units_SetLocalPlayer(1);
+    cp_end();
+}
+
+/* Live units of def_idx seat owns, those south of min_y alone. */
+static int cp_count_owned(int def_idx, int seat, int32_t min_y) {
+    int count = 0, n = 0;
+    const Unit *units = Units_GetActive(&count);
+    for (int i = 0; i < count; i++)
+        if (units[i].alive == UNIT_ALIVE_ACTIVE && (int)units[i].def_idx == def_idx &&
+            (int)units[i].player_id == seat && units[i].world_y > min_y) n++;
+    return n;
+}
+
+/* A unit's name typed as a command makes that unit for the player it
+ * names, player 0 when left out, at the point the command says
+ * (legacy:37096-37160). The count and the free spots are ours. */
+TEST(a_units_name_as_a_code_makes_that_unit) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    const char *name = Units_GetDef(CP_DEF_WALKER)->unitname;
+    ConsoleCmdLine l;
+    ASSERT_EQ_INT(CONSOLE_CMD_UNIT, ConsoleCmd_Parse(name, &l));
+    ASSERT(ConsoleCmd_IsPowerCode(CONSOLE_CMD_UNIT));
+    ASSERT_EQ_INT(CONSOLE_CMD_UNKNOWN, ConsoleCmd_Parse("NOSUCHUNIT", &l));
+    w->cfg.power_codes = 1;
+    /* No seat named: nothing. */
+    cp_code(1, TAK_CODE_UNIT, 0);
+    g_cmd.build_type_id = CP_DEF_WALKER;
+    g_cmd.target_x = 800;
+    g_cmd.target_y = 900;
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    g_cmd.target_unit_id = 1;
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    int one = cp_find_owned(CP_DEF_WALKER, 1);
+    ASSERT(one >= 0);
+    ASSERT_EQ_INT(800, cp_unit(one)->world_x);
+    ASSERT_EQ_INT(900, cp_unit(one)->world_y);
+    /* Four for seat 2, in a square about the point. */
+    cp_code(1, TAK_CODE_UNIT, 4);
+    g_cmd.build_type_id = CP_DEF_WALKER;
+    g_cmd.target_x = 1600;
+    g_cmd.target_y = 1600;
+    g_cmd.target_unit_id = 2;
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(4, cp_count_owned(CP_DEF_WALKER, 2, 0));
+    /* No such type, no such seat and more than the line allows are
+     * refused, and a seat that has resigned gets none. */
+    g_cmd.build_type_id = 9999;
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    g_cmd.build_type_id = CP_DEF_WALKER;
+    g_cmd.target_unit_id = 99;
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    cp_code(1, TAK_CODE_UNIT, TAK_CODE_UNIT_MAX + 1);
+    g_cmd.build_type_id = CP_DEF_WALKER;
+    g_cmd.target_unit_id = 2;
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    cp_code(1, TAK_CODE_UNIT, 0);
+    g_cmd.build_type_id = CP_DEF_WALKER;
+    g_cmd.target_unit_id = 3;
+    w->resigned[3] = 1;
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(-1, cp_find_owned(CP_DEF_WALKER, 3));
+    /* A building stands on the cell grid, as its build site would. */
+    cp_code(1, TAK_CODE_UNIT, 0);
+    g_cmd.build_type_id = CP_DEF_HALL;
+    g_cmd.target_x = 2405;
+    g_cmd.target_y = 2391;
+    g_cmd.target_unit_id = 1;
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    int hall = cp_find_owned(CP_DEF_HALL, 1);
+    ASSERT(hall >= 0);
+    int32_t hx = 2405, hy = 2391;
+    Units_SnapBuildSite(CP_DEF_HALL, &hx, &hy);
+    ASSERT_EQ_INT(hx, cp_unit(hall)->world_x);
+    ASSERT_EQ_INT(hy, cp_unit(hall)->world_y);
+    /* With its snapped site taken, the free site nearest the asked point
+     * wins: south at 82 px squared, not east at 274, both 16 px off the
+     * snapped site. */
+    ASSERT(Units_Spawn(CP_DEF_WALKER, 2, 1, 2792, 2376) >= 0);
+    cp_code(1, TAK_CODE_UNIT, 0);
+    g_cmd.build_type_id = CP_DEF_HALL;
+    g_cmd.target_x = 2801;
+    g_cmd.target_y = 2391;
+    g_cmd.target_unit_id = 1;
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    int hall2 = -1, count = 0;
+    const Unit *units = Units_GetActive(&count);
+    for (int i = 0; i < count; i++)
+        if (units[i].alive == UNIT_ALIVE_ACTIVE && (int)units[i].def_idx == CP_DEF_HALL &&
+            units[i].world_x > 2700) hall2 = i;
+    ASSERT(hall2 >= 0);
+    ASSERT_EQ_INT(2800, cp_unit(hall2)->world_x);
+    ASSERT_EQ_INT(2400, cp_unit(hall2)->world_y);
+    /* Typed, the player is read as the original reads it: player 0 when
+     * left out, whoever types, and words after the count let be. */
+    char typed[64];
+    ConsoleCmd_SetPointer(1, 1200, 2400);
+    Units_SetLocalPlayer(2);
+    ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run(name));
+    snprintf(typed, sizeof typed, "%s 1 2 9", name);
+    ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run(typed));
+    snprintf(typed, sizeof typed, "%s 0 0", name);
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run(typed));
+    snprintf(typed, sizeof typed, "%s 0 101", name);
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run(typed));
+    snprintf(typed, sizeof typed, "%s 4", name);
+    ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run(typed));
+    Units_SetLocalPlayer(1);
+    ConsoleCmd_SetPointer(0, 0, 0);
+    cp_tick();
+    /* Seat 2's two beside the one holding the second hall's site. */
+    ASSERT_EQ_INT(1, cp_count_owned(CP_DEF_WALKER, 1, 2000));
+    ASSERT_EQ_INT(3, cp_count_owned(CP_DEF_WALKER, 2, 2000));
+    /* Thirty and then eight more at one point take their spacing from the
+     * move class, not the unit file's footprint of 0, and the second lot
+     * goes round the first: no two hold a cell. */
+    UnitDef *d = (UnitDef *)Units_GetDef(CP_DEF_SQUAD2);
+    d->footprint_x = d->footprint_z = 0;
+    int batches[2] = { 30, 8 };
+    for (int b = 0; b < 2; b++) {
+        cp_code(1, TAK_CODE_UNIT, batches[b]);
+        g_cmd.target_unit_id = 1;
+        g_cmd.build_type_id = CP_DEF_SQUAD2;
+        g_cmd.target_x = 800;
+        g_cmd.target_y = 2000;
+        ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    }
+    ASSERT_EQ_INT(38, cp_count_owned(CP_DEF_SQUAD2, 1, 0));
+    units = Units_GetActive(&count);
+    int shared = 0, first = -1, second = -1;
+    for (int i = 0; i < count; i++) {
+        if (units[i].alive != UNIT_ALIVE_ACTIVE || (int)units[i].def_idx != CP_DEF_SQUAD2)
+            continue;
+        if (first < 0) first = i; else if (second < 0) second = i;
+        int ax = Occ_TileOf(units[i].world_x - 16), ay = Occ_TileOf(units[i].world_y - 16);
+        for (int j = i + 1; j < count; j++) {
+            if (units[j].alive != UNIT_ALIVE_ACTIVE) continue;
+            int bx = Occ_TileOf(units[j].world_x - 16), by = Occ_TileOf(units[j].world_y - 16);
+            if (ax < bx + 2 && bx < ax + 2 && ay < by + 2 && by < ay + 2) shared++;
+        }
+    }
+    ASSERT_EQ_INT(0, shared);
+    /* Free ground keeps the square: 2 cells and 8 px between centres. */
+    ASSERT_EQ_INT(40, units[second].world_x - units[first].world_x);
+    ASSERT_EQ_INT(units[first].world_y, units[second].world_y);
     cp_end();
 }
 
@@ -790,6 +1104,21 @@ TEST(the_ending_codes_call_the_battle_at_once) {
     ASSERT_EQ_INT(-1, w->skirmish_local_result);
     ASSERT_EQ_INT(1, w->skirmish_game_over);
     ASSERT_EQ_INT(Units_PlayerTeamId(3), w->skirmish_winner_team);
+    cp_end();
+
+    /* +AI on the typist's own seat hands its army to the computer, and
+     * the battle against the computer goes on. */
+    w = cp_world();
+    ASSERT_NOT_NULL(w);
+    w->cfg.power_codes = 1;
+    w->cfg.players[1].kind = TAK_SLOT_AI;
+    a = Units_Spawn(CP_DEF_WALKER, 1, 0, 400, 400);
+    b = Units_Spawn(CP_DEF_WALKER, 2, 1, 2800, 400);
+    ASSERT(a >= 0 && b >= 0);
+    ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run("AI"));
+    InGame_DebugRunSimTicks(2);
+    ASSERT_EQ_INT(TAK_SLOT_AI, (int)w->cfg.players[0].kind);
+    ASSERT_EQ_INT(0, w->skirmish_game_over);
     cp_end();
 }
 
@@ -1145,7 +1474,9 @@ static void cp_replay_spawn(int *out) {
  * recording. The two must hash the same at every sample, which is the
  * single player session and its replay agreeing exactly. */
 static int cp_replay_run(uint32_t *out, int live) {
-    if (!cp_world()) return 0;
+    GameWorld *w = cp_world();
+    if (!w) return 0;
+    w->cfg.power_codes = 1;
     int h[8];
     cp_replay_spawn(h);
     if (live) {
@@ -1176,6 +1507,14 @@ static int cp_replay_run(uint32_t *out, int live) {
             TAK_Cmd_EmitSelection(TAK_CMD_MOVE, 900, 700, -1, 0, 0);
             Units_SetLocalPlayer(1);
         }
+        if (live && t == 500) {
+            char typed[64];
+            snprintf(typed, sizeof typed, "%s 1 3", Units_GetDef(CP_DEF_ARCHER)->unitname);
+            ConsoleCmd_SetPointer(1, 1200, 1000);
+            if (ConsoleCmd_Run(typed) != CONSOLE_RAN_SENT) return 0;
+            if (ConsoleCmd_Run("AI 1") != CONSOLE_RAN_SENT) return 0;
+            ConsoleCmd_SetPointer(0, 0, 0);
+        }
         cp_tick();
         if ((t + 1) % 60 == 0) {
             out[t / 60] = TAK_SimHash();
@@ -1188,7 +1527,7 @@ static int cp_replay_run(uint32_t *out, int live) {
 TEST(a_recorded_session_replays_to_the_same_hashes) {
     static uint32_t live[CP_REPLAY_N], replay[CP_REPLAY_N];
     ASSERT(cp_replay_run(live, 1));
-    ASSERT_EQ_INT(4, g_rec_n);
+    ASSERT_EQ_INT(6, g_rec_n);
     ASSERT(cp_replay_run(replay, 0));
     int moved = 0;
     for (int i = 1; i < CP_REPLAY_N; i++) if (live[i] != live[i - 1]) moved = 1;
@@ -1214,20 +1553,46 @@ static void cp_file_tick(void) {
     if (Replay_WantsHash(done)) Replay_NoteHash(done, TAK_SimHash());
 }
 
+/* Set, the recording is made as a match world reads its models. */
+static int g_cp_record_match_models;
+
+/* Three builders seat 1 sends to one spot with one click. */
+static void cp_replay_builders(int *out) {
+    const int walker = CP_DEF_WALKER;
+    Units_DebugSetBuildables(CP_DEF_BUILDER, &walker, 1);
+    for (int k = 0; k < 3; k++)
+        out[k] = Units_Spawn(CP_DEF_BUILDER, 1, 0, 800 + k * 48, 1040);
+}
+
+/* Builders of the click above that hold its order a few ticks on. */
+static int g_cp_group_builders;
+
 /* The same clicks as the session above, from two seats, recorded to a
  * file as the battle screen records one. */
 static int cp_file_record(uint32_t *out) {
     if (!cp_world()) return 0;
-    int h[8];
+    if (g_cp_record_match_models) Obj3D_SetGameFolderModels(0);
+    int h[8], b[3];
     cp_replay_spawn(h);
+    cp_replay_builders(b);
     char err[TAK_REPLAY_ERR_MAX];
     if (Replay_RecordOpen(CP_FILE_PATH, err, sizeof err) != 0) return 0;
+    g_cp_group_builders = 0;
     for (int t = 0; t < CP_FILE_TICKS; t++) {
         if (t == 10) {
             Units_SelectSingle(h[0]);
             Units_SelectAdd(h[1]);
             InGame_WorldClick(1500, 1100, 0);
         }
+        if (t == 20) {
+            Units_SelectSingle(b[0]);
+            Units_SelectAdd(b[1]);
+            Units_SelectAdd(b[2]);
+            TAK_Cmd_EmitSelection(TAK_CMD_BUILD, 1000, 1200, -1, CP_DEF_WALKER, 0);
+        }
+        if (t == 30)
+            for (int k = 0; k < 3; k++)
+                g_cp_group_builders += cp_unit(b[k])->cmd_kind == UNIT_CMD_BUILD;
         if (t == 200) {
             Units_SetLocalPlayer(2);
             Units_SelectSingle(h[5]);
@@ -1261,8 +1626,9 @@ static int cp_file_play(uint32_t *out, int nudge) {
         return 0;
     }
     if (!cp_world()) return 0;
-    int h[8];
+    int h[8], b[3];
     cp_replay_spawn(h);
+    cp_replay_builders(b);
     Replay_Attach();
     int t = 0;
     for (; Replay_CanAdvance(); t++) {
@@ -1290,8 +1656,14 @@ TEST(a_replay_file_plays_back_to_the_same_hash_every_turn) {
     ASSERT_NOT_NULL(hdr);
     ASSERT_EQ_INT((int)g_cp_seed, (int)hdr->cfg.seed);
     ASSERT_EQ_INT(CP_FILE_TICKS, (int)hdr->end_tick);
-    ASSERT_EQ_INT(4, (int)hdr->command_count);
+    ASSERT_EQ_INT(5, (int)hdr->command_count);
+    /* One click sent every builder it named (legacy:39198-39256). */
+    ASSERT_EQ_INT(3, g_cp_group_builders);
     ASSERT_EQ_INT(0, (int)Replay_DriftTick());
+    /* Outside a match the folder's models count only when it has some. */
+    int archive = (hdr->flags & TAK_REPLAYF_ARCHIVE_MODELS) != 0;
+    ASSERT_EQ_INT(TAK_DataFingerprint_LooseModels(NULL) == 0, archive);
+    ASSERT_EQ_INT(!archive, Obj3D_GameFolderModels());
     int moved = 0;
     for (int i = 1; i < CP_FILE_TURNS; i++) if (live[i] != live[i - 1]) moved = 1;
     ASSERT(moved);
@@ -1322,6 +1694,26 @@ TEST(a_replay_that_drifts_says_where) {
     char line[160];
     ASSERT(Replay_DriftLine(line, sizeof line));
     ASSERT(strstr(line, "drifted") != NULL);
+    Replay_Stop();
+    cp_end();
+    remove(CP_FILE_PATH);
+}
+
+/* A match's recording says it read the archives' models alone, and it
+ * plays back reading them so, whatever the game folder holds. */
+TEST(a_replay_reads_models_the_way_its_battle_did) {
+    static uint32_t live[CP_FILE_TURNS], played[CP_FILE_TURNS];
+    g_cp_record_match_models = 1;
+    int recorded = cp_file_record(live);
+    g_cp_record_match_models = 0;
+    ASSERT(recorded);
+    TAK_ReplayHeader h;
+    char err[TAK_REPLAY_ERR_MAX] = "";
+    ASSERT_EQ_INT(0, TAK_Replay_ReadHeader(CP_FILE_PATH, &h, err, sizeof err));
+    ASSERT(h.flags & TAK_REPLAYF_ARCHIVE_MODELS);
+    ASSERT_EQ_INT(CP_FILE_TICKS, cp_file_play(played, 0));
+    ASSERT_EQ_INT(0, Obj3D_GameFolderModels());
+    ASSERT_EQ_INT(0, (int)Replay_DriftTick());
     Replay_Stop();
     cp_end();
     remove(CP_FILE_PATH);
@@ -2001,6 +2393,11 @@ TEST(a_seat_stops_at_its_unit_limit) {
 
 /* ── capture ───────────────────────────────────────────────────────── */
 
+static int cp_world_stats_losses(int seat) {
+    GameWorld *w = World_Get();
+    return w ? w->stats[seat].losses : -1;
+}
+
 /* The live unit of one def that a seat owns, or -1. */
 static int cp_find_owned(int def_idx, int seat) {
     int count = 0;
@@ -2183,9 +2580,10 @@ TEST(a_seat_at_its_unit_limit_captures_nothing) {
 }
 
 /* A loaded transport can be taken (legacy:247782 asks only whether the
- * victim is a rider). Its riders step out where it stood, still their
- * own side's, and the unit that came over is empty. */
-TEST(a_captured_transport_sets_its_riders_down) {
+ * victim is a rider). The old unit's end is its riders' end
+ * (legacy:227218-227234, legacy:228992-228998), and what came over is
+ * empty. */
+TEST(a_captured_transports_riders_die_with_the_old_unit) {
     ASSERT_NOT_NULL(cp_world());
     int boat = Units_Spawn(CP_DEF_CARRIER, 2, 1, 900, 800);
     int rider = Units_Spawn(CP_DEF_WALKER, 2, 1, 900, 840);
@@ -2207,10 +2605,275 @@ TEST(a_captured_transport_sets_its_riders_down) {
     }
     ASSERT(mine >= 0);
     cp_tick();
-    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)cp_unit(rider)->alive);
-    ASSERT_EQ_INT(2, (int)cp_unit(rider)->player_id);
-    ASSERT_EQ_INT(-1, (int)cp_unit(rider)->carried_by);
+    ASSERT_EQ_INT(UNIT_ALIVE_DEAD, (int)cp_unit(rider)->alive);
+    ASSERT_EQ_INT(1, cp_world_stats_losses(2));
     ASSERT_EQ_INT(0, (int)cp_unit(mine)->cargo_count);
+    cp_end();
+}
+
+/* And a monarch among them is the monarch's death, Expendable off
+ * (legacy:227100-227108). */
+TEST(a_captured_transport_takes_a_monarch_aboard_down) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    w->cfg.monarch_expendable = 0;
+    int boat = Units_Spawn(CP_DEF_CARRIER, 2, 1, 900, 800);
+    int king = Units_Spawn(CP_DEF_MONARCH, 2, 1, 900, 840);
+    int other = Units_Spawn(CP_DEF_WALKER, 2, 1, 1400, 1400);
+    int harpy = cp_harpy(1, 800, 800);
+    ASSERT(boat >= 0 && king >= 0 && other >= 0 && harpy >= 0);
+    Unit *bu = (Unit *)cp_unit(boat);    /* test-only mutation */
+    Unit *ku = (Unit *)cp_unit(king);    /* test-only mutation */
+    ku->alive = UNIT_ALIVE_TRANSPORTED;
+    ku->carried_by = (int16_t)boat;
+    ku->world_x = bu->world_x;
+    ku->world_y = bu->world_y;
+    bu->cargo_count = 1;
+    ASSERT_EQ_INT(1, cp_order_attack(harpy, boat));
+    int mine = -1;
+    for (int t = 0; t < 900 && mine < 0; t++) {
+        cp_tick();
+        mine = cp_find_owned(CP_DEF_CARRIER, 1);
+    }
+    ASSERT(mine >= 0);
+    ASSERT_EQ_INT(UNIT_ALIVE_DEAD, (int)cp_unit(king)->alive);
+    ASSERT_EQ_INT(UNIT_ALIVE_DEAD, (int)cp_unit(other)->alive);
+    ASSERT_EQ_INT(1, w->stats[2].eliminated);
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)cp_unit(mine)->alive);
+    cp_end();
+}
+
+/* A rider set aboard by hand, the way the saved state holds one. */
+static void cp_aboard(int rider, int boat) {
+    Unit *bu = (Unit *)cp_unit(boat);    /* test-only mutation */
+    Unit *ru = (Unit *)cp_unit(rider);   /* test-only mutation */
+    ru->alive = UNIT_ALIVE_TRANSPORTED;
+    ru->carried_by = (int16_t)boat;
+    ru->world_x = bu->world_x;
+    ru->world_y = bu->world_y;
+    bu->cargo_count++;
+}
+
+/* The pool is every finished unit of the seat, aboard or not: the loop
+ * asks only that it lives and is finished (legacy:235853-235946). */
+TEST(a_unit_aboard_still_pays_into_the_pool) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    UnitDef *bd = (UnitDef *)Units_GetDef(CP_DEF_BUILDER);
+    bd->mogrium_storage = 500;
+    bd->mogrium_income_per_sec = 7.0f;
+    int boat = Units_Spawn(CP_DEF_CARRIER, 1, 0, 900, 800);
+    int builder = Units_Spawn(CP_DEF_BUILDER, 1, 0, 900, 840);
+    ASSERT(boat >= 0 && builder >= 0);
+    Units_RecomputeEconomy(w);
+    int cap = Economy_GetMaxMana(&w->economy, 1);
+    int rate = Economy_GetRegenRate(&w->economy, 1);
+    ASSERT_EQ_INT(500, cap);
+    ASSERT_EQ_INT(7, rate);
+    cp_aboard(builder, boat);
+    Units_RecomputeEconomy(w);
+    printf("(aboard: cap %d rate %d) ", Economy_GetMaxMana(&w->economy, 1),
+           Economy_GetRegenRate(&w->economy, 1));
+    ASSERT_EQ_INT(cap, Economy_GetMaxMana(&w->economy, 1));
+    ASSERT_EQ_INT(rate, Economy_GetRegenRate(&w->economy, 1));
+    cp_end();
+}
+
+/* Sunk with riders aboard: they die with it, each its owner's loss and
+ * its killer's kill, with no body (legacy:227218-227234,
+ * legacy:227293-227327). */
+TEST(a_sunk_transport_takes_its_riders_down) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    int boat = Units_Spawn(CP_DEF_CARRIER, 2, 1, 900, 800);
+    int rider = Units_Spawn(CP_DEF_WALKER, 2, 1, 900, 840);
+    int archer = Units_Spawn(CP_DEF_ARCHER, 1, 0, 800, 800);
+    ASSERT(boat >= 0 && rider >= 0 && archer >= 0);
+    cp_aboard(rider, boat);
+    ((Unit *)cp_unit(boat))->health = 1;      /* test-only mutation */
+    ASSERT_EQ_INT(1, cp_order_attack(archer, boat));
+    for (int t = 0; t < 400 && cp_unit(boat)->alive == UNIT_ALIVE_ACTIVE; t++) cp_tick();
+    ASSERT(cp_unit(boat)->alive != UNIT_ALIVE_ACTIVE);
+    for (int t = 0; t < 4; t++) cp_tick();
+    printf("(rider alive %d, losses %d, kills %d) ", cp_unit(rider)->alive,
+           w->stats[2].losses, w->stats[1].kills);
+    ASSERT_EQ_INT(UNIT_ALIVE_DEAD, (int)cp_unit(rider)->alive);
+    ASSERT_EQ_INT(2, w->stats[2].losses);
+    ASSERT_EQ_INT(2, w->stats[1].kills);
+    cp_end();
+}
+
+/* A monarch aboard goes down with the ship. Expendable the rest fight
+ * on, otherwise the transport counts as the monarch
+ * (legacy:227100-227108, legacy:227174-227181). */
+TEST(a_monarch_aboard_goes_down_with_the_ship) {
+    for (int expendable = 0; expendable < 2; expendable++) {
+        GameWorld *w = cp_world();
+        ASSERT_NOT_NULL(w);
+        w->cfg.monarch_expendable = expendable;
+        int boat = Units_Spawn(CP_DEF_CARRIER, 2, 1, 900, 800);
+        int king = Units_Spawn(CP_DEF_MONARCH, 2, 1, 900, 840);
+        int other = Units_Spawn(CP_DEF_WALKER, 2, 1, 1400, 1400);
+        int archer = Units_Spawn(CP_DEF_ARCHER, 1, 0, 800, 800);
+        ASSERT(boat >= 0 && king >= 0 && other >= 0 && archer >= 0);
+        cp_aboard(king, boat);
+        ((Unit *)cp_unit(boat))->health = 1;  /* test-only mutation */
+        ASSERT_EQ_INT(1, cp_order_attack(archer, boat));
+        for (int t = 0; t < 400 && cp_unit(boat)->alive == UNIT_ALIVE_ACTIVE; t++) cp_tick();
+        for (int t = 0; t < 4; t++) cp_tick();
+        ASSERT_EQ_INT(UNIT_ALIVE_DEAD, (int)cp_unit(king)->alive);
+        ASSERT_EQ_INT(expendable ? UNIT_ALIVE_ACTIVE : UNIT_ALIVE_DEAD,
+                      (int)cp_unit(other)->alive);
+        ASSERT_EQ_INT(expendable ? 0 : 1, w->stats[2].eliminated);
+        cp_end();
+    }
+}
+
+/* Boarding takes a unit out of the selection (legacy:234588) and leaves
+ * it in its numbered group: selecting skips a rider and nothing removes
+ * it (legacy:239065-239070). */
+TEST(a_rider_leaves_the_selection_and_keeps_its_group) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    ((UnitDef *)Units_GetDef(CP_DEF_CARRIER))->transport_distance = 300;
+    int boat = Units_Spawn(CP_DEF_CARRIER, 1, 0, 900, 800);
+    int rider = Units_Spawn(CP_DEF_WALKER, 1, 0, 900, 840);
+    ASSERT(boat >= 0 && rider >= 0);
+    Units_SelectSingle(rider);
+    Units_AssignControlGroup(3);
+    Units_SelectSingle(rider);
+    int one[1] = { boat };
+    ASSERT_EQ_INT(1, Units_OrderLoadGroup(one, 1, rider, 0));
+    for (int t = 0; t < 300 && cp_unit(rider)->alive != UNIT_ALIVE_TRANSPORTED; t++)
+        cp_tick();
+    ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)cp_unit(rider)->alive);
+    int n = -1;
+    Units_GetSelection(&n);
+    ASSERT_EQ_INT(0, n);
+
+    ASSERT_EQ_INT(0, Units_RecallControlGroup(3));
+    ASSERT_EQ_INT(1, Units_OrderUnload(boat, 900, 960));
+    for (int t = 0; t < 600 && cp_unit(rider)->alive != UNIT_ALIVE_ACTIVE; t++) cp_tick();
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)cp_unit(rider)->alive);
+    ASSERT_EQ_INT(1, Units_RecallControlGroup(3));
+    cp_end();
+}
+
+/* The update loop passes over nobody aboard: a rider's wounds mend and
+ * its reserve fills (legacy:236025, legacy:236276-236288,
+ * legacy:8706-8709). Its aura works from aboard too
+ * (legacy:235853-235876). */
+TEST(a_rider_mends_fills_and_keeps_its_aura) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    UnitDef *rd = (UnitDef *)Units_GetDef(CP_DEF_WALKER);
+    rd->heal_time = 30.0f;
+    rd->buildtime = 100.0f;
+    rd->max_mana = 100;
+    rd->mana_recharge_per_sec = 30.0f;
+    rd->auras[UNIT_AURA_ARMOR] = (UnitAura){ 1.5f, 400, 1.0f, 0 };
+    int boat = Units_Spawn(CP_DEF_CARRIER, 1, 0, 900, 800);
+    int rider = Units_Spawn(CP_DEF_WALKER, 1, 0, 900, 840);
+    int near_it = Units_Spawn(CP_DEF_ARCHER, 1, 0, 960, 800);
+    ASSERT(boat >= 0 && rider >= 0 && near_it >= 0);
+    cp_aboard(rider, boat);
+    Unit *ru = (Unit *)cp_unit(rider);        /* test-only mutation */
+    ru->health = 50;
+    ru->mana_max = 100.0f;
+    ru->mana = 0.0f;
+    for (int t = 0; t < 120; t++) cp_tick();
+    printf("(health %d mana %.0f armour x%.2f) ", ru->health, ru->mana,
+           cp_unit(near_it)->aura_armor);
+    ASSERT(ru->health > 50);
+    ASSERT(ru->mana > 50.0f);
+    ASSERT(cp_unit(near_it)->aura_armor > 1.4f);
+    cp_end();
+}
+
+/* The real thing from an order list: `i` puts the unit aboard at once
+ * whoever owns the ship and however full it is, the rest of its list
+ * waits, the ship carries it off and sets it down, and the list goes on
+ * from the shore (legacy:228557-228561, legacy:234446-234449). */
+TEST(an_order_list_rides_a_ship_and_walks_on_from_where_it_lands) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    UnitDef *cd = (UnitDef *)Units_GetDef(CP_DEF_CARRIER);
+    cd->transport_distance = 300;
+    cd->transport_capacity = 1;
+    int boat = Units_Spawn(CP_DEF_CARRIER, 2, 1, 900, 800);
+    int first = Units_Spawn(CP_DEF_WALKER, 2, 1, 840, 800);
+    int second = Units_Spawn(CP_DEF_WALKER, 3, 2, 960, 800);
+    ASSERT(boat >= 0 && first >= 0 && second >= 0);
+    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+    MissionOrders_NameUnit("ferry", boat);
+    ASSERT_EQ_INT(2, MissionOrders_Give(first, "i ferry, m 50 40,"));
+    ASSERT_EQ_INT(1, MissionOrders_Give(second, "i ferry,"));
+    InGame_DebugRunSimTicks(2);
+    ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)cp_unit(first)->alive);
+    ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)cp_unit(second)->alive);
+    ASSERT_EQ_INT(2, (int)cp_unit(boat)->cargo_count);
+    ASSERT_EQ_INT(1, MissionOrders_Running(first));
+
+    /* The last aboard leaves first, so the one with orders is last off. */
+    ASSERT_EQ_INT(1, Units_OrderUnload(boat, 900, 1000));
+    for (int t = 0; t < 1200 && cp_unit(first)->alive != UNIT_ALIVE_ACTIVE; t++)
+        InGame_DebugRunSimTicks(1);
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)cp_unit(second)->alive);
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)cp_unit(first)->alive);
+    ASSERT_EQ_INT(0, (int)cp_unit(boat)->cargo_count);
+    for (int t = 0; t < 1200 && cp_unit(first)->cmd_x != 50 * 16; t++)
+        InGame_DebugRunSimTicks(1);
+    ASSERT_EQ_INT(50 * 16, cp_unit(first)->cmd_x);
+    ASSERT_EQ_INT(40 * 16, cp_unit(first)->cmd_y);
+    MissionScript_End();
+    cp_end();
+}
+
+/* A gift leaves out a transport with riders (legacy:155789). */
+TEST(a_loaded_transport_is_not_given_away) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    int boat = Units_Spawn(CP_DEF_CARRIER, 1, 0, 900, 800);
+    int empty = Units_Spawn(CP_DEF_CARRIER, 1, 0, 1200, 800);
+    int rider = Units_Spawn(CP_DEF_WALKER, 1, 0, 900, 840);
+    ASSERT(boat >= 0 && empty >= 0 && rider >= 0);
+    cp_aboard(rider, boat);
+    cp_cmd(TAK_CMD_GIVE_UNITS, 1);
+    g_cmd.arg = 2;
+    cp_cmd_unit(boat);
+    cp_cmd_unit(empty);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(1, (int)cp_unit(boat)->player_id);
+    ASSERT_EQ_INT(2, (int)cp_unit(empty)->player_id);
+    cp_end();
+}
+
+/* A mission that is lost with its monarch or with a type is not lost by
+ * sending them aboard: those conditions hear of a death
+ * (legacy:240880-240892, legacy:241040-241076). */
+TEST(a_mission_is_not_lost_by_going_aboard) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    w->mission.objectives = (MissionObjective *)tak_calloc(2, sizeof(MissionObjective));
+    ASSERT_NOT_NULL(w->mission.objectives);
+    w->mission.objectives[0].type = MISSION_OBJ_COMMANDER_KILLED;
+    w->mission.objectives[0].role = MISSION_ROLE_DEFEAT;
+    w->mission.objectives[1].type = MISSION_OBJ_ALL_UNITS_KILLED_OF_TYPE;
+    w->mission.objectives[1].role = MISSION_ROLE_DEFEAT;
+    strcpy(w->mission.objectives[1].text, "TESTSWORD");
+    w->mission.objective_count = 2;
+    w->mission.defeat_count = 2;
+    int boat = Units_Spawn(CP_DEF_CARRIER, 1, 0, 900, 800);
+    int king = Units_Spawn(CP_DEF_MONARCH, 1, 0, 900, 840);
+    int rider = Units_Spawn(CP_DEF_WALKER, 1, 0, 940, 840);
+    ASSERT(boat >= 0 && king >= 0 && rider >= 0);
+    InGame_DebugRunSimTicks(2);
+    ASSERT_EQ_INT(0, w->skirmish_game_over);
+    cp_aboard(king, boat);
+    cp_aboard(rider, boat);
+    InGame_DebugRunSimTicks(2);
+    printf("(over %d result %d) ", w->skirmish_game_over, w->skirmish_local_result);
+    ASSERT_EQ_INT(0, w->skirmish_game_over);
     cp_end();
 }
 
@@ -2398,6 +3061,7 @@ TEST(a_units_selection_quad_turns_with_it) {
     d->body_span_set = 1;
     d->body_bottom_px = 0;
     d->body_top_px = 32;
+    d->model_top16 = 32 * 65536;
     /* 8 px across and 40 along, the fourth corner first. */
     const int32_t q[4][2] = { { -4 * 65536, 20 * 65536 }, { 4 * 65536, 20 * 65536 },
                               { 4 * 65536, -20 * 65536 }, { -4 * 65536, -20 * 65536 } };
@@ -2457,11 +3121,10 @@ TEST(a_capture_lands_on_the_same_tick_on_every_machine) {
     }
 }
 
-/* Issue #234, the other half. A caster with no maxmana pays out of its
- * seat's pool, and when the pool is short of the slot it has selected
- * it drops to one the pool can cover and throws that
- * (legacy:245905-245913). */
-TEST(a_caster_on_the_seats_pool_drops_to_a_spell_it_can_pay_for) {
+/* Issue #234. A caster short of mana for the slot it has selected drops
+ * to the next slot down it can pay for and throws that, out of the seat's
+ * pool or its own reserve (legacy:245905-245913, legacy:233957-233975). */
+TEST(a_caster_short_of_mana_drops_to_a_spell_it_can_pay_for) {
     GameWorld *w = cp_world();
     ASSERT_NOT_NULL(w);
     int mage = Units_Spawn(CP_DEF_POOLMAGE, 1, 0, 800, 800);
@@ -2475,7 +3138,13 @@ TEST(a_caster_on_the_seats_pool_drops_to_a_spell_it_can_pay_for) {
     ASSERT(have > 150);
     ASSERT_EQ_INT(1, Economy_TrySpend(&w->economy, 1, have - 150));
     ASSERT_EQ_INT(150, Economy_GetMana(&w->economy, 1));
-    ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(mage, 1));
+    /* The button is a switch, so the dear spell starts its reload. */
+    cp_cmd(TAK_CMD_SET_WEAPON, 1);
+    g_cmd.arg = 1;
+    cp_cmd_unit(mage);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(Units_GetDef(CP_DEF_POOLMAGE)->weapons[1].switch_reload_ticks,
+                  cp_unit(mage)->weapon_state[1].cooldown_ticks);
 
     cp_cmd(TAK_CMD_ATTACK, 1);
     g_cmd.target_unit_id = Units_GetStableId(prey);
@@ -2484,17 +3153,82 @@ TEST(a_caster_on_the_seats_pool_drops_to_a_spell_it_can_pay_for) {
 
     cp_tick();
     ASSERT_EQ_INT(0, (int)cp_unit(mage)->weapon_slot);
+    /* The walk down is a switch, so the cheap spell reloads first. */
+    int wait = cp_unit(mage)->weapon_state[0].cooldown_ticks;
+    ASSERT(wait > 0);
+    /* A press of the weapon in hand starts nothing. */
+    cp_cmd(TAK_CMD_SET_WEAPON, 1);
+    g_cmd.arg = 0;
+    cp_cmd_unit(mage);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ASSERT_EQ_INT(wait, cp_unit(mage)->weapon_state[0].cooldown_ticks);
 
     int hp0 = cp_unit(prey)->health;
-    int hit = 0;
-    for (int t = 0; t < 600 && !hit; t++) {
+    int hit = -1;
+    for (int t = 0; t < 600 && hit < 0; t++) {
         cp_tick();
         if (cp_unit(prey)->alive != UNIT_ALIVE_ACTIVE ||
-            cp_unit(prey)->health < hp0) hit = 1;
+            cp_unit(prey)->health < hp0) hit = t;
     }
-    ASSERT(hit);
+    ASSERT(hit >= wait);
     /* The cheap spell is what the pool paid for. */
     ASSERT_EQ_INT(50, Economy_GetMana(&w->economy, 1));
+    cp_end();
+
+    /* The Acolyte pays from its reserve. Full, it keeps the dearest. */
+    w = cp_world();
+    ASSERT_NOT_NULL(w);
+    const UnitDef *pd = Units_GetDef(CP_DEF_ACOLYTE);
+    int c0 = pd->weapons[0].mana_per_shot, c1 = pd->weapons[1].mana_per_shot;
+    ASSERT(c0 > 0 && c0 < c1 && c1 < pd->weapons[2].mana_per_shot);
+    int priest = Units_Spawn(CP_DEF_ACOLYTE, 1, 0, 800, 800);
+    ASSERT(priest >= 0);
+    Units_DebugSetMana(priest, (float)pd->max_mana);
+    ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(priest, 2));
+    cp_tick();
+    ASSERT_EQ_INT(2, (int)cp_unit(priest)->weapon_slot);
+
+    /* Enough for the second spell and not the third: one step down. */
+    Units_DebugSetMana(priest, (float)c1);
+    cp_tick();
+    ASSERT_EQ_INT(1, (int)cp_unit(priest)->weapon_slot);
+    /* The button row shows the slot really armed, the dearer one greyed
+     * out (legacy:151820-151900). */
+    Units_SelectSingle(priest);
+    ASSERT_EQ_INT(1, Units_GetSelectedWeaponSlot());
+    ASSERT_EQ_INT(2, HUD_WeaponButtonState(0));
+    ASSERT_EQ_INT(1, HUD_WeaponButtonState(1));
+    ASSERT_EQ_INT(0, HUD_WeaponButtonState(2));
+    Units_SelectSingle(-1);
+
+    /* Enough for the cheapest only: the walk passes the middle spell too. */
+    ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(priest, 2));
+    Units_DebugSetMana(priest, (float)c0);
+    cp_tick();
+    ASSERT_EQ_INT(0, (int)cp_unit(priest)->weapon_slot);
+
+    /* The dearest selected and only the cheapest paid for: the cheapest
+     * goes once the walk down's switch reload runs out, the reserve paying. */
+    prey = Units_Spawn(CP_DEF_WALKER, 2, 1, 1000, 800);
+    ASSERT(prey >= 0);
+    ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(priest, 2));
+    cp_cmd(TAK_CMD_ATTACK, 1);
+    g_cmd.target_unit_id = Units_GetStableId(prey);
+    cp_cmd_unit(priest);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    Units_DebugSetMana(priest, (float)c0);
+    float mana = cp_unit(priest)->mana;
+    int cast = -1;
+    wait = 0;
+    for (int i = 0; i < 900 && cast < 0; i++) {
+        cp_tick();
+        if (i == 0) wait = cp_unit(priest)->weapon_state[0].cooldown_ticks;
+        if (cp_unit(priest)->mana < mana - (float)c0 / 2.0f) cast = i;
+        mana = cp_unit(priest)->mana;
+    }
+    ASSERT(wait > 0);
+    ASSERT(cast >= wait);
+    ASSERT_EQ_INT(0, (int)cp_unit(priest)->weapon_slot);
     cp_end();
 }
 
@@ -3067,11 +3801,17 @@ TEST(a_seat_changes_hands_by_the_relays_command) {
     int theirs = Units_Spawn(CP_DEF_WALKER, 3, 2, 1600, 800);
     int fourth = Units_Spawn(CP_DEF_WALKER, 4, 3, 1600, 1600);
     ASSERT(theirs >= 0 && fourth >= 0);
+    /* The computer's fight goes to the player as the unit's own. */
+    int second = Units_Spawn(CP_DEF_WALKER, 2, 1, 1500, 800);
+    ASSERT(second >= 0);
+    ASSERT_EQ_INT(1, Units_CommandFightUnit(second, theirs));
+    ASSERT_EQ_INT(UNIT_ATTACK_FIGHT, cp_unit(second)->attack_explicit);
 
     cp_cmd(TAK_CMD_SEAT_CONTROL, 2);
     g_cmd.arg = TAK_SEAT_TO_HUMAN;
     ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
     ASSERT_EQ_INT(TAK_SLOT_HUMAN, w->cfg.players[1].kind);
+    ASSERT_EQ_INT(0, cp_unit(second)->attack_explicit);
     ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
 
     cp_cmd(TAK_CMD_SEAT_CONTROL, 1);
@@ -3172,7 +3912,8 @@ static void di_close(void *ctx, TAK_ConnId conn) { (void)ctx; (void)conn; }
 
 static void di_hello(TAK_MsgHello *h, int i) {
     memset(h, 0, sizeof *h);
-    h->protocol_version = TAK_NET_PROTOCOL_VERSION;
+    /* Protocol 9 replays the log: these clients give no snapshot. */
+    h->protocol_version = 9;
     h->engine_build_id = TAK_ENGINE_BUILD_ID;
     h->determinism_class = TAK_CLASS_TEST;
     for (int k = 0; k < TAK_NET_TOKEN_BYTES; k++) h->device_token[k] = (uint8_t)(0x30 + i * 16 + k);
@@ -3280,8 +4021,9 @@ static int di_spawn(int *h) {
     return 1;
 }
 
-/* The live half. Returns 1 when the late client took seat 2. */
-static int di_play(void) {
+/* A room of the host in seat 0, an ally in seat 1 and two computers,
+ * started and playing. 1 when both people are in the match. */
+static int di_open_match(void) {
     memset(g_di, 0, sizeof g_di);
     g_di_now = 1000;
     TAK_RelayCfg rc;
@@ -3328,7 +4070,15 @@ static int di_play(void) {
     (void)TAK_NetClient_Start(&g_di_net[0]);
     di_flush();
     di_run(300);
-    if (g_di_net[0].state != TAK_NC_PLAYING || g_di_net[1].state != TAK_NC_PLAYING) return 0;
+    return g_di_net[0].state == TAK_NC_PLAYING && g_di_net[1].state == TAK_NC_PLAYING;
+}
+
+/* The live half. Returns 1 when the late client took seat 2. */
+static int di_play(void) {
+    if (!di_open_match()) return 0;
+    TAK_MsgJoinRoom jr;
+    memset(&jr, 0, sizeof jr);
+    jr.room_id = g_di_net[0].room.room_id;
 
     di_run(1000);
     di_move(0, g_di_ids[1], 1000, 700);
@@ -3461,10 +4211,862 @@ TEST(a_player_who_drops_in_mid_game_sees_the_same_world_as_everyone) {
     ASSERT(differs);
 }
 
+
+/* ── battle chat through the relay ─────────────────────────────────── */
+
+/* A line typed in a match goes up the match's link beside the turns,
+ * never in them, and reaches the other player through the real relay in
+ * the sender's colour and badge. The relay's copy back to the sender is
+ * dropped, and a link with no room refuses the line without flagging
+ * the connection. */
+TEST(a_battle_chat_line_reaches_the_other_seat_in_its_colour) {
+    ASSERT(di_open_match());
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    w->cfg.players[0].color = 6;     /* the host plays Gold */
+    w->cfg.players[0].side = 1;      /* for Taros */
+    Settings_SetInt("MaxTextLines", 8);
+    Settings_SetInt("ChatLevel", 1);
+    Chat_Reset();
+    Chat_SetLocalPlayer(1, "Host");
+    Chat_SetSender(TAK_Match_SendChat, NULL);
+
+    /* The host types a line. The link carries one chat frame and no
+     * command, so the turns, and with them the simulation, never hear it. */
+    TAK_Match_Begin(&g_di_net[0], 0, 3);
+    size_t before = g_di_net[0].out_len;
+    Chat_Open();
+    Chat_TypeText("hold the ford");
+    ASSERT_EQ_INT(1, Chat_Submit(2000));
+    ASSERT_EQ_INT(1, Chat_Count());
+    size_t n = TAK_Net_PeekLen(g_di_net[0].out + before, g_di_net[0].out_len - before);
+    ASSERT(n > 0);
+    ASSERT_EQ_INT((int)(before + n), (int)g_di_net[0].out_len);
+    TAK_NetFrame f;
+    ASSERT_EQ_INT(0, TAK_Net_Split(g_di_net[0].out + before, n, &f));
+    ASSERT_EQ_INT(TAK_MSG_CHAT, f.type);
+    di_flush();
+    di_run(100);
+    /* Our own came back and is dropped. */
+    ASSERT_EQ_INT(1, (int)g_di_net[0].chat_in_count);
+    TAK_MsgChat got;
+    ASSERT_EQ_INT(0, TAK_Match_TakeChat(&got));
+    ASSERT_EQ_INT(0, (int)g_di_net[0].chat_in_count);
+    TAK_Match_End();
+
+    /* The ally's battle takes it from seat 0, player 1, in Gold with
+     * the Taros badge. */
+    Chat_Reset();
+    Chat_SetLocalPlayer(2, "Ally");
+    TAK_Match_Begin(&g_di_net[1], 1, 3);
+    ASSERT_EQ_INT(1, TAK_Match_TakeChat(&got));
+    ASSERT_EQ_INT(0, (int)got.from_seat);
+    TAK_MsgChat more;
+    ASSERT_EQ_INT(0, TAK_Match_TakeChat(&more));
+    Chat_OnMessage(&got, 2100);
+    ASSERT_EQ_INT(1, Chat_Count());
+    ASSERT_EQ_STR("Host: hold the ford", Chat_EntryText(0));
+    ASSERT_EQ_INT(CHAT_TYPE_THEIRS, Chat_EntryType(0));
+    int colour = -1, side = -1;
+    ASSERT_EQ_INT(1, Chat_EntryStyle(0, &colour, &side));
+    ASSERT_EQ_INT(6, colour);
+    ASSERT_EQ_INT(1, side);
+
+    /* A link half full says the line did not go, and leaves the rest of
+     * the queue to the turns. */
+    size_t keep = g_di_net[1].out_len;
+    g_di_net[1].out_len = sizeof g_di_net[1].out / 2 - 8;
+    Chat_SetSender(TAK_Match_SendChat, NULL);
+    Chat_Open();
+    Chat_TypeText("are you there");
+    ASSERT_EQ_INT(1, Chat_Submit(2200));
+    ASSERT_EQ_INT(0, (int)g_di_net[1].out_overflow);
+    ASSERT_EQ_STR("That line did not reach the other players.",
+                  Chat_EntryText(Chat_Count() - 1));
+    g_di_net[1].out_len = keep;
+
+    Chat_SetSender(NULL, NULL);
+    Chat_Reset();
+    cp_end();
+}
+
+/* ── transports, from the screen suite (#545) ───────────────────────── */
+
+/* Where a unit is drawn, lifted by the ground under it, which is where a
+ * click or a drag box finds it. */
+static int32_t cp_drawn_y(const Unit *u) {
+    float h = (float)Terrain_SampleHeight(World_Get(), u->world_x, u->world_y) +
+              u->flight_alt;
+    return u->world_y - (int32_t)(h * Units_GetTanTilt());
+}
+
+/* A box round where the given units are drawn, pad px each way. */
+static void cp_box(const int *h, int n, int pad, int32_t box[4]) {
+    box[0] = box[1] = INT32_MAX;
+    box[2] = box[3] = INT32_MIN;
+    for (int i = 0; i < n; i++) {
+        const Unit *u = cp_unit(h[i]);
+        int32_t x = u->world_x, y = cp_drawn_y(u);
+        if (x - pad < box[0]) box[0] = x - pad;
+        if (y - pad < box[1]) box[1] = y - pad;
+        if (x + pad > box[2]) box[2] = x + pad;
+        if (y + pad > box[3]) box[3] = y + pad;
+    }
+}
+
+/* A rider taken aboard through the real order. */
+static int cp_load(int carrier, int rider) {
+    Units_SelectSingle(carrier);
+    Units_CommandLoadSelected(rider, 0);
+    Units_SelectSingle(-1);
+    for (int t = 0; t < 400; t++) {
+        cp_tick();
+        if (cp_unit(rider)->alive == UNIT_ALIVE_TRANSPORTED) return 1;
+    }
+    return 0;
+}
+
+/* A building on the point: the retry that lets movers through still
+ * fails, so the order ends with the cargo aboard (legacy:14569-14574,
+ * :218806-218811). The same drop with the hall off the point lands. */
+TEST(unload_onto_a_building_is_refused) {
+    ASSERT_NOT_NULL(cp_world());
+    /* Far enough out that the carrier stops clear of its own drop point. */
+    ((UnitDef *)Units_GetDef(CP_DEF_CARRIER))->transport_distance = 96;
+    for (int on_point = 0; on_point < 2; on_point++) {
+        int32_t y = 800 + on_point * 400;
+        int carrier = Units_Spawn(CP_DEF_CARRIER, 1, 0, 800, y);
+        int rider = Units_Spawn(CP_DEF_WALKER, 1, 0, 848, y);
+        int hall = Units_Spawn(CP_DEF_HALL, 1, 0, 960, on_point ? y : y + 200);
+        ASSERT(carrier >= 0 && rider >= 0 && hall >= 0);
+        ASSERT_EQ_INT(0, (int)cp_unit(hall)->under_construction);
+        ASSERT(cp_load(carrier, rider));
+        Units_SelectSingle(carrier);
+        Units_CommandUnloadSelected(cp_unit(hall)->world_x, y);
+        Units_SelectSingle(-1);
+        for (int t = 0; t < 600 && cp_unit(carrier)->cmd_kind != UNIT_CMD_NONE; t++)
+            cp_tick();
+        ASSERT_EQ_INT(UNIT_CMD_NONE, (int)cp_unit(carrier)->cmd_kind);
+        ASSERT_EQ_INT(on_point, (int)cp_unit(carrier)->cargo_count);
+        ASSERT_EQ_INT(on_point ? UNIT_ALIVE_TRANSPORTED : UNIT_ALIVE_ACTIVE,
+                      (int)cp_unit(rider)->alive);
+    }
+    cp_end();
+}
+
+/* No room is held for queued pickups: every unit that fits on its own
+ * is queued, and those that no longer fit once the hold is full give up
+ * where they stand (legacy:10519, :14391-14394). */
+TEST(drag_load_leaves_riders_that_do_not_fit) {
+    ASSERT_NOT_NULL(cp_world());
+    static const int32_t off[6][2] = {
+        { 64, -24 }, { 104, -24 }, { 144, -24 },
+        { 64,  24 }, { 104,  24 }, { 144,  24 }
+    };
+    int carrier = Units_Spawn(CP_DEF_CARRIER, 1, 0, 800, 800);
+    ASSERT(carrier >= 0);
+    int cap = Units_GetDef(CP_DEF_CARRIER)->transport_capacity;
+    int m = cap + 2;
+    ASSERT(cap >= 1 && m <= 6);
+    int r[6];
+    for (int i = 0; i < m; i++) {
+        r[i] = Units_Spawn(CP_DEF_WALKER, 1, 0, 800 + off[i][0], 800 + off[i][1]);
+        ASSERT(r[i] >= 0);
+    }
+    Units_SelectSingle(carrier);
+    HUD_SetCommandMode(HUD_CMD_LOAD);
+    int32_t box[4];
+    cp_box(r, m, 20, box);
+    InGame_WorldDrag(box[0], box[1], box[2], box[3], 0);
+    TAK_CmdQueue_Run();
+    int16_t q[16];
+    ASSERT_EQ_INT(m, Units_GetLoadQueue(carrier, q, 16));
+    for (int t = 0; t < 2400 && cp_unit(carrier)->cmd_kind == UNIT_CMD_LOAD; t++)
+        cp_tick();
+    ASSERT_EQ_INT(cap, (int)cp_unit(carrier)->cargo_count);
+    for (int i = 0; i < m; i++) {
+        if (i < cap) {
+            ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)cp_unit(r[i])->alive);
+        } else {
+            ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)cp_unit(r[i])->alive);
+            ASSERT_EQ_INT(UNIT_CMD_NONE, (int)cp_unit(r[i])->cmd_kind);
+            ASSERT_EQ_INT(-1, (int)cp_unit(r[i])->carried_by);
+        }
+    }
+    ASSERT_EQ_INT(0, Units_GetLoadQueue(carrier, q, 16));
+    ASSERT_EQ_INT(UNIT_CMD_NONE, (int)cp_unit(carrier)->cmd_kind);
+    Units_SelectSingle(-1);
+    cp_end();
+}
+
+/* Shift appends to the pickup list without repeating a unit already on
+ * it and keeps Load armed, by drag or by click. A plain drag replaces the
+ * list (legacy:181670-181671, :181726-181735, :243768-243771, :238520). */
+TEST(shift_drag_in_load_mode_appends_and_keeps_the_mode) {
+    ASSERT_NOT_NULL(cp_world());
+    int carrier = Units_Spawn(CP_DEF_CARRIER, 1, 0, 800, 800);
+    int r[3];
+    for (int i = 0; i < 3; i++) r[i] = Units_Spawn(CP_DEF_WALKER, 1, 0, 864 + i * 40, 800);
+    ASSERT(carrier >= 0 && r[0] >= 0 && r[1] >= 0 && r[2] >= 0);
+    int16_t q[16];
+    int32_t box[4];
+    Units_SelectSingle(carrier);
+    HUD_SetCommandMode(HUD_CMD_LOAD);
+    cp_box(&r[0], 1, 12, box);
+    InGame_WorldDrag(box[0], box[1], box[2], box[3], 0);
+    TAK_CmdQueue_Run();
+    ASSERT_EQ_INT(1, Units_GetLoadQueue(carrier, q, 16));
+    ASSERT_EQ_INT(r[0], q[0]);
+    ASSERT_EQ_INT(HUD_CMD_NONE, HUD_GetCommandMode());
+
+    /* Over r1 alone, so a replace would leave only r1. */
+    HUD_SetCommandMode(HUD_CMD_LOAD);
+    cp_box(&r[1], 1, 12, box);
+    InGame_WorldDrag(box[0], box[1], box[2], box[3], IG_CLICK_SHIFT);
+    TAK_CmdQueue_Run();
+    ASSERT_EQ_INT(2, Units_GetLoadQueue(carrier, q, 16));
+    ASSERT_EQ_INT(r[0], q[0]);
+    ASSERT_EQ_INT(r[1], q[1]);
+    ASSERT_EQ_INT(HUD_CMD_LOAD, HUD_GetCommandMode());
+    /* Over both again: neither is listed twice. */
+    cp_box(&r[0], 2, 12, box);
+    InGame_WorldDrag(box[0], box[1], box[2], box[3], IG_CLICK_SHIFT);
+    TAK_CmdQueue_Run();
+    ASSERT_EQ_INT(2, Units_GetLoadQueue(carrier, q, 16));
+    ASSERT_EQ_INT(r[0], q[0]);
+    ASSERT_EQ_INT(r[1], q[1]);
+    ASSERT_EQ_INT(HUD_CMD_LOAD, HUD_GetCommandMode());
+
+    cp_box(&r[2], 1, 12, box);
+    InGame_WorldDrag(box[0], box[1], box[2], box[3], 0);
+    TAK_CmdQueue_Run();
+    ASSERT_EQ_INT(1, Units_GetLoadQueue(carrier, q, 16));
+    ASSERT_EQ_INT(r[2], q[0]);
+    ASSERT_EQ_INT(HUD_CMD_NONE, HUD_GetCommandMode());
+
+    /* A Shift click queues behind the pickups listed and keeps Load
+     * (legacy:243644-243646), and the hold takes all three. */
+    Units_CommandLoadSelected(r[0], 0);
+    Units_CommandLoadSelected(r[1], 1);
+    ASSERT_EQ_INT(2, Units_GetLoadQueue(carrier, q, 16));
+    ASSERT_EQ_INT(r[0], q[0]);
+    ASSERT_EQ_INT(r[1], q[1]);
+    HUD_SetCommandMode(HUD_CMD_LOAD);
+    InGame_WorldClick(cp_unit(r[2])->world_x, cp_drawn_y(cp_unit(r[2])), 1);
+    TAK_CmdQueue_Run();
+    ASSERT_EQ_INT(3, Units_GetLoadQueue(carrier, q, 16));
+    ASSERT_EQ_INT(r[2], q[2]);
+    ASSERT_EQ_INT(HUD_CMD_LOAD, HUD_GetCommandMode());
+    HUD_ClearCommandMode();
+    for (int t = 0; t < 900 && cp_unit(carrier)->cargo_count < 3; t++) cp_tick();
+    for (int i = 0; i < 3; i++)
+        ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)cp_unit(r[i])->alive);
+    Units_SelectSingle(-1);
+    cp_end();
+}
+
+/* Load armed without exactly one transport selected: the drag is an
+ * ordinary box select (legacy:186096-186128, :243594-243615). */
+TEST(drag_in_load_mode_without_a_single_transport_box_selects) {
+    ASSERT_NOT_NULL(cp_world());
+    int carrier = Units_Spawn(CP_DEF_CARRIER, 1, 0, 800, 800);
+    int second = Units_Spawn(CP_DEF_CARRIER, 1, 0, 800, 928);
+    int r[3];
+    for (int i = 0; i < 3; i++) r[i] = Units_Spawn(CP_DEF_WALKER, 1, 0, 864 + i * 40, 800);
+    ASSERT(carrier >= 0 && second >= 0 && r[0] >= 0 && r[1] >= 0 && r[2] >= 0);
+    Units_SelectSingle(carrier);
+    Units_SelectAdd(second);
+    HUD_SetCommandMode(HUD_CMD_LOAD);
+    /* A box select tests where units stand and the pickup where they are
+     * drawn, so this box takes in both. */
+    int32_t box[4];
+    cp_box(r, 3, 20, box);
+    for (int i = 0; i < 3; i++) {
+        int32_t y = cp_unit(r[i])->world_y;
+        if (y - 20 < box[1]) box[1] = y - 20;
+        if (y + 20 > box[3]) box[3] = y + 20;
+    }
+    InGame_WorldDrag(box[0], box[1], box[2], box[3], 0);
+    TAK_CmdQueue_Run();
+    int nsel = 0;
+    const int *sel = Units_GetSelection(&nsel);
+    ASSERT_EQ_INT(3, nsel);
+    for (int i = 0; i < 3; i++) {
+        int in = 0;
+        for (int s = 0; s < nsel; s++) if (sel[s] == r[i]) in = 1;
+        ASSERT(in);
+        ASSERT(cp_unit(r[i])->cmd_kind != UNIT_CMD_BOARD);
+    }
+    int16_t q[16];
+    ASSERT_EQ_INT(0, Units_GetLoadQueue(carrier, q, 16));
+    ASSERT_EQ_INT(0, Units_GetLoadQueue(second, q, 16));
+    Units_SelectSingle(-1);
+    HUD_ClearCommandMode();
+    cp_end();
+}
+
+/* ── seats, casters and colours, from the screen suite (#545) ──────── */
+
+/* A computer seat gives the raise order through the player's own entry
+ * point, naming itself. Its raiser brings seat 1's body back for its own
+ * seat in its own colour, and seat 1 cannot order that raiser. */
+TEST(an_ai_player_orders_a_raise_for_itself) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    w->cfg.players[1].kind = TAK_SLOT_AI;
+    UnitDef *rd = (UnitDef *)Units_GetDef(CP_DEF_BUILDER);   /* test-only mutation */
+    rd->cap_flags |= UNIT_CAP_RESURRECT;
+    rd->build_distance = 64;
+    UnitDef *wd = (UnitDef *)Units_GetDef(CP_DEF_WALKER);    /* test-only mutation */
+    strncpy(wd->corpse, "TESTSWORD_dead", sizeof(wd->corpse) - 1);
+    FeatureDef body;
+    memset(&body, 0, sizeof(body));
+    strncpy(body.name, "TESTSWORD_dead", sizeof(body.name) - 1);
+    body.footprint_x = body.footprint_z = 1;
+    body.resurrectable = 1;
+    ASSERT_EQ_INT(1, Features_DebugSetDefs(&body, 1));
+
+    /* Seat 2's raiser wears colour 3, the body was seat 1's in colour 0. */
+    int raiser = Units_Spawn(CP_DEF_BUILDER, 2, 3, 910, 800);
+    int fallen = Units_Spawn(CP_DEF_WALKER, 1, 0, 800, 800);
+    ASSERT(raiser >= 0 && fallen >= 0);
+    Units_DebugSetAggro(raiser, UNIT_AGGRO_PASSIVE);
+    int ci = Units_DebugLeaveCorpse(fallen);
+    ASSERT(ci >= 0);
+    int32_t fx = 0, fy = 0;
+    ASSERT_EQ_INT(0, Features_InstanceCentre(w, ci, &fx, &fy));
+
+    int hs[1] = { raiser };
+    ASSERT_EQ_INT(0, Units_CommandResurrectFeatureFor(1, hs, 1, fx, fy));
+    ASSERT_EQ_INT(1, Units_CommandResurrectFeatureFor(2, hs, 1, fx, fy));
+    ASSERT_EQ_INT(UNIT_CMD_RESURRECT, (int)cp_unit(raiser)->cmd_kind);
+    int raised = -1;
+    for (int t = 0; t < 6000 && raised < 0; t++) {
+        cp_tick();
+        int count = 0;
+        const Unit *units = Units_GetActive(&count);
+        for (int i = 0; i < count; i++)
+            if (units[i].alive == UNIT_ALIVE_ACTIVE && units[i].def_idx == CP_DEF_WALKER)
+                raised = i;
+    }
+    ASSERT(raised >= 0);
+    ASSERT_EQ_INT(2, (int)cp_unit(raised)->player_id);
+    ASSERT_EQ_INT(3, (int)cp_unit(raised)->team_color_idx);
+    cp_end();
+    Features_FreeAll();
+}
+
+/* A caster's own mana (#14): the reserve starts empty, refills by
+ * manarechargerate a second (legacy:8709), pays every costed shot
+ * (legacy:17214, legacy:245908) and holds fire while it is short. */
+TEST(caster_reserve_recharges_and_gates_shots) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    const UnitDef *md = Units_GetDef(CP_DEF_ACOLYTE);
+    ASSERT(md->max_mana > 0 && md->mana_recharge_per_sec > 0.0f);
+    int slot = md->num_weapons - 1;
+    int cost = md->weapons[slot].mana_per_shot;
+    ASSERT(cost > 0);
+    /* The pool holds plenty, so a shot it paid for would show. */
+    Economy_AdjustCaps(&w->economy, 1, 2000, 0.0f);
+    int32_t pool_before = Economy_GetMana(&w->economy, 1);
+    ASSERT(pool_before > cost);
+
+    int mage = Units_Spawn(CP_DEF_ACOLYTE, 1, 0, 800, 800);
+    ASSERT(mage >= 0);
+    for (int t = 0; t < 3; t++) cp_tick();
+    float cur = 0.0f, max = 0.0f;
+    ASSERT_EQ_INT(1, Units_GetMana(mage, &cur, &max));
+    ASSERT_EQ_INT(md->max_mana, (int)max);
+    /* Three ticks of recharge from empty (legacy:226669). */
+    ASSERT(cur < md->mana_recharge_per_sec * 3.0f / 60.0f + 0.5f);
+
+    /* Empty, with a foe in reach and ordered on it: no spell goes, and
+     * the reserve only climbs. */
+    int prey = Units_Spawn(CP_DEF_WALKER, 2, 1, 920, 800);
+    ASSERT(prey >= 0);
+    cp_cmd(TAK_CMD_ATTACK, 1);
+    g_cmd.target_unit_id = Units_GetStableId(prey);
+    cp_cmd_unit(mage);
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    Units_DebugSetMana(mage, 0.0f);
+    int hp0 = cp_unit(prey)->health;
+    float last = 0.0f;
+    for (int t = 0; t < 300; t++) {
+        cp_tick();
+        ASSERT_EQ_INT(1, Units_GetMana(mage, &cur, &max));
+        ASSERT(cur >= last);
+        last = cur;
+    }
+    float expect = md->mana_recharge_per_sec * 5.0f;   /* 300 ticks */
+    ASSERT(cur > expect - 3.0f && cur < expect + 3.0f);
+    ASSERT_EQ_INT(hp0, cp_unit(prey)->health);
+
+    /* Full again: a shot goes and the reserve pays for it. The empty
+     * reserve walked the slot down, so the costed one is picked again. */
+    Units_DebugSetMana(mage, max);
+    ASSERT_EQ_INT(1, Units_OrderSetWeaponSlot(mage, slot));
+    ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    int fired = 0;
+    for (int t = 0; t < 900 && !fired; t++) {
+        cp_tick();
+        ASSERT_EQ_INT(1, Units_GetMana(mage, &cur, &max));
+        if (cur < max - (float)cost * 0.5f) fired = 1;
+    }
+    ASSERT(fired);
+    ASSERT(cur <= max - (float)cost + 2.0f);
+    /* The seat's pool never paid. */
+    ASSERT(Economy_GetMana(&w->economy, 1) >= pool_before);
+    cp_end();
+}
+
+/* The setup screen, the room, the end screen and the unit art all use
+ * the ten authored colours in frame order. The minimap has to agree. */
+TEST(minimap_draws_a_dot_per_visible_unit_in_its_setup_colour) {
+    for (int i = 0; i < TAK_PLAYER_COLOR_COUNT; i++) {
+        const TakPlayerColor *c = BattleConfig_PlayerColor(i);
+        uint32_t want = (uint32_t)c->r | ((uint32_t)c->g << 8) |
+                        ((uint32_t)c->b << 16) | (0xFFu << 24);
+        ASSERT_EQ_INT((int)want, (int)Units_GetTeamColorRGBA(i));
+    }
+}
+
+/* Script sounds in the chatty categories (below 2) play only while the
+ * unit is selected (legacy:223769-223772). Category 2 needs no selection. */
+TEST(sound_chatty_script_category_needs_selection) {
+    ASSERT_NOT_NULL(cp_world());
+    int god = Units_Spawn(CP_DEF_WALKER, 1, 0, 800, 800);
+    ASSERT(god >= 0);
+    GameSound_Init();
+    GameSound_DebugRecord(1);
+    for (int cat = 0; cat <= 2; cat++) {
+        Units_SelectSingle(god);
+        GameSound_DebugClear();
+        ASSERT_EQ_INT(1, Units_DebugCobPlaySound(god, "TESTSTEP", cat));
+        ASSERT_EQ_INT(1, GameSound_DebugCountPrefix("TESTSTEP"));
+        ASSERT_EQ_INT(cat, GameSound_DebugEvent(GameSound_DebugFindPrefix("TESTSTEP"))->priority);
+        Units_SelectSingle(-1);
+        GameSound_DebugClear();
+        ASSERT_EQ_INT(1, Units_DebugCobPlaySound(god, "TESTSTEP", cat));
+        ASSERT_EQ_INT(cat < 2 ? 0 : 1, GameSound_DebugCountPrefix("TESTSTEP"));
+    }
+    GameSound_DebugClear();
+    GameSound_DebugRecord(0);
+    GameSound_Shutdown();
+    cp_end();
+}
+
+/* ── the battle's end and its record, from the screen suite (#545) ──── */
+
+/* Monarch Expendable on: a player stays in the battle while any unit of
+ * theirs remains, a lone building included (legacy:226969,
+ * legacy:227378, legacy:240018). Defeat comes with the last unit. */
+TEST(skirmish_expendable_player_stands_until_the_last_unit) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    w->cfg.monarch_expendable = 1;
+    int king = Units_Spawn(CP_DEF_MONARCH, 1, 0, 400, 400);
+    int lode = Units_Spawn(CP_DEF_HALL, 1, 0, 496, 496);
+    ASSERT(king >= 0 && lode >= 0);
+    ASSERT(Units_Spawn(CP_DEF_WALKER, 2, 1, 2400, 400) >= 0);
+    InGame_DebugRunSimTicks(2);
+
+    ASSERT_EQ_INT(1, Units_ScriptKill(king));
+    ASSERT_EQ_INT(0, w->stats[1].eliminated);
+    InGame_DebugRunSimTicks(240);
+    ASSERT_EQ_INT(0, w->skirmish_game_over);
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)cp_unit(lode)->alive);
+
+    ASSERT_EQ_INT(1, Units_ScriptKill(lode));
+    for (int t = 0; t < 40 && !w->skirmish_game_over; t++) InGame_DebugRunSimTicks(30);
+    ASSERT_EQ_INT(1, w->skirmish_game_over);
+    ASSERT_EQ_INT(-1, w->skirmish_local_result);
+    ASSERT_EQ_STR("Defeat", w->skirmish_end_reason);
+    int count = 0, left = 0;
+    const Unit *units = Units_GetActive(&count);
+    for (int i = 0; i < count; i++)
+        if (units[i].player_id == 1 && units[i].alive != UNIT_ALIVE_DEAD) left++;
+    ASSERT_EQ_INT(0, left);
+    cp_end();
+}
+
+/* The record behind an end screen: first blood with its damage and its
+ * champion, a spell, a troop trained by kind, the mana totals, a sample
+ * every 5 s, and the enemy monarch slain and its kingdom fallen. */
+TEST(the_battle_record_keeps_what_an_end_screen_tells) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    /* Monarchs that strike and cast, dear to buy and worth nothing on
+     * the graph. A swordsman worth some experience to kill. */
+    UnitDef *kd = (UnitDef *)Units_GetDef(CP_DEF_MONARCH);   /* test-only mutation */
+    kd->num_weapons = 2;
+    strncpy(kd->weapons[0].name, "TESTBLOW", sizeof(kd->weapons[0].name) - 1);
+    kd->weapons[0].range = 80;
+    kd->weapons[0].reload_ticks = 30;
+    kd->weapons[0].damage = 100;
+    kd->weapons[0].velocity_pps = 400;
+    strncpy(kd->weapons[1].name, "TESTCURSE", sizeof(kd->weapons[1].name) - 1);
+    kd->weapons[1].range = 300;
+    kd->weapons[1].reload_ticks = 60;
+    kd->weapons[1].damage = 10;
+    kd->weapons[1].velocity_pps = 400;
+    kd->weapons[1].mana_per_shot = 200;
+    kd->cap_flags |= UNIT_CAP_ATTACK | UNIT_CAP_W_SWITCH;
+    kd->build_cost = 2000;
+    ((UnitDef *)Units_GetDef(CP_DEF_WALKER))->kill_xp_value = 25;
+    /* A castle that trains, and the troop it trains. */
+    UnitDef *hd = (UnitDef *)Units_GetDef(CP_DEF_HALL);
+    hd->cap_flags |= UNIT_CAP_BUILDER;
+    hd->worker_time = 60.0f;
+    UnitDef *td = (UnitDef *)Units_GetDef(CP_DEF_GUARDED);
+    td->build_cost = 150;
+    td->buildtime = 300.0f;
+
+    int king = Units_Spawn(CP_DEF_MONARCH, 1, 0, 800, 800);
+    int foe_king = Units_Spawn(CP_DEF_MONARCH, 2, 1, 2400, 800);
+    ASSERT(king >= 0 && foe_king >= 0);
+    const BattleRecord *rec = &w->record;
+    ASSERT_EQ_INT(0, rec->samples);
+    ASSERT_EQ_INT(0, rec->event_count);
+
+    /* First blood: the monarch fells a swordsman at 1% health. */
+    int prey = Units_Spawn(CP_DEF_WALKER, 2, 1, 840, 800);
+    ASSERT(prey >= 0);
+    Units_SetHealthPercent(prey, 1);
+    int prey_hp = cp_unit(prey)->health;
+    ASSERT(prey_hp > 0);
+    Units_CommandAttackUnit(king, prey);
+    for (int f = 0; f < 200 && cp_unit(prey)->alive == UNIT_ALIVE_ACTIVE; f++)
+        InGame_DebugRunSimTicks(30);
+    ASSERT(cp_unit(prey)->alive != UNIT_ALIVE_ACTIVE);
+    ASSERT_EQ_INT(1, w->stats[1].kills);
+    /* What the swordsman had left when the blow fell, and no more. */
+    ASSERT(rec->players[1].damage_dealt >= prey_hp);
+    ASSERT(rec->players[1].damage_dealt <= Units_GetDef(CP_DEF_WALKER)->max_health / 10);
+    ASSERT_EQ_INT(rec->players[1].damage_dealt, rec->players[2].damage_taken);
+    ASSERT(rec->event_count >= 1);
+    ASSERT_EQ_INT(BATTLE_EVENT_FIRST_BLOOD, rec->events[0].kind);
+    ASSERT_EQ_INT(1, rec->events[0].player);
+    ASSERT_EQ_INT(2, rec->events[0].other);
+    ASSERT_EQ_INT(CP_DEF_MONARCH, rec->events[0].def);
+    ASSERT_EQ_INT(CP_DEF_WALKER, rec->events[0].other_def);
+    ASSERT(rec->events[0].tick > 0);
+    ASSERT_EQ_INT((int)cp_unit(king)->stable_id, (int)rec->players[1].best_id);
+    ASSERT_EQ_INT(CP_DEF_MONARCH, rec->players[1].best_def);
+    ASSERT_EQ_INT(1, rec->players[1].best_kills);
+    ASSERT_EQ_INT(Units_GetDef(CP_DEF_WALKER)->kill_xp_value, rec->players[1].best_xp);
+    ASSERT_EQ_INT(300, rec->every);
+    ASSERT(rec->samples >= 1);
+    /* The monarch stands in the army but is worth nothing: no one buys it. */
+    ASSERT_EQ_INT(1, BattleRecord_SeriesRow(1, BATTLE_SERIES_ARMY)[0]);
+    ASSERT_EQ_INT(0, BattleRecord_SeriesRow(1, BATTLE_SERIES_WORTH)[0]);
+
+    /* A spell: the monarch's second weapon costs mana a shot. */
+    ASSERT(kd->weapons[1].mana_per_shot > 0);
+    int mark = Units_Spawn(CP_DEF_WALKER, 2, 1, 860, 840);
+    ASSERT(mark >= 0);
+    ASSERT_EQ_INT(0, rec->players[1].spells_cast);
+    ASSERT_EQ_INT(1, Units_DebugFireAt(king, 1, mark));
+    ASSERT_EQ_INT(1, rec->players[1].spells_cast);
+
+    /* A castle placed whole is not raised. The troop it trains is
+     * trained, and counted by its kind. */
+    int castle = Units_Spawn(CP_DEF_HALL, 1, 0, 400, 800);
+    ASSERT(castle >= 0);
+    Economy_AdjustCaps(&w->economy, 1, 100000, 500.0f);
+    Economy_Earn(&w->economy, 1, 100000);
+    ASSERT_EQ_INT(0, Units_FactoryEnqueue(castle, CP_DEF_GUARDED));
+    for (int t = 0; t < 1800 && cp_unit(castle)->build_target < 0; t++)
+        InGame_DebugRunSimTicks(1);
+    int troop = cp_unit(castle)->build_target;
+    ASSERT(troop >= 0);
+    for (int f = 0; f < 400 && cp_unit(troop)->under_construction; f++)
+        InGame_DebugRunSimTicks(30);
+    ASSERT_EQ_INT(0, (int)cp_unit(troop)->under_construction);
+    ASSERT_EQ_INT(1, rec->players[1].units_trained);
+    ASSERT_EQ_INT(0, rec->players[1].buildings_raised);
+    ASSERT_EQ_INT(1, rec->players[1].kind_count);
+    ASSERT_EQ_INT(CP_DEF_GUARDED, rec->players[1].kinds[0].def);
+    ASSERT_EQ_INT(1, rec->players[1].kinds[0].count);
+
+    /* The mana the pool took in and paid out. */
+    ASSERT(w->economy.players[0].earned_total > 0.0);
+    ASSERT(w->economy.players[0].spent_total > 0.0);
+
+    /* A sample every 5 s, the kills and the totals among them. The next
+     * one sees the troop. */
+    int before = rec->samples;
+    for (int f = 0; f < 20 && rec->samples == before; f++) InGame_DebugRunSimTicks(30);
+    int k = rec->samples;
+    ASSERT_EQ_INT(before + 1, k);
+    ASSERT(k >= 2);
+    ASSERT(w->skirmish_elapsed_ticks >= (k - 1) * rec->every);
+    ASSERT(w->skirmish_elapsed_ticks < k * rec->every);
+    ASSERT(BattleRecord_SeriesRow(1, BATTLE_SERIES_KILLS)[k - 1] >= 1);
+    ASSERT(BattleRecord_SeriesRow(1, BATTLE_SERIES_KILLS)[k - 1] <= w->stats[1].kills);
+    ASSERT(BattleRecord_SeriesRow(1, BATTLE_SERIES_GATHERED)[k - 1] > 0);
+    ASSERT(BattleRecord_SeriesRow(1, BATTLE_SERIES_ARMY)[k - 1] >= 2);
+    ASSERT(BattleRecord_SeriesRow(1, BATTLE_SERIES_WORTH)[k - 1] >= td->build_cost);
+    ASSERT(BattleRecord_SeriesRow(2, BATTLE_SERIES_ARMY)[0] >= 1);
+    int32_t now[BATTLE_SERIES_COUNT];
+    BattleRecord_SampleNow(w, 1, now);
+    ASSERT_EQ_INT(w->stats[1].kills, now[BATTLE_SERIES_KILLS]);
+    ASSERT_EQ_INT(w->stats[1].units_built, now[BATTLE_SERIES_BUILT]);
+
+    /* The enemy monarch falls to a bow of ours: slain, and its kingdom
+     * fallen with its army, a walker far from any fight among it. */
+    int distant = Units_Spawn(CP_DEF_WALKER, 2, 1, 1600, 2600);
+    ASSERT(distant >= 0);
+    int blade = Units_Spawn(CP_DEF_ARCHER, 1, 0, cp_unit(foe_king)->world_x + 40,
+                            cp_unit(foe_king)->world_y);
+    ASSERT(blade >= 0);
+    Units_SetHealthPercent(foe_king, 1);
+    ASSERT_EQ_INT(1, Units_DebugFireAt(blade, 0, foe_king));
+    for (int f = 0; f < 20 && !w->skirmish_game_over; f++) InGame_DebugRunSimTicks(30);
+    ASSERT_EQ_INT(1, w->skirmish_game_over);
+    ASSERT_EQ_INT(1, w->skirmish_local_result);
+    ASSERT(cp_unit(distant)->alive != UNIT_ALIVE_ACTIVE);
+    int slain = -1, fell = -1;
+    for (int i = 0; i < rec->event_count; i++) {
+        if (rec->events[i].kind == BATTLE_EVENT_MONARCH_SLAIN) slain = i;
+        if (rec->events[i].kind == BATTLE_EVENT_FELL) fell = i;
+    }
+    ASSERT(slain >= 0 && fell > slain);
+    ASSERT_EQ_INT(2, rec->events[slain].player);
+    ASSERT_EQ_INT(1, rec->events[slain].other);
+    ASSERT_EQ_INT(CP_DEF_ARCHER, rec->events[slain].other_def);
+    ASSERT_EQ_INT(2, rec->events[fell].player);
+    ASSERT(rec->events[fell].tick >= rec->events[slain].tick);
+    ASSERT(rec->events[fell].tick - rec->events[slain].tick <= 60);
+    ASSERT_EQ_INT(rec->events[fell].tick, rec->players[2].fell_tick);
+    ASSERT_EQ_INT(0, rec->players[1].fell_tick);
+    cp_end();
+}
+
+/* The state hash is for a match to compare, every 60 ticks. A battle
+ * with nobody to compare with hashes nothing, where it hashed every
+ * unit, projectile and feature on every tick. */
+TEST(outside_a_match_the_sim_hashes_nothing) {
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    w->cfg.players[0].kind = TAK_SLOT_AI;
+    w->cfg.players[1].kind = TAK_SLOT_AI;
+    w->cfg.players[2].kind = TAK_SLOT_CLOSED;
+    w->cfg.players[3].kind = TAK_SLOT_CLOSED;
+    ASSERT(Units_Spawn(CP_DEF_ARCHER, 1, 0, 800, 800) >= 0);
+    ASSERT(Units_Spawn(CP_DEF_ARCHER, 2, 1, 1400, 800) >= 0);
+    InGame_DebugPlayWithoutHumans(1);
+    uint32_t before = TAK_SimHashDebugCalls();
+    InGame_DebugRunSimTicks(240);
+    ASSERT_EQ_INT(0, (int)(TAK_SimHashDebugCalls() - before));
+    /* A recording keeps one on the ticks it asks for, and the count sees it. */
+    char err[TAK_REPLAY_ERR_MAX];
+    ASSERT_EQ_INT(0, Replay_RecordOpen(CP_FILE_PATH, err, sizeof err));
+    before = TAK_SimHashDebugCalls();
+    InGame_DebugRunSimTicks(240);
+    ASSERT(TAK_SimHashDebugCalls() - before > 0);
+    Replay_RecordClose();
+    remove(CP_FILE_PATH);
+    InGame_DebugPlayWithoutHumans(0);
+    cp_end();
+}
+
+/* ── chat and the console, from the screen suite (#545) ───────────── */
+
+/* Known chat options, because another case may have moved them, and an
+ * empty ring. */
+static void cp_chat_reset(int chat_level, int scroll_secs, int max_lines) {
+    Settings_SetInt("ChatLevel", chat_level);
+    Settings_SetInt("TextScrollTime", scroll_secs);
+    Settings_SetInt("MaxTextLines", max_lines);
+    Chat_Reset();
+    Chat_SetLocalPlayer(1, "Player");
+    Chat_SetSender(NULL, NULL);
+}
+
+/* One expiry pass looks only at the oldest entry and drops it after
+ * (Text Delay + 1) seconds. A newer message never pushes an older one
+ * off (legacy:205907-205910). */
+TEST(a_chat_message_expires_after_its_text_delay) {
+    cp_chat_reset(1, 5, 8);          /* five seconds plus one */
+    ASSERT_EQ_INT(1, Chat_Push("Player: first", CHAT_TYPE_MINE, 1, 1000));
+    ASSERT_EQ_INT(1, Chat_Push("Player: second", CHAT_TYPE_MINE, 1, 2000));
+    ASSERT_EQ_INT(2, Chat_Count());
+    /* A moment short of six seconds: both stay. */
+    Chat_Expire(1000 + 5999);
+    ASSERT_EQ_INT(2, Chat_Count());
+    /* Past six seconds the oldest goes, and only the oldest. */
+    Chat_Expire(1000 + 6001);
+    ASSERT_EQ_INT(1, Chat_Count());
+    ASSERT_EQ_STR("Player: second", Chat_EntryText(0));
+    /* The second lives its own six seconds from when it arrived. */
+    Chat_Expire(2000 + 5999);
+    ASSERT_EQ_INT(1, Chat_Count());
+    Chat_Expire(2000 + 6001);
+    ASSERT_EQ_INT(0, Chat_Count());
+    /* Text Delay at its floor is one second. */
+    cp_chat_reset(1, 0, 8);
+    Chat_Push("Player: quick", CHAT_TYPE_MINE, 1, 0);
+    Chat_Expire(999);
+    ASSERT_EQ_INT(1, Chat_Count());
+    Chat_Expire(1001);
+    ASSERT_EQ_INT(0, Chat_Count());
+
+    /* Your own line is stored as your own message, so the option that
+     * hides chat hides yours and never anybody else's (legacy:206003-206004). */
+    cp_chat_reset(0, 5, 8);
+    Chat_Open();
+    Chat_TypeText("mine");
+    ASSERT_EQ_INT(1, Chat_Submit(1000));
+    ASSERT_EQ_INT(1, Chat_Count());
+    ASSERT_EQ_INT(0, Chat_VisibleRows());
+    TAK_MsgChat m;
+    memset(&m, 0, sizeof(m));
+    m.scope = TAK_CHAT_ALL;
+    m.from_seat = 2;
+    m.to_seat = TAK_NET_SEAT_NONE;
+    snprintf(m.name, sizeof(m.name), "%s", "Elsin");
+    snprintf(m.text, sizeof(m.text), "%s", "theirs");
+    Chat_OnMessage(&m, 1000);
+    ASSERT_EQ_INT(2, Chat_Count());
+    ASSERT_EQ_INT(CHAT_TYPE_THEIRS, Chat_EntryType(1));
+    /* The wire's seat 2 is the third player, whose colour the line takes. */
+    ASSERT_EQ_INT(3, Chat_EntryOwner(1));
+    ASSERT_EQ_INT(1, Chat_VisibleRows());
+    ASSERT_EQ_STR("Elsin: theirs", Chat_VisibleRow(0));
+    /* With it on, both show, oldest first. */
+    Settings_SetInt("ChatLevel", 1);
+    ASSERT_EQ_INT(2, Chat_VisibleRows());
+    ASSERT_EQ_STR("Player: mine", Chat_VisibleRow(0));
+    ASSERT_EQ_STR("Elsin: theirs", Chat_VisibleRow(1));
+
+    /* Text Lines at zero stores nothing at all, which is why it is not
+     * the default (legacy:205792). */
+    cp_chat_reset(1, 5, 0);
+    Chat_Open();
+    Chat_TypeText("nowhere");
+    ASSERT_EQ_INT(1, Chat_Submit(1000));   /* it still went on the wire */
+    ASSERT_EQ_INT(0, Chat_Count());
+    ASSERT_EQ_INT(0, Chat_VisibleRows());
+
+    /* The ring holds twenty nine and a new one pushes the oldest out. */
+    cp_chat_reset(1, 20, 20);
+    char line[32];
+    for (int i = 0; i < CHAT_RING_SLOTS + 5; i++) {
+        snprintf(line, sizeof(line), "line %d", i);
+        Chat_Push(line, CHAT_TYPE_THEIRS, 2, 1000);
+    }
+    ASSERT_EQ_INT(CHAT_RING_SLOTS - 1, Chat_Count());
+    snprintf(line, sizeof(line), "line %d", CHAT_RING_SLOTS + 4);
+    ASSERT_EQ_STR(line, Chat_EntryText(Chat_Count() - 1));
+    /* The block still shows no more than Text Lines of them. */
+    ASSERT_EQ_INT(20, Chat_VisibleRows());
+    cp_chat_reset(1, 5, 8);
+}
+
+/* Hue in degrees, or -1 for a grey. */
+static int cp_hue(int r, int g, int b) {
+    int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    if (mx - mn < 24) return -1;
+    double d = mx - mn, h;
+    if (mx == r)      h = 60.0 * ((g - b) / d);
+    else if (mx == g) h = 60.0 * ((b - r) / d + 2.0);
+    else              h = 60.0 * ((r - g) / d + 4.0);
+    return (int)(h < 0 ? h + 360.0 : h);
+}
+
+/* Every player colour reads on the chat plate over bright snow and over
+ * black water, keeps its hue, and stays apart from the others (D-047). */
+TEST(chat_ink_reads_on_snow_and_water_for_every_player_colour) {
+    ChatInk snow = { 255, 255, 255 }, water = { 0, 0, 0 };
+    ChatInk on_snow = Chat_PlateOver(snow), on_water = Chat_PlateOver(water);
+    ChatInk names[TAK_PLAYER_COLOR_COUNT];
+    for (int c = 0; c < TAK_PLAYER_COLOR_COUNT; c++) {
+        const TakPlayerColor *pc = BattleConfig_PlayerColor(c);
+        ChatInk name, text;
+        Chat_PlayerInk(c, &name, &text);
+        ASSERT(Chat_ContrastX100(name, on_snow) >= 300);
+        ASSERT(Chat_ContrastX100(text, on_snow) >= 450);
+        ASSERT(Chat_ContrastX100(name, on_water) >= 700);
+        ASSERT(Chat_ContrastX100(text, on_water) >= 700);
+        int hue = cp_hue(pc->r, pc->g, pc->b);
+        if (hue >= 0) {
+            int dn = abs(cp_hue(name.r, name.g, name.b) - hue);
+            if (dn > 180) dn = 360 - dn;
+            ASSERT(dn <= 8);
+        }
+        names[c] = name;
+    }
+    for (int a = 0; a < TAK_PLAYER_COLOR_COUNT; a++)
+        for (int b = a + 1; b < TAK_PLAYER_COLOR_COUNT; b++)
+            ASSERT(abs(names[a].r - names[b].r) + abs(names[a].g - names[b].g) +
+                   abs(names[a].b - names[b].b) >= 48);
+    ASSERT(Chat_ContrastX100(Chat_SystemInk(), on_snow) >= 450);
+}
+
+/* One path to the network, the protocol's own chat message, kept here
+ * so a case can read the frame back. */
+static int g_cp_sent_frames;
+static uint8_t g_cp_sent[512];
+static size_t g_cp_sent_len;
+static int cp_chat_sender(const void *frame, size_t len, void *user) {
+    (void)user;
+    g_cp_sent_frames++;
+    g_cp_sent_len = len < sizeof(g_cp_sent) ? len : sizeof(g_cp_sent);
+    memcpy(g_cp_sent, frame, g_cp_sent_len);
+    return 0;
+}
+
+/* A command line runs and then goes out like any other line, so every
+ * player sees "Player: +NOWISEE" (legacy:154470-154500). Refused here,
+ * with no battle to allow it, and the typist alone is told so. */
+TEST(a_plus_line_runs_and_is_echoed) {
+    cp_chat_reset(1, 5, 8);
+    g_cp_sent_frames = 0;
+    g_cp_sent_len = 0;
+    Chat_SetSender(cp_chat_sender, NULL);
+    Chat_Open();
+    Chat_TypeText("+NOWISEE");
+    ASSERT_EQ_INT(1, Chat_Submit(1000));
+    ASSERT_EQ_INT(1, g_cp_sent_frames);
+    TAK_NetFrame f;
+    ASSERT_EQ_INT(0, TAK_Net_Split(g_cp_sent, g_cp_sent_len, &f));
+    TAK_MsgChat got;
+    ASSERT_EQ_INT(0, TAK_Msg_ChatDecode(&got, f.payload, f.payload_len));
+    ASSERT_EQ_STR("+NOWISEE", got.text);
+    ASSERT_EQ_INT(0, Chat_IsOpen());
+    ASSERT_EQ_INT(2, Chat_Count());
+    ASSERT_EQ_STR("Player: +NOWISEE", Chat_EntryText(0));
+    ASSERT_EQ_INT(CHAT_TYPE_NOTICE, Chat_EntryType(1));
+    ASSERT_EQ_STR("Power codes are off in this game.", Chat_EntryText(1));
+    /* Backslash runs the last line that took again, sent and echoed as a
+     * typed one is, only where the room has the codes on, as the original
+     * repeats only in its developer mode. A new battle forgets the line. */
+    GameWorld *w = cp_world();
+    ASSERT_NOT_NULL(w);
+    Chat_Open();
+    Chat_TypeText("+Music");
+    ASSERT_EQ_INT(1, Chat_Submit(1100));
+    ASSERT_EQ_INT(0, Chat_RepeatCommand(1150));
+    w->cfg.power_codes = 1;
+    ASSERT_EQ_INT(1, Chat_RepeatCommand(1200));
+    ASSERT_EQ_INT(3, g_cp_sent_frames);
+    ASSERT_EQ_STR("Player: +Music", Chat_EntryText(Chat_Count() - 1));
+    ConsoleCmd_ApplySettings();
+    ASSERT_EQ_INT(0, Chat_RepeatCommand(1300));
+    ASSERT_EQ_INT(3, g_cp_sent_frames);
+    cp_end();
+    Chat_SetSender(NULL, NULL);
+    Chat_Reset();
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     TEST_SUITE("The one ownership check");
+    RUN(the_on_off_order_switches_a_unit_that_is_not_a_gate);
     RUN(a_command_moves_only_the_units_its_seat_owns);
+    RUN(flyers_sent_to_one_point_take_slots_round_it);
     RUN(a_command_with_no_standing_units_does_nothing);
     RUN(the_executor_runs_every_unit_command);
     RUN(the_executor_runs_the_seat_commands);
@@ -3472,6 +5074,7 @@ int main(int argc, char **argv) {
     RUN(a_typed_line_names_its_command);
     RUN(a_power_code_is_refused_unless_the_room_allows_it);
     RUN(each_power_code_does_what_the_original_did);
+    RUN(a_units_name_as_a_code_makes_that_unit);
     RUN(the_ending_codes_take_the_armies_they_name);
     RUN(the_ending_codes_take_a_transports_riders);
     RUN(the_ending_codes_call_the_battle_at_once);
@@ -3492,6 +5095,7 @@ int main(int argc, char **argv) {
     RUN(a_recorded_session_replays_to_the_same_hashes);
     RUN(a_replay_file_plays_back_to_the_same_hash_every_turn);
     RUN(a_replay_that_drifts_says_where);
+    RUN(a_replay_reads_models_the_way_its_battle_did);
     RUN(a_replay_from_another_build_is_refused);
     RUN(the_replay_list_reads_headers_only);
     RUN(the_replay_list_stops_at_its_limit);
@@ -3521,7 +5125,16 @@ int main(int argc, char **argv) {
     RUN(a_unit_that_cannot_be_captured_is_never_fired_on);
     RUN(a_monarch_is_struck_and_stays_its_own);
     RUN(a_seat_at_its_unit_limit_captures_nothing);
-    RUN(a_captured_transport_sets_its_riders_down);
+    RUN(a_captured_transports_riders_die_with_the_old_unit);
+    RUN(a_captured_transport_takes_a_monarch_aboard_down);
+    RUN(an_order_list_rides_a_ship_and_walks_on_from_where_it_lands);
+    RUN(a_unit_aboard_still_pays_into_the_pool);
+    RUN(a_sunk_transport_takes_its_riders_down);
+    RUN(a_monarch_aboard_goes_down_with_the_ship);
+    RUN(a_rider_leaves_the_selection_and_keeps_its_group);
+    RUN(a_rider_mends_fills_and_keeps_its_aura);
+    RUN(a_loaded_transport_is_not_given_away);
+    RUN(a_mission_is_not_lost_by_going_aboard);
     RUN(a_mind_control_splash_rolls_for_each_unit_in_reach);
     RUN(the_capture_roll_rises_with_the_victims_rank);
     RUN(a_mind_control_shot_passes_a_unit_that_stepped_aside);
@@ -3531,7 +5144,7 @@ int main(int argc, char **argv) {
     RUN(a_still_recruit_is_struck_and_taken_four_times_in_five);
     RUN(a_units_selection_quad_turns_with_it);
     RUN(a_capture_lands_on_the_same_tick_on_every_machine);
-    RUN(a_caster_on_the_seats_pool_drops_to_a_spell_it_can_pay_for);
+    RUN(a_caster_short_of_mana_drops_to_a_spell_it_can_pay_for);
     TEST_SUITE("Formation moves");
     RUN(a_formation_sends_each_unit_to_its_own_point);
     RUN(a_formation_turns_to_its_heading_on_arrival_and_holds_it);
@@ -3549,11 +5162,28 @@ int main(int argc, char **argv) {
     RUN(a_seat_changes_hands_by_the_relays_command);
     RUN(the_battle_says_when_a_person_takes_over_from_the_computer);
     RUN(a_player_who_drops_in_mid_game_sees_the_same_world_as_everyone);
+    RUN(a_battle_chat_line_reaches_the_other_seat_in_its_colour);
     TEST_SUITE("The def order");
     RUN(the_def_order_does_not_depend_on_the_archives);
     RUN(the_builderlimited_line_is_read);
     RUN(a_new_load_reads_its_own_build_menus);
     RUN(every_build_menu_is_read_when_the_match_loads);
     RUN(the_content_hash_covers_the_order_and_the_menus);
+
+    TEST_SUITE("From the screen suite (#545)");
+    RUN(unload_onto_a_building_is_refused);
+    RUN(drag_load_leaves_riders_that_do_not_fit);
+    RUN(shift_drag_in_load_mode_appends_and_keeps_the_mode);
+    RUN(drag_in_load_mode_without_a_single_transport_box_selects);
+    RUN(an_ai_player_orders_a_raise_for_itself);
+    RUN(caster_reserve_recharges_and_gates_shots);
+    RUN(minimap_draws_a_dot_per_visible_unit_in_its_setup_colour);
+    RUN(sound_chatty_script_category_needs_selection);
+    RUN(skirmish_expendable_player_stands_until_the_last_unit);
+    RUN(the_battle_record_keeps_what_an_end_screen_tells);
+    RUN(outside_a_match_the_sim_hashes_nothing);
+    RUN(a_chat_message_expires_after_its_text_delay);
+    RUN(chat_ink_reads_on_snow_and_water_for_every_player_colour);
+    RUN(a_plus_line_runs_and_is_echoed);
     TEST_REPORT();
 }

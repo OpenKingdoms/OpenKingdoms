@@ -36,6 +36,7 @@
 #include "tak_platform.h"
 #include "tak_paths.h"
 #include "tak_settings.h"
+#include "tak_keybinds.h"
 #include "tak_gameloop.h"
 #include "tak_game_speed.h"
 #include "tak_memory.h"
@@ -48,6 +49,7 @@
 #include "tak_main_menu.h"
 #include "tak_battle_setup.h"
 #include "tak_ingame.h"
+#include "tak_view.h"
 #include "tak_view3d.h"
 #include "tak_ingame_menu.h"
 #include "tak_options.h"
@@ -57,6 +59,9 @@
 #include "tak_story.h"
 #include "tak_multiplayer.h"
 #include "tak_net_session.h"
+#include "tak_net_match.h"
+#include "tak_command_queue.h"
+#include "tak_chat.h"
 #include "tak_select_game.h"
 #include "tak_world.h"
 #include "tak_camera.h"
@@ -91,6 +96,17 @@ EM_JS(void, web_screen, (const char *id, int x, int y, int w, int h), {
  * one. Only a battle that began in a match can end in a desync or a
  * lost connection. */
 static int g_battle_in_match;
+
+/* The battle being built is a resync of the one before, not a new one,
+ * and the tick the one before had reached. */
+static int g_resync_rebuild;
+static uint32_t g_resync_from_tick;
+/* Where the player was looking and what they had selected, by stable
+ * id, which the rebuilt battle keeps. */
+static int32_t g_resync_cam_x, g_resync_cam_y;
+#define RESYNC_KEPT_SELECTION 64
+static uint32_t g_resync_sel[RESYNC_KEPT_SELECTION];
+static int g_resync_sel_n;
 
 static void battle_began(void) {
     const GameWorld *w = World_Get();
@@ -368,6 +384,7 @@ static int parse_cli(int argc, char **argv, TAK_DisplayConfig *cfg) {
             g_cam3d_arg = argv[++i];
         } else if (strcmp(a, "--screenshot") == 0 && i + 1 < argc) {
             g_screenshot_path = argv[++i];
+            View_ClassicSetSimClock(1);
         } else if (strcmp(a, "--screenshot-tick") == 0 && i + 1 < argc) {
             g_screenshot_tick = atoi(argv[++i]);
         } else if (strcmp(a, "--map") == 0 || strcmp(a, "--seed") == 0 ||
@@ -643,7 +660,26 @@ static void app_frame(AppState *app) {
                 /* Every skirmish and match is recorded from its first
                  * tick, beside the saved games. */
                 Replay_RecordBattle();
-                battle_began();
+                if (g_resync_rebuild) {
+                    g_resync_rebuild = 0;
+                    InGame_SetRejoining(g_resync_from_tick);
+                    GameWorld *rw = World_Get();
+                    if (rw) { rw->cam_x = g_resync_cam_x; rw->cam_y = g_resync_cam_y; }
+                    int kept = 0;
+                    for (int i = 0; i < g_resync_sel_n; i++) {
+                        int h = Units_FindByStableId(g_resync_sel[i]);
+                        if (h < 0) continue;
+                        if (!kept++) Units_SelectSingle(h);
+                        else Units_SelectAdd(h);
+                    }
+                    g_resync_sel_n = 0;
+                    Chat_Push(MP_RebuiltFromSnapshot()
+                              ? "The battle went out of step and was set right from another player's game."
+                              : "The battle went out of step and is rebuilt from the server's record.",
+                              CHAT_TYPE_NOTICE, CHAT_OWNER_SYSTEM, SDL_GetTicks());
+                } else {
+                    battle_began();
+                }
             }
             int next_state = InGame_Tick(&app->platform, &app->timer);
             g_ingame_frames++;
@@ -677,7 +713,40 @@ static void app_frame(AppState *app) {
                 }
                 app->quit_requested = 1;
             }
-            if (next_state != GAMESTATE_IN_GAME) {
+            if (next_state != GAMESTATE_IN_GAME && InGame_TakeResync()) {
+                /* A resync: the match goes on, so it is not left. The
+                 * world is built again and the log replays into it. */
+                g_resync_from_tick = TAK_CmdQueue_Tick();
+                if (World_Get()) {
+                    g_resync_cam_x = World_Get()->cam_x;
+                    g_resync_cam_y = World_Get()->cam_y;
+                }
+                {
+                    int n = 0, live = 0;
+                    const int *sel = Units_GetSelection(&n);
+                    const Unit *units = Units_GetActive(&live);
+                    g_resync_sel_n = 0;
+                    for (int i = 0; i < n && g_resync_sel_n < RESYNC_KEPT_SELECTION; i++)
+                        if (sel[i] >= 0 && sel[i] < live)
+                            g_resync_sel[g_resync_sel_n++] = units[sel[i]].stable_id;
+                }
+                TAK_Match_End();
+                InGame_Shutdown();
+                World_End(&app->platform);
+                app->ingame_initialized = 0;
+                g_resync_rebuild = 1;
+                app->state = MP_RebuildMatchWorld(&app->platform) == 0
+                           ? GAMESTATE_GAME_LOADING : GAMESTATE_MENU;
+            } else if (next_state != GAMESTATE_IN_GAME && InGame_TakeReconnect()) {
+                /* The link went. The match is not left, so the relay
+                 * hands it back to Select Game's new connection. */
+                battle_ended(0);
+                TAK_Match_End();
+                InGame_Shutdown();
+                World_End(&app->platform);
+                app->ingame_initialized = 0;
+                app->state = GAMESTATE_SELECT_GAME;
+            } else if (next_state != GAMESTATE_IN_GAME) {
                 BattleConfig again;
                 char again_map[96], again_kingdom[32];
                 int restart = InGameMenu_TakeRestart(&again,
@@ -713,7 +782,12 @@ static void app_frame(AppState *app) {
 
     TAK_Platform_Present(&app->platform);
 
+    /* On the way back into a match the page must not reload for a newer
+     * deploy, whose engine could not rejoin it, so it is not Select Game. */
+    int rejoining = app->state == GAMESTATE_SELECT_GAME &&
+                    Settings_GetStr("RejoinMatch", "")[0];
     const char *name =
+        rejoining                             ? "Rejoining"      :
         app->state == GAMESTATE_MENU          ? "Main Menu"      :
         app->state == GAMESTATE_BATTLE_SETUP  ? "Skirmish Lobby" :
         app->state == GAMESTATE_GAME_LOADING  ? "Loading"        :
@@ -750,19 +824,48 @@ static void app_frame(AppState *app) {
 #ifdef __EMSCRIPTEN__
 /* Browser frame callback: pump events, run one frame, cancel the loop
  * on quit (the tab reclaims resources; no explicit teardown). */
+static int g_web_loop_running;
+static double g_web_frame_end_ms;   /* when the last frame finished */
+
 static void em_frame(void *arg) {
     AppState *app = (AppState *)arg;
     if (app->quit_requested || !TAK_Platform_PumpEvents(&app->platform)) {
+        g_web_loop_running = 0;
         emscripten_cancel_main_loop();
         return;
     }
     app_frame(app);
+    g_web_frame_end_ms = emscripten_get_now();
 }
 #endif
 
 /* App state must outlive main() under Emscripten (main returns while
  * the browser keeps calling em_frame). */
 static AppState g_app;
+
+#ifdef __EMSCRIPTEN__
+/* A hidden or covered window gets no animation frames, and a player
+ * silent for 5 s stops the match for everyone. Online, a worker's clock,
+ * which the browser does not hold back, runs a frame whenever they stop. */
+EMSCRIPTEN_KEEPALIVE
+void TAK_WebFrameWatch(void) {
+    if (!g_web_loop_running || NetSession_State() == NET_SESSION_OFF) return;
+    if (emscripten_get_now() - g_web_frame_end_ms <= 50.0) return;
+    InGame_SetFramesStalled(1);
+    em_frame(&g_app);
+    InGame_SetFramesStalled(0);
+}
+
+EM_JS(void, web_frame_watch, (void), {
+    if (typeof Worker === 'undefined') return;
+    try {
+        var src = 'onmessage = function () { setTimeout(function () { postMessage(0); }, 10); };';
+        var clock = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+        clock.onmessage = function () { _TAK_WebFrameWatch(); clock.postMessage(0); };
+        clock.postMessage(0);
+    } catch (e) {}
+});
+#endif
 
 /* The mod set to mount over the game: --mods, or the one played last.
  * Returns 1 when main should stop, for --list-mods. */
@@ -831,6 +934,7 @@ int main(int argc, char *argv[]) {
     FILE *had_options = fopen(Settings_FilePath(), "r");
     if (had_options) fclose(had_options);
     Settings_Load();
+    Keybinds_Init();
     Camera_ResetDefaults();
 
     /* The scale and resolution the Visual options last kept, unless the
@@ -851,6 +955,7 @@ int main(int argc, char *argv[]) {
         if (sw >= HUD_AUTHORED_W && sh >= HUD_AUTHORED_H) {
             cfg.window_w = sw;
             cfg.window_h = sh;
+            cfg.hold_size = 1;
         }
     }
 
@@ -880,6 +985,8 @@ int main(int argc, char *argv[]) {
         tak_mem_shutdown();
         return 0;
     }
+    /* Maps other players sent, beside the game's own map packs. */
+    VFS_SetReceivedMapDir(Paths_ReceivedMapDir());
     if (VFS_Init(game_dir, data_dir) != 0) {
         fprintf(stderr, "Failed to initialize VFS\n");
         tak_mem_shutdown();
@@ -979,10 +1086,12 @@ int main(int argc, char *argv[]) {
     InGame_RequestView3D(g_start_view3d);
 
     /* --mission goes straight to loading. A capture has no use for the
-     * mission's clip, so it is not played. */
+     * mission's clips, so they are not played and the request is
+     * dropped. */
     if (g_mission_arg) {
         int next = Story_StartMissionFile(&g_app.platform, g_mission_arg);
         g_app.state = next == GAMESTATE_CREDITS ? GAMESTATE_GAME_LOADING : next;
+        Credits_Request(NULL, GAMESTATE_MENU);
     }
 
     /* --perf-probe owns the battle: build it here and go straight
@@ -998,6 +1107,9 @@ int main(int argc, char *argv[]) {
 #ifdef __EMSCRIPTEN__
     /* fps=0 → drive from requestAnimationFrame; simulate_infinite_loop
      * so main() unwinds here and the browser owns the loop. */
+    g_web_loop_running = 1;
+    g_web_frame_end_ms = emscripten_get_now();
+    web_frame_watch();
     emscripten_set_main_loop_arg(em_frame, &g_app, 0, 1);
 #else
     while (!g_app.quit_requested && TAK_Platform_PumpEvents(&g_app.platform)) {

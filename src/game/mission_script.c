@@ -45,11 +45,11 @@ enum {
     MS_STEP_ATTACK_PLACE,   /* a, b squares */
     MS_STEP_BUILD,          /* ref unit type, a count, b, c squares */
     MS_STEP_BOARD,          /* ref ident */
-    MS_STEP_ORDERS,         /* a level */
-    MS_STEP_SELF_DESTRUCT,
+    MS_STEP_SELF_DESTRUCT = 11, /* saves keep the numbers, 10 was an `o` step */
     MS_STEP_UNLOAD,         /* a, b squares */
-    MS_STEP_SKIP,           /* selectable, speed, unknown */
-    MS_STEP_CLOAK
+    MS_STEP_SKIP,           /* speed, unknown */
+    MS_STEP_CLOAK,
+    MS_STEP_RELEASE         /* `s`: the computer may use the unit again */
 };
 
 typedef struct MsStep {
@@ -62,7 +62,7 @@ typedef struct MsStep {
 typedef struct MsProgram {
     int16_t  unit;          /* -1 when the slot is free */
     uint8_t  started;       /* the order at pc has been given */
-    uint8_t  pad;
+    uint8_t  holds;         /* it gives orders, so the computer keeps off */
     uint32_t stable_id;
     uint16_t first, count, pc;
     int16_t  watch;         /* wait-for-attack: whose health is marked */
@@ -94,9 +94,14 @@ static struct {
     MsTrigger  trigger[TAK_MS_TRIGGERS];
     uint32_t   unit_id[MS_MAX_UNITS];
     uint32_t   unit_bits[MS_MAX_UNITS];
+    int16_t    unit_def[MS_MAX_UNITS];     /* -1 when not known */
+    uint8_t    unit_owner[MS_MAX_UNITS];
 
     MsProgram  program[MS_PROGRAMS];
     int16_t    program_of[MS_MAX_UNITS];   /* slot + 1, 0 for none */
+    /* The stable id of a unit a list keeps from the computer player for
+     * good, until an `s`, 0 for none (legacy:228755-228765, legacy:8911). */
+    uint32_t   held_id[MS_MAX_UNITS];
     MsStep     step[MS_STEPS];
     int        steps_used;
 
@@ -112,16 +117,38 @@ static MissionScript_ManaFn  g_ms_mana;
 
 /* ── units ────────────────────────────────────────────────────────── */
 
+/* A unit still in the mission, on the map or aboard a transport: the
+ * events and ports read only its live flag (legacy:178218-178250,
+ * legacy:178769-178810). */
 static const Unit *ms_unit(int handle) {
     int n = 0;
     const Unit *units = Units_GetActive(&n);
     if (!units || handle < 0 || handle >= n) return NULL;
-    if (units[handle].alive != UNIT_ALIVE_ACTIVE) return NULL;
+    if (units[handle].alive != UNIT_ALIVE_ACTIVE &&
+        units[handle].alive != UNIT_ALIVE_TRANSPORTED) return NULL;
     return &units[handle];
 }
 
 static const Unit *ms_unit_of_script(int32_t id) {
     return id > 0 ? ms_unit((int)id - 1) : NULL;
+}
+
+/* The unit UnitDestroyed speaks of still answers the ports: the event
+ * runs before its record is freed (legacy:227287, legacy:178769-178775).
+ * Its type and owner are kept here, since a save or a new unit in the
+ * slot may have wiped ours by the time the event runs. */
+static int g_ms_going = -1;
+static uint32_t g_ms_going_id;
+
+static int ms_is_going(int32_t id) {
+    return id > 0 && (int)id - 1 == g_ms_going;
+}
+
+static const Unit *ms_unit_to_read(int32_t id) {
+    int n = 0;
+    const Unit *units = Units_GetActive(&n);
+    if (ms_is_going(id) && g_ms_going < n) return &units[g_ms_going];
+    return ms_unit_of_script(id);
 }
 
 /* max + min / 4, the original's distance (legacy:254574). */
@@ -161,10 +188,12 @@ static int ms_ident_unit(int index) {
     return h;
 }
 
+/* Two units may share a name, and the first placed answers to it
+ * (legacy:228197-228238). */
 void MissionOrders_NameUnit(const char *ident, int handle) {
     const Unit *u = ms_unit(handle);
     int i = ms_ident_index(ident, 1);
-    if (i < 0 || !u) return;
+    if (i < 0 || !u || ms_ident_unit(i) >= 0) return;
     ms.ident_unit[i] = (int16_t)handle;
     ms.ident_id[i] = u->stable_id;
 }
@@ -174,6 +203,10 @@ void MissionOrders_NameUnit(const char *ident, int handle) {
 static void ms_program_free(MsProgram *p) {
     if (p->unit >= 0 && p->unit < MS_MAX_UNITS) ms.program_of[p->unit] = 0;
     p->unit = -1;
+}
+
+static void ms_let_go(int handle) {
+    if (handle >= 0 && handle < MS_MAX_UNITS) ms.held_id[handle] = 0;
 }
 
 /* Close the holes finished lists leave in the step pool. A list keeps
@@ -234,10 +267,25 @@ static void ms_step_from(const MissionCommand *c, MsStep *s) {
         s->type = MS_STEP_BOARD;
         s->ref = ms_clamp16(ms_ident_index(c->text, 1));
         break;
-    case MISSION_CMD_ORDERS:        s->type = MS_STEP_ORDERS; break;
     case MISSION_CMD_SELF_DESTRUCT: s->type = MS_STEP_SELF_DESTRUCT; break;
     case MISSION_CMD_CLOAK:         s->type = MS_STEP_CLOAK; break;
+    case MISSION_CMD_SELECTABLE:    s->type = MS_STEP_RELEASE; break;
     default:                        s->type = MS_STEP_SKIP; break;
+    }
+}
+
+/* The orders the original queues as a unit mission, which is what
+ * takes the unit (legacy:228246-228770). `o`, `c`, `v` and `i` set
+ * fields or board at once. */
+static int ms_cmd_holds(MissionCommandType t) {
+    switch (t) {
+    case MISSION_CMD_WAIT: case MISSION_CMD_WAIT_ANIMATION:
+    case MISSION_CMD_MOVE: case MISSION_CMD_PATROL: case MISSION_CMD_ATTACK:
+    case MISSION_CMD_BUILD: case MISSION_CMD_SELF_DESTRUCT:
+    case MISSION_CMD_SELECTABLE: case MISSION_CMD_UNLOAD:
+        return 1;
+    default:
+        return 0;
     }
 }
 
@@ -255,35 +303,65 @@ int MissionOrders_Give(int handle, const char *text) {
         return 0;
     }
     if (n > 0xffff) n = 0xffff;
-    if (ms.steps_used + n > MS_STEPS) ms_steps_compact();
+    /* `o` is no step. Each one sets the standing orders as the list is
+     * read, so the last holds from the start (legacy:228595). */
+    int level = -1, steps = 0, holds = 0, keeps = 0;
+    for (int i = 0; i < n; i++) {
+        if (cmds[i].type != MISSION_CMD_ORDERS) steps++;
+        else if (cmds[i].a >= 0 && cmds[i].a <= 2) level = cmds[i].a;
+        holds |= ms_cmd_holds(cmds[i].type);
+        keeps |= cmds[i].type == MISSION_CMD_PATROL ||
+                 cmds[i].type == MISSION_CMD_SELF_DESTRUCT;
+    }
+    if (ms.steps_used + steps > MS_STEPS) ms_steps_compact();
     int slot = -1;
     for (int i = 0; i < MS_PROGRAMS && slot < 0; i++) {
         if (ms.program[i].unit < 0) slot = i;
     }
-    if (slot < 0 || ms.steps_used + n > MS_STEPS) {
+    if (steps > 0 && (slot < 0 || ms.steps_used + steps > MS_STEPS)) {
         fprintf(stderr, "Mission: no room for the orders of unit %d\n", handle);
         Mission_FreeCommands(cmds);
         return 0;
     }
-    MsProgram *p = &ms.program[slot];
-    memset(p, 0, sizeof(*p));
-    p->unit = (int16_t)handle;
-    p->stable_id = u->stable_id;
-    p->first = (uint16_t)ms.steps_used;
-    p->count = (uint16_t)n;
-    p->watch = -1;
-    for (int i = 0; i < n; i++) {
-        ms_step_from(&cmds[i], &ms.step[ms.steps_used + i]);
+    if (level >= 0) Units_OrderSetAggro(handle, level);
+    /* A list that gives an order takes the unit from the computer player
+     * until it ends. A patrol, a `d` or an attack on a place leaves out the
+     * MakeSelectable at its end, so only an `s` gives the unit back
+     * (legacy:228755-228765). */
+    if (keeps) ms.held_id[handle] = u->stable_id;
+    if (steps > 0) {
+        MsProgram *p = &ms.program[slot];
+        memset(p, 0, sizeof(*p));
+        p->unit = (int16_t)handle;
+        p->holds = (uint8_t)holds;
+        p->stable_id = u->stable_id;
+        p->first = (uint16_t)ms.steps_used;
+        p->count = (uint16_t)steps;
+        p->watch = -1;
+        for (int i = 0; i < n; i++) {
+            if (cmds[i].type != MISSION_CMD_ORDERS)
+                ms_step_from(&cmds[i], &ms.step[ms.steps_used++]);
+        }
+        ms.program_of[handle] = (int16_t)(slot + 1);
     }
-    ms.steps_used += n;
-    ms.program_of[handle] = (int16_t)(slot + 1);
     Mission_FreeCommands(cmds);
-    return n;
+    return steps;
 }
 
 int MissionOrders_Running(int handle) {
     if (handle < 0 || handle >= MS_MAX_UNITS) return 0;
     return ms.program_of[handle] != 0;
+}
+
+int MissionOrders_Holds(int handle) {
+    const Unit *u = ms.active ? ms_unit(handle) : NULL;
+    if (!u || handle >= MS_MAX_UNITS) return 0;
+    if (ms.held_id[handle] == u->stable_id) return 1;
+    /* A list gives the unit back at its end, and what follows an `s`
+     * still runs as it did, so one hand at a time moves it. */
+    int slot = ms.program_of[handle];
+    return slot && ms.program[slot - 1].holds &&
+           ms.program[slot - 1].stable_id == u->stable_id;
 }
 
 int MissionOrders_DebugDone(void) { return ms.done_orders; }
@@ -292,15 +370,23 @@ static int ms_idle(const Unit *u) {
     return u->cmd_kind == UNIT_CMD_NONE;
 }
 
+/* An enemy the unit's side sees, a neutral seat's never, within a
+ * straight-line reach: the original looks in its seat's list of enemies
+ * in sight (legacy:8939-8950, legacy:20639-20664, the list built at
+ * legacy:20511-20520). */
 static int ms_enemy_within(const Unit *u, int32_t reach) {
     int n = 0;
     const Unit *units = Units_GetActive(&n);
+    int64_t r2 = (int64_t)reach * reach;
     for (int i = 0; i < n; i++) {
         const Unit *o = &units[i];
         if (o->alive != UNIT_ALIVE_ACTIVE) continue;
-        if (!Units_PlayersAreEnemies(u->player_id, o->player_id)) continue;
-        if (ms_distance(o->world_x - u->world_x,
-                        o->world_y - u->world_y) <= reach) return 1;
+        if (!Units_PlayersAreEnemies(u->player_id, o->player_id) ||
+            Units_HoldsFireOn(u->player_id, o->player_id) ||
+            !Units_SideSees(u->player_id, i)) continue;
+        int64_t dx = (int64_t)o->world_x - u->world_x;
+        int64_t dz = (int64_t)o->world_y - u->world_y;
+        if (dx * dx + dz * dz <= r2) return 1;
     }
     return 0;
 }
@@ -374,6 +460,12 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
             int took;
             if (s->type == MS_STEP_UNLOAD) {
                 took = Units_OrderUnload(handle, s->a * MS_CELL, s->b * MS_CELL);
+            } else if (s->type == MS_STEP_ATTACK_PLACE) {
+                /* Fires on the place until another order. A unit with no
+                 * weapon takes none and skips it (legacy:228354, legacy:186915),
+                 * and one that takes it is kept (legacy:228367, legacy:228671). */
+                took = Units_OrderAttackGround(handle, s->a * MS_CELL, s->b * MS_CELL);
+                if (took) ms.held_id[handle] = u->stable_id;
             } else {
                 took = Units_OrderMove(handle, s->a * MS_CELL, s->b * MS_CELL);
             }
@@ -387,20 +479,40 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
         int from, to;
         ms_patrol_run(p, p->pc, &from, &to);
         if (from == to) {
-            /* One point: the unit's own patrol order does the rest. */
-            Units_OrderPatrol(handle, s->a * MS_CELL, s->b * MS_CELL);
+            /* One point: the unit's own patrol order does the rest. The
+             * engine gives a frame none, and lets the list's hold on it go. */
+            if (!Units_OrderPatrol(handle, s->a * MS_CELL, s->b * MS_CELL))
+                ms_let_go(handle);
             ms_program_free(p);
             return 0;
         }
-        /* Several: the round is walked here and never ends. */
+        /* Several: walked here without end. The next point is queued behind
+         * each, and a unit that turns for it short of the point (D-051) goes on. */
         int32_t px = s->a * MS_CELL, py = s->b * MS_CELL;
+        int next = p->pc >= to ? from : p->pc + 1;
+        const MsStep *n = &ms.step[p->first + next];
+        int32_t nx = n->a * MS_CELL, ny = n->b * MS_CELL;
         if (!p->started) {
+            /* A frame's refusal ends the list as one point's does, so it
+             * waits on no patrol that was never taken. */
+            if (!Units_OrderPatrol(handle, px, py)) {
+                ms_let_go(handle);
+                ms_program_free(p);
+                return 0;
+            }
             p->started = 1;
-            Units_OrderPatrol(handle, px, py);
+            UnitMoveLeg leg;
+            memset(&leg, 0, sizeof leg);
+            leg.kind = UNIT_LEG_PATROL;
+            leg.x = nx;
+            leg.y = ny;
+            Units_OrderLeg(handle, &leg, 1);
             return 0;
         }
-        if (ms_distance(u->world_x - px, u->world_y - py) <= MS_PATROL_REACH) {
-            p->pc = (uint16_t)(p->pc >= to ? from : p->pc + 1);
+        if (ms_distance(u->world_x - px, u->world_y - py) <= MS_PATROL_REACH ||
+            (u->cmd_kind == UNIT_CMD_PATROL && (nx != px || ny != py) &&
+             u->cmd_x == nx && u->cmd_y == ny)) {
+            p->pc = (uint16_t)next;
             p->started = 0;
         }
         return 0;
@@ -429,10 +541,15 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     case MS_STEP_BUILD: {
         const UnitDef *d = Units_GetDef(u->def_idx);
         if (d && d->max_velocity <= 0.0f) {
-            /* A factory: so many of the thing (legacy:228486). */
-            int count = s->a > 0 ? s->a : 1;
-            for (int i = 0; i < count; i++) Units_FactoryEnqueue(handle, s->ref);
-            return 1;
+            /* A factory: so many of the thing, and the order lasts until
+             * they are made (legacy:228486, legacy:9323-9328). */
+            if (!p->started) {
+                int count = s->a > 0 ? s->a : 1;
+                for (int i = 0; i < count; i++) Units_FactoryEnqueue(handle, s->ref);
+                p->started = 1;
+                return 0;
+            }
+            return Units_FactoryQueuedCountForDef(handle, s->ref) == 0;
         }
         if (!p->started) {
             if (!Units_OrderBuild(handle, s->ref, s->b * MS_CELL,
@@ -444,17 +561,16 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     }
 
     case MS_STEP_BOARD: {
+        /* Aboard at once (legacy:228557-228561). */
         int carrier = ms_ident_unit(s->ref);
-        if (carrier >= 0) Units_OrderLoadList(carrier, &handle, 1, 1);
+        if (carrier >= 0) Units_BoardAtOnce(handle, carrier);
         return 1;
     }
 
-    case MS_STEP_ORDERS:
-        if (s->a >= 0 && s->a <= 2) Units_OrderSetAggro(handle, s->a);
-        return 1;
-
     case MS_STEP_SELF_DESTRUCT:
-        Units_DebugKillHandle(handle);
+        /* The self destruct's death, no blow's (legacy:228524). The engine
+         * gives a frame none, and lets the list's hold on it go. */
+        if (Units_SelfDestructNow(handle) < 0) ms_let_go(handle);
         ms_program_free(p);
         return 0;
 
@@ -462,6 +578,11 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
         /* 'c' sets the cloak order of a unit that can cloak
          * (legacy:228515-228519). */
         (void)Units_OrderCloak(handle, 1);
+        return 1;
+
+    case MS_STEP_RELEASE:
+        /* The original's MakeSelectable (legacy:228658-228670, legacy:8911). */
+        ms_let_go(handle);
         return 1;
 
     default:
@@ -477,6 +598,14 @@ static void ms_orders_tick(void) {
         const Unit *u = ms_unit(handle);
         if (!u || u->stable_id != p->stable_id) { ms_program_free(p); continue; }
         for (int k = 0; k < MS_STEPS_PER_TICK; k++) {
+            /* Aboard, a wait runs out and the rest holds, to start over
+             * once the unit is set down (legacy:182203-182225,
+             * legacy:184105-184124). */
+            if (u->alive == UNIT_ALIVE_TRANSPORTED &&
+                ms.step[p->first + p->pc].type != MS_STEP_WAIT) {
+                p->started = 0;
+                break;
+            }
             if (!ms_step_run(p, handle, u) || p->unit < 0) break;
             ms.done_orders++;
             p->pc++;
@@ -518,8 +647,9 @@ static int32_t ms_cmd_create(const char *name, int n_args, const int32_t *a) {
     unitname[len] = '\0';
     int def = Units_FindDefByName(unitname);
     if (def < 0 || player < 1) return 0;
-    int handle = Units_Spawn(def, player, (player - 1) % 12,
-                             x * MS_CELL, z * MS_CELL);
+    int32_t wx = x * MS_CELL, wz = z * MS_CELL;
+    Units_MissionPlacePoint(def, 1, &wx, &wz);
+    int handle = Units_Spawn(def, player, Units_PlayerColorIndex(player), wx, wz);
     if (handle < 0) return 0;
     if (g_ms_spawn) g_ms_spawn(handle);
     return handle + 1;
@@ -622,13 +752,18 @@ static int32_t ms_mission_command(void *user, const char *text,
     return 0;
 }
 
+/* A seat's count falls when a record is freed, so it holds the dying and
+ * the unit UnitDestroyed speaks of (legacy:226968-226970, legacy:227378). */
 static int32_t ms_player_units(int player) {
     int n = 0, count = 0;
     const Unit *units = Units_GetActive(&n);
     for (int i = 0; i < n; i++) {
-        if (units[i].alive == UNIT_ALIVE_ACTIVE &&
-            units[i].player_id == player) count++;
+        if (units[i].alive != UNIT_ALIVE_DEAD && units[i].player_id == player)
+            count++;
     }
+    if (g_ms_going >= 0 && g_ms_going < n && ms.unit_owner[g_ms_going] == player &&
+        (units[g_ms_going].alive == UNIT_ALIVE_DEAD ||
+         units[g_ms_going].stable_id != g_ms_going_id)) count++;
     return count;
 }
 
@@ -641,10 +776,17 @@ static int32_t ms_get(void *user, int port, int n_args, const int32_t *args) {
     case 1:  return (int32_t)(ms.tick / MS_TICKS_PER_SEC);
     case 5:  return ms_player_units(ms_player_of_script(a));
     case 7:  return ms.unit_limit;
-    case 30: u = ms_unit_of_script(a); return u ? (int32_t)u->def_idx + 1 : 0;
-    case 31: u = ms_unit_of_script(a); return u ? (int32_t)u->player_id - 1 : 10;
-    case 35: u = ms_unit_of_script(a); return u ? u->world_x / MS_CELL : 0;
-    case 36: u = ms_unit_of_script(a); return u ? u->world_y / MS_CELL : 0;
+    case 30:
+        if (ms_is_going(a)) return (int32_t)ms.unit_def[g_ms_going] + 1;
+        u = ms_unit_of_script(a);
+        return u ? (int32_t)u->def_idx + 1 : 0;
+    case 31:
+        if (ms_is_going(a) && ms.unit_owner[g_ms_going])
+            return (int32_t)ms.unit_owner[g_ms_going] - 1;
+        u = ms_unit_of_script(a);
+        return u ? (int32_t)u->player_id - 1 : 10;
+    case 35: u = ms_unit_to_read(a); return u ? u->world_x / MS_CELL : 0;
+    case 36: u = ms_unit_to_read(a); return u ? u->world_y / MS_CELL : 0;
     case 40: {
         int player = ms_player_of_script(a);
         return (g_ms_mana && player > 0) ? g_ms_mana(player) : 0;
@@ -689,24 +831,37 @@ static void ms_call_now(const char *name, const int32_t *args, int n_args) {
  * (legacy:178218-178250, legacy:177932). */
 static void ms_events(void) {
     int n = 0;
-    const Unit *units = Units_GetActive(&n);
+    (void)Units_GetActive(&n);
     if (n > MS_MAX_UNITS) n = MS_MAX_UNITS;
     for (int i = 0; i < MS_MAX_UNITS; i++) {
-        const Unit *u = (i < n && units[i].alive == UNIT_ALIVE_ACTIVE)
-                            ? &units[i] : NULL;
+        const Unit *u = i < n ? ms_unit(i) : NULL;
+        if (ms.held_id[i] && (!u || u->stable_id != ms.held_id[i])) ms.held_id[i] = 0;
         if (ms.unit_id[i] && (!u || u->stable_id != ms.unit_id[i])) {
             int32_t args[1] = { i + 1 };
+            g_ms_going_id = ms.unit_id[i];
             ms.unit_id[i] = 0;
             ms.unit_bits[i] = 0;
+            g_ms_going = i;
             ms_call_now("UnitDestroyed", args, 1);
+            g_ms_going = -1;
+            ms.unit_def[i] = -1;
+            ms.unit_owner[i] = 0;
         }
         if (!u || Units_IsUnderConstruction(i)) continue;
+        ms.unit_def[i] = (int16_t)u->def_idx;
+        ms.unit_owner[i] = (uint8_t)u->player_id;
+        /* A wall is made with a flag that keeps it out of this look: no
+         * UnitCreated and no trigger (legacy:226964-226966,
+         * legacy:178227-178228). Its UnitDestroyed still comes (legacy:227287). */
+        const UnitDef *d = Units_GetDef(u->def_idx);
+        int wall = d && d->is_feature;
         if (!ms.unit_id[i]) {
             int32_t args[2] = { i + 1, (int32_t)u->player_id - 1 };
             ms.unit_id[i] = u->stable_id;
-            ms.unit_bits[i] = MS_CREATED_BIT;
-            ms_call_now("UnitCreated", args, 2);
+            ms.unit_bits[i] = wall ? 0u : MS_CREATED_BIT;
+            if (!wall) ms_call_now("UnitCreated", args, 2);
         }
+        if (wall) continue;
         for (int t = 0; t < TAK_MS_TRIGGERS; t++) {
             if (!ms.trigger[t].used || (ms.unit_bits[i] & (1u << t))) continue;
             if (!ms_in_trigger(&ms.trigger[t], u)) continue;
@@ -722,6 +877,7 @@ static void ms_events(void) {
 static void ms_reset(void) {
     memset(&ms, 0, sizeof(ms));
     for (int i = 0; i < MS_PROGRAMS; i++) ms.program[i].unit = -1;
+    for (int i = 0; i < MS_MAX_UNITS; i++) ms.unit_def[i] = -1;
 }
 
 static int ms_engine_start(CobScript *script, int owned, int start_index) {
@@ -821,7 +977,9 @@ int MissionScript_DebugStatic(int index, int32_t *out) {
 
 /* ── the save and the hash ────────────────────────────────────────── */
 
-#define MS_SAVE_MAGIC 0x3143534du   /* "MSC1" */
+#define MS_SAVE_MAGIC_V1 0x3143534du   /* "MSC1", no type or owner per unit */
+#define MS_SAVE_MAGIC_V2 0x3243534du   /* "MSC2", no holds */
+#define MS_SAVE_MAGIC    0x3343534du   /* "MSC3" */
 
 typedef struct MsOut { uint8_t *p; unsigned len; } MsOut;
 
@@ -863,6 +1021,8 @@ static void ms_write(MsOut *o) {
     for (int i = 0; i < tracked; i++) {
         out_u32(o, ms.unit_id[i]);
         out_u32(o, ms.unit_bits[i]);
+        out_i16(o, ms.unit_def[i]);
+        out_u8(o, ms.unit_owner[i]);
     }
     uint16_t live = 0;
     for (int i = 0; i < MS_PROGRAMS; i++) if (ms.program[i].unit >= 0) live++;
@@ -872,6 +1032,7 @@ static void ms_write(MsOut *o) {
         if (p->unit < 0) continue;
         out_i16(o, p->unit);
         out_u8(o, p->started);
+        out_u8(o, p->holds);
         out_u32(o, p->stable_id);
         out_u16(o, p->count);
         out_u16(o, p->pc);
@@ -884,6 +1045,14 @@ static void ms_write(MsOut *o) {
             out_i16(o, s->ref);
             out_i16(o, s->a); out_i16(o, s->b); out_i16(o, s->c);
         }
+    }
+    uint16_t held = 0;
+    for (int i = 0; i < MS_MAX_UNITS; i++) if (ms.held_id[i]) held++;
+    out_u16(o, held);
+    for (int i = 0; i < MS_MAX_UNITS; i++) {
+        if (!ms.held_id[i]) continue;
+        out_u16(o, (uint16_t)i);
+        out_u32(o, ms.held_id[i]);
     }
     out_u8(o, (uint8_t)(ms.engine_up ? 1 : 0));
     if (!ms.engine_up) return;
@@ -942,7 +1111,9 @@ static int32_t  in_i32(MsIn *in) { return (int32_t)in_u32(in); }
 int MissionScript_LoadState(const unsigned char *data, unsigned len) {
     MsIn in = { data, len, 0, 0 };
     if (!ms.active || !data) return -1;
-    if (in_u32(&in) != MS_SAVE_MAGIC) return -1;
+    uint32_t magic = in_u32(&in);
+    if (magic != MS_SAVE_MAGIC && magic != MS_SAVE_MAGIC_V2 &&
+        magic != MS_SAVE_MAGIC_V1) return -1;
     ms.verdict = in_i32(&in);
     ms.tick = in_u32(&in);
     ms.done_orders = in_i32(&in);
@@ -969,9 +1140,15 @@ int MissionScript_LoadState(const unsigned char *data, unsigned len) {
     if (tracked > MS_MAX_UNITS) return -1;
     memset(ms.unit_id, 0, sizeof(ms.unit_id));
     memset(ms.unit_bits, 0, sizeof(ms.unit_bits));
+    memset(ms.unit_owner, 0, sizeof(ms.unit_owner));
+    for (int i = 0; i < MS_MAX_UNITS; i++) ms.unit_def[i] = -1;
     for (int i = 0; i < tracked; i++) {
         ms.unit_id[i] = in_u32(&in);
         ms.unit_bits[i] = in_u32(&in);
+        if (magic != MS_SAVE_MAGIC_V1) {
+            ms.unit_def[i] = in_i16(&in);
+            ms.unit_owner[i] = in_u8(&in);
+        }
     }
     for (int i = 0; i < MS_PROGRAMS; i++) ms.program[i].unit = -1;
     memset(ms.program_of, 0, sizeof(ms.program_of));
@@ -983,6 +1160,7 @@ int MissionScript_LoadState(const unsigned char *data, unsigned len) {
         memset(p, 0, sizeof(*p));
         p->unit = in_i16(&in);
         p->started = in_u8(&in);
+        p->holds = magic == MS_SAVE_MAGIC ? in_u8(&in) : 1;
         p->stable_id = in_u32(&in);
         p->count = in_u16(&in);
         p->pc = in_u16(&in);
@@ -1003,6 +1181,28 @@ int MissionScript_LoadState(const unsigned char *data, unsigned len) {
             s->a = in_i16(&in); s->b = in_i16(&in); s->c = in_i16(&in);
         }
         ms.program_of[p->unit] = (int16_t)(i + 1);
+    }
+    memset(ms.held_id, 0, sizeof(ms.held_id));
+    if (magic == MS_SAVE_MAGIC) {
+        int held = in_u16(&in);
+        if (held > MS_MAX_UNITS) return -1;
+        for (int i = 0; i < held && !in.bad; i++) {
+            int h = in_u16(&in);
+            uint32_t id = in_u32(&in);
+            if (h >= MS_MAX_UNITS) return -1;
+            ms.held_id[h] = id;
+        }
+    } else {
+        /* An older save kept no holds, and no computer played a mission
+         * then: a patrol or an attack on a place there is a list's. */
+        int n = 0;
+        (void)Units_GetActive(&n);
+        for (int i = 0; i < n && i < MS_MAX_UNITS; i++) {
+            const Unit *u = ms_unit(i);
+            if (u && u->player_id >= 2 && (u->cmd_kind == UNIT_CMD_PATROL ||
+                                           u->cmd_kind == UNIT_CMD_ATTACK_GROUND))
+                ms.held_id[i] = u->stable_id;
+        }
     }
     int had_engine = in_u8(&in);
     if (in.bad) return -1;

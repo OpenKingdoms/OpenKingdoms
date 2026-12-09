@@ -9,7 +9,7 @@
  * The preference directory is SDL's, built from "OpenKingdoms" as both
  * the organisation and the application, so it is doubled on disk. That
  * is left alone on purpose: changing it would orphan the options.cfg
- * players already have. See docs/notes/paths.md. The okengine library
+ * players already have. See docs/notes/files.md. The okengine library
  * is built with TAK_PREF_APP naming a folder of its own.
  *
  * Separators are never assumed. SDL hands back a backslash path on
@@ -26,6 +26,11 @@ const char *Paths_PrefDir(void);
 
 /* The saved game directory under it, created on first use. */
 const char *Paths_SaveDir(void);
+
+/* Where maps other players sent are kept, created on first use: maps
+ * under the preference directory, and in a browser a folder beside the
+ * game files the page keeps. Never the game folder itself. */
+const char *Paths_ReceivedMapDir(void);
 
 /* Full path of one save. Returns 0 on success, -1 when the slug is
  * unusable or the buffer is too small. A slug carrying a separator, a

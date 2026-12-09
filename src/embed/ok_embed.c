@@ -41,6 +41,7 @@
 #include "tak_music.h"
 #include "tak_model_gltf.h"
 #include "tak_palette.h"
+#include "tak_rules.h"
 #include "tak_platform.h"
 #include "tak_sound.h"
 #include "tak_soundclass.h"
@@ -205,7 +206,7 @@ int32_t okx_init(const char *game_dir, const char *data_dir) {
         return -1;
     }
     Units_SetBlastHook(note_blast);
-    Cob_SetExplodeHook(note_explode);
+    Cob_SetHostExplodeHook(note_explode);
     Features_SetEventHook(note_feature);
     g.ready = 1;
     return 0;
@@ -290,7 +291,7 @@ void okx_shutdown(void) {
     VFS_Shutdown();
     GPU_SetKeepPixels(0);
     Units_SetBlastHook(NULL);
-    Cob_SetExplodeHook(NULL);
+    Cob_SetHostExplodeHook(NULL);
     Features_SetEventHook(NULL);
     g.ready = 0;
 }
@@ -499,12 +500,16 @@ static void map_kingdom(const char *map, char *out, size_t cap) {
 
 static int s_loading;
 
-/* The remastered battlefield rules for every battle this host starts
- * or hosts, and the only rooms it joins (D-036). */
-static int s_remastered;
+/* The host's rules live in tak_rules.c, so a room and a skirmish read
+ * one mask. The remastered battlefield is one enhancement of it. */
+void okx_set_remastered(int32_t on) {
+    uint32_t bit = 1u << TAK_ENH_REMASTERED, m = TAK_Rules_HostMask();
+    TAK_Rules_SetHostMask(on ? m | bit : m & ~bit, on ? 1 : TAK_Rules_HostLocked());
+}
 
-void okx_set_remastered(int32_t on) { s_remastered = on ? 1 : 0; }
-int32_t okx_remastered(void) { return s_remastered; }
+int32_t okx_remastered(void) {
+    return (int32_t)((TAK_Rules_HostMask() >> TAK_ENH_REMASTERED) & 1u);
+}
 
 int32_t okx_load_begin(const OkxSkirmish *cfg) {
     if (!g.ready) { fail("okx_init first"); return -1; }
@@ -564,7 +569,7 @@ int32_t okx_load_begin(const OkxSkirmish *cfg) {
     if (cfg->units_per_side > 0) bc.units_per_side = cfg->units_per_side;
     bc.monarch_expendable = cfg->monarch_expendable ? 1 : 0;
     bc.random_start_locations = cfg->random_start_locations ? 1 : 0;
-    bc.remastered = s_remastered;
+    bc.enhancements = TAK_Rules_HostMask();
 
     char kingdom[32];
     map_kingdom(cfg->map, kingdom, sizeof(kingdom));
@@ -1319,7 +1324,7 @@ static void note_blast(const UnitsBlast *b) {
     /* The original spares scenery from a shot of under 17 px of area that
      * comes down on a unit (legacy:245029-245033). */
     if (b->struck >= 0 && b->area_of_effect < 17) o->flags |= OKX_BLAST_DIRECT_HIT;
-    if (!Fog_ShowsAt(w, b->x, b->y)) o->flags |= OKX_BLAST_UNSEEN;
+    if (!Fog_ShowsPoint(w, b->x, b->y, (int32_t)b->height)) o->flags |= OKX_BLAST_UNSEEN;
 }
 
 int32_t okx_blasts(int32_t since, OkxBlast *out, int32_t cap) {
@@ -1520,11 +1525,14 @@ int32_t okx_fog(uint8_t *out, int32_t cap, int32_t *w, int32_t *h) {
     if (out && cap >= need) {
         /* As the classic overlay draws it: ground seen before is dimmed
          * with line of sight on, and with it off the original keeps
-         * showing what was seen, so that ground is drawn clear. */
+         * showing what was seen, so that ground is drawn clear. Each
+         * cell is its ground, placed on the grid by the battle's sight
+         * rule, as the 3D view reads it. */
         const int los = wd->cfg.line_of_sight;
+        const int viewer = Fog_Viewer();
         for (int32_t cy = 0; cy < ch; cy++)
             for (int32_t cx = 0; cx < cw; cx++) {
-                int st = Fog_StateAt(wd, cx * 16 + 8, cy * 16 + 8);
+                int st = Fog_GroundStateAt(wd, viewer, cx * 16 + 8, cy * 16 + 8);
                 if (st == TAK_FOG_EXPLORED && !los) st = TAK_FOG_VISIBLE;
                 out[cy * cw + cx] = (uint8_t)st;
             }
@@ -1955,6 +1963,8 @@ static struct {
     int32_t  chat_count;
     uint8_t  have_map_for[TAK_NET_FINGERPRINT_BYTES];
     int      have_map_sent;
+    int      rules_pushed;
+    uint32_t rules_rev;
 } s_net;
 
 int32_t okx_net_connect(const char *address, const char *name) {
@@ -1994,6 +2004,24 @@ static void net_report_have_map(TAK_NetClient *c) {
     (void)TAK_NetClient_EditRoom(c, &e);
 }
 
+/* A locked host game that comes to host a room puts its own rules on it,
+ * once a revision, as the lobby does (src/ui/multiplayer.c). */
+static void net_keep_host_rules(TAK_NetClient *c) {
+    if (!c || c->seat == TAK_NET_SEAT_NONE || !TAK_Rules_HostLocked()) return;
+    if (c->room.host_client_id != c->session_id) return;
+    uint32_t own = TAK_Rules_ToRoomOptions(TAK_Rules_HostMask());
+    if ((c->room.options & TAK_Rules_RoomBits()) == own) return;
+    if (s_net.rules_pushed && s_net.rules_rev == c->room.revision) return;
+    s_net.rules_pushed = 1;
+    s_net.rules_rev = c->room.revision;
+    TAK_MsgRoomEdit e;
+    memset(&e, 0, sizeof e);
+    e.field = TAK_EDIT_OPTIONS;
+    e.seat = TAK_NET_SEAT_NONE;
+    e.value = (c->room.options & ~TAK_Rules_RoomBits()) | own;
+    (void)TAK_NetClient_EditRoom(c, &e);
+}
+
 int32_t okx_net_pump(void) {
     if (NetSession_State() == NET_SESSION_OFF) return OKX_NET_OFF;
     NetSession_Tick(SDL_GetTicks64());
@@ -2003,7 +2031,10 @@ int32_t okx_net_pump(void) {
      * drained here, and what the host shows is kept. */
     TAK_NetClientEvent e;
     while (TAK_NetClient_PollEvent(c, &e)) {
-        if (e.kind == TAK_NC_EV_ROOM_STATE) net_report_have_map(c);
+        if (e.kind == TAK_NC_EV_ROOM_STATE) {
+            net_report_have_map(c);
+            net_keep_host_rules(c);
+        }
         /* A refusal of one request, a start the room is not ready for
          * say, leaves the session up and says why. */
         if (e.kind == TAK_NC_EV_REFUSED)
@@ -2048,8 +2079,7 @@ int32_t okx_net_rooms(OkxNetRoom *out, int32_t cap) {
         o->players = r->players;
         o->max_players = r->max_players;
         o->status = r->status;
-        o->joinable = r->compat == 0 &&
-                      (!s_remastered || (r->options & TAK_ROOMOPT_REMASTERED));
+        o->joinable = r->compat == 0 && TAK_Rules_RoomRefusal(r->options, NULL, 0) == 0;
     }
     return n;
 }
@@ -2068,7 +2098,8 @@ int32_t okx_net_create_room(const char *name, const char *map, int32_t options) 
     BattleConfig defaults;
     BattleConfig_SetDefaults(&defaults);
     cr.unit_cap = (uint16_t)defaults.units_per_side;
-    cr.options = (uint32_t)options | (s_remastered ? TAK_ROOMOPT_REMASTERED : 0u);
+    cr.options = ((uint32_t)options & ~TAK_Rules_RoomBits()) |
+                 TAK_Rules_ToRoomOptions(TAK_Rules_HostMask());
     s_net.have_map_sent = 0;
     return TAK_NetClient_CreateRoom(c, &cr) == 0 ? 0 : -1;
 }
@@ -2076,16 +2107,12 @@ int32_t okx_net_create_room(const char *name, const char *map, int32_t options) 
 int32_t okx_net_join_room(uint32_t id, const char *code) {
     TAK_NetClient *c = NetSession_Client();
     if (!c) return -1;
-    /* A host on the remastered rules takes no room on the original's. */
-    for (int i = 0; s_remastered && i < c->rooms.count; i++) {
+    /* A locked host takes no room on other rules. */
+    for (int i = 0; i < c->rooms.count; i++) {
         const TAK_RoomSummary *r = &c->rooms.room[i];
         int match = id ? r->room_id == id : (code && tak_stricmp(r->code, code) == 0);
-        if (match && !(r->options & TAK_ROOMOPT_REMASTERED)) {
-            snprintf(s_net.why, sizeof s_net.why, "%s",
-                     "That game plays the original's battlefield rules, and this game "
-                     "plays only the remastered ones.");
+        if (match && TAK_Rules_RoomRefusal(r->options, s_net.why, sizeof s_net.why) != 0)
             return -1;
-        }
     }
     TAK_MsgJoinRoom jr;
     memset(&jr, 0, sizeof jr);
@@ -2139,8 +2166,14 @@ int32_t okx_net_edit(int32_t field, int32_t seat, int32_t value, const char *tex
     e.field = (uint8_t)field;
     e.seat = seat < 0 ? TAK_NET_SEAT_NONE : (uint8_t)seat;
     e.value = (uint32_t)value;
-    /* A host on the remastered rules keeps them in its room's options. */
-    if (field == TAK_EDIT_OPTIONS && s_remastered) e.value |= TAK_ROOMOPT_REMASTERED;
+    /* A locked host keeps its rules in its room's options. */
+    if (field == TAK_EDIT_OPTIONS && TAK_Rules_HostLocked())
+        e.value = (e.value & ~TAK_Rules_RoomBits()) |
+                  TAK_Rules_ToRoomOptions(TAK_Rules_HostMask());
+    /* The client refuses the ready too, this says why. */
+    if (field == TAK_EDIT_READY && c->seat < TAK_NET_SEATS && !c->room.slot[c->seat].ready &&
+        TAK_Rules_RoomRefusal(c->room.options, s_net.why, sizeof s_net.why) != 0)
+        return -1;
     if (text) snprintf(e.text, sizeof e.text, "%s", text);
     if (field == TAK_EDIT_MAP && text) (void)TAK_MapFingerprint_FromName(text, e.fingerprint);
     return TAK_NetClient_EditRoom(c, &e) == 0 ? 0 : -1;
@@ -3168,11 +3201,13 @@ int32_t okx_effects(OkxEffect *out, int32_t cap) {
     for (int i = 0; i < en; i++) {
         const ProjectileEffect *e = &es[i];
         if (!e->alive || e->delay_ticks) continue;
-        if (!Fog_ShowsAt(w, e->world_x, e->world_y)) continue;
+        /* The nimbus table above has the cast's glow on its caster. */
+        if (e->ground) continue;
+        if (!Units_EffectShows(w, e)) continue;
         ProjSpriteStrip st;
         if (Units_ProjectileSpriteStrip(e->sprite_idx, &st) <= 0) continue;
         int nf = st.num_frames;
-        int frame = e->age_ticks / (e->ticks_per_frame ? e->ticks_per_frame : 2);
+        int frame = Units_EffectPicture(e);
         if (frame >= nf) {
             if (!e->loops || nf <= 0) continue;
             frame %= nf;
@@ -3187,7 +3222,9 @@ int32_t okx_effects(OkxEffect *out, int32_t cap) {
         o->ticks_per_frame = e->ticks_per_frame ? e->ticks_per_frame : 2;
         o->frame_count = nf;
         o->loops = e->loops ? 1 : 0;
-        if (effect_frame(o, e->sprite_idx, frame, (float)e->world_x, (float)e->height, (float)e->world_y)) n++;
+        /* A drop's picture sits off its point so its head meets its burst. */
+        if (effect_frame(o, e->sprite_idx, frame, (float)(e->world_x + e->pic_dx),
+                         (float)(e->height + e->pic_dy), (float)e->world_y)) n++;
     }
     int pn = 0;
     const Projectile *ps = Units_GetProjectiles(&pn);

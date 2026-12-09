@@ -161,6 +161,22 @@ typedef struct Client {
     uint16_t   protocol;                 /* said in hello, 0 the newest */
     uint32_t   build;                    /* said in hello, 0 BUILD */
     uint64_t   content;                  /* said in hello, 0 CONTENT */
+    uint16_t   loose;                    /* game folder models said in hello */
+    /* Snapshots: one asked of this world, one coming down to replace it,
+     * and the world and trace a replay of the stream starts from. */
+    uint32_t   snap_asked;
+    uint32_t   snap_in_id, snap_in_tick;
+    Bytes      snap_in;
+    int        snap_in_whole;
+    int        snap_refuse;              /* says it could not take one */
+    int        snap_loads;
+    int        snap_told_wait;
+    int        has_base;
+    ToyWorld   base_world;
+    uint32_t   base_done, base_trace_len;
+    uint64_t   base_trace[TRACE_MAX];
+    uint8_t    last_detail;
+    char       last_chat[TAK_NET_CHAT_MAX];
     char       mod_name[TAK_NET_MOD_NAME_MAX];
     char       mod_version[TAK_NET_MOD_VERSION_MAX];
     TAK_MsgStartGame start;
@@ -169,6 +185,23 @@ typedef struct Client {
     int        lists;                    /* ROOM_LISTs received */
     int        list_len_bad;             /* not the length its protocol writes */
     int        lagging_seen[TAK_NET_SEATS];
+    /* The room's map, protocol 11. As host, the bytes it serves, held
+     * back when map_hold is set, and the requests the relay passed it.
+     * As a player, what came of it, by offset. */
+    const uint8_t *map_serve;
+    uint32_t   map_serve_len;
+    int        map_hold;
+    int        map_asks;
+    uint32_t   map_ask_client;
+    uint64_t   map_ask_ms;
+    uint64_t   map_ask_gap_min;
+    TAK_MsgMapRequest map_held[16];
+    int        map_held_count;
+    Bytes      map_got;
+    uint32_t   map_total;
+    int        map_pieces;
+    int        map_refusals;
+    uint8_t    map_have[TAK_NET_MAP_MAX / TAK_NET_MAP_CHUNK];
 } Client;
 
 static TAK_Relay        relay;
@@ -212,6 +245,8 @@ static void send_hello(Client *c, int rejoin) {
     memcpy(h.name, c->name, TAK_NET_NAME_MAX);
     memcpy(h.mod_name, c->mod_name, TAK_NET_MOD_NAME_MAX);
     memcpy(h.mod_version, c->mod_version, TAK_NET_MOD_VERSION_MAX);
+    h.loose_models = c->loose;
+    h.loose_hash = c->loose ? 0xab00u + c->loose : 0;
     up(c, TAK_Msg_HelloEncode(&h, tx, sizeof(tx)));
 }
 
@@ -247,6 +282,56 @@ static void send_cmd(Client *c) {
     m.cmd[0].data = body;
     m.cmd[0].len = sizeof(body);
     up(c, TAK_Msg_CmdEncode(&m, tx, sizeof(tx)));
+}
+
+/* A snapshot of a toy world: the world, the trace so far, and filler so
+ * it takes several pieces. */
+#define SNAP_TOY_BYTES 70000u
+static void snap_send(Client *c, const ToyWorld *w) {
+    static uint8_t buf[SNAP_TOY_BYTES];
+    memset(buf, 0, sizeof buf);
+    memcpy(buf, w, sizeof *w);
+    uint32_t tl = c->trace_len < TRACE_MAX ? c->trace_len : TRACE_MAX;
+    if (sizeof *w + 4u + tl * 8u > sizeof buf) tl = 0;
+    tak_put_u32(buf + sizeof *w, tl);
+    memcpy(buf + sizeof *w + 4u, c->trace, tl * 8u);
+    for (uint32_t off = 0; off < sizeof buf; off += TAK_NET_SNAP_CHUNK) {
+        TAK_MsgSnapData m;
+        m.snap_id = c->snap_asked;
+        m.tick = w->tick;
+        m.total = sizeof buf;
+        m.offset = off;
+        uint32_t left = (uint32_t)sizeof buf - off;
+        m.len = (uint16_t)(left < TAK_NET_SNAP_CHUNK ? left : TAK_NET_SNAP_CHUNK);
+        m.data = buf + off;
+        up(c, TAK_Msg_SnapDataEncode(&m, tx, sizeof(tx)));
+    }
+    c->snap_asked = 0;
+}
+
+/* The host's answer to a request, the piece it names of what it serves,
+ * or a refusal when it serves nothing. */
+static void map_answer(Client *c, const TAK_MsgMapRequest *q) {
+    TAK_MsgMapData d;
+    memset(&d, 0, sizeof d);
+    d.client_id = q->client_id;
+    memcpy(d.fingerprint, q->fingerprint, sizeof d.fingerprint);
+    d.offset = q->offset;
+    if (c->map_serve && q->offset < c->map_serve_len) {
+        uint32_t left = c->map_serve_len - q->offset;
+        d.total = c->map_serve_len;
+        d.len = (uint16_t)(left < TAK_NET_MAP_CHUNK ? left : TAK_NET_MAP_CHUNK);
+        d.data = c->map_serve + q->offset;
+    }
+    up(c, TAK_Msg_MapDataEncode(&d, tx, sizeof(tx)));
+}
+
+static void map_ask(Client *c, const uint8_t *fp, uint32_t offset) {
+    TAK_MsgMapRequest q;
+    memset(&q, 0, sizeof q);
+    memcpy(q.fingerprint, fp, sizeof q.fingerprint);
+    q.offset = offset;
+    up(c, TAK_Msg_MapRequestEncode(&q, tx, sizeof(tx)));
 }
 
 /* One TURN frame into a world, live or replayed. Hashes every 60 ticks,
@@ -302,6 +387,7 @@ static int run_turns(ToyWorld *w, uint64_t *trace, uint32_t *trace_len,
                 if (*trace_len < idx + 1) *trace_len = idx + 1;
             }
             if (live) send_ack(live, *done - 1, w->tick, h);
+            if (live && live->snap_asked) snap_send(live, w);
         }
     }
     return 0;
@@ -340,6 +426,27 @@ static void start_over(Client *c) {
     c->rec.len = 0;
     c->sim_off = 0;
     c->trace_len = 0;
+    c->has_base = 0;
+}
+
+/* The snapshot that came down becomes this world, from turn `first`. */
+static void snap_load(Client *c, uint32_t first) {
+    const uint8_t *b = c->snap_in.p;
+    memcpy(&c->world, b, sizeof c->world);
+    uint32_t tl = tak_get_u32(b + sizeof c->world);
+    memcpy(c->trace, b + sizeof c->world + 4u, tl * 8u);
+    c->trace_len = tl;
+    c->done_turns = first;
+    c->rec.len = 0;
+    c->sim_off = 0;
+    c->has_base = 1;
+    c->base_world = c->world;
+    c->base_done = first;
+    c->base_trace_len = tl;
+    memcpy(c->base_trace, c->trace, tl * 8u);
+    c->snap_loads++;
+    c->snap_in.len = 0;
+    c->snap_in_whole = 0;
 }
 
 static void client_handle(Client *c, const uint8_t *frame, uint32_t len) {
@@ -355,7 +462,10 @@ static void client_handle(Client *c, const uint8_t *frame, uint32_t len) {
     }
     case TAK_MSG_REJECT: {
         TAK_MsgReject m;
-        if (!TAK_Msg_RejectDecode(&m, p, n)) c->last_reject = m.reason;
+        if (!TAK_Msg_RejectDecode(&m, p, n)) {
+            c->last_reject = m.reason;
+            c->last_detail = m.detail;
+        }
         break;
     }
     case TAK_MSG_ROOM_STATE:
@@ -366,6 +476,11 @@ static void client_handle(Client *c, const uint8_t *frame, uint32_t len) {
             if (c->room.slot[i].kind == TAK_NSLOT_HUMAN &&
                 c->room.slot[i].client_id == c->session) c->seat = (uint8_t)i;
         break;
+    case TAK_MSG_CHAT: {
+        TAK_MsgChat m;
+        if (!TAK_Msg_ChatDecode(&m, p, n)) memcpy(c->last_chat, m.text, sizeof c->last_chat);
+        break;
+    }
     case TAK_MSG_ROOM_LIST: {
         if (TAK_Msg_RoomListDecode(&c->rooms, p, n)) { c->stream_errors++; break; }
         c->lists++;
@@ -373,7 +488,8 @@ static void client_handle(Client *c, const uint8_t *frame, uint32_t len) {
          * 4 a mod set of 56 bytes a room. */
         uint16_t v = c->protocol ? c->protocol : TAK_NET_PROTOCOL_VERSION;
         size_t want = 2u + 175u * c->rooms.count + (v >= 3 ? 2u * c->rooms.count : 0u) +
-                      (v >= 4 ? 56u * c->rooms.count : 0u);
+                      (v >= 4 ? 56u * c->rooms.count : 0u) +
+                      (v >= 8 ? 10u * c->rooms.count : 0u);
         if (n != want) c->list_len_bad++;
         break;
     }
@@ -402,8 +518,75 @@ static void client_handle(Client *c, const uint8_t *frame, uint32_t len) {
         if (m.first_turn == 0) {
             if (c->started) c->resets++;
             start_over(c);
+        } else if (c->snap_in_whole &&
+                   m.first_turn * TAK_NET_TURN_TICKS == c->snap_in_tick) {
+            snap_load(c, m.first_turn);
         }
         c->started = 1;
+        break;
+    }
+    case TAK_MSG_SNAP_REQUEST: {
+        TAK_MsgSnapRequest m;
+        if (TAK_Msg_SnapRequestDecode(&m, p, n)) { c->stream_errors++; break; }
+        if (m.wait) c->snap_told_wait++;
+        else c->snap_asked = m.snap_id;
+        break;
+    }
+    case TAK_MSG_SNAP_DATA: {
+        TAK_MsgSnapData m;
+        if (TAK_Msg_SnapDataDecode(&m, p, n)) { c->stream_errors++; break; }
+        if (m.offset == 0) { c->snap_in.len = 0; c->snap_in_whole = 0; }
+        if (m.offset != c->snap_in.len) { c->stream_errors++; break; }
+        c->snap_in_id = m.snap_id;
+        c->snap_in_tick = m.tick;
+        for (uint16_t i = 0; i < m.len; i++) {
+            if (c->snap_in.len + 1 > c->snap_in.cap) {
+                size_t cap = c->snap_in.cap ? c->snap_in.cap * 2 : 4096;
+                uint8_t *q = (uint8_t *)realloc(c->snap_in.p, cap);
+                if (!q) break;
+                c->snap_in.p = q;
+                c->snap_in.cap = cap;
+            }
+            c->snap_in.p[c->snap_in.len++] = m.data[i];
+        }
+        if (c->snap_in.len == m.total) {
+            c->snap_in_whole = !c->snap_refuse;
+            TAK_MsgSnapResult r;
+            r.snap_id = m.snap_id;
+            r.ok = (uint8_t)!c->snap_refuse;
+            up(c, TAK_Msg_SnapResultEncode(&r, tx, sizeof(tx)));
+        }
+        break;
+    }
+    case TAK_MSG_MAP_REQUEST: {
+        TAK_MsgMapRequest m;
+        if (TAK_Msg_MapRequestDecode(&m, p, n)) { c->stream_errors++; break; }
+        if (c->map_asks && g_now - c->map_ask_ms < c->map_ask_gap_min)
+            c->map_ask_gap_min = g_now - c->map_ask_ms;
+        c->map_asks++;
+        c->map_ask_ms = g_now;
+        c->map_ask_client = m.client_id;
+        if (c->map_hold) {
+            if (c->map_held_count < 16) c->map_held[c->map_held_count++] = m;
+            break;
+        }
+        map_answer(c, &m);
+        break;
+    }
+    case TAK_MSG_MAP_DATA: {
+        TAK_MsgMapData m;
+        if (TAK_Msg_MapDataDecode(&m, p, n)) { c->stream_errors++; break; }
+        c->map_pieces++;
+        if (m.total == 0) { c->map_refusals++; break; }
+        if (c->map_got.cap < m.total) {
+            uint8_t *q = (uint8_t *)realloc(c->map_got.p, m.total);
+            if (!q) break;
+            c->map_got.p = q;
+            c->map_got.cap = m.total;
+        }
+        c->map_total = m.total;
+        memcpy(c->map_got.p + m.offset, m.data, m.len);
+        c->map_have[m.offset / TAK_NET_MAP_CHUNK] = 1;
         break;
     }
     case TAK_MSG_TURN:
@@ -504,6 +687,8 @@ static uint16_t g_hello_protocol;
 /* Set, every new client plays this mod set on this data. */
 static const char *g_hello_mod, *g_hello_mod_version;
 static uint64_t g_hello_content;
+static uint16_t g_hello_loose;
+static uint32_t g_hello_build;
 /* Set, every new client types this name. */
 static const char *g_hello_name;
 /* A client at this index sends no token, as one from before tokens. */
@@ -513,6 +698,8 @@ static Client *new_client(int watcher) {
     Client *c = &cl[ncl];
     free(c->inbox.p);
     free(c->rec.p);
+    free(c->snap_in.p);
+    free(c->map_got.p);
     memset(c, 0, sizeof(*c));
     c->protocol = g_hello_protocol;
     c->used = 1;
@@ -526,6 +713,8 @@ static Client *new_client(int watcher) {
     if (g_hello_mod_version)
         snprintf(c->mod_version, sizeof(c->mod_version), "%s", g_hello_mod_version);
     c->content = g_hello_content;
+    c->loose = g_hello_loose;
+    c->build = g_hello_build;
     if (ncl == g_blank_token_at) memset(c->token, 0, sizeof(c->token));
     ncl++;
     c->conn = TAK_FakeNet_Connect(&net);
@@ -545,6 +734,8 @@ static void rejoin(Client *c) {
     c->sim_off = 0;
     c->trace_len = 0;
     c->done_turns = 0;
+    /* A new connection numbers its orders from 1, as the game's does. */
+    c->cmd_seq = 0;
     c->conn = TAK_FakeNet_Connect(&net);
     TAK_Relay_OnConnect(&relay, c->conn, g_now);
     send_hello(c, 1);
@@ -571,6 +762,8 @@ static void setup(uint32_t latency, uint32_t jitter, uint32_t seed) {
     g_hello_name = NULL;
     g_hello_mod = g_hello_mod_version = NULL;
     g_hello_content = 0;
+    g_hello_loose = 0;
+    g_hello_build = 0;
     g_blank_token_at = -1;
     memset(g_team, 0, sizeof g_team);
     for (int i = 0; i < N_MAX; i++) { free(cl[i].inbox.p); free(cl[i].rec.p); }
@@ -591,6 +784,16 @@ static void setup(uint32_t latency, uint32_t jitter, uint32_t seed) {
     TAK_Relay_Init(&relay, &rc, TAK_FakeNet_Server(&net), log_arena, sizeof(log_arena),
                    log_entries, (uint32_t)(sizeof(log_entries) / sizeof(log_entries[0])));
     TAK_Ledger_Init(&ledger);
+    TAK_Relay_SetLedger(&relay, &ledger);
+}
+
+/* The relay again with a log of `bytes` and `entries` a room that keeps
+ * `keep` turns behind the head. */
+static void small_log(size_t bytes, uint32_t entries, uint32_t keep) {
+    TAK_RelayCfg rc = relay.cfg;
+    rc.log_keep_turns = keep;
+    TAK_Relay_Init(&relay, &rc, TAK_FakeNet_Server(&net), log_arena,
+                   bytes * TAK_RELAY_ROOMS_MAX, log_entries, entries * TAK_RELAY_ROOMS_MAX);
     TAK_Relay_SetLedger(&relay, &ledger);
 }
 
@@ -669,6 +872,12 @@ static uint32_t replay(const Client *c, uint64_t *out) {
     ToyWorld w;
     uint32_t done = 0, len = 0;
     toy_reset(&w, c->seed, c->computers);
+    if (c->has_base) {
+        w = c->base_world;
+        done = c->base_done;
+        len = c->base_trace_len;
+        memcpy(out, c->base_trace, len * sizeof out[0]);
+    }
     for (size_t off = 0; off < c->rec.len;) {
         uint32_t n = tak_get_u32(c->rec.p + off);
         if (run_turns(&w, out, &len, &done, c->rec.p + off + 4, n, NULL)) return 0;
@@ -735,22 +944,129 @@ TEST(eight_clients_agree_under_jitter_and_loss) {
     ASSERT(traces_agree() >= 50);
 }
 
+/* The outlier takes a sound world's snapshot and only the turns after
+ * it, and every trace agrees afterwards. A client before protocol 9 is
+ * sent back to turn 0 as it always was. */
 TEST(an_injected_desync_is_caught_within_60_ticks_and_the_outlier_named) {
-    setup(20, 40, 5);
-    ASSERT(start_match(8, TAK_ROOMF_AI_TAKES_OVER, 60));
-    cl[5].desync_at_tick = 1234;
-    run_for(40000);
+    for (int pass = 0; pass < 2; pass++) {
+        setup(20, 40, 5);
+        g_hello_protocol = pass == 0 ? 0 : 8;
+        ASSERT(start_match(8, TAK_ROOMF_AI_TAKES_OVER, 60));
+        g_hello_protocol = 0;
+        cl[5].desync_at_tick = 1234;
+        run_for(40000);
 
+        TAK_RelayRoom *rr = the_room();
+        ASSERT_NOT_NULL(rr);
+        int sim5 = TAK_TurnClock_SimOf(&rr->clock, cl[5].session);
+        ASSERT(sim5 >= 0);
+        ASSERT_EQ_INT(1, (int)rr->clock.desync.count);
+        ASSERT_EQ_INT(1260, (int)rr->clock.desync.tick);      /* the next hash tick */
+        ASSERT_EQ_INT(1 << sim5, (int)rr->clock.desync.outliers);
+        ASSERT_EQ_INT(0, rr->clock.desync.halted);             /* the majority played on */
+        ASSERT_EQ_INT(TAK_PSTATUS_CONNECTED, rr->clock.sim[sim5].status);
+        if (pass == 0) {
+            /* From the snapshot, never from turn 0. */
+            ASSERT_EQ_INT(0, cl[5].resets);
+            ASSERT_EQ_INT(1, cl[5].snap_loads);
+            ASSERT_EQ_INT(1, cl[5].snap_told_wait);
+            ASSERT(cl[5].base_done > 0);
+            ASSERT_EQ_INT(1, (int)relay.snaps_delivered);
+            ASSERT_EQ_INT(0, (int)relay.snaps_failed);
+        } else {
+            ASSERT_EQ_INT(1, cl[5].resets);
+            ASSERT_EQ_INT(0, cl[5].snap_loads);
+        }
+        ASSERT_EQ_INT(0, cl[5].stream_errors);
+        ASSERT(traces_agree() >= 30);
+    }
+    /* A word on a snapshot nobody was given restarts no one and holds
+     * no turn back. */
+    uint32_t head = the_room()->clock.head;
+    for (int i = 0; i < 20; i++) {
+        TAK_MsgSnapResult bogus;
+        bogus.snap_id = 999u + (uint32_t)i;
+        bogus.ok = 0;
+        up(&cl[1], TAK_Msg_SnapResultEncode(&bogus, tx, sizeof(tx)));
+        run_for(30);
+    }
+    run_for(2000);
+    ASSERT_EQ_INT(0, cl[1].resets);
+    ASSERT(the_room()->clock.head > head + 30);
+}
+
+/* Two players who part: the host's world settles it, the guest takes
+ * its snapshot and plays on. When the guest cannot take it both replay
+ * the log from turn 0, as before snapshots, and either way every trace
+ * agrees. */
+TEST(two_players_that_part_take_the_hosts_world) {
+    for (int pass = 0; pass < 2; pass++) {
+        setup(20, 40, 7);
+        ASSERT(start_match(2, TAK_ROOMF_AI_TAKES_OVER, 60));
+        cl[1].desync_at_tick = 1234;
+        cl[1].snap_refuse = pass;
+        run_for(40000);
+        TAK_RelayRoom *rr = the_room();
+        ASSERT_NOT_NULL(rr);
+        int sim1 = TAK_TurnClock_SimOf(&rr->clock, cl[1].session);
+        ASSERT(sim1 >= 0);
+        ASSERT_EQ_INT(0, rr->clock.halted);
+        ASSERT_EQ_INT(1 << sim1, (int)rr->clock.desync.outliers);
+        ASSERT_EQ_INT(pass ? 1 : 0, cl[0].resets);
+        ASSERT_EQ_INT(0, cl[0].snap_loads);
+        ASSERT_EQ_INT(pass ? 0 : 1, cl[1].snap_loads);
+        ASSERT_EQ_INT(pass ? 1 : 0, cl[1].resets);
+        ASSERT_EQ_INT(TAK_PSTATUS_CONNECTED, rr->clock.sim[sim1].status);
+        ASSERT(traces_agree() >= 30);
+    }
+}
+
+/* A donor that goes before its snapshot is whole leaves the parted world
+ * to replay the log from turn 0. */
+TEST(a_donor_that_goes_leaves_the_log) {
+    setup(20, 20, 17);
+    ASSERT(start_match(3, TAK_ROOMF_AI_TAKES_OVER, 60));
+    cl[2].desync_at_tick = 1234;
+    /* The host is the donor and goes the moment it is asked. */
+    run_for(1000);
+    for (int i = 0; i < 60 && !cl[0].snap_asked; i++) {
+        uint64_t until = g_now + 400;
+        while (g_now < until) step();
+    }
+    ASSERT(cl[0].snap_asked);
+    cl[0].close_at = g_now;
+    run_for(40000);
     TAK_RelayRoom *rr = the_room();
     ASSERT_NOT_NULL(rr);
-    int sim5 = TAK_TurnClock_SimOf(&rr->clock, cl[5].session);
-    ASSERT(sim5 >= 0);
-    ASSERT_EQ_INT(1, (int)rr->clock.desync.count);
-    ASSERT_EQ_INT(1260, (int)rr->clock.desync.tick);      /* the next hash tick */
-    ASSERT_EQ_INT(1 << sim5, (int)rr->clock.desync.outliers);
-    ASSERT_EQ_INT(0, rr->clock.desync.halted);             /* the majority played on */
-    ASSERT_EQ_INT(1, cl[5].resets);                        /* and the outlier resynced */
-    ASSERT_EQ_INT(TAK_PSTATUS_CONNECTED, rr->clock.sim[sim5].status);
+    ASSERT_EQ_INT(1, cl[2].resets);
+    ASSERT_EQ_INT(0, cl[2].snap_loads);
+    ASSERT(relay.snaps_failed >= 1);
+    ASSERT_EQ_INT(0, rr->snap.active);
+}
+
+/* A parted client that drops while its snapshot is on the way comes
+ * back to the whole log like any rejoin, and nothing waits on it. */
+TEST(a_parted_client_that_drops_rejoins_from_the_log) {
+    setup(20, 20, 19);
+    ASSERT(start_match(3, TAK_ROOMF_AI_TAKES_OVER, 60));
+    cl[2].desync_at_tick = 1234;
+    run_for(1000);
+    for (int i = 0; i < 60 && !cl[0].snap_asked; i++) {
+        uint64_t until = g_now + 400;
+        while (g_now < until) step();
+    }
+    ASSERT(cl[0].snap_asked);
+    cl[2].close_at = g_now;
+    cl[2].rejoin_at = g_now + 3000;
+    run_for(40000);
+    TAK_RelayRoom *rr = the_room();
+    ASSERT_NOT_NULL(rr);
+    int sim2 = TAK_TurnClock_SimOf(&rr->clock, cl[2].session);
+    ASSERT(sim2 >= 0);
+    ASSERT_EQ_INT(0, rr->clock.sim[sim2].awaiting_snap);
+    ASSERT_EQ_INT(TAK_PSTATUS_CONNECTED, rr->clock.sim[sim2].status);
+    ASSERT_EQ_INT(0, rr->snap.active);
+    ASSERT_EQ_INT(0, cl[2].stream_errors);
     ASSERT(traces_agree() >= 30);
 }
 
@@ -962,6 +1278,52 @@ TEST(the_room_list_shows_the_hosts_ping_and_older_clients_read_it_as_before) {
     ASSERT(older->done_turns > 20 && host->done_turns > 20);
 }
 
+/* Older builds whose folder models differ are told which folder, and a
+ * client of another build hears about its build first. */
+TEST(a_model_folder_that_differs_is_named_to_both_sides) {
+    setup(20, 10, 61);
+    g_hello_loose = 20;
+    g_hello_content = 0x5eedull;
+    Client *host = new_client(0);
+    g_hello_loose = 0;
+    g_hello_content = 0;
+    Client *guest = new_client(0);
+    run_for(500);
+    ASSERT(create_room(host, 0, 60));
+    run_for(3000);
+    ASSERT_EQ_INT(1, guest->rooms.count);
+    ASSERT_EQ_INT(TAK_REJECT_DATA_MISMATCH, guest->rooms.room[0].compat);
+    ASSERT_EQ_INT(20, guest->rooms.room[0].loose_models);
+    ASSERT(guest->rooms.room[0].loose_hash == 0xab00u + 20u);
+    ASSERT_EQ_INT(0, guest->list_len_bad);
+
+    join_code(guest, host->room.code, 0);
+    run_for(800);
+    ASSERT_EQ_INT(TAK_REJECT_DATA_MISMATCH, guest->last_reject);
+    ASSERT_EQ_INT(TAK_REJECT_DETAIL_MODELS | 20, guest->last_detail);
+    ASSERT(!guest->have_room);
+    printf("(host reads \"%s\") ", host->last_chat);
+    ASSERT(strstr(host->last_chat, "P1 could not join.") == host->last_chat);
+    ASSERT(strstr(host->last_chat, "Your game folder has 20 models in objects3d") != NULL);
+
+    char said[TAK_NET_CHAT_MAX];
+    memcpy(said, host->last_chat, sizeof said);
+    g_hello_build = BUILD + 1;
+    g_hello_loose = 3;
+    g_hello_content = 0x0dd5ull;
+    Client *other = new_client(0);
+    g_hello_build = 0;
+    g_hello_loose = 0;
+    g_hello_content = 0;
+    run_for(500);
+    join_code(other, host->room.code, 0);
+    run_for(800);
+    ASSERT_EQ_INT(TAK_REJECT_NEEDS_NEWER, other->last_reject);
+    ASSERT_EQ_INT(0, other->last_detail);
+    ASSERT(!other->have_room);
+    ASSERT_EQ_STR(said, host->last_chat);
+}
+
 /* A room says which mod set its host plays, and a result is filed
  * under it. A protocol 4 client on other data reads the host's mod on a
  * greyed row. A protocol 3 client on the host's data reads the list in
@@ -1080,6 +1442,48 @@ TEST(a_spectator_joins_mid_game_and_catches_up_without_a_pause) {
     ASSERT(traces_agree() >= 35);
 }
 
+/* A match keeps only a window of its log. Once turn 0 is gone a client
+ * that can take a snapshot still watches or rejoins from one, and one
+ * that cannot is told the game is closed. */
+TEST(a_match_past_its_log_window_takes_late_comers_by_snapshot) {
+    setup(20, 10, 47);
+    small_log(4096, 160, 200);
+    ASSERT(start_match(3, TAK_ROOMF_AI_TAKES_OVER | TAK_ROOMF_ALLOW_WATCHING, 60));
+    run_for(40000);
+    TAK_RelayRoom *rr = the_room();
+    ASSERT_NOT_NULL(rr);
+    ASSERT(rr->log.base_turn > 0);
+    ASSERT(!TAK_TurnClock_CanReplay(&rr->clock));
+    ASSERT(TAK_TurnClock_CanReplayFrom(&rr->clock, rr->clock.head - 150));
+
+    g_hello_protocol = 9;
+    Client *old = new_client(1);
+    g_hello_protocol = 0;
+    join_code(old, cl[0].room.code, 1);
+    run_for(2000);
+    ASSERT_EQ_INT(TAK_REJECT_GAME_CLOSED, old->last_reject);
+    ASSERT(!old->started);
+
+    Client *w = new_client(1);
+    join_code(w, cl[0].room.code, 1);
+    run_for(20000);
+    ASSERT(w->started);
+    ASSERT_EQ_INT(1, w->snap_loads);
+    ASSERT_EQ_INT(0, w->stream_errors);
+
+    cl[2].close_at = g_now + 1000;
+    cl[2].rejoin_at = g_now + 3000;
+    run_for(20000);
+    ASSERT(cl[2].started);
+    ASSERT_EQ_INT(1, cl[2].snap_loads);
+    int s2 = TAK_TurnClock_SimOf(&rr->clock, cl[2].session);
+    ASSERT(s2 >= 0);
+    ASSERT_EQ_INT(cl[2].seat, rr->clock.sim[s2].seat);
+    ASSERT_EQ_INT(TAK_PSTATUS_CONNECTED, rr->clock.sim[s2].status);
+    ASSERT_EQ_INT(0, (int)rr->clock.desync.count);
+    ASSERT(traces_agree() >= 20);
+}
+
 TEST(a_resigning_player_leaves_the_game_and_keeps_watching) {
     setup(20, 20, 23);
     ASSERT(start_match(4, TAK_ROOMF_AI_TAKES_OVER, 60));
@@ -1143,6 +1547,44 @@ TEST(a_seat_that_left_before_the_verdict_is_recorded_where_it_fell) {
             ASSERT_EQ_INT((int)verdict, s->last_alive_tick);
         }
     }
+}
+
+/* A seat beaten early that leaves before the end is recorded where the
+ * battle beat it, not where it left. */
+TEST(a_seat_beaten_before_it_left_is_recorded_where_it_was_beaten) {
+    setup(20, 20, 53);
+    ASSERT(start_match(3, TAK_ROOMF_AI_TAKES_OVER, 30));
+    uint8_t gone = cl[2].seat;
+    ASSERT_EQ_INT(2, gone);
+    cl[2].close_at = g_now + 5000;
+    run_for(5000 + 30000 + 5000);
+    TAK_RelayRoom *rr = the_room();
+    ASSERT_NOT_NULL(rr);
+    uint32_t left = rr->clock.seat_left_turn[gone];
+    ASSERT(left != TAK_TURN_SEAT_STAYED);
+    ASSERT(left * TAK_NET_TURN_TICKS > 100);
+
+    /* The worlds that stayed saw seat 2 fall at tick 100. */
+    uint32_t verdict = rr->clock.head * TAK_NET_TURN_TICKS;
+    for (int i = 0; i < 2; i++) {
+        cl[i].verdict_tick = verdict;
+        cl[i].report_at = g_now + 200 + 200u * (uint64_t)i;
+    }
+    run_for(2000);
+    const TAK_LedgerMatch *m = TAK_Ledger_Find(&ledger, 1);
+    ASSERT_NOT_NULL(m);
+    ASSERT_EQ_INT(0, m->disputed);
+    int found = 0;
+    for (int i = 0; i < m->seat_count; i++) {
+        const TAK_LedgerSeat *s = &m->seat[i];
+        if (s->seat != gone) continue;
+        found = 1;
+        ASSERT_EQ_INT(0, s->standing);
+        ASSERT_EQ_INT(1, s->eliminated);
+        ASSERT_EQ_INT(100, s->last_alive_tick);
+        ASSERT_EQ_INT(3, s->place);
+    }
+    ASSERT_EQ_INT(1, found);
 }
 
 /* Four seats play, the verdict fires on each machine a little apart,
@@ -1682,7 +2124,7 @@ TEST(a_watcher_changes_nothing_the_players_receive) {
             continue;
         }
         /* The wrong watcher was the one put right, and nobody else. */
-        ASSERT(w2->resets >= 1);
+        ASSERT(w2->resets + w2->snap_loads >= 1);
         ASSERT_EQ_INT(0, cl[0].resets + cl[1].resets + cl[2].resets);
         ASSERT_EQ_INT((int)head_alone, (int)rr->clock.head);
         ASSERT_EQ_INT((int)agreed_alone, (int)agreed);
@@ -1693,6 +2135,50 @@ TEST(a_watcher_changes_nothing_the_players_receive) {
         }
         ASSERT_EQ_INT(0, cl[0].room.watchers);
     }
+}
+
+/* A player who leaves a match on purpose, a won one included, is not
+ * handed it back the next time its device says hello, and a decided
+ * match leaves the games list and takes nobody new. */
+TEST(a_player_who_leaves_on_purpose_is_not_handed_the_match_back) {
+    setup(20, 10, 71);
+    ASSERT(start_match(2, TAK_ROOMF_AI_TAKES_OVER | TAK_ROOMF_ALLOW_WATCHING |
+                          TAK_ROOMF_DROP_IN | TAK_ROOMF_LISTED, 60));
+    char code[TAK_NET_CODE_MAX];
+    strcpy(code, cl[0].room.code);
+    Client *lobby = new_client(0);
+    run_for(3000);
+    ASSERT_EQ_INT(1, lobby->rooms.count);
+    run_for(1000);
+    cl[0].report_at = g_now;
+    cl[1].report_at = g_now;
+    run_for(300);
+    /* The verdict takes the game off the list at once, and off the live feed. */
+    ASSERT_EQ_INT(0, lobby->rooms.count);
+    TAK_HttpLive v;
+    TAK_Relay_Live(&relay, &v);
+    ASSERT_EQ_INT(0, (int)v.count);
+    run_for(1700);
+    up(&cl[0], TAK_Msg_EmptyEncode(TAK_MSG_LEAVE_ROOM, tx, sizeof(tx)));
+    run_for(1000);
+    cl[0].close_at = g_now;
+    cl[0].rejoin_at = g_now + 1000;
+    run_for(4000);
+    ASSERT(!cl[0].started);
+    /* Nor is one whose tab closed once the match was decided. */
+    cl[1].close_at = g_now;
+    cl[1].rejoin_at = g_now + 1000;
+    run_for(4000);
+    ASSERT(!cl[1].started);
+    /* And nobody joins it by its code, to watch or to play. */
+    Client *watcher = new_client(1);
+    join_code(watcher, code, 1);
+    Client *late = new_client(0);
+    join_code(late, code, 0);
+    run_for(3000);
+    ASSERT(!watcher->started && !late->started);
+    ASSERT_EQ_INT(TAK_REJECT_GAME_CLOSED, watcher->last_reject);
+    ASSERT_EQ_INT(TAK_REJECT_GAME_CLOSED, late->last_reject);
 }
 
 /* The players see who watches, and a player of protocol 3 sharing the
@@ -1762,6 +2248,227 @@ TEST(a_watcher_is_named_to_the_players_and_comes_back_only_if_it_dropped) {
 /* A game under way is listed closed. From protocol 5 a client whose data
  * differs is told so instead, so its lobby offers no Watch that cannot
  * work. An older client reads the list as it always did. */
+/* ── The room's map, from the host ────────────────────────────────── */
+
+static Client *map_room(Client **joiner, uint16_t host_protocol) {
+    g_hello_protocol = host_protocol;
+    Client *host = new_client(0);
+    g_hello_protocol = 0;
+    if (!create_room(host, 0, 60)) return NULL;
+    host->map_ask_gap_min = ~0ull;
+    *joiner = new_client(0);
+    join_code(*joiner, host->room.code, 0);
+    run_for(500);
+    return host;
+}
+
+static uint32_t map_have_count(const Client *c) {
+    uint32_t n = 0;
+    for (size_t i = 0; i < sizeof c->map_have; i++) n += c->map_have[i];
+    return n;
+}
+
+/* A player without the map asks the host for it a few pieces at a time
+ * and the relay hands each piece to them alone, only once the host has
+ * said its map may be sent. */
+TEST(a_player_without_the_map_gets_the_hosts_copy_piece_by_piece) {
+    setup(20, 0, 91);
+    Client *joiner = NULL;
+    Client *host = map_room(&joiner, 0);
+    ASSERT(host != NULL);
+    Client *other = new_client(0);
+    join_code(other, host->room.code, 0);
+    run_for(500);
+    static uint8_t bundle[100000];
+    for (uint32_t i = 0; i < sizeof bundle; i++) bundle[i] = (uint8_t)(i * 7u + (i >> 9));
+    host->map_serve = bundle;
+    host->map_serve_len = sizeof bundle;
+
+    /* Not offered yet: nothing reaches the host. */
+    map_ask(joiner, MAP_FP, 0);
+    run_for(300);
+    ASSERT_EQ_INT(0, host->map_asks);
+    send_edit(host, TAK_EDIT_MAP_SHARE, TAK_NET_SEAT_NONE, TAK_MAPSHARE_OFFERED, MAP_FP);
+    run_for(300);
+    ASSERT_EQ_INT(TAK_MAPSHARE_OFFERED, joiner->room.map_share);
+
+    uint32_t pieces = (sizeof bundle + TAK_NET_MAP_CHUNK - 1) / TAK_NET_MAP_CHUNK;
+    map_ask(joiner, MAP_FP, 0);
+    run_for(300);
+    ASSERT_EQ_INT((int)sizeof bundle, (int)joiner->map_total);
+    for (int round = 0; round < 20 && map_have_count(joiner) < pieces; round++) {
+        int asked = 0;
+        for (uint32_t k = 0; k < pieces && asked < TAK_RELAY_MAP_WINDOW; k++)
+            if (!joiner->map_have[k]) { map_ask(joiner, MAP_FP, k * TAK_NET_MAP_CHUNK); asked++; }
+        run_for(300);
+    }
+    ASSERT_EQ_INT((int)pieces, (int)map_have_count(joiner));
+    ASSERT_EQ_INT(0, memcmp(joiner->map_got.p, bundle, sizeof bundle));
+    ASSERT_EQ_INT((int)joiner->session, (int)host->map_ask_client);
+    ASSERT_EQ_INT((int)pieces, (int)relay.map_pieces);
+    ASSERT_EQ_INT(0, other->map_pieces);
+    ASSERT_EQ_INT(0, joiner->stream_errors);
+    ASSERT_EQ_INT(0, host->stream_errors);
+
+    /* Each seat's word shows to everyone, the start and the end at once. */
+    send_edit(joiner, TAK_EDIT_MAP_STATE, joiner->seat, 1, NULL);
+    run_for(100);
+    ASSERT_EQ_INT(1, other->room.slot[joiner->seat].map_state);
+    send_edit(joiner, TAK_EDIT_HAVE_MAP, joiner->seat, 0, MAP_FP);
+    run_for(100);
+    ASSERT(other->room.slot[joiner->seat].flags & TAK_SLOTF_HAS_MAP);
+    ASSERT_EQ_INT(0, other->room.slot[joiner->seat].map_state);
+}
+
+/* Only a piece someone asked for goes on, only from the host, only once,
+ * a few at a time and no faster than the relay passes the requests. */
+TEST(the_relay_passes_on_only_the_pieces_a_player_asked_the_host_for) {
+    setup(20, 0, 92);
+    Client *joiner = NULL;
+    Client *host = map_room(&joiner, 0);
+    ASSERT(host != NULL);
+    Client *other = new_client(0);
+    join_code(other, host->room.code, 0);
+    run_for(500);
+    static uint8_t bundle[8 * TAK_NET_MAP_CHUNK];
+    host->map_serve = bundle;
+    host->map_serve_len = sizeof bundle;
+    host->map_hold = 1;
+    send_edit(host, TAK_EDIT_MAP_SHARE, TAK_NET_SEAT_NONE, TAK_MAPSHARE_OFFERED, MAP_FP);
+    run_for(300);
+
+    /* Pushed at a player who asked for nothing: it never arrives. */
+    TAK_MsgMapRequest unasked;
+    memset(&unasked, 0, sizeof unasked);
+    unasked.client_id = joiner->session;
+    memcpy(unasked.fingerprint, MAP_FP, sizeof unasked.fingerprint);
+    map_answer(host, &unasked);
+    run_for(200);
+    ASSERT_EQ_INT(0, joiner->map_pieces);
+
+    /* Eight asked at once: the host hears of four, paced. */
+    for (uint32_t k = 0; k < 8; k++) map_ask(joiner, MAP_FP, k * TAK_NET_MAP_CHUNK);
+    run_for(1000);
+    ASSERT_EQ_INT(TAK_RELAY_MAP_WINDOW, host->map_asks);
+    ASSERT(host->map_ask_gap_min >= 20);
+    /* Another player answering for it is turned away. */
+    map_answer(other, &host->map_held[0]);
+    run_for(200);
+    ASSERT_EQ_INT(0, joiner->map_pieces);
+    /* The host's answer arrives once, a second copy of it never. */
+    map_answer(host, &host->map_held[0]);
+    map_answer(host, &host->map_held[0]);
+    run_for(200);
+    ASSERT_EQ_INT(1, joiner->map_pieces);
+    ASSERT_EQ_INT(1, (int)map_have_count(joiner));
+    ASSERT_EQ_INT(0, other->map_pieces);
+    /* Another map's pieces are not asked of the host. */
+    uint8_t wrong[TAK_NET_FINGERPRINT_BYTES];
+    memcpy(wrong, MAP_FP, sizeof wrong);
+    wrong[0] ^= 1;
+    int before = host->map_asks;
+    map_ask(joiner, wrong, 0);
+    run_for(300);
+    ASSERT_EQ_INT(before, host->map_asks);
+    ASSERT(relay.map_refused > 0);
+
+    /* Asked of the host and never answered, a piece is let go and may
+     * be asked for again. */
+    host->map_held_count = 0;
+    run_for(11000);
+    before = host->map_asks;
+    map_ask(joiner, MAP_FP, 6 * TAK_NET_MAP_CHUNK);
+    run_for(300);
+    ASSERT(host->map_asks > before);
+    ASSERT_EQ_INT(0, joiner->stream_errors);
+    ASSERT_EQ_INT(0, host->stream_errors);
+}
+
+static void map_ask_until(Client *c, const uint8_t *fp, uint64_t until) {
+    while (g_now < until) {
+        for (uint32_t k = 0; k < 4; k++) map_ask(c, fp, k * TAK_NET_MAP_CHUNK);
+        run_for(250);
+    }
+}
+
+/* A player who asks without end gets twice the largest map a minute,
+ * whatever map the room is on, and a host too old to answer for a map
+ * is never asked. */
+TEST(a_player_asking_without_end_is_held_back_and_an_old_host_is_never_asked) {
+    setup(20, 0, 93);
+    Client *joiner = NULL;
+    Client *host = map_room(&joiner, 0);
+    ASSERT(host != NULL);
+    static uint8_t bundle[4 * TAK_NET_MAP_CHUNK];
+    host->map_serve = bundle;
+    host->map_serve_len = sizeof bundle;
+    send_edit(host, TAK_EDIT_MAP_SHARE, TAK_NET_SEAT_NONE, TAK_MAPSHARE_OFFERED, MAP_FP);
+    run_for(300);
+    uint32_t budget = 2u * TAK_NET_MAP_MAX / TAK_NET_MAP_CHUNK;
+    map_ask_until(joiner, MAP_FP, 50000);
+    ASSERT_EQ_INT((int)budget, joiner->map_pieces);
+    ASSERT_EQ_INT((int)budget, host->map_asks);
+
+    /* Another map does not start the minute over. */
+    uint8_t other_fp[TAK_NET_FINGERPRINT_BYTES];
+    memcpy(other_fp, MAP_FP, sizeof other_fp);
+    other_fp[3] ^= 0x55;
+    TAK_MsgRoomEdit e;
+    memset(&e, 0, sizeof(e));
+    e.field = TAK_EDIT_MAP;
+    e.seat = TAK_NET_SEAT_NONE;
+    strcpy(e.text, "Second Map");
+    memcpy(e.fingerprint, other_fp, sizeof other_fp);
+    up(host, TAK_Msg_RoomEditEncode(&e, tx, sizeof(tx)));
+    run_for(200);
+    send_edit(host, TAK_EDIT_MAP_SHARE, TAK_NET_SEAT_NONE, TAK_MAPSHARE_OFFERED, other_fp);
+    run_for(200);
+    ASSERT_EQ_INT(TAK_MAPSHARE_OFFERED, joiner->room.map_share);
+    map_ask_until(joiner, other_fp, 58000);
+    ASSERT_EQ_INT((int)budget, host->map_asks);
+    /* The next minute it comes again. */
+    map_ask_until(joiner, other_fp, 66000);
+    ASSERT(host->map_asks > (int)budget);
+    ASSERT(joiner->map_pieces > (int)budget);
+
+    /* Six players in one room share that room's budget a second. */
+    setup(20, 0, 95);
+    host = map_room(&joiner, 0);
+    ASSERT(host != NULL);
+    host->map_serve = bundle;
+    host->map_serve_len = sizeof bundle;
+    Client *many[6];
+    many[0] = joiner;
+    for (int i = 1; i < 6; i++) {
+        many[i] = new_client(0);
+        join_code(many[i], host->room.code, 0);
+    }
+    run_for(500);
+    send_edit(host, TAK_EDIT_MAP_SHARE, TAK_NET_SEAT_NONE, TAK_MAPSHARE_OFFERED, MAP_FP);
+    run_for(300);
+    int before = host->map_asks;
+    uint64_t until = g_now + 3000;
+    while (g_now < until) {
+        for (int i = 0; i < 6; i++)
+            for (uint32_t k = 0; k < 4; k++) map_ask(many[i], MAP_FP, k * TAK_NET_MAP_CHUNK);
+        run_for(100);
+    }
+    int per_second = (int)((1u << 20) / TAK_NET_MAP_CHUNK);
+    ASSERT(host->map_asks - before <= 4 * per_second);
+    ASSERT(host->map_asks - before >= 2 * per_second);
+
+    setup(20, 0, 94);
+    host = map_room(&joiner, 10);
+    ASSERT(host != NULL);
+    send_edit(host, TAK_EDIT_MAP_SHARE, TAK_NET_SEAT_NONE, TAK_MAPSHARE_OFFERED, MAP_FP);
+    run_for(300);
+    map_ask(joiner, MAP_FP, 0);
+    run_for(500);
+    ASSERT_EQ_INT(0, host->map_asks);
+    ASSERT_EQ_INT(0, joiner->map_pieces);
+    ASSERT_EQ_INT(0, host->stream_errors);
+}
+
 TEST(a_game_under_way_names_a_data_mismatch_to_a_newer_lobby) {
     setup(20, 0, 71);
     ASSERT(start_match(2, TAK_ROOMF_ALLOW_WATCHING, 60));
@@ -1791,6 +2498,9 @@ int main(void) {
     TEST_SUITE("Relay loopback, eight clients in one process");
     RUN(eight_clients_agree_under_jitter_and_loss);
     RUN(an_injected_desync_is_caught_within_60_ticks_and_the_outlier_named);
+    RUN(two_players_that_part_take_the_hosts_world);
+    RUN(a_donor_that_goes_leaves_the_log);
+    RUN(a_parted_client_that_drops_rejoins_from_the_log);
     RUN(a_slow_client_engages_the_governor_and_everyone_still_agrees);
     RUN(a_reconnect_by_fast_forward_matches_the_live_trace);
     RUN(a_silent_player_is_replaced_by_the_computer_then_reclaims_the_seat);
@@ -1798,13 +2508,20 @@ int main(void) {
     RUN(the_starts_reach_newer_clients_and_older_ones_still_play);
     RUN(the_room_list_shows_the_hosts_ping_and_older_clients_read_it_as_before);
     RUN(a_room_names_its_mod_set_and_its_result_is_filed_under_it);
+    RUN(a_model_folder_that_differs_is_named_to_both_sides);
     RUN(a_rejoin_on_another_build_does_not_take_the_seat);
     RUN(a_spectator_joins_mid_game_and_catches_up_without_a_pause);
+    RUN(a_match_past_its_log_window_takes_late_comers_by_snapshot);
     RUN(a_watcher_changes_nothing_the_players_receive);
     RUN(a_watcher_is_named_to_the_players_and_comes_back_only_if_it_dropped);
+    RUN(a_player_who_leaves_on_purpose_is_not_handed_the_match_back);
     RUN(a_game_under_way_names_a_data_mismatch_to_a_newer_lobby);
+    RUN(a_player_without_the_map_gets_the_hosts_copy_piece_by_piece);
+    RUN(the_relay_passes_on_only_the_pieces_a_player_asked_the_host_for);
+    RUN(a_player_asking_without_end_is_held_back_and_an_old_host_is_never_asked);
     RUN(a_resigning_player_leaves_the_game_and_keeps_watching);
     RUN(a_seat_that_left_before_the_verdict_is_recorded_where_it_fell);
+    RUN(a_seat_beaten_before_it_left_is_recorded_where_it_was_beaten);
     RUN(a_finished_match_is_recorded_once_and_every_seat_vouches_for_it);
     RUN(a_seat_that_reports_different_numbers_marks_the_game_disputed);
     RUN(three_players_who_type_one_name_are_three_players);

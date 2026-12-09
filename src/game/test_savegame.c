@@ -26,6 +26,7 @@
 #include "tak_map_fingerprint.h"
 #include "tak_memory.h"
 #include "tak_savefile.h"
+#include "tak_rules.h"
 #include "tak_savegame.h"
 #include "tak_sha256.h"
 #include "tak_sim_hash.h"
@@ -313,6 +314,15 @@ int TAK_AI_LoadState(const unsigned char *in, unsigned int len) {
  * number over a real world. */
 /* No mission runs here, so its section is never written or read. */
 uint32_t TAK_SimHash_Mission(uint32_t h) { return h; }
+uint32_t TAK_SimHash_Scenario(uint32_t h) { return h; }
+unsigned MapScenario_SaveSize(void) { return 0; }
+void MapScenario_SaveState(unsigned char *out) { (void)out; }
+int MapScenario_LoadState(const unsigned char *in, unsigned len) {
+    (void)in; (void)len;
+    return -1;
+}
+int MapScenario_Active(void) { return 0; }
+void MapScenario_End(void) {}
 unsigned MissionScript_SaveSize(void) { return 0; }
 void MissionScript_SaveState(unsigned char *out) { (void)out; }
 int MissionScript_LoadState(const unsigned char *in, unsigned len) {
@@ -613,6 +623,10 @@ static int setup(const char *map_name) {
         u->build_gx = i == 1 ? 5555 : 0;
         u->build_gy = i == 1 ? 6666 : 0;
         u->research_wait = (uint8_t)(i == 1 ? 17 : 0);
+        /* One unit on a move order whose weapon took a target. */
+        u->pass_id = (uint32_t)(i == 1 ? 102 : 0);
+        /* Its third weapon took a target of its own. */
+        u->slot_id[2] = (uint32_t)(i == 1 ? 103 : 0);
         /* One unit still owes its death blast. */
         u->death_blast = (uint8_t)(i == 4 ? 1 : 0);
         /* ARAGUARD appears on the dead slot only, so the definition
@@ -767,6 +781,8 @@ static int setup(const char *map_name) {
     g_units[1].air_oy = 2111;
     g_units[1].air_band = 7;
     g_units[1].air_hold = 9;
+    g_units[1].air_floor = 33;
+    g_units[1].course = 0x4321;
     /* And holds a hover attack's point off its target. */
     g_units[1].hover_state = UNIT_HOVER_WAIT;
     g_units[1].hover_wait = 21;
@@ -814,6 +830,13 @@ static int setup(const char *map_name) {
     g_units[1].legs[2] = (UnitMoveLeg){ 1600, 1700, 0, 0, 0, 0,
                                         UNIT_LEG_BUILD, 1, 3, 0, 1 };
     g_units[1].legs[5].x = 77;          /* past the live count */
+    /* The king's route runs past sixteen legs, a summons among them. */
+    g_units[0].leg_count = 20;
+    for (int i = 0; i < 20; i++)
+        g_units[0].legs[i] = (UnitMoveLeg){ 3000 + i * 16, 3100 + i, 0, 0, 0, 0,
+                                            UNIT_LEG_PATROL, 0, 0, 0, 0 };
+    g_units[0].legs[18] = (UnitMoveLeg){ 3400, 3500, 0, 0, 0, 0,
+                                         UNIT_LEG_BUILD, 2, 3, 0, 1 };
 
     g_projectiles = (Projectile *)tak_calloc(FIX_PROJ, sizeof(Projectile));
     if (!g_projectiles) return -1;
@@ -1023,6 +1046,75 @@ TEST(a_save_from_before_claims_keeps_its_numbered_starts) {
     ASSERT_EQ_INT(1, Save_Info(sg)->cfg.numbered_starts);
     Save_ReadClose(sg);
     g_world->cfg.numbered_starts = 0;
+}
+
+/* A battle on enhancements loads on them, as CFGB 2 so an older build
+ * refuses it. One on the original's rules stays CFGB 1, and a section
+ * from before enhancements reads as the original's rules. */
+TEST(a_save_keeps_its_enhancements_and_an_older_one_plays_classic) {
+    char err[TAK_SAVE_ERR_MAX] = { 0 };
+    ASSERT_EQ_INT(0, setup(NULL));
+    uint32_t all = TAK_Rules_KnownMask();
+    g_world->cfg.enhancements = all;
+    ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
+    TAK_SaveReader *r = Save_OpenFile(SCRATCH, err, sizeof(err));
+    ASSERT_NOT_NULL(r);
+    size_t len = 0;
+    uint16_t version = 0;
+    const void *cfgb = Save_Section(r, TAK_SECT_CFGB, &version, &len);
+    ASSERT_NOT_NULL(cfgb);
+    BattleConfig whole, older;
+    memset(&whole, 0, sizeof whole);
+    memset(&older, 0, sizeof older);
+    Save_DebugReadConfig(cfgb, len, &whole);
+    Save_DebugReadConfig(cfgb, TAK_CFGB_WRITE_BYTES - 4, &older);
+    Save_Close(r);
+    ASSERT_EQ_INT(2, version);
+    ASSERT_EQ_INT((int)all, (int)whole.enhancements);
+    /* Before the mask, the remastered rules were a flag, and still are. */
+    ASSERT_EQ_INT((int)(1u << TAK_ENH_REMASTERED), (int)older.enhancements);
+    ASSERT_EQ_INT(0, older.numbered_starts);
+
+    empty_the_battle();
+    g_world->cfg.enhancements = 0;
+    TAK_SaveGame *sg = Save_Read(SCRATCH, err, sizeof(err));
+    ASSERT_NOT_NULL(sg);
+    ASSERT_EQ_INT((int)all, (int)Save_Info(sg)->cfg.enhancements);
+    ASSERT_EQ_INT(0, Save_Apply(sg, err, sizeof(err)));
+    Save_ReadClose(sg);
+    ASSERT_EQ_INT(1, TAK_Rules_On(&g_world->cfg, TAK_ENH_TRUE_3D_SIGHT));
+
+    /* One this build does not have is refused, saying so. */
+    g_world->cfg.enhancements = 1u << (TAK_ENH_ID_LIMIT - 1);
+    ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
+    g_world->cfg.enhancements = 0;
+    err[0] = 0;
+    sg = Save_Read(SCRATCH, err, sizeof(err));
+    if (sg) Save_ReadClose(sg);
+    ASSERT_NULL(sg);
+    ASSERT_EQ_STR("This save plays an enhancement this build does not have.", err);
+
+    ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
+    r = Save_OpenFile(SCRATCH, err, sizeof(err));
+    ASSERT_NOT_NULL(r);
+    ASSERT_NOT_NULL(Save_Section(r, TAK_SECT_CFGB, &version, &len));
+    Save_Close(r);
+    ASSERT_EQ_INT(1, version);
+
+    /* The remastered rules alone are what an older build knows, so CFGB 1
+     * with its flag, and they load as the enhancement. */
+    TAK_Rules_Set(&g_world->cfg, TAK_ENH_REMASTERED, 1);
+    ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
+    g_world->cfg.enhancements = 0;
+    r = Save_OpenFile(SCRATCH, err, sizeof(err));
+    ASSERT_NOT_NULL(r);
+    cfgb = Save_Section(r, TAK_SECT_CFGB, &version, &len);
+    ASSERT_NOT_NULL(cfgb);
+    memset(&older, 0, sizeof older);
+    Save_DebugReadConfig(cfgb, TAK_CFGB_WRITE_BYTES - 4, &older);
+    Save_Close(r);
+    ASSERT_EQ_INT(1, version);
+    ASSERT_EQ_INT(1, TAK_Rules_On(&older, TAK_ENH_REMASTERED));
 }
 
 TEST(every_world_scalar_survives) {
@@ -1437,6 +1529,28 @@ TEST(the_whole_battle_survives_the_round_trip) {
     ASSERT_EQ_INT(100 + FIX_UNITS, (int)Units_NextStableId());
 }
 
+/* A unit part way through a magic death, its script having said so on
+ * its ports, is still that far through it after a load. The hash reads
+ * all three, so a snapshot that lost them would part at once. */
+TEST(a_magic_death_survives_a_save) {
+    char err[TAK_SAVE_ERR_MAX] = { 0 };
+    ASSERT_EQ_INT(0, setup(NULL));
+    g_units[1].magic_death = 1;
+    g_units[1].death_finished = 1;
+    g_units[1].magic_death_fade = 9;
+    uint32_t want = TAK_SimHash();
+    ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
+    empty_the_battle();
+    TAK_SaveGame *sg = Save_Read(SCRATCH, err, sizeof(err));
+    ASSERT_NOT_NULL(sg);
+    ASSERT_EQ_INT(0, Save_Apply(sg, err, sizeof(err)));
+    Save_ReadClose(sg);
+    ASSERT_EQ_INT(1, g_units[1].magic_death);
+    ASSERT_EQ_INT(1, g_units[1].death_finished);
+    ASSERT_EQ_INT(9, g_units[1].magic_death_fade);
+    ASSERT(TAK_SimHash() == want);
+}
+
 /* A file can say anything: a walking unit that the file says stands
  * turned loads unturned, and the building beside it keeps its turn. */
 TEST(a_walking_unit_never_loads_turned) {
@@ -1628,6 +1742,14 @@ TEST(a_build_queue_survives_a_reordered_registry) {
     ASSERT_EQ_STR("TARNECRO", Units_GetDef(g_units[1].legs[2].def)->unitname);
     ASSERT_EQ_INT(1, (int)g_units[1].legs[2].endless);
     ASSERT_EQ_INT(0, (int)g_units[1].legs[0].endless);
+    ASSERT_EQ_INT(20, (int)g_units[0].leg_count);
+    ASSERT_EQ_INT(3000 + 19 * 16, g_units[0].legs[19].x);
+    ASSERT_EQ_INT(3100 + 16, g_units[0].legs[16].y);
+    ASSERT_EQ_INT(UNIT_LEG_PATROL, (int)g_units[0].legs[17].kind);
+    ASSERT_EQ_INT(UNIT_LEG_BUILD, (int)g_units[0].legs[18].kind);
+    ASSERT_EQ_INT(2, (int)g_units[0].legs[18].facing);
+    ASSERT_EQ_STR("TARNECRO", Units_GetDef(g_units[0].legs[18].def)->unitname);
+    ASSERT_EQ_INT(1, (int)g_units[0].legs[18].endless);
     /* The summons names its def the same way. */
     ASSERT_EQ_INT(1, (int)g_units[0].build_endless);
     ASSERT_EQ_STR("TARNECRO", Units_GetDef(g_units[0].build_def)->unitname);
@@ -1721,7 +1843,14 @@ static uint32_t rec_u32(const uint8_t *r, int at) {
  * flyer's air traffic at 1000, version 12 a hover attack at 1024,
  * version 13 a fight's post at 1036, version 14 a self destruct's
  * count at 1047, version 15 what hit it last at 1049, version 16 the
- * cloak at 1057 and version 17 a paralyzer's hold at 1060. */
+ * cloak at 1057, version 17 a paralyzer's hold at 1060, version 18
+ * a magic death at 1062, version 19 a hover point on the map rather
+ * than off its target, in the same bytes, version 20 what a moving
+ * unit's weapon took at 1065, version 21 what each weapon of a unit
+ * that fires them all took at 1069, version 22 the legs past sixteen
+ * at 1081 with their bits without end at 1465, and version 23 the
+ * heading each weapon's aim was asked for at 1467, and version 24 a
+ * flyer's course and floor at 1473. */
 TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     char err[TAK_SAVE_ERR_MAX] = { 0 };
     ASSERT_EQ_INT(0, setup(NULL));
@@ -1733,8 +1862,9 @@ TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     const uint8_t *recs = (const uint8_t *)Save_Records(r, TAK_SECT_UNIT,
                                                         &version, &n, &stored);
     ASSERT_NOT_NULL(recs);
-    ASSERT_EQ_INT(17, (int)version);
-    ASSERT_EQ_INT(496 + 24 * 16 + 29 + 65 + 9 + 8 + 1 + 1 + 7 + 24 + 12 + 11 + 2 + 8 + 3 + 2,
+    ASSERT_EQ_INT(24, (int)version);
+    ASSERT_EQ_INT(496 + 24 * 16 + 29 + 65 + 9 + 8 + 1 + 1 + 7 + 24 + 12 + 11 + 2 + 8 + 3 + 2 + 3 + 4 + 12 +
+                  24 * 16 + 2 + 6 + 4,
                   (int)stored);
     const uint8_t *r1 = recs + (size_t)1 * stored;
     /* The bowman's formation group at 487 and its second leg at 520. */
@@ -1814,6 +1944,12 @@ TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     ASSERT_EQ_INT(77, r1[1058] | r1[1059] << 8);
     /* The paralyzer's hold at 1060. */
     ASSERT_EQ_INT(345, r1[1060] | r1[1061] << 8);
+    /* What its weapon took on a move order at 1065. */
+    ASSERT_EQ_INT(102, (int)rec_u32(r1, 1065));
+    ASSERT_EQ_INT(0, (int)rec_u32(r0, 1065));
+    /* What its third weapon took at 1077. */
+    ASSERT_EQ_INT(103, (int)rec_u32(r1, 1077));
+    ASSERT_EQ_INT(0, (int)rec_u32(r1, 1069));
     ASSERT_EQ_INT(0, r0[1036]);
     Save_Close(r);
 }
@@ -1957,6 +2093,47 @@ TEST(a_save_that_carries_no_fingerprint_still_loads) {
     Save_ReadClose(sg);
 }
 
+/* ── mission kill counts, from the screen suite (#545) ── */
+
+/* takmission32_mt is won by KillUnitType=VERSWORD, 17, counted through a
+ * save and a load (legacy:239432-239470, legacy:240604-240618). Each kill
+ * key's count comes back onto the mission read afresh. */
+TEST(the_mission_kill_counts_come_back) {
+    char err[TAK_SAVE_ERR_MAX] = { 0 };
+    ASSERT_EQ_INT(0, setup(NULL));
+    static MissionObjective conds[3];
+    static const int kinds[3] = { MISSION_OBJ_KILL_ENEMY_COMMANDER,
+                                  MISSION_OBJ_KILL_UNIT_TYPE,
+                                  MISSION_OBJ_UNIT_TYPE_KILLED };
+    static const char *const names[3] = { "", "VERSWORD", "VERARCH" };
+    static const int need[3] = { 0, 17, 3 }, counted[3] = { 0, 5, 2 };
+    for (int i = 0; i < 3; i++) {
+        memset(&conds[i], 0, sizeof conds[i]);
+        conds[i].type = (MissionObjectiveType)kinds[i];
+        conds[i].role = i == 2 ? MISSION_ROLE_DEFEAT : MISSION_ROLE_VICTORY;
+        snprintf(conds[i].text, sizeof conds[i].text, "%s", names[i]);
+        conds[i].a = need[i];
+        conds[i].kills = counted[i];
+    }
+    g_world->mission.objectives = conds;
+    g_world->mission.objective_count = 3;
+    ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
+
+    empty_the_battle();
+    for (int i = 0; i < 3; i++) conds[i].kills = 0;
+    g_world->mission.objectives = conds;
+    g_world->mission.objective_count = 3;
+    TAK_SaveGame *sg = Save_Read(SCRATCH, err, sizeof(err));
+    ASSERT_NOT_NULL(sg);
+    int rc = Save_Apply(sg, err, sizeof(err));
+    Save_ReadClose(sg);
+    if (rc != 0) printf("(%s) ", err);
+    ASSERT_EQ_INT(0, rc);
+    g_world->mission.objectives = NULL;
+    g_world->mission.objective_count = 0;
+    for (int i = 0; i < 3; i++) ASSERT_EQ_INT(counted[i], conds[i].kills);
+}
+
 int main(int argc, char **argv) {
     /* --no-data runs only the cases that need no install, for CI. */
     int no_data = argc > 1 && strcmp(argv[1], "--no-data") == 0;
@@ -1966,6 +2143,7 @@ int main(int argc, char **argv) {
     RUN(a_battle_with_no_world_is_refused);
     RUN(a_battle_that_is_still_loading_is_refused);
     RUN(every_battle_config_field_survives);
+    RUN(a_save_keeps_its_enhancements_and_an_older_one_plays_classic);
     RUN(a_save_from_before_claims_keeps_its_numbered_starts);
     RUN(every_world_scalar_survives);
     RUN(the_camera_comes_back_where_it_was);
@@ -1981,6 +2159,7 @@ int main(int argc, char **argv) {
     RUN(a_definition_whose_script_changed_is_refused_by_name);
     RUN(a_definition_whose_art_changed_still_loads);
     RUN(the_whole_battle_survives_the_round_trip);
+    RUN(a_magic_death_survives_a_save);
     RUN(a_walking_unit_never_loads_turned);
     RUN(the_orders_still_waiting_come_back);
     RUN(handles_still_point_at_the_same_units);
@@ -1991,6 +2170,7 @@ int main(int argc, char **argv) {
     RUN(a_unit_record_puts_the_skip_after_the_formation_legs);
     RUN(a_file_that_is_not_there_is_refused);
     RUN(a_save_that_carries_no_fingerprint_still_loads);
+    RUN(the_mission_kill_counts_come_back);
 
     if (!no_data) {
         TEST_SUITE("Map fingerprint");
