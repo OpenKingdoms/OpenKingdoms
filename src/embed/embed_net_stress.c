@@ -4,14 +4,16 @@
  * hash in parts, so a runner can compare them and name the first part
  * that differs.
  *
- *   embed_net_stress <url> host|guest <map> <stop tick> <seed> <dump file> [reads]
+ *   embed_net_stress <url> host|guest <map> <stop tick> <seed> <dump file> [reads|desync|rejoin]
  *
  * Both sides take the same seed. Each draws its own orders from it
  * (moves, turned buildings, spells, stances) at fixed ticks, and paces
  * its frames from it too, so runs differ in timing as well as orders.
  * With "reads", this side also reads the battle every frame the way the
  * Unity host does, which the other side does not. Every 60 ticks each
- * side writes the state hash in parts to the dump, to compare.
+ * side writes the state hash in parts to the dump, to compare. With
+ * "rejoin" this side drops its link at tick 300 and comes back, and the
+ * match it is handed has to end on the other side's hash.
  */
 #include "ok_embed.h"
 #include "tak_net_protocol.h"
@@ -251,6 +253,7 @@ int main(int argc, char **argv) {
      * halt is heard and each side writes its evidence. */
     int knock = argc > 7 && strcmp(argv[7], "desync") == 0;
     int knocked = 0;
+    int rejoin = argc > 7 && strcmp(argv[7], "rejoin") == 0;
     int host = strcmp(g_role, "host") == 0;
     g_rng = seed * 2654435761u + (host ? 17u : 91u);
     if (okx_init(TAK_GAME_DIR, TAK_DATA_DIR) != 0) {
@@ -304,6 +307,35 @@ int main(int argc, char **argv) {
         }
         if (reads) read_like_a_host(me);
         if (knock && !knocked && okx_tick_count() >= 300) { okx_debug_desync(); knocked = 1; }
+        if (rejoin && okx_tick_count() >= 300) {
+            /* The link drops and the host connects again, as after a lost
+             * connection. The relay holds the seat and hands the match back,
+             * which this world takes from turn 0 or not at all. */
+            rejoin = 0;
+            printf("%-5s leaves at tick %u\n", g_role, okx_tick_count());
+            int st = okx_net_connect(url, host ? "Host" : "Guest") == 0 ? OKX_NET_CONNECTING : OKX_NET_GONE;
+            uint64_t wait_by = SDL_GetTicks64() + 30000;
+            /* From turn 0 the GO comes with the start, so it may say playing. */
+            while (st != OKX_NET_LOADING && st != OKX_NET_PLAYING && st != OKX_NET_GONE &&
+                   st != OKX_NET_REFUSED && SDL_GetTicks64() < wait_by) {
+                SDL_Delay(5);
+                st = okx_net_pump();
+            }
+            if (st != OKX_NET_LOADING && st != OKX_NET_PLAYING) {
+                printf("%-5s no rejoin, session %d: %s\n", g_role, st, okx_net_why());
+                break;
+            }
+            if (okx_net_load_begin() != 0) {
+                printf("%-5s rejoin refused: %s\n", g_role, okx_net_why());
+                break;
+            }
+            uint64_t by = SDL_GetTicks64() + 90000;
+            while ((rc = okx_load_step(20, NULL, NULL, 0)) == 0 && SDL_GetTicks64() < by) okx_net_pump();
+            if (rc != 1) { printf("%-5s rejoin load failed: %s\n", g_role, okx_net_why()); break; }
+            printf("%-5s rejoined at tick %u\n", g_role, okx_tick_count());
+            next_check = (okx_tick_count() / 60 + 1) * 60;
+            continue;
+        }
         OkxNetMatch nm;
         if (okx_net_match(&nm) == 0 && nm.desynced) {
             printf("%-5s desynced after tick %u, bundle %s\n", g_role, nm.halted_after, nm.bundle);

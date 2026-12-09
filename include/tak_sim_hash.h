@@ -98,8 +98,8 @@ uint32_t TAK_SimHash(void);
 uint32_t TAK_SimHashDebugCalls(void);
 /* The hash in parts, for finding where two machines part ways: world,
  * generator, unit count, projectiles, features, fog, economy, AI,
- * mission, then for every unit slot its whole record and its script
- * alone. Returns how many it would write. */
+ * mission, a scripted map's state, then for every unit slot its whole
+ * record and its script alone. Returns how many it would write. */
 int      TAK_SimHashParts(uint32_t *out, int cap);
 
 /* The AI's own state, folded into the above. It lives in src/game/ai.c

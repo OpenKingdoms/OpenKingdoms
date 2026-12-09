@@ -518,7 +518,9 @@ uint32_t okx_enhancements(void) {
 
 void okx_set_remastered(int32_t on) {
     uint32_t bit = 1u << TAK_ENH_REMASTERED, m = TAK_Rules_HostMask();
-    TAK_Rules_SetHostMask(on ? m | bit : m & ~bit, on ? 1 : TAK_Rules_HostLocked());
+    m = on ? m | bit : m & ~bit;
+    /* Off with nothing else on is the original's rules, any room joinable. */
+    TAK_Rules_SetHostMask(m, on ? 1 : m ? TAK_Rules_HostLocked() : 0);
 }
 
 int32_t okx_remastered(void) {
@@ -733,8 +735,11 @@ static void desync_on_command(const TAK_GameCommand *cmd, void *user) {
     s_desync.cmd_count++;
 }
 
+static int s_halted;
+
 static void desync_reset(void) {
     memset(&s_desync, 0, sizeof s_desync);
+    s_halted = 0;
     TAK_CmdQueue_SetObserver(desync_on_command, NULL);
 }
 
@@ -782,6 +787,15 @@ static void desync_write_bundle(void) {
     fclose(f);
 }
 
+/* A GO that restarts this world from the relay's log, which the embed
+ * cannot follow yet. It halts as a desync does, never playing on. */
+static int match_halted(void) {
+    if (s_halted || TAK_Match_Desynced()) return 1;
+    TAK_NetClient *c = NetSession_Client();
+    if (c && c->resync) s_halted = 1;
+    return s_halted;
+}
+
 int32_t okx_net_match(OkxNetMatch *out) {
     if (!out) return -1;
     memset(out, 0, sizeof *out);
@@ -789,7 +803,10 @@ int32_t okx_net_match(OkxNetMatch *out) {
     out->tick = okx_tick_count();
     if (!out->live) return 0;
     TAK_Match_Waiting(out->waiting, sizeof out->waiting);
-    if (TAK_Match_Desynced()) {
+    if (match_halted()) {
+        if (!TAK_Match_Desynced())
+            snprintf(out->waiting, sizeof out->waiting, "%s",
+                     "The game stopped: the players' battles no longer agree.");
         desync_write_bundle();
         out->desynced = 1;
         out->halted_after = s_desync.last_check;
@@ -826,11 +843,11 @@ int32_t okx_tick(int32_t n) {
         NetSession_Tick(SDL_GetTicks64());
         TAK_Match_Pump();
         uint32_t before = okx_tick_count();
-        for (int32_t i = 0; i < n && TAK_Match_CanAdvance(); i++) {
+        for (int32_t i = 0; i < n && !match_halted() && TAK_Match_CanAdvance(); i++) {
             InGame_DebugRunSimTicks(1);
             desync_note_tick();
         }
-        if (TAK_Match_Desynced()) desync_write_bundle();
+        if (match_halted()) desync_write_bundle();
         if (g.audio) { TAK_Sound_Update(); TAK_Music_Update(); }
         return (int32_t)(okx_tick_count() - before);
     }
@@ -1685,6 +1702,7 @@ int32_t okx_cursor_at(float x, float z, int32_t unit, int32_t *clear) {
     case HUD_CUR_RED:    return OKX_CURSOR_RED;
     case HUD_CUR_TOOFAR: return OKX_CURSOR_RED;
     case HUD_CUR_REVIVE: return OKX_CURSOR_REVIVE;
+    case HUD_CMD_RESURRECT: return OKX_CURSOR_REVIVE;
     default:             return OKX_CURSOR_NORMAL;
     }
 }
@@ -1970,6 +1988,12 @@ int32_t okx_select_kind(int32_t kind, const char *category, int32_t add) {
 
 /* ── Multiplayer ───────────────────────────────────────────────────── */
 
+/* The relay protocol the embed follows. It rebuilds no world in the
+ * middle of a match (7), gives or takes no snapshot (9, 10) and shares
+ * no map (11), so a relay halts a desync for it and joins it to a match
+ * under way only from turn 0, as before those versions. */
+#define OKX_NET_PROTOCOL 6
+
 static struct {
     char     why[128];
     char     chat_from[16];
@@ -1984,6 +2008,9 @@ static struct {
 int32_t okx_net_connect(const char *address, const char *name) {
     if (!g.ready) { fail("okx_init first"); return -1; }
     memset(&s_net, 0, sizeof(s_net));
+    /* A match whose link dropped is over here, so its hand-back loads. */
+    if (TAK_Match_IsLive()) TAK_Match_End();
+    NetSession_SetProtocol(OKX_NET_PROTOCOL);
     if (NetSession_Connect(address, name && name[0] ? name : "Player") != 0) {
         fail("%s", NetSession_Why());
         return -1;
@@ -2217,7 +2244,22 @@ int32_t okx_net_start(void) {
 
 int32_t okx_net_load_begin(void) {
     TAK_NetClient *c = NetSession_Client();
-    if (!g.ready || !c || c->state != TAK_NC_LOADING) { fail("no match to load"); return -1; }
+    /* A match handed back from turn 0 comes with its GO, so the session
+     * may say playing already, with no match running or loading here. A
+     * normal start's GO also lands while its load finishes. */
+    int handed = c && c->state == TAK_NC_PLAYING && !TAK_Match_IsLive() && !s_loading;
+    if (!g.ready || !c || (c->state != TAK_NC_LOADING && !handed)) { fail("no match to load"); return -1; }
+    /* A world handed over part way, which a relay sends only from
+     * protocol 10. Built from tick 0 it would never agree with the turns. */
+    if (c->start.flags & TAK_STARTF_SNAPSHOT) {
+        snprintf(s_net.why, sizeof s_net.why, "%s",
+                 "Joining a match already under way needs a newer version of this game.");
+        fail("%s", s_net.why);
+        (void)TAK_NetClient_LeaveRoom(c);
+        return -1;
+    }
+    /* A resync left over from a match before belongs to no new one. */
+    c->resync = 0;
     okx_end_game();
     desync_reset();
     if (s_loading) {
@@ -2226,7 +2268,8 @@ int32_t okx_net_load_begin(void) {
         s_loading = 0;
     }
     if (MP_BeginMatchWorld(&g.plat, &c->start) != 0) {
-        fail("this install cannot build %s", c->start.map_name);
+        if (MP_BuildRefusal()[0]) fail("%s", MP_BuildRefusal());
+        else fail("this install cannot build %s", c->start.map_name);
         return -1;
     }
     snprintf(s_map_key, sizeof(s_map_key), "%s", c->start.map_name);
@@ -2951,7 +2994,7 @@ static void fill_unit(OkxUnit *o, int i, const Unit *u, const UnitDef *def,
     o->y = (float)Terrain_SampleHeight(w, u->world_x, u->world_y) + Units_DrawnAlt(w, u);
     o->heading = u->heading;
     o->pitch = u->pitch;
-    o->roll = u->roll;
+    o->roll = Units_DrawRoll(u);
     o->health = u->health;
     o->max_health = u->max_health;
     o->building = u->under_construction ? 1 : 0;
@@ -3039,7 +3082,7 @@ int32_t okx_unit_pose(int32_t handle, float *matrices, uint8_t *hidden, int32_t 
     float y = (float)Terrain_SampleHeight(w, u->world_x, u->world_y) + Units_DrawnAlt(w, u);
     float mm[16];
     model_matrix(mm, (float)u->world_x, y, (float)u->world_y,
-                 u->heading, u->pitch, u->roll, Units_GetTAScale());
+                 u->heading, u->pitch, Units_DrawRoll(u), Units_GetTAScale());
     return write_pose(m, u->cob ? u->cob->pieces : NULL, u->cob ? u->cob->piece_count : 0,
                       0, mm, matrices, hidden, cap);
 }
@@ -3236,9 +3279,14 @@ int32_t okx_effects(OkxEffect *out, int32_t cap) {
         o->ticks_per_frame = e->ticks_per_frame ? e->ticks_per_frame : 2;
         o->frame_count = nf;
         o->loops = e->loops ? 1 : 0;
-        /* A drop's picture sits off its point so its head meets its burst. */
-        if (effect_frame(o, e->sprite_idx, frame, (float)(e->world_x + e->pic_dx),
-                         (float)(e->height + e->pic_dy), (float)e->world_y)) n++;
+        if (effect_frame(o, e->sprite_idx, frame, (float)e->world_x, (float)e->height, (float)e->world_y)) {
+            /* Shifted on the picture as the classic view shifts it on screen,
+             * so a drop's head meets its burst. */
+            o->off_x -= (float)e->pic_dx;
+            o->top += (float)e->pic_dy;
+            o->bottom += (float)e->pic_dy;
+            n++;
+        }
     }
     int pn = 0;
     const Projectile *ps = Units_GetProjectiles(&pn);

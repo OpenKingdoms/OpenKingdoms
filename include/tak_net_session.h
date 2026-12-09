@@ -47,6 +47,11 @@ void NetSession_SetPreferredAddress(const char *address);
  * attempt started, which is not the same as connected. */
 int NetSession_Connect(const char *address, const char *player_name);
 
+/* The protocol the next hello names, for a host that follows an older
+ * one: the relay then sends only what that version reads. 0 is this
+ * build's own, TAK_NET_PROTOCOL_VERSION. */
+void NetSession_SetProtocol(uint16_t version);
+
 /* Move bytes and messages. Call it every frame, from whichever screen
  * is up, because a lobby that stops pumping stops hearing. */
 void NetSession_Tick(uint64_t now_ms);

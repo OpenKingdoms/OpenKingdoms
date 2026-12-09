@@ -1682,7 +1682,7 @@ TEST(what_a_host_reads_never_changes_the_battle) {
     int b = play_battle(0, plain_parts, 8192, &none);
     int a = play_battle(1, read_parts, 8192, &reads);
     printf("(%d reads) ", reads);
-    ASSERT(a > 9 && a == b);
+    ASSERT(a > 10 && a == b);
     ASSERT(reads > 1000);
     int first = -1;
     for (int i = 0; i < a && i < 8192 && first < 0; i++)

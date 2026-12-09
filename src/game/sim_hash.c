@@ -671,7 +671,7 @@ int TAK_SimHashParts(uint32_t *out, int cap) {
     int count = 0;
     const Unit *units = Units_GetActive(&count);
     if (!units || count < 0) count = 0;
-    uint32_t head[9];
+    uint32_t head[10];
     const uint32_t s = TAK_SIM_HASH_SEED;
     head[0] = hash_world(s, w);
     head[1] = World_RandState();
@@ -682,8 +682,9 @@ int TAK_SimHashParts(uint32_t *out, int cap) {
     head[6] = hash_economy(s, w);
     head[7] = TAK_SimHash_AI(s);
     head[8] = TAK_SimHash_Mission(s);
+    head[9] = TAK_SimHash_Scenario(s);
     int n = 0;
-    for (int i = 0; i < 9; i++, n++) if (out && n < cap) out[n] = head[i];
+    for (int i = 0; i < 10; i++, n++) if (out && n < cap) out[n] = head[i];
     for (int i = 0; i < count; i++) {
         if (out && n < cap) out[n] = hash_unit(s, &units[i]);
         n++;

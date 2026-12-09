@@ -217,9 +217,15 @@ void NetSession_OfferLeaderboard(void) {
 
 int NetSession_LeaderboardOffers(void) { return g_leaderboard_offers; }
 
+static uint16_t g_protocol;
+
+void NetSession_SetProtocol(uint16_t version) {
+    g_protocol = version <= TAK_NET_PROTOCOL_VERSION ? version : 0;
+}
+
 static void fill_hello(TAK_MsgHello *h, const char *player_name) {
     memset(h, 0, sizeof *h);
-    h->protocol_version = TAK_NET_PROTOCOL_VERSION;
+    h->protocol_version = g_protocol ? g_protocol : TAK_NET_PROTOCOL_VERSION;
     h->engine_build_id = TAK_ENGINE_BUILD_ID;
     h->determinism_class = SESSION_DETERMINISM_CLASS;
     h->client_kind = 0;
