@@ -575,21 +575,44 @@ static void draw_label_lines(Font *f, SDL_Surface *dst, const GUIWidget *w,
     }
 }
 
+/* What a label shows. A cell flagged 16 breaks its text at spaces to its
+ * width and leaves off the lines that would pass its foot (legacy:335570-
+ * 335581, legacy:335641). */
+static const char *label_shown(const GUIWidget *w, Font *f, char *buf, size_t cap) {
+    if (!(w->text_align & 16) || w->rect.w <= 0 ||
+        Font_MeasureString(f, w->display_text) <= w->rect.w) return w->display_text;
+    Font_WrapText(f, w->display_text, w->rect.w, buf, (int)cap);
+    int lh = Font_LineHeight(f);
+    int most = lh > 0 && w->rect.h / lh > 1 ? w->rect.h / lh : 1;
+    char *p = buf;
+    for (int k = 1; k < most && p; k++) {
+        p = strchr(p, '\n');
+        if (p) p++;
+    }
+    char *nl = p ? strchr(p, '\n') : NULL;
+    if (nl) *nl = '\0';
+    return buf;
+}
+
 /* A label draws its string at the alignment its cell asks for. This is
  * the box that ink covers. Render and GUIRuntime_TextDrawRect share it so
- * the two cannot drift. Returns the font, or NULL when nothing draws. */
+ * the two cannot drift. Returns the font, or NULL when nothing draws, and
+ * the text it draws in `shown`. */
 static Font *label_text_box(const GUIRuntime *rt, const GUIWidget *w,
-                            int wx, int wy, SDL_Rect *out, int *out_pen_y) {
+                            int wx, int wy, SDL_Rect *out, int *out_pen_y,
+                            const char **shown, char *buf, size_t cap) {
     if (w->type != GUI_WT_LABEL || !w->display_text[0]) return NULL;
     Font *f = pick_font(rt, w->font);
     if (!f) return NULL;
-    int pen_y = aligned_text_y(w, f, w->display_text, wy);
+    const char *text = label_shown(w, f, buf, cap);
+    if (shown) *shown = text;
+    int pen_y = aligned_text_y(w, f, text, wy);
     if (out_pen_y) *out_pen_y = pen_y;
     if (out) {
         int top = 0, bottom = 0;
-        if (Font_InkExtent(f, w->display_text, &top, &bottom) != 0) top = bottom = 0;
+        if (Font_InkExtent(f, text, &top, &bottom) != 0) top = bottom = 0;
         int lo = 0, hi = 0, any = 0;
-        for (const char *p = w->display_text; *p; ) {
+        for (const char *p = text; *p; ) {
             const char *nl = strchr(p, '\n');
             size_t n = nl ? (size_t)(nl - p) : strlen(p);
             char line[sizeof(w->display_text)];
@@ -646,8 +669,10 @@ static void render_child(GUIRuntime *rt, SDL_Surface *offscreen, int i) {
 
     SDL_Rect tb;
     int pen_y = wy;
-    Font *tf = label_text_box(rt, w, wx, wy, &tb, &pen_y);
-    if (tf) draw_label_lines(tf, offscreen, w, wx, pen_y, w->display_text);
+    const char *text = NULL;
+    char buf[sizeof(w->display_text)];
+    Font *tf = label_text_box(rt, w, wx, wy, &tb, &pen_y, &text, buf, sizeof buf);
+    if (tf) draw_label_lines(tf, offscreen, w, wx, pen_y, text);
 }
 
 void GUIRuntime_Render(GUIRuntime *rt) {
@@ -728,16 +753,19 @@ void GUIRuntime_DrawTextAt(GUIRuntime *rt, int index) {
     int wy = w->rect.y + rt->offset_y;
     SDL_Rect tb;
     int pen_y = wy;
-    Font *f = label_text_box(rt, w, wx, wy, &tb, &pen_y);
-    if (f) draw_label_lines(f, UI_Offscreen(), w, wx, pen_y, w->display_text);
+    const char *text = NULL;
+    char buf[sizeof(w->display_text)];
+    Font *f = label_text_box(rt, w, wx, wy, &tb, &pen_y, &text, buf, sizeof buf);
+    if (f) draw_label_lines(f, UI_Offscreen(), w, wx, pen_y, text);
 }
 
 int GUIRuntime_TextDrawRect(const GUIRuntime *rt, int index, SDL_Rect *out) {
     if (!rt || !out || index < 0 || index >= rt->dialog->num_children) return -1;
     if (rt->caches[index].hidden) return -1;
     const GUIWidget *w = &rt->dialog->children[index];
+    char buf[sizeof(w->display_text)];
     return label_text_box(rt, w, w->rect.x + rt->offset_x,
-                          w->rect.y + rt->offset_y, out, NULL) ? 0 : -1;
+                          w->rect.y + rt->offset_y, out, NULL, NULL, buf, sizeof buf) ? 0 : -1;
 }
 
 /* Name-keyed setters touch EVERY widget carrying the name. The in-game
