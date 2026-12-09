@@ -2115,6 +2115,8 @@ add_executable(test_savegame
     core/memory.c
     core/io.c
     core/util.c
+    core/paths.c
+    core/settings.c
     ${TAK_THIRD_PARTY_SOURCES}
 )
 target_include_directories(test_savegame PRIVATE

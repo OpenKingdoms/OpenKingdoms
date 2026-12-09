@@ -2122,4 +2122,21 @@ pull request, not here.
   a_minimap_look_with_a_selection_moves_the_3d_view in
   `src/render/test_view3d.c`.
 
+## D-063: Saves and settings can live beside the game, and a browser carries the whole profile
+
+- Change: a `portable.ini` beside the desktop executable, or `--data-dir`,
+  puts options.cfg, keys.cfg, saved games, replays, received maps and
+  campaign progress in a folder of the player's choosing, the
+  executable's own by default. A folder that cannot be used is said and
+  the usual one used for that run. The Interface page of Options shows the
+  folder. In a browser the same page exports the whole profile to one zip
+  and imports one, adding saved games and never overwriting them.
+- Why: a player moving between machines, or playing from a network
+  drive, wants everything in one folder, and a browser's storage cannot
+  leave the browser any other way.
+- Citation: issue #590. The original kept its files in its install
+  folder with no choice. `Paths_PrefDir` in `src/core/paths.c` decides
+  the folder, tested in `src/core/test_paths.c`, and the page's profile
+  functions are tested in `scripts/test_shell_replays.js`.
+
 *(More entries added as deviations land.)*

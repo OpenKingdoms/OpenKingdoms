@@ -10,6 +10,7 @@
 #include "tak_modset.h"
 #include "tak_net_link.h"
 #include "tak_net_player.h"
+#include "tak_paths.h"
 #include "tak_settings.h"
 #include "tak_savegame.h"
 
@@ -18,7 +19,11 @@
 #include <time.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#  include <unistd.h>
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -161,11 +166,33 @@ void NetSession_DefaultAddress(char *out, size_t cap) {
 #endif
 }
 
+/* Where the token is kept. A folder carried between machines
+ * (portable.ini, --data-dir) keeps one a machine, so two machines
+ * playing from one copy are two players to the server, as two installs
+ * would be. */
+static const char *token_key(void) {
+    static char key[48];
+    PathsDataFrom from = Paths_DataFrom();
+    if (from != PATHS_DATA_PORTABLE && from != PATHS_DATA_ARG) return "DeviceToken";
+    char host[256] = "";
+#ifdef _WIN32
+    const char *name = getenv("COMPUTERNAME");
+    if (name) snprintf(host, sizeof host, "%s", name);
+#elif !defined(__EMSCRIPTEN__)
+    if (gethostname(host, sizeof host - 1) != 0) host[0] = '\0';
+#endif
+    if (!host[0]) return "DeviceToken";
+    uint64_t h = 1469598103934665603ull;
+    for (const char *c = host; *c; c++) { h ^= (uint8_t)*c; h *= 1099511628211ull; }
+    snprintf(key, sizeof key, "DeviceToken.%016llx", (unsigned long long)h);
+    return key;
+}
+
 /* This machine's token, sixteen random bytes made once and kept with the
  * settings as hex, so a player who reloads or restarts is the same
  * player to the server and two players with one name are not. */
 static void device_token(uint8_t out[TAK_NET_TOKEN_BYTES]) {
-    const char *hex = Settings_GetStr("DeviceToken", "");
+    const char *hex = Settings_GetStr(token_key(), "");
     int ok = hex && strlen(hex) == TAK_NET_TOKEN_BYTES * 2;
     for (int i = 0; ok && i < TAK_NET_TOKEN_BYTES; i++) {
         unsigned v = 0;
@@ -183,7 +210,7 @@ static void device_token(uint8_t out[TAK_NET_TOKEN_BYTES]) {
         out[i] = (uint8_t)(seed >> 24);
         snprintf(text + i * 2, 3, "%02x", out[i]);
     }
-    Settings_SetStr("DeviceToken", text);
+    Settings_SetStr(token_key(), text);
     Settings_Save();
 }
 

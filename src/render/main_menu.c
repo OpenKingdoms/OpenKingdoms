@@ -39,6 +39,7 @@
 #include "tak_ui.h"
 #include "tak_hpi.h"
 #include "tak_memory.h"
+#include "tak_message_box.h"
 #include "tak_paths.h"
 #include "tak_replay_session.h"
 #include "tak_save_browser.h"
@@ -152,6 +153,10 @@ static int g_debug_force_hover = -2;   /* -2 = follow the cursor */
  * (legacy:140763-140767). */
 static int s_intro_played;
 
+/* A folder for the player's files that could not be used is said once
+ * a session, on the first menu, in the game's own box. */
+static int s_files_told;
+
 /* ── Menu state ─────────────────────────────────────────────────── */
 
 static struct {
@@ -176,6 +181,9 @@ static struct {
     int replays_open;
     /* The press that closed it is not a press on the menu. */
     int swallow_release;
+    /* The box saying where the player's files went is up. */
+    int files_box;
+    int prev_enter, prev_esc;
 
     /* Interaction */
     int hovered_button;  /* -1 = none */
@@ -367,6 +375,13 @@ int MainMenu_Init(TAK_Platform *platform) {
 
     menu.pending_nextstate = MENU_NO_PENDING;
     menu.initialized = 1;
+    if (!s_files_told && Paths_DataProblem()[0]) {
+        s_files_told = 1;
+        if (MessageBox_Open(Paths_DataProblem()) == 0 || MessageBox_IsOpen()) {
+            menu.files_box = 1;
+            menu.prev_enter = menu.prev_esc = 1;
+        }
+    }
     return 0;
 }
 
@@ -385,7 +400,7 @@ int MainMenu_Tick(TAK_Platform *platform, float frame_dt) {
         force_hover = fh ? atoi(fh) : -1;
     }
     menu.hovered_button = -1;
-    if (menu.replays_open) {
+    if (menu.replays_open || menu.files_box) {
         /* The dialog has the pointer, so no door answers it. */
     } else if (g_debug_force_hover != -2) {
         if (g_debug_force_hover >= 0 && g_debug_force_hover < MENUBTN_COUNT)
@@ -460,7 +475,7 @@ int MainMenu_Tick(TAK_Platform *platform, float frame_dt) {
         pressed = -1;
         if (!mouse_down) menu.swallow_release = 0;
     }
-    if (menu.replays_open) pressed = -1;
+    if (menu.replays_open || menu.files_box) pressed = -1;
     if (s_debug_press > 0) { pressed = s_debug_press - 1; s_debug_press = 0; }
     if (pressed >= 0) {
         if (pressed < MENU_NUM_CHARACTERS &&
@@ -629,6 +644,20 @@ int MainMenu_Tick(TAK_Platform *platform, float frame_dt) {
         }
     }
 
+    if (menu.files_box) {
+        const Uint8 *keys = SDL_GetKeyboardState(NULL);
+        int enter = keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER];
+        int esc = keys[SDL_SCANCODE_ESCAPE] != 0;
+        int read = MessageBox_Tick(mx, my, mouse_down != 0,
+                                   enter && !menu.prev_enter, esc && !menu.prev_esc);
+        menu.prev_enter = enter;
+        menu.prev_esc = esc;
+        if (read) {
+            menu.files_box = 0;
+            menu.swallow_release = 1;
+        }
+    }
+
     /* Hand the composited surface to the window. */
     UI_Present(platform);
 
@@ -665,6 +694,7 @@ int MainMenu_ReplaysOpen(void) { return menu.initialized && menu.replays_open; }
 void MainMenu_Shutdown(void) {
     if (!menu.initialized) return;
     if (menu.replays_open) SaveBrowser_Close();
+    if (menu.files_box) MessageBox_Close();
 
     /* The offscreen surface is owned by the UI module; main() frees it. */
     if (menu.bg_pixels) tak_free(menu.bg_pixels);
