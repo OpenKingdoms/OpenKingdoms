@@ -442,6 +442,13 @@ and copy everything in the usual folder above into the new one, then start
 the game and check Options shows the new folder. `TAK_CONFIG_DIR` in the
 environment does the same job for scripted runs.
 
+In the browser everything lives in the page's own storage. Export Profile on
+the same Options page writes your saved games, replays, settings, key binds
+and campaign progress to one file, and Import Profile in another browser or
+on another PC reads it back. An import replaces settings, key binds and
+progress, adds the saved games beside any already there, and changes nothing
+when the file is not a profile.
+
 ---
 
 ## Multiplayer

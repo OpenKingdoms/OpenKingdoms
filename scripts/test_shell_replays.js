@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-/* Which replays web/shell.html prunes from browser storage. Reads
-   replaysToPrune out of the page, and the page's limits out of both the
-   page and include/tak_replay.h, so the two cannot drift apart. No
-   browser needed. */
+/* Which replays web/shell.html prunes from browser storage, and how it
+   writes the whole profile out and reads one back in. Reads the page's
+   own functions out of it, and its limits out of both the page and
+   include/tak_replay.h, so the two cannot drift apart. No browser
+   needed. */
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -23,10 +24,8 @@ function block(src, start, name) {
 }
 
 let failed = 0;
-function check(what, fn) {
-  try { fn(); console.log('ok   ' + what); }
-  catch (e) { failed++; console.log('FAIL ' + what + '\n     ' + e.message); }
-}
+const pending = [];
+function check(what, fn) { pending.push([what, fn]); }
 
 /* The C limit as bytes: "(48u * 1024u * 1024u)" or "30". */
 function cLimit(name) {
@@ -79,5 +78,102 @@ check('a replay past the size guard is pruned whatever its age', () => {
   assert.deepStrictEqual(prune(items, 30, 64 * 1024 * 1024, pageVar('REPLAY_MAX_BYTES')), ['huge.okreplay']);
 });
 
-console.log(failed ? failed + ' failed' : 'the page prunes replays as the engine does');
-process.exit(failed ? 1 : 0);
+/* ── the whole profile, out and in ── */
+
+const M = require(path.join(root, 'web', 'mods.js'));
+let P = null;
+check('the page has the profile functions', () => {
+  const fns = ['crc32', 'zipStore', 'optionLines', 'optionKey', 'isLocal', 'profileOptionsOut',
+               'profileOptionsIn', 'profilePlan', 'profileQuestion', 'freeName', 'plural'];
+  const vars = ['PROFILE_MARK', 'PROFILE_HEAD', 'PROFILE_LOCAL', 'PROFILE_SAVE', 'SAVE_FILE'];
+  const src = vars.map((v) => {
+    const m = text.match(new RegExp('var\\s+' + v + '\\s*=\\s*([^;]+);'));
+    if (!m) throw new Error('no ' + v + ' in the page');
+    return 'var ' + v + ' = ' + m[1] + ';';
+  }).concat(fns.map((f) => block(text, text.indexOf('function ' + f + '('), f))).join('\n');
+  P = new Function(src + '\nreturn {' + fns.concat(vars).join(',') + '};')();
+});
+
+function u8(t) { return new Uint8Array(Buffer.from(t)); }
+function entries(names, sizes) {
+  return names.map((name, i) => ({ name, size: sizes ? sizes[i] : 10 }));
+}
+const NONE = { count: 0, bytes: 0 };
+
+check('a written profile reads back whole, with true checksums', async () => {
+  assert.strictEqual(P.crc32(u8('123456789')), 0xcbf43926);
+  const files = [{ name: P.PROFILE_MARK, data: u8(P.PROFILE_HEAD + '\n') },
+                 { name: 'options.cfg', data: u8('MusicOn=1\n') },
+                 { name: 'saves/Ünïcode game.oksave', data: new Uint8Array(3000).fill(9) }];
+  const zip = Buffer.from(P.zipStore(files));
+  const list = M.listZip(new Uint8Array(zip));
+  assert.deepStrictEqual(list.map((e) => e.name), files.map((f) => f.name));
+  for (let i = 0; i < files.length; i++) {
+    const got = await M.readEntry(new Uint8Array(zip), list[i]);
+    assert.deepStrictEqual(Buffer.from(got), Buffer.from(files[i].data));
+    /* The central directory's CRC, which an unzip tool checks. */
+    let at = zip.indexOf(Buffer.from([0x50, 0x4b, 1, 2]));
+    for (let k = 0; k < i; k++) at = zip.indexOf(Buffer.from([0x50, 0x4b, 1, 2]), at + 4);
+    assert.strictEqual(zip.readUInt32LE(at + 16), P.crc32(files[i].data));
+  }
+});
+
+check('what belongs to this browser never leaves it and is kept on import', () => {
+  const ours = 'DeviceToken=abc\nRejoinMatch=XYZ\nMusicOn=0\nGameDirectory=/game\n';
+  const out = P.profileOptionsOut('DeviceToken=theirs\nMusicOn=1\nHighWater.Pat.aramon=4\nModSet=x\n');
+  assert.strictEqual(out, 'MusicOn=1\nHighWater.Pat.aramon=4\n');
+  const merged = P.profileOptionsIn(out + 'devicetoken=sneaked\n', ours);
+  assert.ok(/^MusicOn=1$/m.test(merged) && /^HighWater\.Pat\.aramon=4$/m.test(merged));
+  assert.ok(/^DeviceToken=abc$/m.test(merged) && /^RejoinMatch=XYZ$/m.test(merged));
+  assert.ok(!/sneaked|MusicOn=0/.test(merged));
+});
+
+check('a file that is not a profile is refused before anything is written', () => {
+  const why = (names) => P.profilePlan(entries(names), {}, NONE, 30, 1e9).why;
+  assert.ok(why(['options.cfg', 'saves/a.oksave']));                       /* no mark */
+  assert.ok(why([P.PROFILE_MARK, 'saves/a.oksave']));                      /* no settings */
+  assert.ok(why([P.PROFILE_MARK, 'options.cfg', 'Mods/evil.hpi']));        /* foreign */
+  assert.ok(why([P.PROFILE_MARK, 'options.cfg', 'saves/../x.oksave']));
+  assert.ok(why([P.PROFILE_MARK, 'options.cfg', 'saves/sub/x.oksave']));
+  assert.ok(why([P.PROFILE_MARK, P.PROFILE_MARK, 'options.cfg']));
+  /* Re-zipped by hand, in a folder, with a Mac's leftovers. */
+  const plan = P.profilePlan(entries(['p/', 'p/' + P.PROFILE_MARK, 'p/options.cfg', 'p/saves/',
+    'p/saves/a.oksave', '__MACOSX/p/._a', 'p/.DS_Store']), {}, NONE, 30, 1e9);
+  assert.ok(!plan.why, plan.why);
+  assert.deepStrictEqual(plan.saves.map((x) => x.to), ['a.oksave']);
+});
+
+check('an import only adds saved games, and says so', () => {
+  const have = { 'keep.oksave': 50, 'same.oksave': 10, 'clash.oksave': 99 };
+  const plan = P.profilePlan(entries([P.PROFILE_MARK, 'options.cfg', 'keys.cfg', 'saves/same.oksave',
+    'saves/clash.oksave', 'saves/new.oksave']), have, NONE, 30, 1e9);
+  assert.strictEqual(plan.same, 1);
+  assert.deepStrictEqual(plan.saves.map((x) => x.to).sort(), ['clash (2).oksave', 'new.oksave']);
+  assert.ok(plan.keys);
+  const q = P.profileQuestion(plan);
+  assert.ok(/settings, key binds and campaign progress/.test(q) && /2 saved games are added/.test(q), q);
+  assert.ok(/none of yours are removed/.test(q));
+  assert.ok(q.length < 250, 'the game\'s box holds 255 characters: ' + q.length);
+});
+
+check('only the replays that fit beside the ones here come in, newest first', () => {
+  const names = [P.PROFILE_MARK, 'options.cfg'];
+  for (let i = 10; i < 15; i++) names.push('saves/202612' + i + '-000000.okreplay');
+  const plan = P.profilePlan(entries(names), {}, { count: 27, bytes: 0 }, 30, 1e9);
+  assert.deepStrictEqual(plan.replays.map((x) => x.to.slice(0, 8)), ['20261214', '20261213', '20261212']);
+  assert.strictEqual(plan.leftOut, 2);
+  assert.ok(/2 older replays do not fit/.test(P.profileQuestion(plan)));
+  const most = P.profileQuestion({ saves: new Array(999), replays: new Array(30), leftOut: 999 });
+  assert.ok(most.length < 256, 'the game\'s box holds 255 characters: ' + most.length);
+  const byBytes = P.profilePlan(entries(names, [1, 1, 400, 400, 400, 400, 400]), {}, NONE, 30, 900);
+  assert.strictEqual(byBytes.replays.length, 2);
+});
+
+(async () => {
+  for (const [what, fn] of pending) {
+    try { await fn(); console.log('ok   ' + what); }
+    catch (e) { failed++; console.log('FAIL ' + what + '\n     ' + e.message); }
+  }
+  console.log(failed ? failed + ' failed' : 'the page prunes replays and carries profiles as the engine does');
+  process.exit(failed ? 1 : 0);
+})();

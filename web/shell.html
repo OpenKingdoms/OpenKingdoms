@@ -609,6 +609,7 @@
     <button id="saves-close" class="btn" type="button">Close</button>
   </div>
   <input type="file" id="saves-input" multiple accept=".oksave,.okreplay">
+  <input type="file" id="profile-input" accept=".zip,application/zip">
   <p id="saves-note" class="fine"></p>
  </div>
 </div>
@@ -1787,14 +1788,30 @@
      export. Left undefined when there is no origin private storage,
      which is the private window case: the write still lands in memory
      and the session works. */
-  Module.syncPrefs = function () {
+  /* One copy at a time. Two at once each judged what had been deleted
+     from what it saw when it began, so one that began before a save
+     could take that save back out of storage. */
+  var syncChain = Promise.resolve();
+  var syncsPending = 0;
+  var mirrorDead = false;     /* no storage to copy to: a private window */
+  Module.syncPrefs = function (opts) {
+    syncsPending++;
+    var run = function () { return copyOut(opts || {}); };
+    syncChain = syncChain.then(run, run).then(function () { syncsPending--; },
+                                              function () { syncsPending--; });
+    return syncChain;
+  };
+
+  /* A replay still being recorded is held back when asked, since half
+     of one is not a replay anyone can watch. */
+  function copyOut(opts) {
     var FS = Module.FS || window.FS;
     var rels = prefFiles(FS);
     var live = {};
-    var wrote = 0;
+    var wrote = 0, wroteSave = 0;
     for (var k = 0; k < rels.length; k++) live[rels[k]] = 1;
     return prefsDir(true).then(function (dir) {
-      if (!dir) return;
+      if (!dir) { mirrorDead = true; return; }
       var i = 0;
       function next() {
         if (i >= rels.length) return dropDeleted(dir, live);
@@ -1802,6 +1819,7 @@
         var now = stampOf(FS, rel);
         if (now === null) return next();
         if (synced[rel] === now) return next();
+        if (opts.noReplays && /\.okreplay$/i.test(rel)) return next();
         var data;
         try { data = new Uint8Array(FS.readFile(PREFDIR + '/' + rel)); }
         catch (e) { return next(); }
@@ -1809,12 +1827,17 @@
           .then(function (t) { return t.dir.getFileHandle(t.name, { create: true }); })
           .then(function (h) { return h.createWritable(); })
           .then(function (w) { return w.write(data).then(function () { return w.close(); }); })
-          .then(function () { synced[rel] = now; wrote = 1; })
+          .then(function () {
+            synced[rel] = now;
+            wrote = 1;
+            if (/\.oksave$/i.test(rel)) wroteSave = 1;
+          })
           .then(next);
       }
       /* next() hands back whatever dropDeleted returned, which is
          nothing when there was nothing to drop. */
       return Promise.resolve(next()).then(function () {
+        if (wroteSave) tellAboutEviction();
         if (!wrote) return;
         return pruneReplays().then(function () { checkRoom(false); });
       });
@@ -1828,6 +1851,45 @@
            + 'a saved game, and try again.', true);
     });
   };
+
+  /* A saved game or a setting not yet in storage when the tab goes is
+     lost, so the page copies out when it is hidden and the browser asks
+     before leaving while one is still on its way. */
+  function unsynced() {
+    var FS = Module.FS || window.FS;
+    if (!FS || mirrorDead) return false;
+    return prefFiles(FS).some(function (rel) {
+      if (/\.okreplay$/i.test(rel)) return false;
+      var now = stampOf(FS, rel);
+      return now !== null && synced[rel] !== now;
+    });
+  }
+  function flushOnHide() {
+    if (Module.syncPrefs) { try { Module.syncPrefs({ noReplays: true }); } catch (e) {} }
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') flushOnHide();
+  });
+  window.addEventListener('pagehide', flushOnHide);
+  window.addEventListener('beforeunload', function (e) {
+    if (mirrorDead || (!syncsPending && !unsynced())) return;
+    flushOnHide();
+    e.preventDefault();
+    e.returnValue = '';
+  });
+
+  /* A saved game made where the browser has not promised to keep the
+     storage is told once that it could be cleared, and what to do. */
+  var storageKept = null;
+  function tellAboutEviction() {
+    if (storageKept !== false) return;
+    var told = null;
+    try { told = localStorage.getItem('ok.evictionTold'); } catch (e) {}
+    if (told) return;
+    try { localStorage.setItem('ok.evictionTold', '1'); } catch (e) {}
+    tell('Saved in this browser. A browser can clear its storage when the disk runs low, '
+         + 'so Export Profile in Options keeps a copy as a file.');
+  }
 
   /* A saved game the player deleted has to go from storage too, or it
      comes back on the next reload. */
@@ -1863,6 +1925,7 @@
       if (already) return true;
       return navigator.storage.persist ? navigator.storage.persist() : false;
     }).then(function (ok) {
+      storageKept = !!ok;
       if (!ok) {
         console.warn('[openkingdoms] storage is best effort; saved games may be evicted');
       }
@@ -2801,7 +2864,332 @@
     importSaves(savesInput.files);
     savesInput.value = '';
   };
-})();
+
+  /* ---- the whole profile, out and in ------------------------------- */
+  /* The browser's portable.ini: Options in the game writes the player's
+     saves, replays, settings, key binds and campaign progress to one zip
+     and reads one back in another browser. The game asks and tells in its
+     own boxes through Module.okProfileSay, and the page does the files.
+     A file is read whole and checked before anything is written, and an
+     import only adds saved games, so a bad file changes nothing. */
+  var PROFILE_MARK = 'openkingdoms-profile.txt';
+  var PROFILE_HEAD = 'OpenKingdoms profile 1';
+  /* Settings that belong to this browser and never travel: who the
+     server knows it as, a match it was in, and where its files are. */
+  var PROFILE_LOCAL = ['DeviceToken', 'RejoinMatch', 'JoinAfterRestart', 'GameDirectory', 'ModSet'];
+  var PROFILE_SAVE = /^saves\/[^\/\\:]+\.(oksave|okreplay)$/i;
+
+  function crc32(b) {
+    var c, crc = 0xffffffff;
+    for (var i = 0; i < b.length; i++) {
+      c = (crc ^ b[i]) & 0xff;
+      for (var k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1;
+      crc = (crc >>> 8) ^ c;
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  /* A zip of [{name, data}] with every file stored as it is: saved games
+     are compressed already. Names are UTF-8. */
+  function zipStore(files) {
+    var enc = new TextEncoder(), parts = [], central = [], at = 0, now = new Date();
+    var dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+    var dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+    function le(n, bytes) {
+      var out = new Uint8Array(bytes);
+      for (var i = 0; i < bytes; i++) { out[i] = n & 0xff; n = Math.floor(n / 256); }
+      return out;
+    }
+    function join(list) {
+      var len = 0, i, o = 0;
+      for (i = 0; i < list.length; i++) len += list[i].length;
+      var out = new Uint8Array(len);
+      for (i = 0; i < list.length; i++) { out.set(list[i], o); o += list[i].length; }
+      return out;
+    }
+    files.forEach(function (f) {
+      var name = enc.encode(f.name), crc = crc32(f.data), size = f.data.length;
+      var common = [le(20, 2), le(0x800, 2), le(0, 2), le(dosTime, 2), le(dosDate, 2),
+                    le(crc, 4), le(size, 4), le(size, 4), le(name.length, 2), le(0, 2)];
+      var local = join([le(0x04034b50, 4)].concat(common, [name]));
+      central.push(join([le(0x02014b50, 4), le(20, 2)].concat(common,
+        [le(0, 2), le(0, 2), le(0, 2), le(0, 4), le(at, 4), name])));
+      parts.push(local, f.data);
+      at += local.length + size;
+    });
+    var dir = join(central);
+    var end = join([le(0x06054b50, 4), le(0, 2), le(0, 2), le(files.length, 2), le(files.length, 2),
+                    le(dir.length, 4), le(at, 4), le(0, 2)]);
+    return join(parts.concat([dir, end]));
+  }
+
+  function optionLines(text) {
+    return String(text || '').split(/\r?\n/).filter(function (l) { return l.indexOf('=') > 0; });
+  }
+  function optionKey(line) { return line.slice(0, line.indexOf('=')).toLowerCase(); }
+  function isLocal(line) {
+    var k = optionKey(line);
+    return PROFILE_LOCAL.some(function (l) { return l.toLowerCase() === k; });
+  }
+
+  /* options.cfg as it leaves: without what belongs to this browser. */
+  function profileOptionsOut(text) {
+    var lines = optionLines(text).filter(function (l) { return !isLocal(l); });
+    return lines.length ? lines.join('\n') + '\n' : '';
+  }
+
+  /* options.cfg as it arrives: the file's settings and this browser's own. */
+  function profileOptionsIn(theirs, ours) {
+    var lines = optionLines(theirs).filter(function (l) { return !isLocal(l); })
+      .concat(optionLines(ours).filter(isLocal));
+    return lines.length ? lines.join('\n') + '\n' : '';
+  }
+
+  /* What an import does, from the names in the zip and what is here:
+     have maps a lower cased save name to its size, and replays counts the
+     replays here and their bytes. {why} for a file that is not a profile.
+     Saved games are only ever added: one already here at the same size is
+     the same game and skipped, another of the same name gets a (2). Only
+     the replays that fit beside the ones here come in, newest first. */
+  function profilePlan(entries, have, replays, keep, budget) {
+    var prefix = '', i, e;
+    var marked = entries.filter(function (x) { return x.name.split('/').pop() === PROFILE_MARK; });
+    if (marked.length !== 1) return { why: 'That file is not an OpenKingdoms profile, so nothing was changed.' };
+    prefix = marked[0].name.slice(0, marked[0].name.length - PROFILE_MARK.length);
+    if (prefix.split('/').length > 2) return { why: 'That file is not an OpenKingdoms profile, so nothing was changed.' };
+    var plan = { mark: marked[0], options: null, keys: null, saves: [], replays: [], same: 0, leftOut: 0 };
+    var taken = {}, incoming = [];
+    for (var n in have) if (Object.prototype.hasOwnProperty.call(have, n)) taken[n] = 1;
+    for (i = 0; i < entries.length; i++) {
+      e = entries[i];
+      if (e === plan.mark || /\/$/.test(e.name)) continue;
+      var rel = e.name.slice(0, prefix.length) === prefix ? e.name.slice(prefix.length) : null;
+      var base = e.name.split('/').pop();
+      if (/^__MACOSX\//.test(e.name) || base.charAt(0) === '.') continue;
+      if (rel === 'options.cfg') plan.options = e;
+      else if (rel === 'keys.cfg') plan.keys = e;
+      else if (rel !== null && PROFILE_SAVE.test(rel) && rel.indexOf('..') < 0) incoming.push({ entry: e, name: rel.slice(6) });
+      else return { why: 'That file holds things a profile does not, so it was left alone and nothing was changed.' };
+    }
+    if (!plan.options) return { why: 'That profile has no settings in it, so it was left alone and nothing was changed.' };
+    var room = Math.max(0, keep - replays.count), bytes = Math.max(0, budget - replays.bytes);
+    incoming.sort(function (a, b) { return a.name < b.name ? 1 : a.name > b.name ? -1 : 0; });
+    incoming.forEach(function (x) {
+      var low = x.name.toLowerCase(), isReplay = /\.okreplay$/i.test(x.name);
+      if (Object.prototype.hasOwnProperty.call(have, low) && have[low] === x.entry.size) { plan.same++; return; }
+      if (isReplay) {
+        if (room <= 0 || x.entry.size > bytes) { plan.leftOut++; return; }
+        room--;
+        bytes -= x.entry.size;
+      }
+      x.to = freeName(taken, x.name);
+      (isReplay ? plan.replays : plan.saves).push(x);
+    });
+    return plan;
+  }
+
+  /* The question the game asks before an import, short enough for its box. */
+  function profileQuestion(plan) {
+    var adds = [];
+    if (plan.saves.length) adds.push(plural(plan.saves.length, 'saved game', 'saved games'));
+    if (plan.replays.length) adds.push(plural(plan.replays.length, 'replay', 'replays'));
+    var text = 'Load this profile? Your settings, key binds and campaign progress become the file\'s.';
+    text += adds.length ? ' ' + adds.join(' and ') + ' are added beside yours, and none of yours are removed.'
+                        : ' No saved games are added, and none of yours are removed.';
+    if (plan.leftOut) text += ' ' + plural(plan.leftOut, 'older replay does', 'older replays do') + ' not fit and stay out.';
+    return text + ' The page reloads after.';
+  }
+
+  function profileSay(text, kind) {
+    Module.okProfileSay = { text: text, ask: kind === 'ask', reload: kind === 'reload' };
+  }
+
+  function readFsFile(FS, rel) {
+    try { return new Uint8Array(FS.readFile(PREFDIR + '/' + rel)); } catch (e) { return null; }
+  }
+
+  /* The saved games and replays: storage holds them all once the mirror
+     has caught up, and a private window has only the game's own copy. */
+  function savedFiles(FS) {
+    return savesDir(false).then(function (dir) {
+      if (!dir) {
+        return prefFiles(FS).filter(function (rel) { return PROFILE_SAVE.test(rel); })
+          .map(function (rel) { return { name: rel, data: readFsFile(FS, rel) }; })
+          .filter(function (f) { return f.data; });
+      }
+      var out = [];
+      return collect(dir.entries(), function (name, h) {
+        if (h.kind === 'file' && PROFILE_SAVE.test(SAVES + '/' + name)) out.push({ name: SAVES + '/' + name, handle: h });
+      }).then(function () {
+        return Promise.all(out.map(function (f) {
+          return f.handle.getFile().then(function (file) { return file.arrayBuffer(); })
+            .then(function (buf) { return { name: f.name, data: new Uint8Array(buf) }; });
+        }));
+      });
+    });
+  }
+
+  function exportProfile() {
+    var FS = Module.FS || window.FS;
+    var flushed = null;
+    try { flushed = Module.syncPrefs ? Module.syncPrefs() : null; } catch (e) {}
+    Promise.resolve(flushed).then(null, function () {}).then(function () {
+      return savedFiles(FS);
+    }).then(function (saves) {
+      var enc = new TextEncoder();
+      var day = new Date().toISOString().slice(0, 10);
+      var opts = readFsFile(FS, 'options.cfg');
+      var files = [{ name: PROFILE_MARK, data: enc.encode(PROFILE_HEAD + '\nmade ' + new Date().toISOString()
+                     + '\nbuild ' + (ownBuild || '') + '\n') }];
+      files.push({ name: 'options.cfg', data: enc.encode(profileOptionsOut(opts ? new TextDecoder().decode(opts) : '')) });
+      var keys = readFsFile(FS, 'keys.cfg');
+      if (keys) files.push({ name: 'keys.cfg', data: keys });
+      files = files.concat(saves);
+      var name = 'openkingdoms-profile-' + day + '.zip';
+      var url = URL.createObjectURL(new Blob([zipStore(files)], { type: 'application/zip' }));
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
+      var games = saves.length;
+      profileSay('Your profile went to your downloads as ' + name + ', with ' + plural(games, 'saved game or replay', 'saved games and replays')
+                 + '. Import Profile in another browser reads it back.');
+    }).catch(function (e) {
+      console.warn('[openkingdoms] the profile could not be written', e);
+      profileSay('The profile could not be written: ' + ((e && e.message) || 'the browser refused') + '.');
+    });
+  }
+
+  var profileInput = document.getElementById('profile-input');
+  var profileWaiting = null;   /* {plan, data} between the question and the answer */
+
+  /* What is here already, for profilePlan. */
+  function savesHere(FS) {
+    return listSaves().then(function (list) {
+      var have = {}, replays = { count: 0, bytes: 0 };
+      function add(name, size) {
+        var low = name.toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(have, low)) return;
+        have[low] = size;
+        if (/\.okreplay$/i.test(name)) { replays.count++; replays.bytes += size; }
+      }
+      list.forEach(function (it) { add(it.name, it.size || 0); });
+      prefFiles(FS).forEach(function (rel) {
+        if (!PROFILE_SAVE.test(rel)) return;
+        var data = readFsFile(FS, rel);
+        if (data) add(rel.slice(SAVES.length + 1), data.length);
+      });
+      return { have: have, replays: replays };
+    });
+  }
+
+  function readProfile(bytes) {
+    var M = window.OKMods, FS = Module.FS || window.FS;
+    if (!M) return Promise.resolve({ why: 'The page could not load its zip reader. Reload it and try again.' });
+    var list = M.listZip(bytes);
+    if (!list) return Promise.resolve({ why: 'That file is not an OpenKingdoms profile, so nothing was changed.' });
+    return savesHere(FS).then(function (here) {
+      var plan = profilePlan(list, here.have, here.replays, REPLAY_KEEP, REPLAY_BUDGET);
+      if (plan.why) return plan;
+      /* Every entry is read and checked before the question is asked. */
+      var want = [plan.mark, plan.options].concat(plan.keys ? [plan.keys] : [],
+        plan.saves.map(function (x) { return x.entry; }), plan.replays.map(function (x) { return x.entry; }));
+      var data = new Map();
+      return Promise.all(want.map(function (e) {
+        return M.readEntry(bytes, e).then(function (d) { data.set(e, d); });
+      })).then(function () {
+        var head = new TextDecoder().decode(data.get(plan.mark)).split(/\r?\n/)[0];
+        if (head !== PROFILE_HEAD) return { why: 'That profile was made by a newer game. Update this one and try again. Nothing was changed.' };
+        plan.data = data;
+        return plan;
+      }, function () {
+        return { why: 'That profile is damaged, so it was left alone and nothing was changed.' };
+      });
+    });
+  }
+
+  function importProfile() {
+    profileInput.value = '';
+    profileInput.click();
+  }
+
+  profileInput.onchange = function () {
+    var file = profileInput.files && profileInput.files[0];
+    profileInput.value = '';
+    if (!file) return;
+    file.arrayBuffer().then(function (buf) { return readProfile(new Uint8Array(buf)); }).then(function (plan) {
+      if (plan.why) { profileSay(plan.why); return; }
+      profileWaiting = plan;
+      profileSay(profileQuestion(plan), 'ask');
+    }).catch(function (e) {
+      console.warn('[openkingdoms] a profile could not be read', e);
+      profileSay('That file could not be read, so nothing was changed.');
+    });
+  };
+
+  /* Into storage and the running game's filesystem both, as the mirror
+     would have put it. */
+  function putPref(dir, FS, rel, bytes) {
+    var write = dir ? handleFor(dir, rel)
+      .then(function (t) { return t.dir.getFileHandle(t.name, { create: true }); })
+      .then(function (h) { return h.createWritable(); })
+      .then(function (w) { return w.write(bytes).then(function () { return w.close(); }); })
+      : Promise.resolve();
+    return write.then(function () {
+      mkdirp(FS, PREFDIR + '/' + SAVES);
+      FS.writeFile(PREFDIR + '/' + rel, bytes);
+      stamp(FS, rel);
+    });
+  }
+
+  function dropPref(dir, FS, rel) {
+    delete synced[rel];
+    try { FS.unlink(PREFDIR + '/' + rel); } catch (e) {}
+    return dir ? dir.removeEntry(rel).catch(function () {}) : Promise.resolve();
+  }
+
+  Module.okProfileAnswer = function (yes) {
+    var plan = profileWaiting;
+    profileWaiting = null;
+    if (!yes || !plan) return;
+    var FS = Module.FS || window.FS;
+    var added = 0;
+    prefsDir(true).then(function (dir) {
+      var games = plan.saves.concat(plan.replays);
+      var i = 0;
+      function next() {
+        if (i >= games.length) return;
+        var x = games[i++];
+        return putPref(dir, FS, SAVES + '/' + x.to, plan.data.get(x.entry)).then(function () {
+          delete restoredSaves[x.to];
+          added++;
+          return next();
+        });
+      }
+      return Promise.resolve(next()).then(function () {
+        var dec = new TextDecoder(), enc = new TextEncoder();
+        var ours = readFsFile(FS, 'options.cfg');
+        var merged = profileOptionsIn(dec.decode(plan.data.get(plan.options)), ours ? dec.decode(ours) : '');
+        var keys = plan.keys ? putPref(dir, FS, 'keys.cfg', plan.data.get(plan.keys)) : dropPref(dir, FS, 'keys.cfg');
+        return keys.then(function () { return putPref(dir, FS, 'options.cfg', enc.encode(merged)); });
+      });
+    }).then(function () {
+      profileSay('Your profile is in. The game reloads now to use it.', 'reload');
+    }, function (e) {
+      console.warn('[openkingdoms] a profile could not be stored', e);
+      profileSay('The browser would not store all of it. ' + plural(added, 'saved game was', 'saved games were')
+                 + ' added and your settings were left as they were, unless the last step got through. Free some space and try again.');
+    });
+  };
+
+  Module.okProfile = function (what) {
+    if (what === 'export') exportProfile();
+    else if (what === 'import') importProfile();
+  };
+
 </script>
 {{{ SCRIPT }}}
 </body>
