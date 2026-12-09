@@ -57,8 +57,10 @@ async function boot(page, log, url) {
 
 /* ── the whole profile ─────────────────────────────────────────────── */
 
+/* verbose: the page mutes the engine's log after 300 lines, and the line
+ * a load writes comes later than that. */
 function withArgs(args) {
-  return URL_BASE + (URL_BASE.indexOf('?') < 0 ? '?' : '&') + 'args=' + encodeURIComponent(args);
+  return URL_BASE + (URL_BASE.indexOf('?') < 0 ? '?' : '&') + 'verbose&args=' + encodeURIComponent(args);
 }
 /* A point on the 640x480 menu, pressed the way the menu reads a press. */
 async function menuClick(page, mx, my) {

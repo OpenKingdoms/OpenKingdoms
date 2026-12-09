@@ -1788,18 +1788,8 @@
      export. Left undefined when there is no origin private storage,
      which is the private window case: the write still lands in memory
      and the session works. */
-  /* One copy at a time. Two at once each judged what had been deleted
-     from what it saw when it began, so one that began before a save
-     could take that save back out of storage. */
-  var syncChain = Promise.resolve();
   var mirrorDead = false;     /* no storage to copy to: a private window */
-  function serial(fn) {
-    syncChain = syncChain.then(fn, fn).then(null, function () {});
-    return syncChain;
-  }
-  Module.syncPrefs = function (opts) {
-    return serial(function () { return copyOut(opts || {}); });
-  };
+  Module.syncPrefs = function (opts) { return copyOut(opts || {}); };
 
   /* A replay still being recorded is held back when asked, since half
      of one is not a replay anyone can watch. */
@@ -1809,11 +1799,15 @@
     var live = {};
     var wrote = 0, wroteSave = 0;
     for (var k = 0; k < rels.length; k++) live[rels[k]] = 1;
+    /* Only what had been copied out when this began can have been
+       deleted since: a copy that began before a save, a restore or an
+       import must not take the newcomer for a deleted file. */
+    var known = Object.keys(synced);
     return prefsDir(true).then(function (dir) {
       if (!dir) { mirrorDead = true; return; }
       var i = 0;
       function next() {
-        if (i >= rels.length) return dropDeleted(dir, live);
+        if (i >= rels.length) return dropDeleted(dir, live, known);
         var rel = rels[i++];
         var now = stampOf(FS, rel);
         if (now === null) return next();
@@ -1895,11 +1889,10 @@
 
   /* A saved game the player deleted has to go from storage too, or it
      comes back on the next reload. */
-  function dropDeleted(dir, live) {
-    var gone = [];
-    for (var rel in synced) {
-      if (Object.prototype.hasOwnProperty.call(synced, rel) && !live[rel]) gone.push(rel);
-    }
+  function dropDeleted(dir, live, known) {
+    var gone = known.filter(function (rel) {
+      return Object.prototype.hasOwnProperty.call(synced, rel) && !live[rel];
+    });
     var i = 0;
     function next() {
       if (i >= gone.length) return;
@@ -3198,9 +3191,7 @@
     if (!plan) { profileSay('Nothing was changed.'); return; }
     var FS = Module.FS || window.FS;
     var added = 0;
-    /* In line with the mirror, which would otherwise judge these new
-       files deleted by what it saw before they came. */
-    serial(function () { return savesHere(FS).then(function (here) {
+    savesHere(FS).then(function (here) {
       /* A game saved since the question was asked keeps its name. */
       var taken = {};
       for (var n in here.have) if (Object.prototype.hasOwnProperty.call(here.have, n)) taken[n] = 1;
@@ -3234,7 +3225,7 @@
       console.warn('[openkingdoms] a profile could not be stored', e);
       profileSay('The browser would not store all of it. ' + plural(added, 'saved game was', 'saved games were')
                  + ' added and your settings were left as they were, unless the last step got through. Free some space and try again.');
-    }); });
+    });
   };
 
   /* Safari opens a file chooser only inside the browser's own event for
