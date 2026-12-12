@@ -651,6 +651,19 @@ static void InGame_EvaluateMissionObjectives(GameWorld *world) {
         snapshots[i].carried = u->alive == UNIT_ALIVE_TRANSPORTED;
         snapshots[i].mobile = (def && def->max_velocity > 0.0f) ? 1 : 0;
         snapshots[i].commander = unit_is_commander_def(def);
+        snapshots[i].frame = u->under_construction ? 1 : 0;
+        snapshots[i].held = !MissionOrders_Selectable(i);
+        snapshots[i].wall = (def && def->is_feature) ? 1 : 0;
+    }
+
+    /* Neither list is read before the player has had a unit that is no
+     * wall (legacy:239932, legacy:239975). */
+    int had_unit = 0;
+    for (int i = 0; i < unit_count && !had_unit; i++)
+        had_unit = snapshots[i].player == 1 && !snapshots[i].wall;
+    if (!had_unit) {
+        free(snapshots);
+        return;
     }
 
     uint8_t held[TAK_MISSION_MAX_CONDITIONS];

@@ -64,6 +64,10 @@ int  MissionOrders_Running(int handle);
 /* 1 while an order list keeps the unit from the computer player: from
  * the list's first order to its end, or to its `s` (legacy:228755-228765). */
 int  MissionOrders_Holds(int handle);
+/* 0 while an order list keeps the unit out of the player's hand: from
+ * the list's start to its first `s` or its end, or for good after a
+ * patrol, a `d` or an attack on a place (legacy:228749-228765, legacy:8911). */
+int  MissionOrders_Selectable(int handle);
 /* Orders the lists have finished since Begin, for tests and probes. */
 int  MissionOrders_DebugDone(void);
 

@@ -120,6 +120,12 @@ seats by number.
 The victory conditions that count losses read the second seat alone,
 the one `Player2` names. `KillEnemyCommander` (legacy:240270) reads
 that seat, and `DestroyAllUnits` (legacy:239280) reads its unit count.
+That count rises for every unit the seat is given, walls and frames
+included (legacy:226969-226970), and falls when one's record ends
+(legacy:227378), so the win comes when it reaches nought, whether or
+not any unit of the seat is left to look at. A fort's walls hold it
+off until the last is razed, as in `takmission17_mt`, where the
+Lieges ring the keep with more than a hundred.
 `KillAllMobileUnits` (legacy:240354-240377) and `KillAllOfType`
 (legacy:240545-240568) test a unit's owner byte for that seat, number
 1 counted from nought, and walk its list, and `KillUnitType`
@@ -132,8 +138,13 @@ The conditions about the player's own units read the first seat:
 `MoveUnitToRadius` (legacy:240671), `UnitTypePassesX` and
 `UnitTypePassesZ` (legacy:240795-240822), `BuildUnitType`,
 `CommanderKilled` (legacy:240884) and `AllUnitsKilled`
-(legacy:240923-240965). `AllUnitsKilledOfType` walks the first two
-seats together (legacy:241056-241100), and `UnitTypeKilled` counts
+(legacy:240923-240965). `AllUnitsKilled` counts only a finished unit
+on the map, no wall, that the player may select. A frame, a unit aboard
+a transport, a wall and a unit an order list holds out of the player's
+hand leave the mission lost. Neither list is read before the player has
+had a unit that is no wall (legacy:239932, legacy:239975).
+`AllUnitsKilledOfType` walks the first two seats together
+(legacy:241056-241100), and `UnitTypeKilled` counts
 deaths on any seat (legacy:240997-241006). Both hear of a death when
 the unit's record ends (legacy:227286), whether it was killed,
 captured or removed, and the count goes into the save, so
