@@ -41,6 +41,7 @@
 #include "tak_world.h"
 #include "tak_util.h"
 #include "tak_palette.h"
+#include "tak_paths.h"
 
 #include <SDL.h>
 #include <math.h>
@@ -2055,12 +2056,32 @@ TEST(a_model_in_the_game_folder_is_found_without_a_data_folder) {
     /* And nothing is invented for a name with no model anywhere. */
     ASSERT(ModelStore_Get("no_such_object_at_all", 0) == NULL);
 
+    /* A model shipped beside the binary is drawn where the player has
+     * none, and the player's own wins where both have one. */
+    probe_mkdir("gltf_ship");
+    probe_mkdir("gltf_ship/models3d");
+    int wrote = write_probe_glb_named("gltf_ship/models3d/aralode.glb", "shipped") == 0 &&
+                write_probe_glb_named("gltf_ship/models3d/tarlode.glb", "shipped") == 0;
+    ASSERT(wrote);
+    Paths_SetExeDir("gltf_ship/");
+    ModelStore_Clear();
+    const GpuModel *own = ModelStore_Get("ARALODE", 0);
+    const GpuModel *ship = ModelStore_Get("TARLODE", 0);
+    int own_is_theirs = own && strcmp(own->mesh->nodes[0].name, "spire") == 0;
+    int ship_is_ours = ship && ship->from_gltf && strcmp(ship->mesh->nodes[0].name, "shipped") == 0;
+    Paths_SetExeDir(NULL);
+    ASSERT(own_is_theirs);
+    ASSERT(ship_is_ours);
+    printf("(and one shipped beside the game) ");
+
     ModelStore_Clear();
     GL3D_Shutdown();
     teardown_platform(&platform);
     VFS_Shutdown();
     remove("gltf_game/models3d/aralode.glb");
     remove("gltf_game/boneyards2.hpi");
+    remove("gltf_ship/models3d/aralode.glb");
+    remove("gltf_ship/models3d/tarlode.glb");
 }
 
 /* The classic view has no camera to turn: an armed building stays at

@@ -192,6 +192,8 @@ jobs:
           cp .github/release/THIRD-PARTY.txt "$stage/"
           cp docs/ASSETS.md "$stage/ASSETS.md"
           cp .github/release/HOW-TO-RUN.txt "$stage/"
+          # Players' models for the 3D view, read below the player's own.
+          if [ -d models3d ]; then cp -r models3d "$stage/"; fi
           cd stage
           7z a -tzip "../openkingdoms-${{ needs.version.outputs.version }}-${{ matrix.slug }}.zip" OpenKingdoms
 
@@ -213,6 +215,8 @@ jobs:
           cp .github/release/THIRD-PARTY.txt "$stage/"
           cp docs/ASSETS.md "$stage/ASSETS.md"
           cp .github/release/HOW-TO-RUN.txt "$stage/"
+          # Players' models for the 3D view, read below the player's own.
+          if [ -d models3d ]; then cp -r models3d "$stage/"; fi
           tar -C stage -czf "openkingdoms-${{ needs.version.outputs.version }}-${{ matrix.slug }}.tar.gz" OpenKingdoms
 
       - name: Package (macOS)
@@ -255,6 +259,8 @@ jobs:
           cp .github/release/THIRD-PARTY.txt "$stage/"
           cp docs/ASSETS.md "$stage/ASSETS.md"
           cp .github/release/HOW-TO-RUN.txt "$stage/"
+          # Players' models for the 3D view, read below the player's own.
+          if [ -d models3d ]; then cp -r models3d "$stage/"; fi
           tar -C stage -czf "openkingdoms-${{ needs.version.outputs.version }}-${{ matrix.slug }}.tar.gz" OpenKingdoms
 
       # The build machine has every library the build needed, so

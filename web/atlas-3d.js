@@ -50,7 +50,9 @@
 
   /* A model is {groups: [{pos, nrm, uv, col, tex, emTex, color, emissive,
      cutoff, nearest, repeat, name}], min, max}: triangle soup in world
-     pixels, y up, the front toward +z. */
+     pixels, y up, in the game's own frame, where the classic camera looks
+     from +z. A glTF is in it as authored. A 3DO faces -z in its file and
+     the game draws it through a mirror, so it comes in turned round. */
 
   function bounds(groups) {
     var min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
@@ -77,8 +79,8 @@
     return n;
   }
 
-  /* A 3DO as atlas_dec.c bakes it: a group a texture, flat faces coloured
-   from the palette. */
+  /* A 3DO as atlas_dec.c bakes it, z turned round into the game's frame:
+   a group a texture, flat faces coloured from the palette. */
   function from3do(d, textures, palette) {
     var by = {}, order = [];
     for (var t = 0; t < d.tris; t++) {
@@ -93,6 +95,7 @@
       var pos = new Float32Array(n * 9), uv = new Float32Array(n * 6), col = key ? null : new Float32Array(n * 9);
       tris.forEach(function (t, i) {
         pos.set(d.pos.subarray(t * 9, t * 9 + 9), i * 9);
+        pos[i * 9 + 2] = -pos[i * 9 + 2]; pos[i * 9 + 5] = -pos[i * 9 + 5]; pos[i * 9 + 8] = -pos[i * 9 + 8];
         uv.set(d.uv.subarray(t * 6, t * 6 + 6), i * 6);
         if (col) {
           var w = palette ? palette[d.col[t]] : 0xFFB0B0B0;
@@ -149,6 +152,129 @@
 
   function transformPoint(m, x, y, z) {
     return [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]];
+  }
+
+  /* The roots as gltf.c takes them: the scene's when the file names one,
+     else every node no other node claims. */
+  function sceneRoots(j) {
+    var scene = typeof j.scene === 'number' ? (j.scenes || [])[j.scene] : null;
+    if (scene && scene.nodes) return scene.nodes;
+    var kids = {};
+    (j.nodes || []).forEach(function (n) { (n.children || []).forEach(function (c) { kids[c] = 1; }); });
+    return (j.nodes || []).map(function (n, i) { return i; }).filter(function (i) { return !kids[i]; });
+  }
+
+  /* What a glTF binary draws, in its own units with every node's
+     transform applied, and what the engine counts in it (gltf.c,
+     model_gltf.c): {min, max, rise: [lo, hi], tris, verts, nodes, prims,
+     materials, images}, or null when it is not one. rise is the reach of
+     y / 2 - z, how far up the screen the classic camera draws each point. */
+  function measureGlb(bytes) {
+    var parsed = readGlb(bytes);
+    if (!parsed) return null;
+    var j = parsed.json, bin = parsed.bin || new Uint8Array(0);
+    var out = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity], rise: [Infinity, -Infinity],
+                tris: 0, verts: 0, nodes: (j.nodes || []).length, prims: 0,
+                materials: (j.materials || []).length, images: (j.images || []).length };
+    function add(p) {
+      for (var a = 0; a < 3; a++) {
+        if (p[a] < out.min[a]) out.min[a] = p[a];
+        if (p[a] > out.max[a]) out.max[a] = p[a];
+      }
+      var r = p[1] / 2 - p[2];
+      if (r < out.rise[0]) out.rise[0] = r;
+      if (r > out.rise[1]) out.rise[1] = r;
+    }
+    var seen = {};
+    function visit(ni, parent) {
+      var node = (j.nodes || [])[ni];
+      if (!node || seen[ni]) return;
+      seen[ni] = 1;
+      var world = mul(parent, node.matrix ? new Float32Array(node.matrix)
+        : trs(node.translation || [0, 0, 0], node.rotation || [0, 0, 0, 1], node.scale || [1, 1, 1]));
+      var mesh = node.mesh !== undefined && (j.meshes || [])[node.mesh];
+      (mesh && mesh.primitives || []).forEach(function (p) {
+        var at = (p.attributes || {}).POSITION, acc = (j.accessors || [])[at];
+        if ((p.mode === undefined ? 4 : p.mode) !== 4 || !acc) return;
+        out.prims++;
+        out.verts += acc.count | 0;
+        var ia = p.indices !== undefined ? (j.accessors || [])[p.indices] : null;
+        out.tris += Math.floor(((ia || acc).count | 0) / 3);
+        var P = null;
+        try { if (acc.bufferView !== undefined && (j.bufferViews || [])[acc.bufferView]) P = accessorData(j, bin, at); } catch (e) { P = null; }
+        if (P) {
+          for (var i = 0; i + 2 < P.length; i += 3) add(transformPoint(world, P[i], P[i + 1], P[i + 2]));
+        } else if (acc.min && acc.max) {
+          /* No readable vertices: the corners of the box the file claims. */
+          for (var k = 0; k < 8; k++) add(transformPoint(world, (k & 1 ? acc.max : acc.min)[0], (k & 2 ? acc.max : acc.min)[1], (k & 4 ? acc.max : acc.min)[2]));
+        }
+      });
+      (node.children || []).forEach(function (c) { visit(c, world); });
+    }
+    sceneRoots(j).forEach(function (n) { visit(n, ident()); });
+    if (out.min[0] === Infinity) { out.min = [0, 0, 0]; out.max = [0, 0, 0]; out.rise = [0, 0]; out.empty = true; }
+    out.json = j;
+    return out;
+  }
+
+  /* How the classic camera draws a model: across and up the screen, in
+     world pixels at the game's zoom. It looks north from +z, and a point
+     at height y draws y / 2 up the screen (legacy:197689), so up is
+     y / 2 - z. A picture with see-through texels counts only the texels
+     the alpha cut keeps. {w, h, left, right, bottom, top}. */
+  function classicBox(model) {
+    var x0 = Infinity, x1 = -Infinity, u0 = Infinity, u1 = -Infinity;
+    function put(x, y, z) {
+      var up = y / 2 - z;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (up < u0) u0 = up;
+      if (up > u1) u1 = up;
+    }
+    (model && model.groups || []).forEach(function (g) {
+      var t = g.tex, cut = g.cutoff || 0;
+      var see = t && t.rgba && g.uv && cut > 0 && hasClear(t, cut);
+      for (var i = 0; i + 8 < g.pos.length; i += 9) {
+        if (!see) { for (var k = 0; k < 9; k += 3) put(g.pos[i + k], g.pos[i + k + 1], g.pos[i + k + 2]); continue; }
+        texels(g, i, t, cut, put);
+      }
+    });
+    if (x0 === Infinity) return { w: 0, h: 0, left: 0, right: 0, bottom: 0, top: 0 };
+    return { w: x1 - x0, h: u1 - u0, left: x0, right: x1, bottom: u0, top: u1 };
+  }
+
+  function hasClear(t, cut) {
+    if (t._clear !== undefined) return t._clear;
+    var a = t.rgba, lim = cut * 255;
+    for (var i = 3; i < a.length; i += 4) if (a[i] < lim) return (t._clear = true);
+    return (t._clear = false);
+  }
+
+  /* The kept texels of one textured triangle, each as its four corners
+     on the triangle's plane. */
+  function texels(g, i, t, cut, put) {
+    var ti = i / 3 * 2, uv = g.uv, P = g.pos, lim = cut * 255;
+    var ua = uv[ti], va = uv[ti + 1], ub = uv[ti + 2], vb = uv[ti + 3], uc = uv[ti + 4], vc = uv[ti + 5];
+    var det = (vb - vc) * (ua - uc) + (uc - ub) * (va - vc);
+    if (Math.abs(det) < 1e-12) return;
+    var cx0 = Math.max(0, Math.floor(Math.min(ua, ub, uc) * t.w)), cx1 = Math.min(t.w - 1, Math.ceil(Math.max(ua, ub, uc) * t.w));
+    var cy0 = Math.max(0, Math.floor(Math.min(va, vb, vc) * t.h)), cy1 = Math.min(t.h - 1, Math.ceil(Math.max(va, vb, vc) * t.h));
+    for (var y = cy0; y <= cy1; y++)
+      for (var x = cx0; x <= cx1; x++) {
+        if (t.rgba[(y * t.w + x) * 4 + 3] < lim) continue;
+        var u = (x + 0.5) / t.w, v = (y + 0.5) / t.h;
+        var l1 = ((vb - vc) * (u - uc) + (uc - ub) * (v - vc)) / det;
+        var l2 = ((vc - va) * (u - uc) + (ua - uc) * (v - vc)) / det;
+        var l3 = 1 - l1 - l2;
+        if (l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6) continue;
+        for (var k = 0; k < 4; k++) {
+          var cu = (x + (k & 1)) / t.w, cv = (y + (k >> 1)) / t.h;
+          var m1 = ((vb - vc) * (cu - uc) + (uc - ub) * (cv - vc)) / det;
+          var m2 = ((vc - va) * (cu - uc) + (ua - uc) * (cv - vc)) / det;
+          var m3 = 1 - m1 - m2;
+          put(m1 * P[i] + m2 * P[i + 3] + m3 * P[i + 6], m1 * P[i + 1] + m2 * P[i + 4] + m3 * P[i + 7], m1 * P[i + 2] + m2 * P[i + 5] + m3 * P[i + 8]);
+        }
+      }
   }
 
   /* A glTF binary as a model in world pixels (opts.scale), its pictures
@@ -234,9 +360,7 @@
         }
         (node.children || []).forEach(function (c) { visit(c, world); });
       }
-      var scene = (j.scenes || [])[j.scene || 0];
-      var roots = scene ? scene.nodes : j.nodes.map(function (n, i) { return i; });
-      roots.forEach(function (n) { visit(n, root); });
+      sceneRoots(j).forEach(function (n) { visit(n, root); });
       var b = bounds(groups);
       return { groups: groups, min: b.min, max: b.max, json: j };
     });
@@ -322,6 +446,34 @@
         if (a > best.a) best = { yaw: y, pitch: p, a: a };
       });
     return base >= best.a * 0.35 ? { yaw: yaw, pitch: pitch } : { yaw: best.yaw, pitch: best.pitch };
+  }
+
+  /* The classic camera over models side by side, each at its own origin
+     in a viewport vw by h: x across and y / 2 - z up the screen as the
+     game draws them (legacy:197689), so every model shows at one scale.
+     Nearer the camera is up and toward +z. {vp, eye, scale}. */
+  function classicView(models, vw, h, view) {
+    var x = 1, u0 = Infinity, u1 = -Infinity, d0 = Infinity, d1 = -Infinity;
+    (models || []).forEach(function (m) {
+      if (!m) return;
+      for (var k = 0; k < 8; k++) {
+        var px = k & 1 ? m.max[0] : m.min[0], py = k & 2 ? m.max[1] : m.min[1], pz = k & 4 ? m.max[2] : m.min[2];
+        var up = py / 2 - pz, d = 2 * py + pz;
+        x = Math.max(x, Math.abs(px));
+        u0 = Math.min(u0, up); u1 = Math.max(u1, up);
+        d0 = Math.min(d0, d); d1 = Math.max(d1, d);
+      }
+    });
+    if (u0 === Infinity) { u0 = -1; u1 = 1; d0 = -1; d1 = 1; }
+    view = view || {};
+    var zoom = view.zoom || 1;
+    /* World pixels to device pixels, with a margin round the tallest. */
+    var scale = Math.min(vw / (2 * x + 16), h / (u1 - u0 + 16)) * zoom;
+    var cy = (u0 + u1) / 2 - (view.panY || 0) * (u1 - u0) / 2, cx = -(view.panX || 0) * x;
+    var sx = 2 * scale / vw, sy = 2 * scale / h, half = (d1 - d0) / 2 + 1, kz = 0.9 / half, dm = (d0 + d1) / 2;
+    var vp = new Float32Array([sx, 0, 0, 0, 0, 0.5 * sy, -2 * kz, 0, 0, -sy, -kz, 0, -cx * sx, -cy * sy, dm * kz, 1]);
+    var dir = norm3([0, 2, 1]);
+    return { vp: vp, eye: [cx + dir[0] * 1e4, cy + dir[1] * 1e4, dir[2] * 1e4], scale: scale };
   }
 
   /* ── the renderer ───────────────────────────────────────────────────── */
@@ -445,6 +597,17 @@
       return (gridCache[cells] = { b: b, n: pts.length / 3 });
     }
 
+    var feet = {};
+    /* The footprint, cells across and deep, round the origin on the ground. */
+    function footprintBuffer(fp) {
+      var k = fp[0] + 'x' + fp[1];
+      if (feet[k]) return feet[k];
+      var x = fp[0] * 8, z = fp[1] * 8, b = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-x, 0.05, -z, x, 0.05, -z, x, 0.05, z, -x, 0.05, z]), gl.STATIC_DRAW);
+      return (feet[k] = b);
+    }
+
     var view = { yaw: -0.4, pitch: 0.55, zoom: 1, panX: 0, panY: 0 };
 
     /* Draws models side by side, one viewport each, under one camera so
@@ -478,6 +641,11 @@
       var at = [center[0] - pan[0], center[1] - pan[1], center[2] - pan[2]];
       eye = [eye[0] - pan[0], eye[1] - pan[1], eye[2] - pan[2]];
       var vp = mul(perspective(fov, aspect, Math.max(0.5, dist - radius * 4), dist + radius * 4), lookAt(eye, at, [0, 1, 0]));
+      if (o.classic) {
+        var cv = classicView(models, vw, H, view);
+        vp = cv.vp;
+        eye = cv.eye;
+      }
       var L = norm3([-0.45, 0.8, 0.55]);
       gl.enable(gl.DEPTH_TEST);
       gl.disable(gl.CULL_FACE);
@@ -494,6 +662,15 @@
           for (var a = 1; a < 4; a++) gl.disableVertexAttribArray(a);
           attrib(0, gr.b, 3);
           gl.drawArrays(gl.LINES, 0, gr.n);
+        }
+        if (o.footprint) {
+          gl.useProgram(line.p);
+          gl.uniformMatrix4fv(line.u.uMvp, false, vp);
+          var fc = o.footprintColor || [0.79, 0.64, 0.29, 1];
+          gl.uniform4f(line.u.uColor, fc[0], fc[1], fc[2], 1);
+          for (var f = 1; f < 4; f++) gl.disableVertexAttribArray(f);
+          attrib(0, footprintBuffer(o.footprint), 3);
+          gl.drawArrays(gl.LINE_LOOP, 0, 4);
         }
         gl.useProgram(main.p);
         gl.uniformMatrix4fv(main.u.uMvp, false, vp);
@@ -550,6 +727,9 @@
     from3do: from3do,
     fromGlb: fromGlb,
     readGlb: readGlb,
+    measureGlb: measureGlb,
+    classicBox: classicBox,
+    classicView: classicView,
     planeModel: planeModel,
     paintPicture: paintPicture,
     flatNormals: flatNormals,

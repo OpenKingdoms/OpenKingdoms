@@ -15,7 +15,7 @@
   'use strict';
 
   /* Bumped when an index entry changes shape, so a stored index is rebuilt. */
-  var INDEX_VERSION = 1;
+  var INDEX_VERSION = 2;
   var SOD = 'stars-of-darien';
   var SOD_REPO = 'OpenKingdoms/Stars-of-Darien';
   var ENGINE_REPO = 'OpenKingdoms/OpenKingdoms';
@@ -199,7 +199,11 @@
     return top;
   }
 
-  /* A unit's names from its FBI: {unit, object, name, side, desc}, or null. */
+  /* Cells a footprint key gives, 0 when it gives none. */
+  function cells(v) { var n = parseInt(v, 10); return n > 0 && n < 256 ? n : 0; }
+
+  /* A unit's names from its FBI: {unit, object, name, side, desc, fx, fz},
+     fx and fz its footprint in cells, or null. */
   function unitFromFbi(text) {
     var secs = parseTdf(text);
     for (var i = 0; i < secs.length; i++) {
@@ -207,18 +211,56 @@
       var k = secs[i].keys;
       if (!k.unitname && !k.objectname) return null;
       return { unit: k.unitname || '', object: k.objectname || k.unitname || '', name: k.name || '',
-               side: k.side || '', desc: k.description || '' };
+               side: k.side || '', desc: k.description || '', fx: cells(k.footprintx), fz: cells(k.footprintz) };
     }
     return null;
   }
 
-  /* The features a feature TDF defines: [{name, file, seq, object, world, desc}]. */
+  /* The features a feature TDF defines: [{name, file, seq, object, world,
+     desc, fx, fz}]. */
   function featuresFromTdf(text) {
     return parseTdf(text).filter(function (s) { return s.name; }).map(function (s) {
       var k = s.keys;
       return { name: s.name, file: k.filename || '', seq: k.seqname || '', object: k.object || '',
-               world: k.world || '', desc: k.description || '' };
+               world: k.world || '', desc: k.description || '', fx: cells(k.footprintx), fz: cells(k.footprintz) };
     }).filter(function (f) { return f.seq || f.object; });
+  }
+
+  /* ── sizes ────────────────────────────────────────────────────────── */
+
+  /* A map cell is 16 world pixels. The engine reads a glTF unit as one
+     pixel (docs/CUSTOM_MODELS.md), Stars of Darien as one cell. */
+  var CELL = 16;
+
+  /* The tak_scale a glTF carries, read as gltf.c reads it: the root's
+     extras, else the first node's with one, used when above 0 and under
+     a million. 1 when there is none. */
+  function takScale(json) {
+    function num(x) { var v = x && x.tak_scale; return typeof v === 'number' && v > -1e30 && v < 1e30 ? v : 0; }
+    var j = json || {}, nodes = j.nodes || [], s = num(j.extras);
+    for (var i = 0; s <= 0 && i < nodes.length && i < 128; i++) s = num(nodes[i] && nodes[i].extras);
+    return s > 0 && s < 1e6 ? s : 1;
+  }
+
+  /* The scale that makes a length of mine (in the file's units) match
+     one of the original's (in world pixels): tak_scale for the engine,
+     and the factor for Stars of Darien, which reads a unit as a cell. */
+  function matchScale(originalPx, mine) {
+    if (!(originalPx > 0) || !(mine > 0)) return null;
+    return { engine: originalPx / mine, sod: originalPx / CELL / mine };
+  }
+
+  /* A footprint as the atlas shows it, or '' when there is none. */
+  function footprintText(fx, fz) {
+    if (!(fx > 0) || !(fz > 0)) return '';
+    return fx + ' × ' + fz + ' cells (' + fx * CELL + ' × ' + fz * CELL + ' px)';
+  }
+
+  /* Lengths in pixels as the atlas shows them, with the same in cells. */
+  function lengthsText(px) {
+    function r(v) { return v >= 100 ? String(Math.round(v)) : String(Math.round(v * 10) / 10); }
+    function c(v) { return String(Math.round(v / CELL * 100) / 100); }
+    return px.map(r).join(' × ') + ' px (' + px.map(c).join(' × ') + ' cells)';
   }
 
   /* ── picture headers ──────────────────────────────────────────────── */
@@ -608,7 +650,7 @@
     var units = names.units || [], features = names.features || [];
     if (e.k === '3do') {
       var obj = lower(e.name);
-      out.engine.push({ path: 'models3d/' + obj + '.glb', note: 'A glTF binary in your game folder, drawn in the 3D view. One unit is one world pixel.' });
+      out.engine.push({ path: 'models3d/' + obj + '.glb', note: 'A glTF binary in your game folder, drawn in the 3D view. One unit is one world pixel, so a model made for Stars of Darien, a unit a cell, needs tak_scale 16.' });
       out.engine.push({ path: 'objects3d/' + obj + '.3do', note: 'A 3DO in your game folder replaces the shipped one in both views, outside multiplayer.' });
       if (units.length) {
         var u = units[0].unit.toUpperCase();
@@ -855,6 +897,11 @@
     parseTdf: parseTdf,
     unitFromFbi: unitFromFbi,
     featuresFromTdf: featuresFromTdf,
+    CELL: CELL,
+    takScale: takScale,
+    matchScale: matchScale,
+    footprintText: footprintText,
+    lengthsText: lengthsText,
     imageSize: imageSize,
     parseGafInfo: parseGafInfo,
     gafEntries: gafEntries,

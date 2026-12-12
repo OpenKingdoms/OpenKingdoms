@@ -470,6 +470,11 @@ void Paths_SetExeDir(const char *dir) {
     forget_resolved();
 }
 
+void Paths_ExeDir(char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    exe_dir(out, cap);
+}
+
 const char *Paths_SaveDir(void) {
     if (s_save[0]) return s_save;
     const char *pref = Paths_PrefDir();

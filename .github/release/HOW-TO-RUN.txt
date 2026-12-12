@@ -98,6 +98,11 @@ shipped one in both views, which is how a model mod for the original
 game arrives. docs/CUSTOM_MODELS.md in the source tree says what a
 model should hold.
 
+The models3d folder beside OpenKingdoms holds models that players
+made and gave to the project. The 3D view draws them where your own
+folder has none. docs/CUSTOM_MODELS.md in the source, at
+https://github.com/OpenKingdoms/OpenKingdoms, credits their makers.
+
 
 Multiplayer
 -----------

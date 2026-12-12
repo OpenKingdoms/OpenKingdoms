@@ -137,6 +137,11 @@ jobs:
             exit 1
           fi
 
+      # Models that ship for the 3D view are the engine's to read and a
+      # contributor's to credit. docs/CUSTOM_MODELS.md has the rules.
+      - name: Check the models that ship
+        run: node scripts/check-models.js
+
       - name: Reject oversized files
         run: |
           fail=0

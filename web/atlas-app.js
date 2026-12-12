@@ -7,7 +7,8 @@
 (function () {
   'use strict';
   var A = window.OKAtlas, G = window.OKAtlas3D;
-  var THUMB_V = 1;
+  /* 2: a 3DO is drawn in the game's frame and shows its front. */
+  var THUMB_V = 2;
   var STORE = 'game';
   var CONTRIB_SOD = 'https://github.com/' + A.SOD_REPO + '/blob/main/docs/CONTRIBUTING-MODELS.md';
   var CUSTOM_MODELS = 'https://github.com/' + A.ENGINE_REPO + '/blob/main/docs/CUSTOM_MODELS.md';
@@ -116,6 +117,10 @@
       });
     },
     putMany: function (s, pairs) { return req(s, 'readwrite', function (o) { pairs.forEach(function (p) { o.put(p[1], p[0]); }); }); },
+    /* Everything not under prefix, such as an older version's thumbnails. */
+    delOutside: function (s, prefix) {
+      return req(s, 'readwrite', function (o) { o.delete(IDBKeyRange.upperBound(prefix, true)); o.delete(IDBKeyRange.lowerBound(prefix + '\uffff', true)); });
+    },
     delPrefix: function (s, prefix) { return req(s, 'readwrite', function (o) { o.delete(IDBKeyRange.bound(prefix, prefix + '￿')); }); },
     clear: function (s) { return req(s, 'readwrite', function (o) { o.clear(); }); }
   };
@@ -857,7 +862,7 @@
       e.thumbing = true;
       (function (e) {
         fetchRemaster(e).then(function (bytes) {
-          return G.fromGlb(bytes, { scale: 16, image: decodeImage, paint: S.live.size ? paintFor : null });
+          return G.fromGlb(bytes, { scale: A.CELL, image: decodeImage, paint: S.live.size ? paintFor : null });
         }).then(function (m) { remasterThumb(e, m); }, function () { idleThumb(e.id); })
           .then(function () { sodBusy--; e.thumbing = false; sodNext(); });
       })(e);
@@ -974,9 +979,10 @@
     V.colour = 0;
     V.fit = true;
     V.px = V.py = 0;
-    if (V.r) { V.r.release(V.model); V.r.release(V.pair && V.pair[1]); }
+    if (V.r) { V.r.release(V.model); V.r.release(V.pair && V.pair[1]); V.r.release(V.mineModel); }
     V.model = null;
     V.pair = null;
+    V.mineModel = null;
     msg('');
     $('frames').hidden = true;
     $('vlabels').hidden = true;
@@ -987,10 +993,9 @@
       if (!live) { showMode(); msg('Load your game folder to see this picture.'); return; }
       loadFrame(0, token).then(function () { if (token === V.token) { showMode(); framesBar(); } });
     } else {
-      var modes = [['3d', 'Model']];
-      if (e.rm || (e.pkg === A.SOD && e.orig && e.orig.length)) modes.push(['pair', 'Side by side']);
-      V.mode = prefs.get('pairFirst', true) && modes.length > 1 ? 'pair' : '3d';
-      setModes(modes, V.mode);
+      V.mode = prefs.get('pairFirst', true) && modelModes(e).length > 1 ? 'pair' : '3d';
+      if (V.mine) V.mode = 'mine';
+      setModes(modelModes(e), V.mode);
       showMode();
       if (!live) { msg('Load your game folder to see this model.'); return; }
       msg('Reading the model.');
@@ -999,9 +1004,18 @@
         V.model = m;
         if (e.pkg === A.SOD) remasterThumb(e, m);
         msg('');
+        fillSize();
+        if (V.mine) return placeMine();
         showMode();
       }, function (err) { if (token === V.token) msg(err.message); });
     }
+  }
+
+  function modelModes(e) {
+    var modes = [['3d', 'Model']];
+    if (e.rm || (e.pkg === A.SOD && e.orig && e.orig.length)) modes.push(['pair', 'Side by side']);
+    if (V.mine) modes.push(['mine', 'Yours beside it']);
+    return modes;
   }
 
   function palSpec(e) {
@@ -1078,7 +1092,13 @@
     $('vt-zoom').hidden = d3;
     $('vt-3d').hidden = !d3;
     $('tiles').hidden = V.mode !== 'plane';
-    $('vlabels').hidden = V.mode !== 'pair';
+    $('v-classic').hidden = V.mode === 'plane';
+    $('vlabels').hidden = V.mode !== 'pair' && V.mode !== 'mine';
+    if (V.mode === 'mine') {
+      var lb = $('vlabels').querySelectorAll('b');
+      lb[0].textContent = V.e ? (V.e.pkg === A.SOD ? 'Stars of Darien' : 'Original') + ' \u00b7 ' + (V.e.seq || V.e.name) : 'Original';
+      lb[1].textContent = 'Yours \u00b7 ' + V.mine.name;
+    }
     if (V.e) framesBar();
     if (V.mode === 'pair') loadPair();
     drawNow();
@@ -1148,7 +1168,9 @@
     var r = renderer();
     if (!r) return;
     size(c3d);
-    var o = { background: bgColour(), gridColor: isDark() ? [0.24, 0.24, 0.27, 1] : [0.72, 0.69, 0.63, 1] };
+    var o = { background: bgColour(), gridColor: isDark() ? [0.24, 0.24, 0.27, 1] : [0.72, 0.69, 0.63, 1], classic: V.classic && V.mode !== 'plane' };
+    var fp = V.e && footprintOf(V.e);
+    if (fp && V.mode !== 'plane') o.footprint = [fp.fx, fp.fz];
     if (V.mode === 'plane') {
       if (!V.img) return;
       if (!V.plane || V.plane.img !== V.img || V.plane.tiles !== V.tiles) {
@@ -1159,6 +1181,8 @@
       r.draw([V.plane.model], o);
     } else if (V.mode === 'pair') {
       if (V.pair) r.draw(V.pair, o);
+    } else if (V.mode === 'mine') {
+      if (V.model || V.mineModel) r.draw([V.model, V.mineModel], o);
     } else if (V.model) {
       r.draw([V.model], o);
     }
@@ -1197,11 +1221,8 @@
     if (e.k === 'glb') {
       return call('raw', { pkg: e.pkg, path: e.path }).then(function (bytes) {
         if (!bytes) throw new Error('That model would not read.');
-        var g = A.readGlb(bytes), s = 1;
-        var x = g && g.json && (g.json.extras || {}).tak_scale;
-        (g && g.json.nodes || []).forEach(function (n) { if (n.extras && n.extras.tak_scale) x = n.extras.tak_scale; });
-        if (+x > 0) s = +x;
-        return G.fromGlb(bytes, { scale: s, image: decodeImage });
+        var g = A.readGlb(bytes);
+        return G.fromGlb(bytes, { scale: A.takScale(g && g.json), image: decodeImage });
       });
     }
     return call('model', { pkg: e.pkg, path: e.path, opts: { shade: V.lit, colour: V.colour, flatPalette: A.flatPalette(e), own: ownTextures(e.pkg) } })
@@ -1234,7 +1255,7 @@
   function remasterModel(e) {
     msg('Fetching the model from GitHub.');
     return fetchRemaster(e).then(function (bytes) {
-      return G.fromGlb(bytes, { scale: 16, image: decodeImage, paint: paintFor });
+      return G.fromGlb(bytes, { scale: A.CELL, image: decodeImage, paint: paintFor });
     });
   }
 
@@ -1291,11 +1312,138 @@
     return call('frame', { pkg: e.pkg, path: e.path, ei: e.ei, frame: 0, pal: palSpec(e) }).then(function (f) {
       if (!f) return null;
       return createImageBitmap(new ImageData(new Uint8ClampedArray(f.rgba.buffer), f.w, f.h)).then(function (bm) {
-        var m = G.planeModel(f.w, f.h, bm, 1);
+        var m = G.planeModel(f.w, f.h, bm, 1), p = m.groups[0].pos;
+        /* Leant back from the game's camera by half its height, so that
+           camera draws it its own size. */
+        for (var i = 0; i < p.length; i += 3) p[i + 2] = -p[i + 1] / 2;
+        m.groups[0].nrm = G.flatNormals(p);
+        m.min[2] = -m.max[1] / 2;
         m.groups[0].unlit = false;
         return m;
       });
     });
+  }
+
+  /* ── measuring, and the visitor's own model beside this one ── */
+
+  /* The footprint the game gives e, {fx, fz} in cells, or null. */
+  function footprintOf(e) {
+    if (e.pkg === A.SOD) { var o = (e.orig || []).map(function (id) { return S.byId.get(id); }).filter(Boolean)[0]; return o ? footprintOf(o) : null; }
+    var n = A.namesOf(e, S.book || A.nameBook([]));
+    var u = n.units.filter(function (x) { return x.fx > 0 && x.fz > 0; })[0] || n.features.filter(function (x) { return x.fx > 0 && x.fz > 0; })[0];
+    return u ? { fx: u.fx, fz: u.fz } : null;
+  }
+
+  function boxOf(m) { return [m.max[0] - m.min[0], m.max[2] - m.min[2], m.max[1] - m.min[1]]; }
+  function px(v) { return String(Math.round(v * 10) / 10); }
+  function num(v) { return String(Math.round(v * 1000) / 1000); }
+
+  /* The selected model's size, once it is read. */
+  function fillSize() {
+    var box = $('m-size'), m = V.model;
+    if (!box || !m || !V.e || box.dataset.id !== V.e.id) return;
+    box.textContent = A.lengthsText(boxOf(m)) + ', across, deep and tall';
+    var c = G.classicBox(m);
+    $('m-drawn').textContent = px(c.w) + ' × ' + px(c.h) + ' px across and up the screen' +
+      (A.isModel(V.e) && V.e.k === '3do' ? ', the clear parts of its pictures left out' : '');
+    renderMatch();
+  }
+
+  /* The length of this model and of the visitor's that a scale matches:
+     the width, or the height up the screen in the classic view. */
+  function matchLengths() {
+    var by = prefs.get('matchBy', 'w');
+    var c = V.model ? G.classicBox(V.model) : null, m = V.mine.m;
+    return { by: by, theirs: c ? (by === 'h' ? c.h : c.w) : 0,
+             mine: by === 'h' ? m.rise[1] - m.rise[0] : m.max[0] - m.min[0] };
+  }
+
+  /* The visitor's model at the scale that matches this one, beside it. */
+  function placeMine() {
+    var token = V.token, seq = V.mineSeq = (V.mineSeq || 0) + 1;
+    if (!V.mine) return;
+    var L = matchLengths(), f = V.model ? A.matchScale(L.theirs, L.mine) : null;
+    var scale = f ? f.engine : V.mine.s;
+    return G.fromGlb(V.mine.bytes, { scale: scale, image: decodeImage }).then(function (m) {
+      if (token !== V.token || seq !== V.mineSeq) return;
+      if (V.r) V.r.release(V.mineModel);
+      V.mineModel = m;
+      V.mineScale = scale;
+      if (V.mode !== 'mine') { V.mode = 'mine'; setModes(modelModes(V.e), 'mine'); }
+      showMode();
+      renderMatch();
+    }, function (err) { toast(err.message); });
+  }
+
+  function compareWith(file) {
+    if (!file || !/\.glb$/i.test(file.name)) { toast('Pick a glTF binary, a .glb file.'); return; }
+    file.arrayBuffer().then(function (b) {
+      var bytes = new Uint8Array(b), m = G.measureGlb(bytes);
+      if (!m || m.empty) { toast(file.name + ' is not a glTF binary with anything to draw.'); return; }
+      V.mine = { name: file.name, bytes: bytes, m: m, s: A.takScale(m.json) };
+      if (!V.e || !A.isModel(V.e)) { toast('Pick a model to stand ' + file.name + ' beside.'); renderInfo(); return; }
+      renderInfo();
+      return placeMine();
+    }, function (err) { toast(file.name + ' could not be read: ' + err.message); });
+  }
+
+  function putMineAway() {
+    if (V.r) V.r.release(V.mineModel);
+    V.mine = V.mineModel = null;
+    if (V.e) preview(V.e);
+    renderInfo();
+  }
+
+  /* The scales that match the two, for the engine and for Stars of Darien. */
+  function renderMatch() {
+    var box = $('m-match');
+    if (!box || !V.mine) return;
+    box.textContent = '';
+    var m = V.mine.m, own = boxOf(m), dl = el('dl', 'facts');
+    fact(dl, 'Yours', own.map(num).join(' × ') + ' units across, deep and tall' + (V.mine.s !== 1 ? ', tak_scale ' + num(V.mine.s) + ' in the file' : ''));
+    var L = matchLengths(), f = V.model ? A.matchScale(L.theirs, L.mine) : null;
+    if (!f) {
+      fact(dl, 'Scale', V.model ? 'Yours has no ' + (L.by === 'h' ? 'height' : 'width') + ' to match.' : 'Waiting for this model to be read.');
+      box.appendChild(dl);
+      return;
+    }
+    fact(dl, 'Matches', px(L.theirs) + ' px, ' + (L.by === 'h' ? 'this one\u2019s height up the screen in the classic view' : 'this one\u2019s width'));
+    fact(dl, 'OpenKingdoms', 'tak_scale ' + num(f.engine) + (V.mine.s !== 1 ? ' in place of the file\u2019s ' + num(V.mine.s) + ', or scale it by ' + num(f.engine) + ' in Blender, apply the scale and take tak_scale off.'
+      : ', or scale it by that in Blender and apply the scale.') + ' One unit is a pixel here.');
+    fact(dl, 'Stars of Darien', 'Scale it by ' + num(f.sod) + ' in Blender and apply the scale. One unit is a cell of 16 px there.');
+    fact(dl, 'One file for both', 'Scale it by ' + num(f.sod) + ', apply the scale, and give it tak_scale 16.');
+    var at = own.map(function (v) { return v * f.engine; });
+    var cm = V.mineModel && V.mineScale === f.engine ? G.classicBox(V.mineModel) : null, ct = G.classicBox(V.model);
+    fact(dl, 'At that scale', A.lengthsText(at) + (cm ? '. It draws ' + px(cm.w) + ' × ' + px(cm.h) + ' px in the classic view, where this one draws ' + px(ct.w) + ' × ' + px(ct.h) + '.' : '.'));
+    box.appendChild(dl);
+  }
+
+  function compareBlock(e) {
+    var d = el('div', 'compare');
+    d.appendChild(el('h4', '', 'Compare your model'));
+    if (!V.mine) {
+      d.appendChild(el('p', 'fine', 'Drop a .glb on the page or pick one. It is read in this tab and never leaves it. It stands beside this one at the same scale, with the scale that matches them worked out for both games.'));
+    }
+    var row = el('div', 'row-btns');
+    var pick = el('button', 'btn small quiet', V.mine ? 'Pick another' : 'Pick a .glb');
+    pick.type = 'button';
+    pick.onclick = function () { $('glb-input').click(); };
+    row.appendChild(pick);
+    var lab = el('label', 'toggle');
+    lab.appendChild(document.createTextNode('Match '));
+    var sel = el('select');
+    [['w', 'the width'], ['h', 'the height as drawn']].forEach(function (o) { var x = el('option', '', o[1]); x.value = o[0]; sel.appendChild(x); });
+    sel.value = prefs.get('matchBy', 'w');
+    sel.onchange = function () { prefs.set('matchBy', sel.value); if (V.mine) placeMine(); };
+    lab.appendChild(sel);
+    row.appendChild(lab);
+    if (V.mine) row.appendChild(linkBtn('Put ' + V.mine.name + ' away', putMineAway));
+    d.appendChild(row);
+    var out = el('div');
+    out.id = 'm-match';
+    d.appendChild(out);
+    d.appendChild(el('p', 'fine', 'The width is the same in every view and the safer match. The classic view draws a point half its height up the screen, so a model built deeper or shallower than the original matches one and not the other.'));
+    return d;
   }
 
   /* ── pointer handling on the viewer ── */
@@ -1388,6 +1536,14 @@
       if (e.f) fact(dl, 'Frames', String(e.f));
       if (e.k === 'taf') fact(dl, 'Colour', e.fmt === 'argb4444' ? 'ARGB 4444, its own alpha' : 'ARGB 1555, one bit of alpha');
     } else {
+      var sz = el('span', '', V.model ? '' : 'Read when the model is.');
+      sz.id = 'm-size'; sz.dataset.id = e.id;
+      fact(dl, 'Size', sz);
+      var dr = el('span');
+      dr.id = 'm-drawn';
+      fact(dl, 'Drawn', dr);
+      var fp = footprintOf(e);
+      if (fp) fact(dl, 'Footprint', A.footprintText(fp.fx, fp.fz));
       fact(dl, 'Triangles', (e.tris || 0).toLocaleString('en-US'));
       if (e.pieces) fact(dl, 'Pieces', String(e.pieces));
       if (e.tex) fact(dl, 'Textures', e.tex.length ? e.tex.length + ': ' + e.tex.slice(0, 12).join(', ') + (e.tex.length > 12 ? ', …' : '') : 'none, flat colours');
@@ -1414,6 +1570,7 @@
       fact(dl, 'Remaster', rm ? linkBtn('Stars of Darien: ' + rm.name, function () { select(rm.id); }) : 'None yet. This one needs a model.');
     }
     box.appendChild(dl);
+    if (A.isModel(e)) { box.appendChild(compareBlock(e)); fillSize(); renderMatch(); }
 
     if (e.k === 'gaf' || e.k === '3do') box.appendChild(paletteBlock(e, names));
     box.appendChild(notesBlock(e.nk, 'this asset'));
@@ -1698,14 +1855,18 @@
                   color: has ? null : [(w & 255) / 255, ((w >>> 8) & 255) / 255, ((w >>> 16) & 255) / 255, 1] };
             groups.set(key, g);
           }
-          for (var k = 0; k < 9; k++) g.pos.push(d.pos[t * 9 + k]);
-          for (k = 0; k < 6; k++) g.uv.push(d.uv[t * 6 + k]);
+          /* Into glTF's frame, z turned round and the winding with it, which
+             model_gltf.c undoes when the engine reads the file back. */
+          [0, 2, 1].forEach(function (c) {
+            g.pos.push(d.pos[t * 9 + c * 3], d.pos[t * 9 + c * 3 + 1], -d.pos[t * 9 + c * 3 + 2]);
+            g.uv.push(d.uv[t * 6 + c * 2], d.uv[t * 6 + c * 2 + 1]);
+          });
         }
         var list = Array.from(groups.values()).map(function (g) {
           var pos = new Float32Array(g.pos);
           return { node: g.node, name: g.name, png: g.png, alpha: g.alpha, color: g.color, pos: pos, uv: new Float32Array(g.uv), normal: G.flatNormals(pos) };
         });
-        var nodes = d.pieces.map(function (n, i) { return { name: n || 'piece' + i, parent: d.parents[i], t: [d.offsets[i * 3], d.offsets[i * 3 + 1], d.offsets[i * 3 + 2]] }; });
+        var nodes = d.pieces.map(function (n, i) { return { name: n || 'piece' + i, parent: d.parents[i], t: [d.offsets[i * 3], d.offsets[i * 3 + 1], -d.offsets[i * 3 + 2]] }; });
         var glb = A.writeGlb(list, { nodes: nodes, scale: scale, name: e.name });
         download(e.name.toLowerCase() + (kind === 'sod' ? '_cells' : '') + '.glb', new Blob([glb], { type: 'model/gltf-binary' }));
       });
@@ -2023,6 +2184,9 @@
       document.body.classList.remove('dragging');
       if (!ev.dataTransfer || !ev.dataTransfer.files || !ev.dataTransfer.files.length) return;
       ev.preventDefault();
+      var fs = ev.dataTransfer.files;
+      /* One .glb beside a model that is open is the visitor's own to compare. */
+      if (fs.length === 1 && /\.glb$/i.test(fs[0].name) && V.e && A.isModel(V.e)) { compareWith(fs[0]); return; }
       dropped(ev.dataTransfer).catch(function (e) { toast('Those files could not be read: ' + e.message); });
     });
 
@@ -2104,6 +2268,16 @@
       $('tiles').querySelectorAll('button').forEach(function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
       draw3d();
     });
+    V.classic = prefs.get('classic', false);
+    $('v-classic').setAttribute('aria-pressed', V.classic ? 'true' : 'false');
+    $('v-classic').onclick = function () {
+      V.classic = !V.classic;
+      prefs.set('classic', V.classic);
+      $('v-classic').setAttribute('aria-pressed', V.classic ? 'true' : 'false');
+      if (V.r) { V.r.view.zoom = 1; V.r.view.panX = V.r.view.panY = 0; }
+      drawNow();
+    };
+    $('glb-input').onchange = function () { var f = $('glb-input').files[0]; if (f) compareWith(f); $('glb-input').value = ''; };
     $('spin').setAttribute('aria-pressed', V.spin ? 'true' : 'false');
     $('spin').onclick = function () { V.spin = !V.spin; prefs.set('spin', V.spin); $('spin').setAttribute('aria-pressed', V.spin ? 'true' : 'false'); };
     $('f-prev').onclick = function () { stopPlay(); goFrame(V.frame - 1); };
@@ -2125,6 +2299,7 @@
     dbOpen().then(function (d) {
       db = d;
       if (!db) $('st-store').textContent = 'This browser keeps nothing for this page, so the index lasts only this visit';
+      DB.delOutside('thumbs', THUMB_V + ':');
       return Promise.all([
         DB.all('notes'), DB.all('pkgs'), DB.all('index'),
         fetch('atlas/remaster.json').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
@@ -2132,7 +2307,10 @@
       ]);
     }).then(function (r) {
       r[0].forEach(function (kv) { var c = A.cleanNote(kv[1]); if (c) S.notes[kv[0]] = c; });
-      r[1].forEach(function (kv) { if (kv[1] && kv[1].v === A.INDEX_VERSION) S.pkgs.set(kv[0], kv[1]); });
+      r[1].forEach(function (kv) {
+        if (kv[1] && kv[1].v === A.INDEX_VERSION) S.pkgs.set(kv[0], kv[1]);
+        else { DB.del('pkgs', kv[0]); DB.del('index', kv[0]); }
+      });
       r[2].forEach(function (kv) { if (S.pkgs.has(kv[0]) && kv[1] && kv[1].entries) S.indexes.set(kv[0], kv[1]); });
       S.pkgs.forEach(function (p, k) { if (!S.indexes.has(k)) S.pkgs.delete(k); });
       S.sod = r[3] ? A.parseRemaster(r[3]) : null;

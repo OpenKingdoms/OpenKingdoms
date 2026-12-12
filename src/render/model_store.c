@@ -20,6 +20,7 @@
 #include "tak_gpu.h"
 #include "tak_memory.h"
 #include "tak_util.h"
+#include "tak_paths.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -300,6 +301,38 @@ static GL3D_Texture *picture(const char *lower, const GltfModel *g, int img) {
     return t;
 }
 
+/* A model that ships with the game: models3d beside the binary, or at
+ * the root in a browser, where the page writes the site's. Read only
+ * when no folder of the player's has one, so theirs always wins. */
+#define SHIPPED_MODEL_MAX (64u << 20)
+static int read_shipped(const char *lower, void **out, uint32_t *size) {
+    char dir[1024];
+#ifdef __EMSCRIPTEN__
+    snprintf(dir, sizeof(dir), "/");
+#else
+    Paths_ExeDir(dir, sizeof(dir));
+#endif
+    if (!dir[0]) return -1;
+    char path[1024 + TAK_UNITDEF_OBJ_MAX + 24];
+    snprintf(path, sizeof(path), "%smodels3d/%s.glb", dir, lower);
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    long len = -1;
+    if (fseek(f, 0, SEEK_END) == 0) len = ftell(f);
+    if (len <= 0 || (unsigned long)len > SHIPPED_MODEL_MAX || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return -1;
+    }
+    void *buf = tak_malloc((size_t)len);
+    if (!buf) { fclose(f); return -1; }
+    size_t got = fread(buf, 1, (size_t)len, f);
+    fclose(f);
+    if (got != (size_t)len) { tak_free(buf); return -1; }
+    *out = buf;
+    *size = (uint32_t)len;
+    return 0;
+}
+
 /* The artist's model for an object name, or NULL when there is none
  * and the shipped one should stand in. */
 static GpuModel *build_gltf(const char *name, int color_idx) {
@@ -327,7 +360,8 @@ static GpuModel *build_gltf(const char *name, int color_idx) {
          * would actually put a model is the game folder itself. */
         void *bytes = NULL;
         uint32_t size = 0;
-        if (VFS_ReadGameFile(path, &bytes, &size) != 0 || !bytes) return NULL;
+        if ((VFS_ReadGameFile(path, &bytes, &size) != 0 || !bytes) &&
+            (read_shipped(lower, &bytes, &size) != 0 || !bytes)) return NULL;
         int rc = Gltf_LoadFromMemoryEx(&g, (const uint8_t *)bytes, (size_t)size, with_images);
         tak_free(bytes);
         if (rc != 0 || !g) return NULL;

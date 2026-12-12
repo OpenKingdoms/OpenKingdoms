@@ -57,6 +57,10 @@ void Paths_SetDataDirArg(const char *dir);
  * does: a test names its own or there is none. */
 void Paths_SetExeDir(const char *dir);
 
+/* That folder into out, "" when there is none to look in: in a browser,
+ * and in a test build that named none. */
+void Paths_ExeDir(char *out, size_t cap);
+
 /* The folder holding a macOS app bundle when `base` is inside one
  * ("/Games/OpenKingdoms.app/Contents/Resources/" gives "/Games/"), so
  * portable.ini sits beside the .app a player sees. Returns 1 when it

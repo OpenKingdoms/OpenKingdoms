@@ -8,8 +8,9 @@
  *
  * It picks the game folder, waits for the index, opens a feature picture
  * and the remaster model beside it, a unit's 3DO, writes a note, finds it
- * by search, exports a GLB and reads it back, and finds the note again
- * after a reload. Counting is switched off for the visit. Screenshots
+ * by search, exports a GLB and reads it back, stands a model of its own
+ * beside a lodestone and reads the scale it is given, and finds the note
+ * again after a reload. Counting is switched off for the visit. Screenshots
  * land in WEB_SMOKE_OUT. ATLAS_SMOKE_BROWSER=firefox runs it in Firefox,
  * WEB_SMOKE_CHANNEL picks the Chromium (msedge by default). Needs
  * playwright resolvable. Not part of CI: it needs game data.
@@ -141,7 +142,23 @@ async function waitStatus(re, ms) {
   step('   ' + json.nodes.length + ' pieces, ' + (json.images || []).length + ' pictures');
   if (json.nodes.length < 2 || !(json.images || []).length) await fail('the GLB lost its pieces or pictures');
 
-  step('6. after a reload the index and the note are still there');
+  step('6. a model of the visitor\'s own beside the Aramon lodestone, at the scale that matches it');
+  await pick('aralode', 'objects3d/aralode\\.3do');
+  await page.waitForFunction(() => /px/.test((document.getElementById('m-drawn') || {}).textContent || ''), null, { timeout: 30000 });
+  const mine = path.join(outDir, 'mine.glb');
+  fs.writeFileSync(mine, b);
+  await page.setInputFiles('#glb-input', mine);
+  await page.waitForFunction(() => /tak_scale \d/.test((document.getElementById('m-match') || {}).textContent || ''), null, { timeout: 30000 });
+  if (!(await page.isVisible('#v-classic'))) await fail('the game\'s camera button is missing');
+  await page.click('#v-classic');
+  await page.waitForTimeout(1200);
+  n = await viewerColours();
+  step('   ' + (await page.textContent('#m-match')).split('One unit')[0].trim() + ' (' + n + ' colours)');
+  if (n < 40) await fail('the two did not draw in the game\'s camera');
+  await page.click('#v-classic');
+  await page.screenshot({ path: path.join(outDir, '6-compare.png') });
+
+  step('7. after a reload the index and the note are still there');
   await page.close();
   page = await ctx.newPage();
   watch(page);
