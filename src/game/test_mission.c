@@ -611,6 +611,33 @@ TEST(a_mission_carrying_all_units_killed_is_won_by_its_victory_conditions) {
     units[0].alive = 0;
     ASSERT(!Mission_VictoryMet(&mission, units, 2, 1, 0));
     ASSERT(Mission_DefeatMet(&mission, units, 2, 1, 0));
+
+    /* The second seat's count at nought is the win, with no unit of it
+     * left to read at all (legacy:239280, legacy:227378). */
+    units[0].alive = 1;
+    ASSERT(Mission_VictoryMet(&mission, units, 1, 1, 0));
+
+    /* The loss counts a finished unit on the map that the player may
+     * select and that is no wall (legacy:240923-240936). A frame, a unit
+     * an order list holds, one aboard or a wall does not hold it off. */
+    units[0].frame = 1;
+    ASSERT(Mission_DefeatMet(&mission, units, 2, 1, 0));
+    units[0].frame = 0;
+    units[0].held = 1;
+    ASSERT(Mission_DefeatMet(&mission, units, 2, 1, 0));
+    units[0].held = 0;
+    units[0].carried = 1;
+    ASSERT(Mission_DefeatMet(&mission, units, 2, 1, 0));
+    units[0].carried = 0;
+    units[0].wall = 1;
+    units[1].player = 1;
+    units[1].alive = 0;
+    ASSERT(Mission_DefeatMet(&mission, units, 2, 1, 0));
+    /* The list is read once the player has had a unit that is no wall
+     * (legacy:239975). */
+    ASSERT(!Mission_DefeatMet(&mission, units, 1, 1, 0));
+    units[0].wall = 0;
+    ASSERT(!Mission_DefeatMet(&mission, units, 2, 1, 0));
     Mission_Free(&mission);
 }
 

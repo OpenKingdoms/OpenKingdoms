@@ -269,8 +269,10 @@ TEST(a_list_is_worked_through_one_order_at_a_time) {
     int u = Units_Spawn(sword, 2, 1, 100, 100);
     ASSERT_EQ_INT(3, MissionOrders_Give(u, "w 2, m 10 20, o 1, m 30 40,"));
     ASSERT_EQ_INT(1, MissionOrders_Running(u));
-    /* The computer player may not use it while the list runs. */
+    /* The computer player may not use it while the list runs, nor may
+     * its player select it (legacy:228749). */
     ASSERT_EQ_INT(1, MissionOrders_Holds(u));
+    ASSERT_EQ_INT(0, MissionOrders_Selectable(u));
     /* o 1 is the standing orders, set as the list is read. */
     ASSERT_EQ_INT(UNIT_AGGRO_DEFENSIVE, (int)g_units[u].aggro_mode);
 
@@ -294,6 +296,7 @@ TEST(a_list_is_worked_through_one_order_at_a_time) {
     ticks(2);
     ASSERT_EQ_INT(0, MissionOrders_Running(u));
     ASSERT_EQ_INT(0, MissionOrders_Holds(u));
+    ASSERT_EQ_INT(1, MissionOrders_Selectable(u));
     ASSERT_EQ_INT(3, MissionOrders_DebugDone());
 
     /* Standing orders alone take nothing. A patrol or a self destruct
@@ -306,6 +309,7 @@ TEST(a_list_is_worked_through_one_order_at_a_time) {
     ticks(2);
     ASSERT_EQ_INT(0, MissionOrders_Running(v));
     ASSERT_EQ_INT(1, MissionOrders_Holds(v));
+    ASSERT_EQ_INT(0, MissionOrders_Selectable(v));
     /* And through a save. */
     unsigned size = MissionScript_SaveSize();
     unsigned char *blob = (unsigned char *)malloc(size);
@@ -316,11 +320,30 @@ TEST(a_list_is_worked_through_one_order_at_a_time) {
     ASSERT_EQ_INT(0, MissionScript_LoadState(blob, size));
     free(blob);
     ASSERT_EQ_INT(1, MissionOrders_Holds(v));
+    ASSERT_EQ_INT(0, MissionOrders_Selectable(v));
     ASSERT_EQ_INT(2, MissionOrders_Give(v, "w 1, s"));
     ticks(30);
     ASSERT_EQ_INT(1, MissionOrders_Holds(v));
     ticks(40);
     ASSERT_EQ_INT(0, MissionOrders_Holds(v));
+    ASSERT_EQ_INT(1, MissionOrders_Selectable(v));
+    /* An `s` first hands the unit to its player at once, as a script's
+     * giants are given theirs, though the computer still waits for the
+     * list's end (D-018). And through a save. */
+    ASSERT_EQ_INT(2, MissionOrders_Give(v, "s, m 50 50"));
+    ASSERT_EQ_INT(0, MissionOrders_Selectable(v));
+    ticks(1);
+    ASSERT_EQ_INT(1, MissionOrders_Holds(v));
+    ASSERT_EQ_INT(1, MissionOrders_Selectable(v));
+    size = MissionScript_SaveSize();
+    blob = (unsigned char *)malloc(size);
+    ASSERT_NOT_NULL(blob);
+    MissionScript_SaveState(blob);
+    ASSERT_EQ_INT(0, MissionScript_LoadState(blob, size));
+    free(blob);
+    ASSERT_EQ_INT(1, MissionOrders_Selectable(v));
+    mock_arrive(v);
+    ticks(2);
 
     /* A factory's run lasts until it is made, and the next waits for it
      * (legacy:9323-9328). */

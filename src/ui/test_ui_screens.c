@@ -15977,7 +15977,7 @@ TEST(end_screen_takes_a_won_mission_to_the_book_of_deeds) {
 
 /* The same mission lost: AllUnitsKilled is the defeat condition, so the
  * player's army dying ends it with defeat.gui (legacy:239677,
- * legacy:153765). */
+ * legacy:153765), though one soldier still waits on an order list. */
 TEST(end_screen_shows_defeat_when_a_missions_army_dies) {
     if (setup_vfs() != 0) SKIP("no data dir");
     TAK_Platform platform;
@@ -15993,8 +15993,24 @@ TEST(end_screen_shows_defeat_when_a_missions_army_dies) {
     Timer_Init(&timer);
     timer.max_ticks_per_frame = 30;
 
-    ASSERT(verdict_kill_units(1, 0) > 0);
+    /* One soldier is left, but an order list holds it out of the
+     * player's hand, and the original counts only what the player may
+     * select (legacy:240923-240936). */
+    int n = 0, kept = -1;
+    const Unit *units = Units_GetActive(&n);
+    for (int i = 0; i < n && kept < 0; i++)
+        if (units[i].alive == UNIT_ALIVE_ACTIVE && units[i].player_id == 1 &&
+            Units_GetDef((int)units[i].def_idx)->max_velocity > 0.0f) kept = i;
+    ASSERT(kept >= 0);
+    ASSERT(MissionOrders_Give(kept, "w 600") > 0);
+    for (int i = 0; i < n; i++) {
+        units = Units_GetActive(&n);
+        if (i != kept && units[i].alive == UNIT_ALIVE_ACTIVE && units[i].player_id == 1)
+            Units_DebugKillHandle(i);
+    }
     ASSERT(end_run_frames(&platform, world, &timer, 40) >= 0);
+    units = Units_GetActive(&n);
+    ASSERT_EQ_INT(UNIT_ALIVE_ACTIVE, (int)units[kept].alive);
     ASSERT_EQ_INT(0, world->mission_victory);
     ASSERT_EQ_INT(1, world->mission_defeat);
     ASSERT_EQ_INT(-1, world->skirmish_local_result);
