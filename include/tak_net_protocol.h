@@ -245,8 +245,10 @@
  * the high half of its options word, so a build that would ignore them is
  * kept out. 107: sight runs in the original's picture rows and shows a
  * unit by the corners of its box, and true 3D sight can be turned on.
- * 108: the map.whole_area enhancement opens the map's border. */
-#define TAK_ENGINE_BUILD_ID           108
+ * 108: the map.whole_area enhancement opens the map's border. 109: a
+ * mission is won when the second seat's count reaches nought, and lost
+ * when the player has no finished unit left to select, walls not counted. */
+#define TAK_ENGINE_BUILD_ID           109
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u

@@ -364,6 +364,22 @@ int MissionOrders_Holds(int handle) {
            ms.program[slot - 1].stable_id == u->stable_id;
 }
 
+/* A list that gives an order takes the unit out of its player's hand
+ * until its first `s` or its end, which a patrol or a `d` leaves out
+ * (legacy:228749-228765, legacy:8911). */
+int MissionOrders_Selectable(int handle) {
+    const Unit *u = ms.active ? ms_unit(handle) : NULL;
+    if (!u || handle >= MS_MAX_UNITS) return 1;
+    if (ms.held_id[handle] == u->stable_id) return 0;
+    int slot = ms.program_of[handle];
+    if (!slot) return 1;
+    const MsProgram *p = &ms.program[slot - 1];
+    if (!p->holds || p->stable_id != u->stable_id) return 1;
+    for (int k = 0; k < p->pc; k++)
+        if (ms.step[p->first + k].type == MS_STEP_RELEASE) return 1;
+    return 0;
+}
+
 int MissionOrders_DebugDone(void) { return ms.done_orders; }
 
 static int ms_idle(const Unit *u) {

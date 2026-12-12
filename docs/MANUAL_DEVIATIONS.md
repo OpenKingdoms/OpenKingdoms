@@ -1372,6 +1372,9 @@ pull request, not here.
   - `v` is read and dropped, as the speed it sets has no field. `s`
     gives the unit back to the computer player only once its list has
     ended. The original hands it over at the `s`.
+  - The player may select and order a unit its list holds, where the
+    original's player cannot. The loss leaves such a unit out until its
+    first `s` or its list's end, as the original's does.
   - The computer plays the second seat when its line calls it strategic,
     as every shipped chapter does. The original plays every seat a line
     names, a passive one on a fifth of the brain's share. A strategic

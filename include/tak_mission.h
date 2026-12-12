@@ -107,6 +107,9 @@ typedef struct MissionUnitSnapshot {
     int  carried;    /* aboard a transport */
     int  mobile;
     int  commander;
+    int  frame;      /* still being built */
+    int  held;       /* an order list keeps it out of the player's hand */
+    int  wall;
 } MissionUnitSnapshot;
 
 /* Eleven victory keys plus seven defeat keys is the whole vocabulary,

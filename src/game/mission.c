@@ -168,18 +168,30 @@ static int no_matching_alive(const MissionUnitSnapshot *units,
     return seen;
 }
 
-/* Nothing of the player's left that stands on the map: a unit aboard a
- * transport does not hold this off, its transport does
- * (legacy:240925-240934). */
+/* The second seat's count at nought. Every unit it ever had counts while
+ * it stands, walls and frames too, and none need be left to read (the
+ * key at legacy:239280, the count at legacy:226969-226970, legacy:227378). */
+static int no_enemy_unit_left(const MissionUnitSnapshot *units,
+                              int unit_count,
+                              int local_player) {
+    for (int i = 0; i < unit_count; i++) {
+        if (units[i].alive && mission_unit_is_enemy(&units[i], local_player)) return 0;
+    }
+    return 1;
+}
+
+/* Lost once no finished unit the player may select stands on the map,
+ * walls and units aboard aside (legacy:240923-240936), and only after
+ * the player's first unit that is no wall (legacy:239975). */
 static int no_own_unit_on_the_map(const MissionUnitSnapshot *units,
                                   int unit_count,
                                   int local_player) {
     int seen = 0;
     for (int i = 0; i < unit_count; i++) {
         const MissionUnitSnapshot *u = &units[i];
-        if (u->player != local_player) continue;
+        if (u->player != local_player || u->wall) continue;
         seen = 1;
-        if (u->alive && !u->carried) return 0;
+        if (u->alive && !u->carried && !u->frame && !u->held) return 0;
     }
     return seen;
 }
@@ -392,8 +404,7 @@ int Mission_ObjectiveSatisfied(const MissionObjective *objective,
     case MISSION_OBJ_ALL_UNITS_KILLED:
         return no_own_unit_on_the_map(units, unit_count, local_player);
     case MISSION_OBJ_DESTROY_ALL_UNITS:
-        return no_matching_alive(units, unit_count, NULL, local_player,
-                                 MISSION_OWNER_ENEMY, 0, 0);
+        return no_enemy_unit_left(units, unit_count, local_player);
     /* The defeat key counts the player's and the enemy's units of the
      * type, the victory key the enemy's alone (legacy:241056-241100,
      * legacy:240545-240568). */
