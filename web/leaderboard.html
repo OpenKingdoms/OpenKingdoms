@@ -240,7 +240,7 @@
     setStatus('err', 'The game server did not answer.');
     show(el('div', { 'class': 'card' }, [
       el('h2', { text: 'No answer from the game server' }),
-      el('p', { 'class': 'err', text: 'It may be down, or this page may be somewhere with no relay.txt beside it. This page tries again on its own every few seconds.' }),
+      el('p', { 'class': 'err', text: 'It may be down. This page keeps trying every few seconds.' }),
       el('p', { 'class': 'fine', text: (e && e.message) ? 'The browser said: ' + e.message : '' })
     ]), token === undefined ? renderSeq : token);
   }
@@ -531,7 +531,7 @@
       var sum = el('small');
       var card = el('div', { 'class': 'card' }, [
         el('h2', null, ['Players', sum]),
-        el('p', { 'class': 'lede', text: 'Every multiplayer battle that reached its verdict. Each mod set keeps a table of its own, and vanilla games count only on vanilla\u2019s. A player is the name they play under, on any device, and everyone who never typed a name shows as Player. Click a column to sort by it and a player to see their games.' }),
+        el('p', { 'class': 'lede', text: 'Every finished multiplayer game. Modded games have their own tables, so vanilla stats stay vanilla. Players go by their name on any device, and anyone who never set one shows up as Player. Click a column to sort, or a name to see that player\u2019s games.' }),
         tablePicker(route, picked, false),
         filterForm(route, ['q'], { q: 'Find a player' })
       ]);
@@ -651,7 +651,7 @@
         show(el('div', { 'class': 'card' }, [
           el('div', { 'class': 'crumbs' }, [link(boardHash(), 'Players'), ' / ?']),
           el('h2', { text: 'No such player' }),
-          el('p', { 'class': 'lede', text: 'Nobody by that id has finished a multiplayer battle here. A player shows up once a battle they played in has reached its verdict.' })
+          el('p', { 'class': 'lede', text: 'This player hasn\u2019t finished a multiplayer game yet. They\u2019ll show up here once they do.' })
         ]), token);
         return;
       }
