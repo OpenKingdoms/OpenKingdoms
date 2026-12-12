@@ -2,34 +2,35 @@ OpenKingdoms VERSION_HERE, an engine for Total Annihilation: Kingdoms.
 
 Play in a browser at [openkingdoms.net](https://openkingdoms.net), or download below and play on the desktop.
 
-This release makes your saves and settings portable and tidies the
-Enhancements menu that came with 0.8.0. Battles play exactly as in
-0.8.0, so the two share rooms and replays. Browser players just reload
-the page.
+This release settles campaign missions the way the original does, and
+lets models made by players reach everyone who plays in 3D. All players
+need 0.8.2: browser players just reload the page.
 
-## Your saves and settings
+## Campaign
 
-- Put a file named `portable.ini` beside the game and it keeps your
-  saves, settings, key binds, replays and campaign progress with it.
-  Its line `data=<folder>` picks another folder, relative to the game or
-  a full path, and an empty file means the game's own folder. Copy the
-  whole folder to another PC and carry on where you left off. (#591)
-- `--data-dir <folder>` does the same for one run. (#591)
-- The Interface page in Options shows the folder in use. If a folder
-  cannot be written, the game says so and uses the usual one, so nothing
-  is lost. (#591)
-- In the browser, the Interface page can export your whole profile to
-  one file and import it in another browser or on another PC. An import
-  says what it will replace before it does, and saves are only ever
-  added. (#591)
+- A mission is won once the enemy has nothing left on the map, and lost
+  once you have no finished unit left to command. A unit inside a
+  transport, a wall or a unit still following its mission's orders no
+  longer holds off a defeat. (#597)
 
-## The Enhancements menu
+## Models and the 3D view
 
-- Each enhancement's description shows in full under the list, and no
-  text runs past the edge of its box or its help line. (#593)
+- Models made by players can now ship with the game, so everyone who
+  plays in 3D sees them. Your own models in a `models3d` folder still
+  come first. (#598)
+- The Asset Atlas shows each model's size in pixels and map cells, and
+  Compare your model stands your own .glb beside the original at the
+  same scale and works out the scale to export it at. (#598)
+
+## The leaderboard
+
+- The leaderboard explains itself in plainer words. (#596)
 
 ## Multiplayer compatibility
 
-0.8.1 and 0.8.0 play together, since a battle runs the same on both.
-A room hosted on another version is greyed in the list and says to
-reload or update. Replays recorded on 0.8.0 play on 0.8.1.
+Everyone in a room must be on the same version. A room hosted on another
+version is greyed in the list and says to reload or update. After an
+update, refresh the page before you host or join, and have everyone else
+in the room do the same. Desktop builds older than this one cannot join
+games hosted with it, and the other way round. Replays play only on the
+version that recorded them.
