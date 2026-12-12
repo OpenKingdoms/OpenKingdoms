@@ -166,6 +166,10 @@ jobs:
           mkdir -p site/atlas
           cp web/atlas/remaster.json web/atlas/community.json site/atlas/
           cp web/CNAME site/CNAME
+          # Players' models for the 3D view, checked again as the page
+          # gets them, and the list the page fetches them by.
+          node scripts/check-models.js --index site/models3d/index.json
+          if [ -d models3d ]; then cp models3d/*.glb site/models3d/ 2>/dev/null || true; fi
           # Which deploy this is. The page carries it and version.txt
           # names the current one, so a cached or open page from an older
           # deploy knows to take the new one (web/sw.js, web/shell.html).

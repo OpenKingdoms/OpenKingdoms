@@ -1099,6 +1099,20 @@
   }
   var storedRead = readStored();
 
+  /* ---- the models that ship with the site ------------------------- */
+  /* Players' models for the 3D view, models3d/ in the repository. The
+     engine reads /models3d below the player's own folders, so a model
+     that fails to come, or comes late, costs only itself. */
+  var shippedModels = fetch('models3d/index.json', { cache: 'no-cache' }).then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (j) {
+    var list = j && j.okShippedModels === 1 && Array.isArray(j.models) ? j.models : [];
+    return Promise.all(list.filter(function (m) { return m && /^[a-z0-9_]+\.glb$/.test(m.name); }).map(function (m) {
+      return fetch('models3d/' + m.name).then(function (r) { return r.ok ? r.arrayBuffer() : null; })
+        .then(function (b) { return b ? { name: m.name, bytes: new Uint8Array(b) } : null; }, function () { return null; });
+    }));
+  }).then(function (all) { return all.filter(Boolean); }, function () { return []; });
+
   /* Reached once the engine script has defined FS and the run
    * dependency API. Decides where the files come from. */
   Module.preRun.push(function () {
@@ -1118,6 +1132,10 @@
     restorePrefs(FS);
     askForStorage();
     findRelay();
+    shippedModels.then(function (list) {
+      list.forEach(function (m) { writeGame(FS, '/models3d/' + m.name, m.bytes, true); });
+      if (list.length) console.log('[openkingdoms] ' + list.length + ' shipped model(s) for the 3D view');
+    });
     if (Module.bundledData) {         /* dev build: data preloaded by the packager */
       storedStop = true;
       storedHeld = [];

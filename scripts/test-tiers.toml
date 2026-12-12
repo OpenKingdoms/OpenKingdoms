@@ -59,6 +59,8 @@ paths = [
   "web/og.jpg",
   "web/scroll-pick.jpg",
   "web/scroll-ready.jpg",
+  # Players' models for the 3D view. CI's model check reads each one.
+  "models3d/**",
 ]
 # Deliberately not here, because they are executable and they change what gets
 # built or how it gets run: .github/workflows/*.yml, .githooks/*, scripts/*,
