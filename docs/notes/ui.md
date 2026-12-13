@@ -283,7 +283,10 @@ How the original walks more than two patrol points given with Shift is
 not established. The manual's example patrols between two points
 queued with Shift. The engine takes them as one route, walked in the
 order given and back through the point the unit started from, round
-and round.
+and round. A mission list's patrol is seen to do so in the original:
+taken over with +control in Shining Hope, a Chief Engineer and a Neo
+Dragon each hold all their list's points as one queue, and the first
+point of the loop is the place the unit started from.
 
 A factory takes Move and Patrol as standing orders for its products,
 as the manual describes, and each product carries on with the ones

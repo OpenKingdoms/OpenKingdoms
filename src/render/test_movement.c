@@ -28,6 +28,7 @@
 #include "tak_savegame.h"
 #include "tak_features.h"
 #include "tak_rules.h"
+#include "tak_mission_script.h"
 
 #include <SDL.h>
 #include <stdio.h>
@@ -3232,6 +3233,214 @@ TEST(a_patrolling_flyer_carries_its_speed_round_its_points) {
     mv_end();
 }
 
+/* A mission list's `m A, m B` gives B queued behind A, so a flyer keeps
+ * flying through A, as in the original (D-018). */
+TEST(a_mission_list_takes_a_flyer_through_its_moves) {
+    ASSERT_NOT_NULL(mv_world());
+    int def = mv_add_harpy();
+    ASSERT(def >= 0);
+    UnitDef *d = (UnitDef *)Units_GetDef(def);   /* test-only */
+    d->max_velocity = 4.0f;
+    d->acceleration = 0.5f;
+    d->turn_rate = 1000.0f;
+    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+    int h = Units_Spawn(def, 1, 0, 800, 1504);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    ASSERT_EQ_INT(3, MissionOrders_Give(h, "m 75 94, m 75 119, m 50 119"));
+    static const int32_t px[3] = { 1200, 1200, 800 }, py[3] = { 1504, 1904, 1904 };
+    int64_t best[3] = { INT64_MAX, INT64_MAX, INT64_MAX };
+    float low = 1e9f, top = 0.0f;
+    for (int t = 0; t < 2400; t++) {
+        MissionScript_Tick();
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (u->cur_speed_ppt > top) top = u->cur_speed_ppt;
+        for (int n = 0; n < 3; n++) {
+            int64_t d2 = mv_dist2(u, px[n], py[n]);
+            if (d2 < best[n]) best[n] = d2;
+            /* By the two points it goes on from. */
+            if (n < 2 && d2 <= 160 * 160 && u->cur_speed_ppt < low)
+                low = u->cur_speed_ppt;
+        }
+    }
+    printf("(nearest %.0f, %.0f and %.0f px, slowest %.2f of %.2f) ",
+           sqrt((double)best[0]), sqrt((double)best[1]), sqrt((double)best[2]),
+           (double)low, (double)top);
+    ASSERT_EQ_INT(0, MissionOrders_Holds(h));
+    for (int n = 0; n < 3; n++) ASSERT(best[n] <= 150 * 150);
+    ASSERT(low >= top * 0.5f);
+    MissionScript_End();
+    mv_end();
+}
+
+/* A mission list's patrol points go on the unit as one queued patrol, which
+ * it walks round with the place it began, as in the original (D-018). A hut on
+ * a point the list repeats, and a last point that is the first, hold nothing up. */
+TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
+    static const struct { const char *list; int n; int32_t x[4], y[4]; int hut; } run[] = {
+        { "p 75 94, p 75 119, p 50 119", 3,
+          { 1200, 1200, 800 }, { 1504, 1904, 1904 }, -1 },
+        { "p 75 94, p 75 119, p 75 119, p 50 119", 4,
+          { 1200, 1200, 1200, 800 }, { 1504, 1904, 1904, 1904 }, 1 },
+        { "p 75 94, p 75 119, p 50 119, p 75 94", 4,
+          { 1200, 1200, 800, 1200 }, { 1504, 1904, 1904, 1504 }, -1 },
+    };
+    for (int k = 0; k < (int)(sizeof run / sizeof run[0]); k++) {
+        ASSERT_NOT_NULL(mv_world());
+        ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+        if (run[k].hut >= 0)
+            ASSERT(Units_Spawn(MV_DEF_HUT, 1, 0, run[k].x[run[k].hut],
+                               run[k].y[run[k].hut]) >= 0);
+        int h = Units_Spawn(MV_DEF_HORSE, 1, 0, 800, 1504);
+        ASSERT(h >= 0);
+        Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+        int n = run[k].n;
+        ASSERT_EQ_INT(n, MissionOrders_Give(h, run[k].list));
+        MissionScript_Tick();
+        const Unit *u = mv_unit(h);
+        /* All of them at once: the first in hand, the rest queued behind. */
+        ASSERT_EQ_INT(UNIT_CMD_PATROL, (int)u->cmd_kind);
+        ASSERT_EQ_INT(run[k].x[0], u->cmd_x);
+        ASSERT_EQ_INT(run[k].y[0], u->cmd_y);
+        ASSERT_EQ_INT(n - 1, (int)u->leg_count);
+        for (int i = 1; i < n; i++) {
+            ASSERT_EQ_INT(UNIT_LEG_PATROL, (int)u->legs[i - 1].kind);
+            ASSERT_EQ_INT(run[k].x[i], u->legs[i - 1].x);
+            ASSERT_EQ_INT(run[k].y[i], u->legs[i - 1].y);
+        }
+        ASSERT_EQ_INT(0, MissionOrders_Running(h));
+        ASSERT_EQ_INT(1, MissionOrders_Holds(h));
+        /* The route is its points and then the place it began. */
+        int stop = 0, round_ticks = 0, kept = 1;
+        int64_t worst = 0, at = INT64_MAX;
+        for (int t = 0; t < 9000 && stop < 2 * (n + 1); t++) {
+            MissionScript_Tick();
+            Units_TickEngines();
+            u = mv_unit(h);
+            int i = stop % (n + 1);
+            int32_t gx = i < n ? run[k].x[i] : 800, gy = i < n ? run[k].y[i] : 1504;
+            int64_t d2 = mv_dist2(u, gx, gy);
+            if (d2 < at) at = d2;
+            /* On to the next stop when the unit makes for another place. */
+            if (u->cmd_x != gx || u->cmd_y != gy) {
+                if (i != run[k].hut && i != run[k].hut + 1 && at > worst) worst = at;
+                at = INT64_MAX;
+                stop++;
+                round_ticks = t + 1;
+            }
+            if (u->cmd_kind != UNIT_CMD_PATROL || u->leg_count != n - 1) kept = 0;
+        }
+        printf("(%d points: %d stops in %d ticks, worst %.0f px off one) ", n, stop,
+               round_ticks, sqrt((double)worst));
+        ASSERT_EQ_INT(2 * (n + 1), stop);
+        ASSERT(worst <= 12 * 12);
+        ASSERT_EQ_INT(1, kept);
+        MissionScript_End();
+        mv_end();
+    }
+}
+
+/* A ship's patrol sails onto each open point with no long rest there, and
+ * gives a point a tower stands on up well short of it without touching the
+ * tower, as in the original, whose round here takes 52 s at the most. */
+TEST(a_patrolling_ship_rounds_its_points_and_keeps_off_a_tower_on_one) {
+    ASSERT_NOT_NULL(mv_sea());
+    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+    /* A five by five tower, placed on the first point as a mission places it. */
+    UnitDef *t = (UnitDef *)Units_GetDef(MV_DEF_HUT);   /* test-only */
+    t->footprint_x = 5;
+    t->footprint_z = 5;
+    t->bmcode = 0;
+    t->max_water_depth = 255;
+    ASSERT_EQ_INT(0, Units_DebugSetYardmap(MV_DEF_HUT, "ooooooooooooooooooooooooo"));
+    int32_t tx = 81 * 16, ty = 50 * 16;
+    Units_MissionPlacePoint(MV_DEF_HUT, 0, &tx, &ty);
+    ASSERT(Units_Spawn(MV_DEF_HUT, 1, 0, tx, ty) >= 0);
+    int h = Units_Spawn(MV_DEF_FLAGSHIP, 1, 0, 592, 800);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    ASSERT_EQ_INT(3, MissionOrders_Give(h, "p 81 50, p 103 88, p 37 88"));
+    static const int32_t px[4] = { 1296, 1648, 592, 592 }, py[4] = { 800, 1408, 1408, 800 };
+    int stop = 0, lap_from = 0, lap = 0, refused = 0;
+    int64_t at = INT64_MAX, worst = 0, tower = INT64_MAX, gave_up = 0;
+    for (int k = 0; k < 7200 && stop < 9; k++) {
+        MissionScript_Tick();
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        int i = stop % 4;
+        int64_t d2 = mv_dist2(u, px[i], py[i]);
+        if (d2 < at) at = d2;
+        int64_t td2 = mv_dist2(u, tx, ty);
+        if (td2 < tower) tower = td2;
+        if (u->route_flags & (UNIT_ROUTE_BLOCKED | UNIT_ROUTE_BLOCKED_HARD)) refused++;
+        /* On to the next stop when it makes for another place. */
+        if (u->cmd_x != px[i] || u->cmd_y != py[i]) {
+            if (i == 0 && stop == 4) gave_up = td2;
+            if (i != 0 && at > worst) worst = at;
+            if (stop == 4) lap_from = k;
+            if (stop == 8) lap = k - lap_from;
+            at = INT64_MAX;
+            stop++;
+        }
+    }
+    printf("(round in %d ticks, worst %.0f px off an open point, %d refused steps, "
+           "turns %.0f px from the tower's middle and comes to %.0f) ",
+           lap, sqrt((double)worst), refused, sqrt((double)gave_up),
+           sqrt((double)tower));
+    ASSERT_EQ_INT(9, stop);
+    ASSERT(worst <= 8 * 8);
+    ASSERT(lap > 0 && lap <= 52 * 60);
+    ASSERT_EQ_INT(0, refused);
+    ASSERT(gave_up >= 110 * 110 && gave_up <= 150 * 150);
+    MissionScript_End();
+    mv_end();
+}
+
+/* A walker's patrol leg to a point a building stands on goes straight at it
+ * and is over up against the building, as in the original: it does not
+ * walk round to the side the point lies nearest. */
+TEST(a_patrolling_walker_turns_back_at_a_building_on_its_point) {
+    ASSERT_NOT_NULL(mv_world());
+    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+    /* Nine by nine, placed as a mission places it, the point in its east half. */
+    UnitDef *t = (UnitDef *)Units_GetDef(MV_DEF_HUT);   /* test-only */
+    t->footprint_x = 9;
+    t->footprint_z = 9;
+    t->bmcode = 0;
+    char yard[82];
+    memset(yard, 'o', 81);
+    yard[81] = '\0';
+    ASSERT_EQ_INT(0, Units_DebugSetYardmap(MV_DEF_HUT, yard));
+    int32_t tx = 100 * 16, ty = 94 * 16;
+    Units_MissionPlacePoint(MV_DEF_HUT, 0, &tx, &ty);
+    ASSERT(Units_Spawn(MV_DEF_HUT, 1, 0, tx, ty) >= 0);
+    int h = Units_Spawn(MV_DEF_WALKER, 1, 0, 1100, 1512);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    ASSERT_EQ_INT(1, MissionOrders_Give(h, "p 103 94"));
+    int legs = 0, refused = 0;
+    int32_t east = 0, cx = mv_unit(h)->cmd_x;
+    for (int k = 0; k < 3000; k++) {
+        MissionScript_Tick();
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        if (u->route_flags & (UNIT_ROUTE_BLOCKED | UNIT_ROUTE_BLOCKED_HARD)) refused++;
+        if (u->world_x > east) east = u->world_x;
+        if (u->cmd_x != cx) {
+            cx = u->cmd_x;
+            legs++;
+        }
+    }
+    printf("(%d legs in 3000 ticks, %d refused steps, as far east as %d px short of "
+           "the building's west face) ", legs, refused, tx - 72 - east);
+    ASSERT(legs >= 4);
+    ASSERT_EQ_INT(0, refused);
+    ASSERT(east < tx - 72);
+    MissionScript_End();
+    mv_end();
+}
+
 /* The Dark Priest from units/tarpries.fbi, a flying builder, and a two
  * tile frame for it that takes 30 s. */
 enum { MV_PRIEST = MV_DEF_COUNT, MV_PRIEST_COUNT };
@@ -4242,6 +4451,10 @@ int main(int argc, char **argv) {
     RUN(a_flyer_hooks_round_onto_a_point_off_its_facing);
     RUN(a_flyer_turning_at_the_maps_edge_slides_along_its_rim);
     RUN(a_flyer_cuts_its_queued_corners_at_speed);
+    RUN(a_mission_list_takes_a_flyer_through_its_moves);
+    RUN(a_mission_lists_patrol_is_one_route_round_its_start);
+    RUN(a_patrolling_ship_rounds_its_points_and_keeps_off_a_tower_on_one);
+    RUN(a_patrolling_walker_turns_back_at_a_building_on_its_point);
     TEST_SUITE("State hash");
     RUN(a_repeated_run_hashes_the_same);
     RUN(a_cold_planner_hashes_the_same);

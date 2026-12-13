@@ -14249,6 +14249,81 @@ static int unit_flow_group(const Unit *u, int32_t gx, int32_t gy) {
     return 0;
 }
 
+static int32_t unit_dist_px(int32_t ax, int32_t ay, int32_t bx, int32_t by);
+
+/* A patrol's leg to its own point, with no enemy taken up on the way. */
+static int unit_on_patrol_leg(const Unit *u) {
+    return u->cmd_kind == UNIT_CMD_PATROL && u->target < 0 &&
+           u->post_set != UNIT_POST_FIGHT;
+}
+
+/* A ship's patrol leg to a built on point ends this far short of where its
+ * footprint meets the building. It looks so far ahead for that place, and
+ * is by then at this share of its top speed, as in the original. */
+#define UNIT_PATROL_SHORT_PX 72
+#define UNIT_PATROL_LOOK_PX  256
+#define UNIT_PATROL_BUILT_SHARE 0.3f
+/* A walker's ends up against the building, as in the original: one step of
+ * the look along its way, which is the walk's own reach of a point. */
+#define UNIT_PATROL_TOUCH_PX 8
+
+static int32_t unit_patrol_short_px(const Unit *u) {
+    return def_hull(u->def_idx) ? UNIT_PATROL_SHORT_PX : UNIT_PATROL_TOUCH_PX;
+}
+
+/* Whether a unit's footprint at (x, y) lies on something built. */
+static int unit_fp_on_built(const GameWorld *w, const Unit *u,
+                            int32_t x, int32_t y) {
+    if (!w->occ) return 0;
+    int fx, fz;
+    unit_occ_fp(u, &fx, &fz);
+    int tx0 = Occ_TileOf(x - fx * 8), ty0 = Occ_TileOf(y - fz * 8);
+    for (int row = 0; row < fz; row++)
+        for (int col = 0; col < fx; col++)
+            if (Occ_QueryTileStatic(w, tx0 + col, ty0 + row, u->player_id) == 1)
+                return 1;
+    return 0;
+}
+
+/* How far from (ax, ay) on the straight way to (x, y), `len` px off, the
+ * footprint first lies on what is built at (x, y), in steps of 8 px to
+ * `upto`. -1 for nowhere, or where something else built comes first. */
+static int32_t unit_way_built_px(const GameWorld *w, const Unit *u,
+                                 int32_t ax, int32_t ay, int32_t x, int32_t y,
+                                 int32_t len, int32_t upto) {
+    if (len <= 0 || unit_fp_on_built(w, u, ax, ay)) return -1;
+    int32_t at = -1;
+    for (int32_t d = 8; d < len && (at >= 0 || d <= upto); d += 8) {
+        int on = unit_fp_on_built(w, u, ax + (int32_t)((int64_t)(x - ax) * d / len),
+                                  ay + (int32_t)((int64_t)(y - ay) * d / len));
+        if (at >= 0 && !on) return -1;
+        if (at < 0 && on) at = d;
+    }
+    return at < 0 && upto >= len ? len : at;
+}
+
+/* Whether a patrol leg from the point (ax, ay) to (x, y) is one given up
+ * short: (x, y) is built on, and (ax, ay) is not already that near what is,
+ * or if built on itself is further off than a ship looks. Not a flyer's. */
+static int unit_patrol_leg_short(const GameWorld *w, const Unit *u,
+                                 int32_t ax, int32_t ay, int32_t x, int32_t y) {
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!w || !d || d->can_fly || !unit_on_patrol_leg(u) ||
+        !unit_fp_on_built(w, u, x, y))
+        return 0;
+    int32_t len = unit_dist_px(ax, ay, x, y);
+    if (unit_fp_on_built(w, u, ax, ay)) return len > UNIT_PATROL_LOOK_PX;
+    return len > 0 && unit_way_built_px(w, u, ax, ay, x, y, len,
+                                        unit_patrol_short_px(u) + 8) < 0;
+}
+
+/* Whether the leg to (gx, gy) is its patrol's own and such a one. */
+static int unit_patrol_gives_up_short(const GameWorld *w, const Unit *u,
+                                      int32_t gx, int32_t gy) {
+    return gx == u->cmd_x && gy == u->cmd_y &&
+           unit_patrol_leg_short(w, u, u->patrol_x, u->patrol_y, gx, gy);
+}
+
 static void unit_replan_path(Unit *u, const UnitDef *def,
                              const GameWorld *w,
                              int32_t gx, int32_t gy) {
@@ -14272,6 +14347,35 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
     /* A formation's point is its own: a member parked there now is on
      * its way to its own and does not move the goal. */
     if (u->cmd_kind == UNIT_CMD_MOVE && u->move_group) q.goal_is_unit = 1;
+    /* A patrol leg goes straight at its point while its way there is clear,
+     * as in the original, or for a leg to a built on point clear to where
+     * the leg is given up. A refused step searches. */
+    if (unit_on_patrol_leg(u) && gx == u->cmd_x && gy == u->cmd_y &&
+        !(u->route_flags & (UNIT_ROUTE_BLOCKED | UNIT_ROUTE_BLOCKED_HARD))) {
+        int32_t len = unit_dist_px(u->world_x, u->world_y, gx, gy);
+        int32_t lx = gx, ly = gy;
+        int32_t at = unit_patrol_gives_up_short(w, u, gx, gy)
+                   ? unit_way_built_px(w, u, u->world_x, u->world_y, gx, gy, len, len)
+                   : -1;
+        if (at >= 0) {
+            int32_t upto = at - unit_patrol_short_px(u) - 16;
+            if (upto < 0) upto = 0;
+            lx = u->world_x + (int32_t)((int64_t)(gx - u->world_x) * upto / len);
+            ly = u->world_y + (int32_t)((int64_t)(gy - u->world_y) * upto / len);
+        }
+        if (TAK_PathLineClear(w, u->world_x, u->world_y, lx, ly, &q)) {
+            u->path_pending = 0;
+            u->path_wait = 0;
+            u->path_goal_x = gx;
+            u->path_goal_y = gy;
+            u->path_len = 0;
+            u->path_index = 0;
+            u->path_failed = 0;
+            u->route_check_cd = 0;
+            unit_route_reset_segment(u);
+            return;
+        }
+    }
     double plan_t0 = eng_now_ms();
     /* A group move reads its route off the group's shared field and
      * takes nothing from the search budget, so the whole group sets
@@ -15400,6 +15504,21 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     float corner = def->can_fly ? flyer_corner(u, ex, ey, &corner_next) : -1.0f;
     float ring = corner >= 0.0f ? flyer_leg_reach(u, def, corner, corner_next) : 0.0f;
     if (ring > 0.0f && (float)gd2 <= ring * ring) return 1;
+    /* A leg to a patrol point that is built on ends short of what is built:
+     * a walker's up against it, a ship's further off, as in the original. */
+    int32_t shut = -1;
+    int ship = def_hull(u->def_idx) != NULL;
+    if (unit_patrol_gives_up_short(w, u, gx, gy))
+        shut = unit_way_built_px(w, u, u->world_x, u->world_y, gx, gy,
+                                 unit_dist_px(u->world_x, u->world_y, gx, gy),
+                                 ship ? UNIT_PATROL_LOOK_PX : 2 * UNIT_PATROL_TOUCH_PX);
+    if (shut >= 0 && shut <= unit_patrol_short_px(u)) return 1;
+    if (!ship) shut = -1;
+    /* Whether a ship is leaving such a point, the one its leg began at. */
+    int off_built = ship && shut < 0 && gx == u->cmd_x && gy == u->cmd_y &&
+                    unit_patrol_leg_short(w, u, gx, gy, u->patrol_x, u->patrol_y) &&
+                    unit_dist_px(u->world_x, u->world_y, u->patrol_x,
+                                 u->patrol_y) <= UNIT_PATROL_LOOK_PX;
     if (gd2 < ((formation || closing) ? 4 : 64)) {
         /* The route ended short of the point because someone stood on
          * it when it was planned. Ask again in half a second, walking at
@@ -15549,6 +15668,25 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
                        brake_ppt, &fly_x, &fly_y);
             v = u->cur_speed_ppt;
             flew = 1;
+        } else if (shut >= 0 || (off_built && he > 65536 / 32)) {
+            /* By a built on patrol point a ship goes no faster than a share
+             * of its top speed, from before it gives the leg up until it
+             * faces its next point, as in the original. */
+            float slow = max_ppt * UNIT_PATROL_BUILT_SHARE;
+            float room = shut >= 0 ? (float)(shut - UNIT_PATROL_SHORT_PX - 16) : 0.0f;
+            float need = brake_pf > 0.0f
+                       ? (v_pf * v_pf - 4.0f * slow * slow) / (2.0f * brake_pf) : 0.0f;
+            int fits = 2.0f * turn_dist < d_aim && stop_dist < d_next;
+            if (v > slow && need >= room) {
+                v -= brake_ppt;
+                if (fits && v < slow) v = slow;
+            } else if (fits) {
+                float was_v = v;
+                v += accel_ppt;
+                if (was_v <= slow && v > slow && need + 16.0f >= room) v = slow;
+            } else {
+                v -= brake_ppt;
+            }
         } else if (2.0f * turn_dist < d_aim && stop_dist < d_next) {
             v += accel_ppt;
         } else {
@@ -15647,8 +15785,11 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             /* A hard block searches again at once (legacy:191290,
              * legacy:191387), and the search goes around a parked unit:
              * pinned on one, plan again. Behind a unit on the move, wait. */
-            if (u->path_len > 0 && u->wp_stall >= UNIT_PARK_TICKS &&
-                occ_step_blocker_parked(w, u, self_h, rx, ry)) {
+            /* A patrol leg steered straight has no route to stall on. */
+            int pinned = u->path_len > 0
+                       ? u->wp_stall >= UNIT_PARK_TICKS
+                       : !u->path_failed && !u->path_pending && unit_on_patrol_leg(u);
+            if (pinned && occ_step_blocker_parked(w, u, self_h, rx, ry)) {
                 unit_drop_route(u);
             } else if (u->blocked_ticks >
                        UNIT_UNIT_BLOCK_TICKS + (int)(u->stable_id & 15)) {
@@ -19552,9 +19693,18 @@ static void Units_TickCombat(void) {
                     float corner_next;
                     int corner_on = !air_leg_on &&
                                     flyer_corner(u, u->cmd_x, u->cmd_y, &corner_next) >= 0.0f;
-                    if (!corner_on) {
+                    /* A walker or a ship goes on from a patrol point it is
+                     * on, or from where it gave one up short, at the speed
+                     * it has, and its turn brakes it, as in the original. */
+                    int way_on = !def->can_fly && unit_on_patrol_leg(u) &&
+                                 !(u->route_flags & UNIT_ROUTE_BLOCKED) &&
+                                 (unit_dist_px(u->world_x, u->world_y,
+                                               u->cmd_x, u->cmd_y) < 8 ||
+                                  unit_patrol_gives_up_short(World_Get(), u,
+                                                             u->cmd_x, u->cmd_y));
+                    if (!corner_on && !way_on) {
                         u->velocity = 0; u->cur_speed_ppt = 0.0f;
-                    } else {
+                    } else if (corner_on) {
                         flyer_coast(u);
                         flyer_keep_height(u, def);
                     }

@@ -29,8 +29,6 @@
 /* Orders that take no time are worked through in one tick, this many
  * at most so a list of nothing else cannot hold the tick. */
 #define MS_STEPS_PER_TICK 16
-/* How near a patrol point counts as reached, in pixels. */
-#define MS_PATROL_REACH  64
 
 #define MS_CREATED_BIT 0x80000000u   /* legacy:178229 */
 
@@ -209,8 +207,7 @@ static void ms_let_go(int handle) {
     if (handle >= 0 && handle < MS_MAX_UNITS) ms.held_id[handle] = 0;
 }
 
-/* Close the holes finished lists leave in the step pool. A list keeps
- * all its steps, a patrol round goes back over them. */
+/* Close the holes finished lists leave in the step pool. */
 static void ms_steps_compact(void) {
     static MsStep packed[MS_STEPS];
     int used = 0;
@@ -436,6 +433,13 @@ static void ms_patrol_run(const MsProgram *p, int at, int *from, int *to) {
     *to = b;
 }
 
+/* The move the list gives straight after the move at pc, or NULL. */
+static const MsStep *ms_move_behind(const MsProgram *p) {
+    const MsStep *s = &ms.step[p->first + p->pc];
+    if (s->type != MS_STEP_MOVE || p->pc + 1 >= p->count) return NULL;
+    return s[1].type == MS_STEP_MOVE ? s + 1 : NULL;
+}
+
 /* 1 when the order at pc is finished and the list moves on. */
 static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     MsStep *s = &ms.step[p->first + p->pc];
@@ -487,50 +491,51 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
             }
             if (!took) return 1;
             p->started = 1;
+            /* A move after a move goes queued, so the unit keeps going
+             * through the point, as in the original (D-018). */
+            const MsStep *n = ms_move_behind(p);
+            if (n) {
+                UnitMoveLeg leg;
+                memset(&leg, 0, sizeof leg);
+                leg.kind = UNIT_LEG_MOVE;
+                leg.x = n->a * MS_CELL;
+                leg.y = n->b * MS_CELL;
+                Units_OrderLeg(handle, &leg, 1);
+            }
             return 0;
+        }
+        {
+            /* Done once the unit has taken the queued move up. */
+            const MsStep *n = ms_move_behind(p);
+            if (n && u->cmd_kind == UNIT_CMD_MOVE &&
+                u->cmd_x == n->a * MS_CELL && u->cmd_y == n->b * MS_CELL)
+                return 1;
         }
         return ms_idle(u);
 
     case MS_STEP_PATROL: {
-        int from, to;
-        ms_patrol_run(p, p->pc, &from, &to);
-        if (from == to) {
-            /* One point: the unit's own patrol order does the rest. The
-             * engine gives a frame none, and lets the list's hold on it go. */
-            if (!Units_OrderPatrol(handle, s->a * MS_CELL, s->b * MS_CELL))
-                ms_let_go(handle);
-            ms_program_free(p);
-            return 0;
-        }
-        /* Several: walked here without end. The next point is queued behind
-         * each, and a unit that turns for it short of the point (D-051) goes on. */
-        int32_t px = s->a * MS_CELL, py = s->b * MS_CELL;
-        int next = p->pc >= to ? from : p->pc + 1;
-        const MsStep *n = &ms.step[p->first + next];
-        int32_t nx = n->a * MS_CELL, ny = n->b * MS_CELL;
-        if (!p->started) {
-            /* A frame's refusal ends the list as one point's does, so it
-             * waits on no patrol that was never taken. */
-            if (!Units_OrderPatrol(handle, px, py)) {
-                ms_let_go(handle);
-                ms_program_free(p);
-                return 0;
+        /* The run of points goes on the unit as one queued patrol, as in the
+         * original, and the unit's own patrol goes round them and the place it
+         * began. The engine gives a frame none, and lets the list's hold go. */
+        if (!Units_OrderPatrol(handle, s->a * MS_CELL, s->b * MS_CELL)) {
+            ms_let_go(handle);
+        } else {
+            /* pc is the run's first point, but for a save an older build left
+             * part way round. */
+            int from, to;
+            ms_patrol_run(p, p->pc, &from, &to);
+            for (int k = p->pc == to ? from : p->pc + 1; k != p->pc;
+                 k = k == to ? from : k + 1) {
+                const MsStep *n = &ms.step[p->first + k];
+                UnitMoveLeg leg;
+                memset(&leg, 0, sizeof leg);
+                leg.kind = UNIT_LEG_PATROL;
+                leg.x = n->a * MS_CELL;
+                leg.y = n->b * MS_CELL;
+                Units_OrderLeg(handle, &leg, 1);
             }
-            p->started = 1;
-            UnitMoveLeg leg;
-            memset(&leg, 0, sizeof leg);
-            leg.kind = UNIT_LEG_PATROL;
-            leg.x = nx;
-            leg.y = ny;
-            Units_OrderLeg(handle, &leg, 1);
-            return 0;
         }
-        if (ms_distance(u->world_x - px, u->world_y - py) <= MS_PATROL_REACH ||
-            (u->cmd_kind == UNIT_CMD_PATROL && (nx != px || ny != py) &&
-             u->cmd_x == nx && u->cmd_y == ny)) {
-            p->pc = (uint16_t)next;
-            p->started = 0;
-        }
+        ms_program_free(p);
         return 0;
     }
 
