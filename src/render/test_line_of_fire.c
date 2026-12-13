@@ -5626,6 +5626,46 @@ TEST(a_caster_pays_for_a_spell_as_it_leaves) {
     ASSERT(l10 > 4.99f && l10 < 5.01f);
 }
 
+/* A storm deals its weapon's blast at each drop as it lands, a drop at
+ * its start and one every 1/particlespersecond through its duration, as
+ * in the original: 5 a second for 3 s is 16 blasts, 12 ticks apart. */
+TEST(a_storm_deals_its_blast_at_each_drop) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    UnitWeapon *wp = &lf_def(LF_SPELL)->weapons[0];
+    wp->remote_kind = 2;
+    wp->velocity_pps = 1500;
+    wp->damage = 300;
+    wp->area_of_effect = 200;
+    wp->edge_effectiveness = 1.0f;
+    wp->buildup_ticks = 6;
+    wp->rain_per_second = 5;
+    wp->rain_ticks = 180;
+    lf_def(LF_TARGET)->max_health = 6000;
+    int c = lf_spawn(LF_SPELL, 1, LF_SX, LF_ROW);
+    int t = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW);
+    ASSERT(c >= 0 && t >= 0);
+    lf_ticks(2);
+    ASSERT_EQ_INT(1, Units_DebugFireGround(c, 0, LF_SX + 300, LF_ROW));
+    int hp = lf_unit(t)->health, hits = 0, first = -1, last = -1, even = 1;
+    for (int i = 1; i <= 400; i++) {
+        Units_TickEngines();
+        int now = lf_unit(t)->health;
+        if (now == hp) continue;
+        if (hp - now != 300 || (last >= 0 && i - last != 12)) even = 0;
+        if (first < 0) first = i;
+        last = i;
+        hits++;
+        hp = now;
+    }
+    lf_end();
+    printf("(%d blasts, ticks %d to %d) ", hits, first, last);
+    ASSERT_EQ_INT(16, hits);
+    ASSERT(even);
+    /* Its buildup, the fall of 1000 px at 25 px a tick, and the tick it
+     * is seen to land. */
+    ASSERT_EQ_INT(6 + 40 + 1, first);
+}
+
 /* A blow the target steps out of before it lands strikes nothing, and
  * the swordsman swings again when it catches up rather than landing a
  * held blow on contact (legacy:246456-246468). */
@@ -6775,6 +6815,7 @@ int main(int argc, char **argv) {
     RUN(an_idle_swordsman_looks_as_far_as_its_weapon_reaches);
     RUN(a_drawn_arrow_is_lost_when_its_target_dies);
     RUN(a_caster_pays_for_a_spell_as_it_leaves);
+    RUN(a_storm_deals_its_blast_at_each_drop);
     RUN(a_blow_the_target_steps_out_of_is_spent);
     RUN(a_wall_is_never_picked_but_falls_when_ordered);
     RUN(swordsman_strikes_an_enemy_standing_beside_it);

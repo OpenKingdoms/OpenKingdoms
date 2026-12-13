@@ -1558,8 +1558,9 @@ TEST(a_ring_spell_lays_its_rings_from_the_data) {
     shutdown_all(&platform);
 }
 
-/* A storm queues particlespersecond drops a second for its duration,
- * each to burst with the weapon's explosionclass where it lands. */
+/* A storm queues a drop at its start and particlespersecond a second
+ * through its duration, each to burst with its explosionclass. Each
+ * drop's blast goes off where its burst opens, on that tick. */
 TEST(a_storm_rains_its_drops_from_the_data) {
     TAK_Platform platform;
     GameWorld *world = NULL;
@@ -1575,19 +1576,53 @@ TEST(a_storm_rains_its_drops_from_the_data) {
     ASSERT(h >= 0);
     printf("(%s) ", w->name);
     ASSERT_EQ_INT(1, Units_DebugFireGround(h, slot, x + 200, y));
+    enum { MAXD = 64 };
+    int32_t dest[MAXD][2];
+    int was[MAXD], gone[MAXD] = {0}, nd = 0;
+    int pn = 0;
+    const Projectile *ps = Units_GetProjectiles(&pn);
+    for (int i = 0; i < pn && nd < MAXD; i++) {
+        if (!ps[i].alive || !ps[i].hidden) continue;
+        dest[nd][0] = ps[i].dest_x;
+        dest[nd][1] = ps[i].dest_y;
+        was[nd++] = i;
+    }
     InGame_DebugRunSimTicks(1);
     ASSERT(w->rain_sprite >= 0);
     ASSERT_EQ_INT(w->rain_sprite, Units_FindSpriteArt(w->weapon_art));
     int delayed = 0;
     int drops = count_effects(w->rain_sprite, &delayed);
     printf("(%d drops, %d still to fall) ", drops, delayed);
-    ASSERT_EQ_INT(w->rain_per_second * w->rain_ticks / 60, drops);
+    ASSERT_EQ_INT(w->rain_per_second * w->rain_ticks / 60 + 1, drops);
+    ASSERT_EQ_INT(drops, nd);
     int en = 0, bursting = 0;
     const ProjectileEffect *es = Units_GetProjectileEffects(&en);
     for (int i = 0; i < en; i++) {
         if (es[i].alive && es[i].sprite_idx == w->rain_sprite && es[i].land_explosion == w->explosion_idx) bursting++;
     }
     ASSERT_EQ_INT(drops, bursting);
+    int blasts = 0, matched = 0;
+    for (int t = 0; t < 600 && blasts < nd; t++) {
+        InGame_DebugRunSimTicks(1);
+        ps = Units_GetProjectiles(&pn);
+        es = Units_GetProjectileEffects(&en);
+        for (int k = 0; k < nd; k++) {
+            if (gone[k] || (was[k] < pn && ps[was[k]].alive && ps[was[k]].hidden &&
+                            ps[was[k]].dest_x == dest[k][0] && ps[was[k]].dest_y == dest[k][1]))
+                continue;
+            gone[k] = 1;
+            blasts++;
+            for (int i = 0; i < en; i++)
+                if (es[i].alive && es[i].sheet_timed && es[i].age_ticks <= 1 &&
+                    abs(es[i].world_x - dest[k][0]) <= 2 && abs(es[i].world_y - dest[k][1]) <= 2) {
+                    matched++;
+                    break;
+                }
+        }
+    }
+    printf("(%d blasts, %d on a burst) ", blasts, matched);
+    ASSERT_EQ_INT(nd, blasts);
+    ASSERT_EQ_INT(nd, matched);
     shutdown_all(&platform);
 }
 

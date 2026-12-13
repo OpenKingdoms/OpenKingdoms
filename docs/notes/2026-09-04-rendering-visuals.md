@@ -741,6 +741,8 @@ A Remote Effect spell with `subtype = hailstorm` rains its `weaponart`
 at `particlespersecond` for `duration` seconds over `areaofeffect`,
 each drop bursting with the weapon's `explosionclass`. Hail Shower,
 Fire Storm and Ice Storm are this one, with `iceballspin` or `meteor`.
+Each drop deals the weapon's blast as it bursts, and the count of drops
+is under Damage and splash in the combat mechanics note.
 
 The engine departs in how it draws storms and lightning, see D-054,
 D-055 and D-056.
