@@ -771,6 +771,7 @@ static int setup(const char *map_name) {
     g_units[4].build_hp_accum = 0.75f;
     g_units[4].nano_idle_ticks = 44;
     g_units[4].facing = 3;          /* the frame stands turned */
+    g_units[4].build_roll = -3000;  /* and rolled on top */
     g_units[0].build_near_best = 176;
     /* It summons TARNECRO without end, part way through its looks. */
     g_units[0].build_endless = 1;
@@ -1560,11 +1561,12 @@ TEST(a_magic_death_survives_a_save) {
 }
 
 /* A file can say anything: a walking unit that the file says stands
- * turned loads unturned, and the building beside it keeps its turn. */
+ * turned or rolled loads straight, and the building beside it keeps both. */
 TEST(a_walking_unit_never_loads_turned) {
     char err[TAK_SAVE_ERR_MAX] = { 0 };
     ASSERT_EQ_INT(0, setup(NULL));
     g_units[1].facing = 2;          /* the bowman walks */
+    g_units[1].build_roll = 500;
     ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
     empty_the_battle();
     TAK_SaveGame *sg = Save_Read(SCRATCH, err, sizeof(err));
@@ -1572,7 +1574,9 @@ TEST(a_walking_unit_never_loads_turned) {
     ASSERT_EQ_INT(0, Save_Apply(sg, err, sizeof(err)));
     Save_ReadClose(sg);
     ASSERT_EQ_INT(0, g_units[1].facing);
+    ASSERT_EQ_INT(0, (int)g_units[1].build_roll);
     ASSERT_EQ_INT(3, g_units[4].facing);
+    ASSERT_EQ_INT(-3000, (int)g_units[4].build_roll);
 }
 
 /* A save is normally taken with orders still waiting for their tick,
@@ -1657,6 +1661,7 @@ TEST(handles_still_point_at_the_same_units) {
     ASSERT_EQ_INT(4, g_units[0].build_target);
     ASSERT_EQ_INT(1, g_units[4].under_construction);
     ASSERT_EQ_INT(3, g_units[4].facing);
+    ASSERT_EQ_INT(-3000, (int)g_units[4].build_roll);
     /* The transport and its passenger still agree about each other. */
     ASSERT_EQ_INT(1, g_units[3].carried_by);
     ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, g_units[3].alive);
@@ -1856,9 +1861,9 @@ static uint32_t rec_u32(const uint8_t *r, int at) {
  * than off its target, in the same bytes, version 20 what a moving
  * unit's weapon took at 1065, version 21 what each weapon of a unit
  * that fires them all took at 1069, version 22 the legs past sixteen
- * at 1081 with their bits without end at 1465, and version 23 the
- * heading each weapon's aim was asked for at 1467, and version 24 a
- * flyer's course and floor at 1473. */
+ * at 1081 with their bits without end at 1465, version 23 the heading
+ * each weapon's aim was asked for at 1467, version 24 a flyer's course
+ * and floor at 1473, and version 25 a building's placement roll at 1477. */
 TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     char err[TAK_SAVE_ERR_MAX] = { 0 };
     ASSERT_EQ_INT(0, setup(NULL));
@@ -1870,9 +1875,9 @@ TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     const uint8_t *recs = (const uint8_t *)Save_Records(r, TAK_SECT_UNIT,
                                                         &version, &n, &stored);
     ASSERT_NOT_NULL(recs);
-    ASSERT_EQ_INT(24, (int)version);
+    ASSERT_EQ_INT(25, (int)version);
     ASSERT_EQ_INT(496 + 24 * 16 + 29 + 65 + 9 + 8 + 1 + 1 + 7 + 24 + 12 + 11 + 2 + 8 + 3 + 2 + 3 + 4 + 12 +
-                  24 * 16 + 2 + 6 + 4,
+                  24 * 16 + 2 + 6 + 4 + 2,
                   (int)stored);
     const uint8_t *r1 = recs + (size_t)1 * stored;
     /* The bowman's formation group at 487 and its second leg at 520. */

@@ -262,6 +262,56 @@ TEST(a_barracks_trains_on_after_a_patrol_order) {
     oq_end();
 }
 
+/* A product whose file gives a buildangle stands turned within half of
+ * it while it is built, and leaves turning from there, never set straight
+ * first. Any other product stands straight. */
+TEST(a_product_with_a_buildangle_stands_rolled_in_the_yard) {
+    const float south = 3.14159265f, unit = 6.2831853f / 65536.0f;
+    int rolled = 0;
+    for (uint32_t seed = 1; seed <= 4; seed++) {
+        ASSERT_NOT_NULL(oq_world());
+        int b = oq_barracks();
+        World_SeedRand(seed * 7919u);
+        ASSERT_EQ_INT(0, Units_FactoryEnqueue(b, OQ_ARCHER));
+        for (int t = 0; t < 600 && oq_unit(b)->build_target < 0; t++) oq_ticks(1);
+        ASSERT(oq_unit(b)->build_target >= 0);
+        ASSERT(oq_unit(oq_unit(b)->build_target)->heading == south);
+        oq_ticks(600);
+        ((UnitDef *)Units_GetDef(OQ_SOLDIER))->build_angle = 4096;   /* test-only */
+        /* A slow turner, 100 a tick, so a heading set at once would show. */
+        ((UnitDef *)Units_GetDef(OQ_SOLDIER))->turn_rate = 200.0f;
+        ASSERT_EQ_INT(0, Units_FactoryEnqueue(b, OQ_SOLDIER));
+        for (int t = 0; t < 600 && oq_unit(b)->build_target < 0; t++) oq_ticks(1);
+        int f = oq_unit(b)->build_target;
+        ASSERT(f >= 0 && oq_unit(f)->def_idx == OQ_SOLDIER);
+        const float turn = oq_unit(f)->heading - south;
+        ASSERT(turn >= -2048.5f * unit && turn <= 2048.5f * unit);
+        /* A mover keeps no roll for its scripts to read. */
+        ASSERT_EQ_INT(0, (int)oq_unit(f)->build_roll);
+        if (turn != 0.0f) rolled = 1;
+        /* It stands so until it is built. Then it turns onto its way out. */
+        const float stood = oq_unit(f)->heading;
+        for (int t = 0; t < 3000; t++) {
+            oq_ticks(1);
+            if (!oq_unit(f)->under_construction) break;
+            ASSERT(oq_unit(f)->heading == stood);
+        }
+        ASSERT_EQ_INT(0, (int)oq_unit(f)->under_construction);
+        float was = stood;
+        for (int t = 0; t < 120; t++) {
+            float d = oq_unit(f)->heading - was;
+            while (d >  3.14159265f) d -= 6.2831853f;
+            while (d < -3.14159265f) d += 6.2831853f;
+            ASSERT(d >= -100.5f * unit && d <= 100.5f * unit);
+            was = oq_unit(f)->heading;
+            oq_ticks(1);
+        }
+        ((UnitDef *)Units_GetDef(OQ_SOLDIER))->build_angle = 0;
+        oq_end();
+    }
+    ASSERT(rolled);
+}
+
 /* Stop halts what a barracks holds for its soldiers, never its training. */
 TEST(a_barracks_trains_on_after_stop) {
     ASSERT_NOT_NULL(oq_world());
@@ -3993,6 +4043,7 @@ int main(int argc, char **argv) {
     SDL_Init(0);
     TEST_SUITE("Build queues, rally points and queued orders");
     RUN(a_barracks_trains_on_after_a_patrol_order);
+    RUN(a_product_with_a_buildangle_stands_rolled_in_the_yard);
     RUN(a_barracks_trains_on_after_stop);
     RUN(a_barracks_trains_on_after_a_guard_order);
     RUN(a_barracks_at_the_unit_limit_waits_and_goes_on);
