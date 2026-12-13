@@ -47,6 +47,7 @@ row is sim scope, and the protocol test fails on a local row.
 | Key | Name | What a player reads | Scope | Deviation |
 | --- | --- | --- | --- | --- |
 | `battlefield.remastered` | Remastered Battlefield | More scenery breaks, sweeping spells reach it, fire hurts and rubble blocks until swept | sim | D-036 |
+| `battlefield.friends_spared` | Friends spared | A blast aimed at an enemy spares your own and allied units, and an ally that stops a shot takes nothing, where the original hurts both | sim | D-024 |
 | `map.whole_area` | Whole map | The whole map is playable: units, the camera and the radar reach every edge, where the original closes a border | sim | D-062 |
 | `sight.true_3d` | True 3D sight | Sight reaches the same way in every direction, and a unit shows when any part of it is in sight | sim | D-061 |
 
@@ -61,7 +62,6 @@ owner path.
 These deviations were weighed as enhancements and left as they are, on in
 every game, by the owner's call.
 
-- D-024: an ally stops a shot and takes nothing from it.
 - D-021: clearing a tree or a rock pays its mana.
 - D-015: the sweep clears a building you own.
 - D-040: a unit at its leash still fights what it reaches.
@@ -103,7 +103,9 @@ rather than playing it on the original's rules. A save or replay from before
 enhancements plays the original's rules.
 
 A save or a replay keeps the rules it was made with, whatever the lobby or
-the host game says.
+the host game says. A save from before build 111 has no bit for Friends
+spared, which every game then played, so it loads with the original's
+friendly fire.
 
 ## A game built on the engine
 

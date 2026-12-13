@@ -99,7 +99,7 @@ through the routine a shell landing there runs
 (legacy:245709-245739, 244963-245050). It plays the weapon's hit sound
 and explosion, wounds every unit within half its area with the curved
 falloff, friend or foe as a shot fired at the ground does, and then
-reaches the scenery. The engine departs for an ally, see D-024. It is
+reaches the scenery. The engine does the same, whatever the rules. It is
 the dead unit's player's blast and no unit fired it, so a kill counts
 for that player and ranks no unit (legacy:227300-227327). A self
 destruct bursts `[SELFDESTRUCTAS]` instead, see
