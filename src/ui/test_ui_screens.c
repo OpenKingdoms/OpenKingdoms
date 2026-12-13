@@ -12717,6 +12717,46 @@ TEST(the_sidebar_gauges_show_a_casters_reserve_and_the_pool) {
     ASSERT(g_pool < want + 0.02f && g_pool > want - 0.02f);
     Units_SelectSingle(-1);
 
+    /* The pointer on a unit describes it. On a wall it gives the name
+     * and nothing more, as in the original: no health, shield or kills. */
+    int wall_def = Units_FindDefByName("VERWALL");
+    ASSERT(wall_def >= 0);
+    int wall = Units_Spawn(wall_def, 1, 0, units[0].world_x + 300, units[0].world_y + 160);
+    ASSERT(wall >= 0);
+    Units_SetHealthPercent(wall, 70);
+    units = Units_GetActive(&unit_count);
+    world->cam_x = units[mage].world_x - 200;
+    world->cam_y = Units_DrawnY(world, &units[mage]) - 100;
+    for (int k = 0; k < 2; k++) {
+        const Unit *pu = &units[k ? wall : mage];
+        InGame_DebugMouse(1, pu->world_x - world->cam_x,
+                          Units_DrawnY(world, pu) - world->cam_y, 0);
+        timer.accumulator = 0.0;
+        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
+        HUD_GetGaugeFractions(&g_hp, &g_mana, &g_pool);
+        const UnitDef *pd = Units_GetDef(pu->def_idx);
+        ASSERT_NOT_NULL(pd);
+        ASSERT(pd->display_name[0] != 0);
+        /* The name is in the panel's label, the one of two the target leaves. */
+        GUIRuntime *rt = HUD_DebugRuntime();
+        int named = 0;
+        for (int i = 0; i < GUIRuntime_NumWidgets(rt); i++) {
+            const GUIWidget *gw = GUIRuntime_WidgetAt(rt, i);
+            named += tak_stricmp(gw->name, "UnitText") == 0 &&
+                     strcmp(gw->display_text, pd->display_name) == 0;
+        }
+        ASSERT_EQ_INT(1, named);
+        if (k) {
+            ASSERT(g_hp == 0.0f && g_mana == 0.0f);
+            ASSERT_EQ_INT(1, HUD_WidgetHidden("Experience"));
+            ASSERT_EQ_INT(1, HUD_WidgetHidden("KillCount"));
+            ASSERT_EQ_INT(1, HUD_WidgetHidden("UnitImage"));
+        } else {
+            ASSERT(g_hp > 0.5f && g_hp < 0.9f);
+        }
+    }
+    InGame_DebugMouse(0, 0, 0, 0);
+
     /* The battle's draw steps a shake out a frame at a time, and moves
      * only the drawn view: whatever the draw did, the camera is where it was. */
     int32_t cam_x = world->cam_x, cam_y = world->cam_y;

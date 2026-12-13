@@ -171,6 +171,20 @@ and fog.
   [features.md](features.md).
 - An enemy offers the attack. The sweep cursor is never offered over a
   live building.
+- A wall, a unit whose FBI sets `isfeature`, is never selected. In play
+  of the original no click and no box takes one, the player's own, an
+  ally's or an enemy's, and the pointer resting on one shows its name
+  and nothing more. The engine's info panel does the same: the name,
+  with no health, rank shield, kill tally or portrait. In the original
+  the pointer over a wall, an enemy's too, shows what it shows over the
+  ground: the move cursor with a unit selected, a primed command's
+  ground cursor, the plain pointer with nothing selected. The engine
+  gives a wall the ground's cursor and the ground's click, with one
+  known difference: an enemy's wall with units of the player's selected
+  is a target like any enemy, with the sword and an attack on a click.
+  An enemy's frame with nothing of the player's selected gets the plain
+  pointer and no click by the same rule, which has not been checked in
+  the original.
 
 Shift changes none of this, so a Shift click on a unit the selection
 could mend queues the mend.
