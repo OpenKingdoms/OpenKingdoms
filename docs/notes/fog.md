@@ -224,6 +224,10 @@ blip can be pointed at (legacy:238386-238401): the pick takes the
 nearest blip under four squared radar pixels from the pointer. Range
 circles for debugging are drawn at legacy:180559-180609.
 
+A wall, a unit whose FBI sets `isfeature`, has no blip on the minimap
+or the full screen radar in play of the original. The engine draws none
+for it. Neither draws one with every unit shown.
+
 The original has no jamming. `radardistancejam` and `sightdistancejam`
 are tags of the engine's own for mods, see D-045.
 

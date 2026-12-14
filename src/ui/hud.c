@@ -1042,7 +1042,10 @@ static HUDInfoShown hud_info_shown(const GameWorld *world, HUDInfoPick pick) {
         const Unit *units = Units_GetActive(&n);
         if (pick.index >= n || units[pick.index].alive != UNIT_ALIVE_ACTIVE) return o;
         const Unit *u = &units[pick.index];
-        o.name = hud_unit_name(Units_GetDef(u->def_idx));
+        const UnitDef *d = Units_GetDef(u->def_idx);
+        o.name = hud_unit_name(d);
+        /* A wall shows its name and nothing more, as in the original. */
+        if (d && d->is_feature) return o;
         o.def_idx = u->def_idx;
         if (u->max_health > 0) o.hp = (float)u->health / (float)u->max_health;
         /* Another side's unit shows no mana or kills (reported from play). */

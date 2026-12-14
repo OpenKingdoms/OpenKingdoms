@@ -266,6 +266,9 @@ static int minimap_dot_rect(const GameWorld *world, const SDL_Rect *map,
  * Units_IsVisibleToLocalPlayer applies, or while the viewer's radar
  * reaches them (legacy:208642-208655). */
 static int minimap_shows_unit(const GameWorld *world, const Unit *u) {
+    /* A wall takes no dot and no blip, as in the original. */
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (d && d->is_feature) return 0;
     /* +Radar shows every unit (legacy:208463-208465). */
     int me = Units_LocalPlayer();
     if (world && me >= 1 && me <= TAK_MAX_PLAYERS && world->console.radar[me]) return 1;

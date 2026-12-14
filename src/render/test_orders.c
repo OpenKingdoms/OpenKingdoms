@@ -23,6 +23,7 @@
 #include "tak_ingame.h"
 #include "tak_ingame_keys.h"
 #include "tak_memory.h"
+#include "tak_minimap.h"
 #include "tak_moveinfo.h"
 #include "tak_net_protocol.h"
 #include "tak_occupancy.h"
@@ -31,6 +32,7 @@
 #include "tak_pathing.h"
 #include "tak_terrain.h"
 #include "tak_tnt.h"
+#include "tak_ui.h"
 #include "tak_unit.h"
 #include "tak_world.h"
 
@@ -46,7 +48,7 @@
 
 enum { OQ_BUILDER = 0, OQ_SOLDIER, OQ_ARCHER, OQ_BARRACKS, OQ_HELPER, OQ_GATE,
        OQ_HALL, OQ_BOW, OQ_CANNON, OQ_FLYER, OQ_LIMITED, OQ_SPY, OQ_KING,
-       OQ_DEF_COUNT };
+       OQ_WALL, OQ_DEF_COUNT };
 
 static void oq_fill(UnitDef *d, const char *name, float velocity, int fx, int fz) {
     memset(d, 0, sizeof(*d));
@@ -155,6 +157,9 @@ static GameWorld *oq_world(void) {
     defs[OQ_SPY].min_cloak_distance = 80;
     defs[OQ_SPY].cap_flags |= UNIT_CAP_CLOAK;
     oq_fill(&defs[OQ_KING], "TESTKING", 1.4f, 1, 1);
+    oq_fill(&defs[OQ_WALL], "TESTWALL", 0.0f, 2, 2);
+    defs[OQ_WALL].is_feature = 1;
+    strcpy(defs[OQ_WALL].category, "TEST WALL");
     /* FBI category lines, for the select keys. */
     strcpy(defs[OQ_BUILDER].category, "TEST BUILDER");
     strcpy(defs[OQ_HELPER].category, "TEST BUILDER");
@@ -2257,6 +2262,91 @@ TEST(ctrl_letters_select_by_category_and_ctrl_a_takes_all) {
     oq_end();
 }
 
+/* A wall, a unit with isfeature, is never selected and takes no dot on
+ * the radar, as in the original. A click on your own is the ground there,
+ * and an enemy's is still attacked. */
+TEST(a_wall_is_never_selected_and_takes_no_dot_on_the_radar) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    int s = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX, OQ_CY);
+    int wall = Units_Spawn(OQ_WALL, 1, 0, OQ_CX + 96, OQ_CY);
+    ASSERT(s >= 0 && wall >= 0);
+    ASSERT_EQ_INT(0, Units_IsSelectable(wall));
+    Units_SelectSingle(wall);
+    ASSERT_EQ_INT(0, oq_selection_count());
+    Units_SelectAdd(wall);
+    ASSERT_EQ_INT(0, oq_selection_count());
+    ASSERT_EQ_INT(HUD_CUR_NORMAL, InGame_HoverCursorOn(wall, OQ_CX + 96, OQ_CY));
+    InGame_WorldClickOn(OQ_CX + 96, OQ_CY, wall, 0);
+    ASSERT_EQ_INT(0, oq_selection_count());
+    ASSERT_EQ_INT(1, Units_SelectInRect(OQ_CX - 300, OQ_CY - 300,
+                                        OQ_CX + 300, OQ_CY + 300, 0));
+    ASSERT(oq_selected(s) && !oq_selected(wall));
+    oq_chord(IG_CLICK_CTRL, SDL_SCANCODE_A);
+    ASSERT_EQ_INT(1, oq_selection_count());
+    ASSERT_EQ_INT(0, Units_SelectCategory("WALL", 0));
+    /* The soldier keeps the selection and walks to the wall's ground. */
+    Units_SelectSingle(s);
+    ASSERT_EQ_INT(HUD_CMD_MOVE, InGame_HoverCursorOn(wall, OQ_CX + 96, OQ_CY));
+    InGame_WorldClickOn(OQ_CX + 96, OQ_CY, wall, 0);
+    oq_ticks(1);
+    ASSERT_EQ_INT(1, oq_selection_count());
+    ASSERT(oq_selected(s));
+    ASSERT_EQ_INT(UNIT_CMD_MOVE, (int)oq_unit(s)->cmd_kind);
+    /* An enemy's wall: the ground with nothing selected, a target with a bow. */
+    int bow = Units_Spawn(OQ_BOW, 1, 0, OQ_CX - 200, OQ_CY + 200);
+    int foe = Units_Spawn(OQ_WALL, 2, 1, OQ_CX, OQ_CY + 200);
+    ASSERT(bow >= 0 && foe >= 0);
+    Units_SelectSingle(-1);
+    ASSERT_EQ_INT(HUD_CUR_NORMAL, InGame_HoverCursorOn(foe, OQ_CX, OQ_CY + 200));
+    InGame_WorldClickOn(OQ_CX, OQ_CY + 200, foe, 0);
+    ASSERT_EQ_INT(0, oq_selection_count());
+    /* The click leaves an inspected enemy in the panel, as the ground does. */
+    int their = Units_Spawn(OQ_BUILDER, 2, 1, OQ_CX + 200, OQ_CY + 200);
+    ASSERT_EQ_INT(1, Units_SelectForInspect(their));
+    ASSERT_EQ_INT(1, oq_selection_count());
+    InGame_WorldClickOn(OQ_CX, OQ_CY + 200, foe, 0);
+    ASSERT_EQ_INT(1, oq_selection_count());
+    ASSERT(oq_selected(their));
+    /* An enemy's frame with nothing selected is the ground too, not observed. */
+    int frame = Units_BeginBuildingForUnit(their, OQ_HALL, OQ_CX + 300, OQ_CY + 300);
+    ASSERT(frame >= 0);
+    Units_SelectSingle(-1);
+    ASSERT_EQ_INT(HUD_CUR_NORMAL,
+                  InGame_HoverCursorOn(frame, OQ_CX + 300, OQ_CY + 300));
+    Units_SelectSingle(bow);
+    ASSERT_EQ_INT(HUD_CMD_ATTACK, InGame_HoverCursorOn(foe, OQ_CX, OQ_CY + 200));
+    InGame_WorldClickOn(OQ_CX, OQ_CY + 200, foe, 0);
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_CMD_ATTACK, (int)oq_unit(bow)->cmd_kind);
+    ASSERT_EQ_INT(foe, oq_unit(bow)->target);
+    ASSERT_EQ_INT(1, oq_selection_count());
+    ASSERT(oq_selected(bow));
+    /* The radar's picture: the soldier's dot is there and the wall's is not. */
+    ASSERT_EQ_INT(0, UI_Init());
+    static uint8_t bg[64 * 64];
+    memset(bg, 0, sizeof bg);
+    w->tnt.ingame_minimap_bg = bg;
+    w->tnt.minimap_bg_w = 64;
+    w->tnt.minimap_bg_h = 64;
+    enum { TW = 128 };
+    static uint8_t px[TW * TW * 3];
+    ASSERT_EQ_INT(0, Minimap_RenderThumbnail(px, TW, TW));
+    uint32_t rgba = Units_GetTeamColorRGBA(0);
+    const Unit *su = oq_unit(s), *wu = oq_unit(wall);
+    const uint8_t *at_s = px + ((Units_DrawnY(w, su) * TW / World_PlayH(w)) * TW +
+                                su->world_x * TW / World_PlayW(w)) * 3;
+    const uint8_t *at_w = px + ((Units_DrawnY(w, wu) * TW / World_PlayH(w)) * TW +
+                                wu->world_x * TW / World_PlayW(w)) * 3;
+    ASSERT_EQ_INT((int)(rgba & 0xFFu), at_s[0]);
+    ASSERT_EQ_INT((int)((rgba >> 8) & 0xFFu), at_s[1]);
+    ASSERT_EQ_INT((int)((rgba >> 16) & 0xFFu), at_s[2]);
+    ASSERT(at_w[0] != at_s[0] || at_w[1] != at_s[1] || at_w[2] != at_s[2]);
+    w->tnt.ingame_minimap_bg = NULL;
+    UI_Shutdown();
+    oq_end();
+}
+
 /* M held on a box drag takes everything in it but your monarch, with
  * Shift too. Ctrl+M still takes the monarch and a plain M arms Move. */
 TEST(m_on_a_box_drag_leaves_the_monarch_out) {
@@ -4058,6 +4148,7 @@ int main(int argc, char **argv) {
     RUN(m_on_a_box_drag_leaves_the_monarch_out);
     RUN(ctrl_shift_digit_adds_a_group_to_the_selection);
     RUN(ctrl_u_selects_your_units_in_the_view);
+    RUN(a_wall_is_never_selected_and_takes_no_dot_on_the_radar);
     RUN(ctrl_on_a_builders_unit_button_summons_without_end);
     RUN(ctrl_through_both_clicks_summons_without_end);
     RUN(a_shift_click_queues_a_summons_and_nothing_goes_behind_it);
