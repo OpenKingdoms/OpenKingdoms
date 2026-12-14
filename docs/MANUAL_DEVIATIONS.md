@@ -857,8 +857,9 @@ pull request, not here.
   the transport has given its walk up, the two plan with no bound for the
   rest of that pickup, the rider for the transport. The pickup is dropped
   only if that ends the same way. A rider further down the list stays
-  bound. The original's rider seeks the transport (legacy:10505-10580). A
-  flying transport is as before.
+  bound. A rider of a transport that cannot move plans with no bound. The
+  original's rider seeks the transport (legacy:10505-10580). A flying
+  transport is as before.
 - Why: In play the original's two close on each other by a direct way
   and load at the edge of the radius. Our search took a rider whose only
   way down to the transport's water led off from it the long way round,

@@ -3816,6 +3816,28 @@ TEST(a_rider_cut_off_from_its_ship_never_walks_off_and_gets_aboard) {
     printf("(the long way, aboard after %d ticks) ", t);
     ASSERT(t > 0);
     mv_end();
+    /* A transport that cannot move has no long way to fall back on: its
+     * rider takes that way from the start. */
+    ASSERT_NOT_NULL(mv_mesa());
+    UnitDef *gd = (UnitDef *)Units_GetDef(MV_DEF_GALLEY);   /* test-only */
+    gd->transport_distance = 100;
+    gd->max_velocity = 0.0f;
+    {
+        int32_t kx = (MV_MESA_X0 + 24) * 16, ky = (MV_MESA_Y0 + MV_MESA_Y1) * 8;
+        /* The rider first, so the ship finds it already walking. */
+        int rider = Units_Spawn(MV_DEF_KNIGHT, 1, 0, kx, ky);
+        int ship = Units_Spawn(MV_DEF_GALLEY, 1, 0, kx - 900, ky);
+        ASSERT_EQ_INT(1, Units_OrderLoadList(ship, &rider, 1, 0));
+        for (t = 1; t <= 6000; t++) {
+            Units_TickEngines();
+            if (mv_unit(rider)->alive == UNIT_ALIVE_TRANSPORTED) break;
+            if (mv_unit(ship)->cmd_kind != UNIT_CMD_LOAD) break;
+        }
+        printf("(to a ship that cannot move, aboard after %d ticks, at %d,%d) ",
+               t, mv_unit(rider)->world_x, mv_unit(rider)->world_y);
+        ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)mv_unit(rider)->alive);
+    }
+    mv_end();
     /* Behind a walker on a pillar of a wider top, which no ship comes in
      * reach of and which it cannot leave, the rider's own steps never take
      * it back off from the ship by more than the bound, wherever that goes. */

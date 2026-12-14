@@ -14292,11 +14292,17 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
      * its way to its own and does not move the goal. */
     if (u->cmd_kind == UNIT_CMD_MOVE && u->move_group) q.goal_is_unit = 1;
     /* A rider and its transport close by the nearest way and stop where
-     * it ends, never by a way round that leads off from the other. */
-    if (u->target >= 0 && (u->cmd_kind == UNIT_CMD_BOARD ||
-                           (u->cmd_kind == UNIT_CMD_LOAD &&
-                            (def->cap_flags & UNIT_CAP_TRANSPORT))) &&
-        !load_long_way(u)) {
+     * it ends, never by a way round that leads off from the other. A
+     * transport that cannot move never walks into the long way's retry,
+     * so its riders plan with no bound. */
+    int meet = 0;
+    if (u->target >= 0 && !load_long_way(u)) {
+        if (u->cmd_kind == UNIT_CMD_BOARD)
+            meet = Units_GetDef(g_units[u->target].def_idx)->max_velocity > 0.0f;
+        else if (u->cmd_kind == UNIT_CMD_LOAD)
+            meet = (def->cap_flags & UNIT_CAP_TRANSPORT) != 0;
+    }
+    if (meet) {
         const Unit *o = &g_units[u->target];
         q.meet_x = o->world_x;
         q.meet_y = o->world_y;
