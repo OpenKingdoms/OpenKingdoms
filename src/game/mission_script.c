@@ -563,6 +563,17 @@ static int ms_move_taken(const Unit *u, const MsStep *n) {
            u->cmd_y == n->b * MS_CELL && !ms_list_move_queued(u);
 }
 
+/* On its guard of the charge, or on work queued ahead of that guard: a
+ * fight or a repair the guard took for itself, or a front-of-queue order. */
+static int ms_on_guard(const Unit *u, int charge) {
+    if (u->cmd_kind == UNIT_CMD_GUARD) return u->target == charge;
+    const Unit *c = ms_unit(charge);
+    for (int i = 0; c && i < u->leg_count; i++)
+        if (u->legs[i].kind == UNIT_LEG_GUARD)
+            return u->legs[i].target == c->stable_id;
+    return 0;
+}
+
 /* 1 when the order at pc is finished and the list moves on, 2 when the next
  * order is already given. */
 static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
@@ -739,13 +750,13 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
         return 1;
 
     case MS_STEP_GUARD: {
-        /* Held while the charge lives. Another order ends the list (seen
-         * in the original), and either way the unit goes back to its house. */
+        /* Held while the charge lives, then the unit goes back to its
+         * house. An order that replaces the guard ends it sooner. */
         int t = ms_ident_unit(s->ref);
         if (t < 0) { ms_let_go(handle); return 1; }
         if (!p->started) {
             if (Units_OrderGuard(handle, t)) { p->started = 1; return 0; }
-        } else if (u->cmd_kind == UNIT_CMD_GUARD) {
+        } else if (ms_on_guard(u, t)) {
             return 0;
         }
         ms_let_go(handle);

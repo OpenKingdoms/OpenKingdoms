@@ -524,8 +524,9 @@ static int exec_unit_command(const TAK_GameCommand *cmd, int count) {
              * arg bit 0 keeps its earlier pickups (legacy:181670-181671). */
             if (target < 0) break;
             int n = count;
-            /* The pickup orders the target too. A locked one takes nothing,
-             * and the rest still walk to it (seen in the original). */
+            /* The pickup orders the target too, so a locked one takes
+             * nothing. Units that can board and are not transports still
+             * walk to it, as on any load. */
             if (MissionOrders_Locked(target)) {
                 n = 0;
                 for (int i = 0; i < count; i++) {

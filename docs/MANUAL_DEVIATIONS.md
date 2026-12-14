@@ -1396,11 +1396,11 @@ pull request, not here.
     which no shipped player list lets the player test. The loss leaves
     such a unit out until its first `s` or its list's end, as the
     original's does.
-  - `g NAME` guards the named unit. The player's next order ends the
-    guard and the list, and the computer player leaves the guard in
-    place, as in the original. Once the guarded unit is gone the guard
-    goes back to its house's full control, as every list that ends does
-    in the cases seen so far.
+  - `g NAME` guards the named unit. A player's order that would end any
+    guard ends it and the list, a Shift-queued one waits behind it, and
+    the computer player leaves the guard in place, as in the original.
+    Once the guarded unit is gone the guard goes back to its house's full
+    control, as every list that ends does in the cases seen so far.
   - The computer plays the second seat when its line calls it strategic,
     as every shipped chapter does. The original plays every seat a line
     names, a passive one on a fifth of the brain's share. A strategic
