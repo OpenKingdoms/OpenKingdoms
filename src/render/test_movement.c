@@ -3324,7 +3324,8 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
             if (d2 < at) at = d2;
             /* On to the next stop when the unit makes for another place. */
             if (u->cmd_x != gx || u->cmd_y != gy) {
-                if (i != run[k].hut && i != run[k].hut + 1 && at > worst) worst = at;
+                if ((run[k].hut < 0 || (i != run[k].hut && i != run[k].hut + 1)) &&
+                    at > worst) worst = at;
                 at = INT64_MAX;
                 stop++;
                 round_ticks = t + 1;
