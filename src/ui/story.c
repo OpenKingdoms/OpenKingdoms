@@ -594,7 +594,7 @@ static int story_begin(TAK_Platform *platform, const char *mission_file) {
     file_to_stem(m.stem, sizeof(m.stem), mission_file);
 
     BattleConfig cfg;
-    BattleConfig_SetDefaults(&cfg);
+    BattleConfig_SetMissionDefaults(&cfg);
     copy_bounded(cfg.map_name, sizeof(cfg.map_name), m.stem);
     /* A mission has no lobby, so it plays the host game's rules, which
      * for TA: Kingdoms are the original's. */
