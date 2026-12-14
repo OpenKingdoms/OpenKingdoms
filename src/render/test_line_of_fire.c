@@ -51,7 +51,8 @@ enum { LF_ARCHER = 0, LF_BOLT, LF_FIREBALL, LF_LIGHTNING, LF_FLAME, LF_SIEGE,
        LF_ROVEROAM, LF_HAWK, LF_MASON, LF_FREEZER, LF_ICEMAN, LF_BREATHER,
        LF_TURRET, LF_STUNNER, LF_RADAR, LF_JAMMER, LF_PRIEST, LF_PATIENT, LF_SHAMAN, LF_FIRE,
        LF_SLOWBLADE, LF_BLADEROAM, LF_PICKY, LF_STONE, LF_TRACKER, LF_TWOBOW,
-       LF_GUIDED, LF_UNGUIDED, LF_BEACON, LF_SWITCHSTUN, LF_DEF_COUNT };
+       LF_GUIDED, LF_UNGUIDED, LF_BEACON, LF_SWITCHSTUN, LF_STUNFIRST, LF_TRISTUN,
+       LF_DEF_COUNT };
 
 /* The shooter stands west of the target on one row of cells. */
 #define LF_SX   800
@@ -460,6 +461,25 @@ static GameWorld *lf_world(int line_of_sight, int fog) {
     strncpy(wp->damage_type, "paralyzer", sizeof(wp->damage_type) - 1);
     wp->paralyzer = 1;
     wp->reload_ticks = 60;
+    /* The same walker with the stun first and the bolt second. */
+    lf_fill(&defs[LF_STUNFIRST], "TESTSTUNFIRST", 0.3f, 300);
+    defs[LF_STUNFIRST].sight_distance = 700;
+    defs[LF_STUNFIRST].roams = 1;
+    defs[LF_STUNFIRST].cap_flags |= UNIT_CAP_W_SWITCH;
+    wp = lf_weapon(&defs[LF_STUNFIRST], "TESTSFSTUNW", "Line of Sight", 500, 150, 300);
+    strncpy(wp->damage_type, "paralyzer", sizeof(wp->damage_type) - 1);
+    wp->paralyzer = 1;
+    wp = lf_weapon(&defs[LF_STUNFIRST], "TESTSFBOLT", "Line of Sight", 500, 150, 40);
+    wp->reload_ticks = 60;
+    /* A walker that does not switch, two bolts and a stun third. */
+    lf_fill(&defs[LF_TRISTUN], "TESTTRISTUN", 0.3f, 300);
+    defs[LF_TRISTUN].sight_distance = 700;
+    defs[LF_TRISTUN].roams = 1;
+    lf_weapon(&defs[LF_TRISTUN], "TESTTSBOLT", "Line of Sight", 500, 150, 40);
+    lf_weapon(&defs[LF_TRISTUN], "TESTTSBOLT2", "Line of Sight", 500, 150, 40);
+    wp = lf_weapon(&defs[LF_TRISTUN], "TESTTSSTUNW", "Line of Sight", 500, 150, 300);
+    strncpy(wp->damage_type, "paralyzer", sizeof(wp->damage_type) - 1);
+    wp->paralyzer = 1;
     /* A scout that sees 100 px and has radar to 600, and a radar
      * jammer reaching 150 as a mod could make one. */
     lf_fill(&defs[LF_RADAR], "TESTRADAR", 1.2f, 300);
@@ -3937,6 +3957,62 @@ TEST(a_switcher_with_its_stun_in_hand_passes_over_a_held_unit) {
     ASSERT(plans <= 10);
 }
 
+/* A switcher with a bolt in hand takes a held unit, though its first
+ * weapon is a stun that would pass over it. */
+TEST(a_switcher_with_its_bolt_in_hand_takes_a_held_unit) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int stun = lf_spawn(LF_STUNNER, 1, LF_SX + 300, LF_ROW - 400);
+    int v = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW - 200);
+    int a = lf_spawn(LF_STUNFIRST, 1, LF_SX + 200, LF_ROW - 200);
+    ASSERT(stun >= 0 && v >= 0 && a >= 0);
+    for (int k = 0; k < 8; k++) ASSERT(Units_DebugFireAt(stun, 0, v));
+    for (int k = 0; k < 30 && !lf_unit(v)->paralyzed_ticks; k++) Units_TickEngines();
+    ASSERT(lf_unit(v)->paralyzed_ticks > 0);
+    ASSERT(Units_OrderSetWeaponSlot(a, 1));
+    Units_DebugSetAggro(a, UNIT_AGGRO_OFFENSIVE);
+    int hp0 = lf_unit(v)->health, on_v = 0;
+    for (int k = 0; k < 300; k++) {
+        Units_TickEngines();
+        if (lf_unit(a)->target == v) on_v++;
+    }
+    int lost = hp0 - lf_unit(v)->health;
+    int held = lf_unit(v)->paralyzed_ticks;
+    lf_end();
+    printf("(on it %d ticks, %d health off it, still held %d) ", on_v, lost, held);
+    ASSERT(held > 0);
+    ASSERT(on_v > 250);
+    ASSERT(lost > 0);
+}
+
+/* A unit that does not switch judges a held target by its first weapon,
+ * as its search does, whatever slot it was set to. So it keeps one out
+ * of reach it took and walks to it, planning its way once. */
+TEST(a_non_switcher_set_to_its_stun_keeps_a_held_target_it_walks_to) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int stun = lf_spawn(LF_STUNNER, 1, LF_SX, LF_ROW + 400);
+    int v = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW + 400);
+    int a = lf_spawn(LF_TRISTUN, 1, LF_SX + 200, LF_ROW - 200);
+    ASSERT(stun >= 0 && v >= 0 && a >= 0);
+    for (int k = 0; k < 8; k++) ASSERT(Units_DebugFireAt(stun, 0, v));
+    for (int k = 0; k < 30 && !lf_unit(v)->paralyzed_ticks; k++) Units_TickEngines();
+    ASSERT(lf_unit(v)->paralyzed_ticks > 0);
+    ASSERT(Units_OrderSetWeaponSlot(a, 2));
+    Units_DebugSetAggro(a, UNIT_AGGRO_OFFENSIVE);
+    double plans0 = g_path_plan_calls;
+    int on_v = 0;
+    for (int k = 0; k < 900; k++) {
+        Units_TickEngines();
+        if (lf_unit(a)->target == v) on_v++;
+    }
+    int plans = (int)(g_path_plan_calls - plans0);
+    int held = lf_unit(v)->paralyzed_ticks;
+    lf_end();
+    printf("(on it %d ticks, %d path plans, still held %d) ", on_v, plans, held);
+    ASSERT(held > 0);
+    ASSERT(on_v > 800);
+    ASSERT(plans <= 10);
+}
+
 /* An AimWeapon that takes a quarter second, says the weapon is aimed
  * on port 22 and returns 0, as the shipped scripts' does. */
 static const uint32_t LF_AIM_SCRIPT[] = {
@@ -6769,6 +6845,8 @@ int main(int argc, char **argv) {
     RUN(a_standing_paralyzer_lets_go_of_a_target_once_held);
     RUN(a_players_paralyzer_order_keeps_firing_at_a_held_target);
     RUN(a_switcher_with_its_stun_in_hand_passes_over_a_held_unit);
+    RUN(a_switcher_with_its_bolt_in_hand_takes_a_held_unit);
+    RUN(a_non_switcher_set_to_its_stun_keeps_a_held_target_it_walks_to);
     RUN(a_weapon_fires_once_its_script_says_aimed_and_aims_while_it_reloads);
     RUN(a_weapon_its_script_never_says_aimed_fires_after_two_seconds_stopped_in_reach);
     RUN(a_turret_fires_only_once_it_has_turned_onto_its_target);
