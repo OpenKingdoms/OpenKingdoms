@@ -23,6 +23,7 @@
 #include "tak_ingame.h"
 #include "tak_ingame_keys.h"
 #include "tak_memory.h"
+#include "tak_mission_script.h"
 #include "tak_moveinfo.h"
 #include "tak_net_protocol.h"
 #include "tak_occupancy.h"
@@ -3988,6 +3989,51 @@ TEST(cob_entry_points_fire_once) {
     oq_end();
 }
 
+/* Shining Hope's fleet, as seen in the original: a ship on its list's
+ * attack takes no order, a stop among them, and keeps the list's target.
+ * A Skiff's guard is the player's to end, and its list ends with it. */
+TEST(a_mission_list_holds_its_attack_and_lets_a_guard_go) {
+    ASSERT_NOT_NULL(oq_world());
+    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+    int ship = Units_Spawn(OQ_BOW, 1, 0, OQ_CX, OQ_CY);
+    int skiff = Units_Spawn(OQ_BOW, 1, 0, OQ_CX + 48, OQ_CY);
+    int foe = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX + 600, OQ_CY);
+    int other = Units_Spawn(OQ_HELPER, 2, 1, OQ_CX - 300, OQ_CY);
+    ASSERT(ship >= 0 && skiff >= 0 && foe >= 0 && other >= 0);
+    MissionOrders_NameUnit("YANKY", ship);
+    ASSERT_EQ_INT(2, MissionOrders_Give(ship, "s, a TESTSWORD"));
+    ASSERT_EQ_INT(2, MissionOrders_Give(skiff, "s, g YANKY"));
+    MissionScript_Tick();
+    ASSERT_EQ_INT(UNIT_CMD_ATTACK, oq_unit(ship)->cmd_kind);
+    ASSERT_EQ_INT(foe, oq_unit(ship)->target);
+    ASSERT_EQ_INT(1, MissionOrders_Locked(ship));
+    ASSERT_EQ_INT(0, oq_command(TAK_CMD_STOP, ship, 0, 0, -1, -1, 0));
+    ASSERT_EQ_INT(0, oq_command(TAK_CMD_MOVE, ship, OQ_CX, OQ_CY + 200, -1, -1, 0));
+    ASSERT_EQ_INT(foe, oq_unit(ship)->target);
+    /* A target it took for itself goes back to the list's. */
+    ASSERT_EQ_INT(1, Units_OrderAttack(ship, other));
+    MissionScript_Tick();
+    ASSERT_EQ_INT(foe, oq_unit(ship)->target);
+    ASSERT_EQ_INT(UNIT_ATTACK_HELD, oq_unit(ship)->attack_explicit);
+
+    ASSERT_EQ_INT(UNIT_CMD_GUARD, oq_unit(skiff)->cmd_kind);
+    ASSERT_EQ_INT(ship, oq_unit(skiff)->target);
+    ASSERT_EQ_INT(0, MissionOrders_Locked(skiff));
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_MOVE, skiff, OQ_CX, OQ_CY + 200, -1, -1, 0));
+    MissionScript_Tick();
+    ASSERT_EQ_INT(UNIT_CMD_MOVE, oq_unit(skiff)->cmd_kind);
+
+    /* With none of the type left the list is done and the ship is the
+     * player's. */
+    oq_kill(foe);
+    MissionScript_Tick();
+    ASSERT_EQ_INT(0, MissionOrders_Running(ship));
+    ASSERT_EQ_INT(0, MissionOrders_Locked(ship));
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_STOP, ship, 0, 0, -1, -1, 0));
+    MissionScript_End();
+    oq_end();
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     SDL_Init(0);
@@ -4104,5 +4150,6 @@ int main(int argc, char **argv) {
     RUN(the_sweep_clears_a_corpse_and_keeps_it_from_rotting);
     RUN(the_revive_cursor_shows_over_a_body_the_selection_can_raise);
     RUN(cob_entry_points_fire_once);
+    RUN(a_mission_list_holds_its_attack_and_lets_a_guard_go);
     TEST_REPORT();
 }

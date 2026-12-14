@@ -68,6 +68,9 @@ int  MissionOrders_Holds(int handle);
  * the list's start to its first `s` or its end, or for good after a
  * patrol, a `d` or an attack on a place (legacy:228749-228765, legacy:8911). */
 int  MissionOrders_Selectable(int handle);
+/* 1 while the unit's list is on an attack, when it takes no order from
+ * its player. */
+int  MissionOrders_Locked(int handle);
 /* Orders the lists have finished since Begin, for tests and probes. */
 int  MissionOrders_DebugDone(void);
 

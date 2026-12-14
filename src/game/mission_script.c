@@ -47,7 +47,8 @@ enum {
     MS_STEP_UNLOAD,         /* a, b squares */
     MS_STEP_SKIP,           /* speed, unknown */
     MS_STEP_CLOAK,
-    MS_STEP_RELEASE         /* `s`: the computer may use the unit again */
+    MS_STEP_RELEASE,        /* `s`: the computer may use the unit again */
+    MS_STEP_GUARD           /* ref ident */
 };
 
 typedef struct MsStep {
@@ -269,6 +270,10 @@ static void ms_step_from(const MissionCommand *c, MsStep *s) {
     case MISSION_CMD_SELF_DESTRUCT: s->type = MS_STEP_SELF_DESTRUCT; break;
     case MISSION_CMD_CLOAK:         s->type = MS_STEP_CLOAK; break;
     case MISSION_CMD_SELECTABLE:    s->type = MS_STEP_RELEASE; break;
+    case MISSION_CMD_GUARD:
+        s->type = MS_STEP_GUARD;
+        s->ref = ms_clamp16(ms_ident_index(c->text, 1));
+        break;
     default:                        s->type = MS_STEP_SKIP; break;
     }
 }
@@ -282,6 +287,7 @@ static int ms_cmd_holds(MissionCommandType t) {
     case MISSION_CMD_MOVE: case MISSION_CMD_PATROL: case MISSION_CMD_ATTACK:
     case MISSION_CMD_BUILD: case MISSION_CMD_SELF_DESTRUCT:
     case MISSION_CMD_SELECTABLE: case MISSION_CMD_UNLOAD:
+    case MISSION_CMD_GUARD:
         return 1;
     default:
         return 0;
@@ -310,6 +316,7 @@ int MissionOrders_Give(int handle, const char *text) {
         else if (cmds[i].a >= 0 && cmds[i].a <= 2) level = cmds[i].a;
         holds |= ms_cmd_holds(cmds[i].type);
         keeps |= cmds[i].type == MISSION_CMD_PATROL ||
+                 cmds[i].type == MISSION_CMD_GUARD ||
                  cmds[i].type == MISSION_CMD_SELF_DESTRUCT;
     }
     if (ms.steps_used + steps > MS_STEPS) ms_steps_compact();
@@ -326,7 +333,7 @@ int MissionOrders_Give(int handle, const char *text) {
     /* A list that gives an order takes the unit from the computer player
      * until it ends. A patrol, a `d` or an attack on a place leaves out the
      * MakeSelectable at its end, so only an `s` gives the unit back
-     * (legacy:228755-228765). */
+     * (legacy:228755-228765). A guard is taken to stand with the patrol. */
     if (keeps) ms.held_id[handle] = u->stable_id;
     if (steps > 0) {
         MsProgram *p = &ms.program[slot];
@@ -379,10 +386,36 @@ int MissionOrders_Selectable(int handle) {
     return 0;
 }
 
+/* A list on an attack keeps the unit from its player's orders, a stop
+ * among them, though an `s` lets it be selected (seen in the original). */
+int MissionOrders_Locked(int handle) {
+    const Unit *u = ms.active ? ms_unit(handle) : NULL;
+    if (!u || handle >= MS_MAX_UNITS) return 0;
+    int slot = ms.program_of[handle];
+    if (!slot) return 0;
+    const MsProgram *p = &ms.program[slot - 1];
+    if (p->stable_id != u->stable_id) return 0;
+    uint8_t t = ms.step[p->first + p->pc].type;
+    return t == MS_STEP_ATTACK_TYPE || t == MS_STEP_ATTACK_IDENT ||
+           t == MS_STEP_ATTACK_PLACE;
+}
+
 int MissionOrders_DebugDone(void) { return ms.done_orders; }
 
 static int ms_idle(const Unit *u) {
     return u->cmd_kind == UNIT_CMD_NONE;
+}
+
+/* Still on the attack the list gave, on a unit of the type or the one
+ * named, -1 for any. A target the unit took for itself is not the list's. */
+static int ms_on_list_attack(const Unit *u, int def, int who) {
+    int n = 0;
+    const Unit *units = Units_GetActive(&n);
+    if (u->cmd_kind != UNIT_CMD_ATTACK || u->attack_explicit != UNIT_ATTACK_HELD ||
+        u->target < 0 || u->target >= n) return 0;
+    const Unit *t = &units[u->target];
+    return t->alive == UNIT_ALIVE_ACTIVE && (def < 0 || (int)t->def_idx == def) &&
+           (who < 0 || u->target == who);
 }
 
 /* An enemy the unit's side sees, a neutral seat's never, within a
@@ -640,7 +673,7 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
 
     case MS_STEP_ATTACK_TYPE:
         /* Every unit of the type in turn until none is left. */
-        if (p->started && !ms_idle(u)) return 0;
+        if (p->started && ms_on_list_attack(u, s->ref, -1)) return 0;
         {
             int t = ms_nearest_of_type(handle, u, s->ref);
             if (t < 0) return 1;
@@ -652,7 +685,7 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     case MS_STEP_ATTACK_IDENT: {
         int t = ms_ident_unit(s->ref);
         if (t < 0) return 1;
-        if (p->started && !ms_idle(u)) return 0;
+        if (p->started && ms_on_list_attack(u, -1, t)) return 0;
         if (!Units_OrderAttackHeld(handle, t)) return 1;
         p->started = 1;
         return 0;
@@ -704,6 +737,16 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
         /* The original's MakeSelectable (legacy:228658-228670, legacy:8911). */
         ms_let_go(handle);
         return 1;
+
+    case MS_STEP_GUARD: {
+        /* The list ends on the guard, so the player's next order ends it
+         * for good (seen in the original). */
+        int t = ms_ident_unit(s->ref);
+        if (t < 0) return 1;
+        if (!Units_OrderGuard(handle, t)) ms_let_go(handle);
+        ms_program_free(p);
+        return 0;
+    }
 
     default:
         return 1;

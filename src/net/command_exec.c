@@ -13,6 +13,7 @@
 #include "tak_battle_config.h"
 #include "tak_economy.h"
 #include "tak_fog.h"
+#include "tak_mission_script.h"
 #include "tak_trig.h"
 #include "tak_unit.h"
 #include "tak_world.h"
@@ -31,17 +32,35 @@ static int exec_seat_valid(unsigned seat) {
     return seat >= 1u && seat <= (unsigned)TAK_MAX_PLAYERS;
 }
 
+/* The commands that give a unit an order, which a mission list on an
+ * attack refuses. */
+static int exec_gives_orders(int type) {
+    switch (type) {
+        case TAK_CMD_MOVE: case TAK_CMD_MOVE_FORMATION: case TAK_CMD_PATROL:
+        case TAK_CMD_ATTACK: case TAK_CMD_ATTACK_GROUND: case TAK_CMD_GUARD:
+        case TAK_CMD_REPAIR: case TAK_CMD_RECLAIM: case TAK_CMD_RECLAIM_FEATURE:
+        case TAK_CMD_RESURRECT_FEATURE: case TAK_CMD_CAPTURE: case TAK_CMD_LOAD:
+        case TAK_CMD_LOAD_UNITS: case TAK_CMD_UNLOAD: case TAK_CMD_STOP:
+        case TAK_CMD_SPECIAL_WEAPON: case TAK_CMD_BUILD:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 /* ── the one ownership check ──────────────────────────────────────
  *
  * Resolve the command's stable ids into slots and drop every unit the
- * stamped seat does not own. Nothing further down this file looks at
- * a seat again. */
+ * stamped seat does not own, and from an order every unit a mission
+ * list holds on an attack. Nothing further down this file looks at a
+ * seat again. */
 static int exec_owned_units(const TAK_GameCommand *cmd) {
     int n = 0;
     for (uint16_t i = 0; i < cmd->unit_count && n < TAK_COMMAND_MAX_UNITS; i++) {
         int h = Units_FindByStableId(cmd->unit_ids[i]);
         if (h < 0) continue;
         if (g_units_get_player(h) != (int)cmd->seat) continue;
+        if (exec_gives_orders(cmd->type) && MissionOrders_Locked(h)) continue;
         g_exec_slot[n] = i;
         g_exec_handles[n++] = h;
     }

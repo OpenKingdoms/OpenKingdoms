@@ -1389,9 +1389,15 @@ pull request, not here.
   - `v` is read and dropped, as the speed it sets has no field. `s`
     gives the unit back to the computer player only once its list has
     ended. The original hands it over at the `s`.
-  - The player may select and order a unit its list holds, where the
-    original's player cannot. The loss leaves such a unit out until its
-    first `s` or its list's end, as the original's does.
+  - The player may select a unit its list holds before its first `s`,
+    where the original's player cannot, and order it on any step but an
+    `a`. On an `a` the unit takes no order, a stop among them, as in the
+    original. The loss leaves such a unit out until its first `s` or its
+    list's end, as the original's does.
+  - `g NAME` ends the list on a guard of the named unit, which the
+    player's next order ends, as in the original. It is taken to keep the
+    unit from the computer player for good, as a patrol does. That is not
+    seen.
   - The computer plays the second seat when its line calls it strategic,
     as every shipped chapter does. The original plays every seat a line
     names, a passive one on a fifth of the brain's share. A strategic

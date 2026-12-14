@@ -165,6 +165,13 @@ int Units_OrderAttackHeld(int handle, int target) {
     g_last_attack_target = target;
     g_units[handle].cmd_kind = UNIT_CMD_ATTACK;
     g_units[handle].target = (int16_t)target;
+    g_units[handle].attack_explicit = UNIT_ATTACK_HELD;
+    return 1;
+}
+
+int Units_OrderGuard(int handle, int target) {
+    g_units[handle].cmd_kind = UNIT_CMD_GUARD;
+    g_units[handle].target = (int16_t)target;
     return 1;
 }
 

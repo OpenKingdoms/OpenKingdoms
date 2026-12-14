@@ -152,6 +152,8 @@ static int command_has_valid_refs(const MissionCommand *cmd,
                cmd->b < max_x && cmd->c < max_z;
     case MISSION_CMD_BOARD:
         return cmd->text[0] != '\0';
+    case MISSION_CMD_GUARD:
+        return unit_name_exists(idents, cmd->text);
     case MISSION_CMD_ORDERS:
         return cmd->a >= 0 && cmd->a <= 10;
     case MISSION_CMD_CLOAK:
@@ -257,6 +259,11 @@ TEST(parses_initial_mission_command_language) {
     ASSERT_EQ_INT(222, commands[3].c);
     ASSERT_EQ_INT(MISSION_CMD_WAIT_ANIMATION, commands[4].type);
     ASSERT_EQ_INT(MISSION_CMD_CLOAK, commands[5].type);
+    Mission_FreeCommands(commands);
+    ASSERT_EQ_INT(0, Mission_ParseInitialMission("s, g YANKY,;", &commands, &count));
+    ASSERT_EQ_INT(2, count);
+    ASSERT_EQ_INT(MISSION_CMD_GUARD, commands[1].type);
+    ASSERT_EQ_STR("YANKY", commands[1].text);
     Mission_FreeCommands(commands);
     /* A placed Angle, as seen in the original: 0 faces away, 90 west,
      * 180 the camera, 270 east. */
