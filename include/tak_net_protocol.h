@@ -253,8 +253,10 @@
  * ship's patrol leg with a clear straight way steers straight at its point
  * and keeps its speed on it. A patrol point that is built on is given up
  * short of the building: by a walker up against it, by a ship 72 px off
- * and at three tenths of its top speed at most. */
-#define TAK_ENGINE_BUILD_ID           113
+ * and at three tenths of its top speed at most. 115: a mission list's
+ * attack takes no order from its player, a list's guard is read and held
+ * while its charge lives, and a list's attack keeps the list's target. */
+#define TAK_ENGINE_BUILD_ID           115
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
