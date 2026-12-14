@@ -5664,6 +5664,33 @@ TEST(a_storm_deals_its_blast_at_each_drop) {
     /* Its buildup, the fall of 1000 px at 25 px a tick, and the tick it
      * is seen to land. */
     ASSERT_EQ_INT(6 + 40 + 1, first);
+
+    /* A slow storm's single drop, at 1 px a tick, lands on its tick too. */
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    wp = &lf_def(LF_SPELL)->weapons[0];
+    wp->remote_kind = 2;
+    wp->velocity_pps = 60;
+    wp->damage = 300;
+    wp->area_of_effect = 200;
+    wp->edge_effectiveness = 1.0f;
+    wp->buildup_ticks = 6;
+    wp->rain_per_second = 5;
+    wp->rain_ticks = 0;
+    lf_def(LF_TARGET)->max_health = 6000;
+    c = lf_spawn(LF_SPELL, 1, LF_SX, LF_ROW);
+    t = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW);
+    ASSERT(c >= 0 && t >= 0);
+    lf_ticks(2);
+    ASSERT_EQ_INT(1, Units_DebugFireGround(c, 0, LF_SX + 300, LF_ROW));
+    hp = lf_unit(t)->health;
+    int slow = -1;
+    for (int i = 1; i <= 1100 && slow < 0; i++) {
+        Units_TickEngines();
+        if (lf_unit(t)->health != hp) slow = i;
+    }
+    lf_end();
+    printf("(slow drop at tick %d) ", slow);
+    ASSERT_EQ_INT(6 + 1000 + 1, slow);
 }
 
 /* A blow the target steps out of before it lands strikes nothing, and

@@ -4528,6 +4528,8 @@ static void tick_projectiles(void) {
             if (d2 <= (int64_t)24 * 24) {
                 p->world_x = p->dest_x;
                 p->world_y = p->dest_y;
+                /* It bursts at the ground of the point it snaps to. */
+                if (gw) p->height = (float)Terrain_SampleHeight(gw, p->world_x, p->world_y);
                 projectile_detonate(p, i);
             }
             continue;
@@ -16380,6 +16382,13 @@ static void rain_drop_shots(const UnitWeapon *wp, int shot, int32_t x, int32_t y
     const GameWorld *w = World_Get();
     const float v = g_projectiles[shot].speed_ppt > 1.0f ? g_projectiles[shot].speed_ppt : 1.0f;
     const int n = rain_drop_count(wp), fall = rain_fall_ticks(wp);
+    /* Steps as the drops take them, so each lead lands on its tick. */
+    Projectile probe;
+    memset(&probe, 0, sizeof probe);
+    probe.dir_x = -1.0f;
+    probe.speed_ppt = v;
+    int steps = 0;
+    int32_t before = 0;
     for (int j = 0; j < n; j++) {
         int s = j == 0 ? shot : proj_clone(shot);
         if (s < 0) return;
@@ -16387,11 +16396,18 @@ static void rain_drop_shots(const UnitWeapon *wp, int shot, int32_t x, int32_t y
         int32_t px = x, py = y;
         rain_drop_point(wp, x, y, seed, j, &px, &py);
         /* Its wait, its fall and the tick it is seen to land. A shot goes
-         * off within 24 px of its point. */
+         * off within 24 px of its point: outside it at step t-1, inside at t. */
         const int t = rain_drop_delay(wp, j) + fall + 1;
-        const int32_t run = (int32_t)(v * (float)t + 24.0f - v * 0.5f);
+        while (steps < t) {
+            before = -probe.world_x;
+            shot_step_flat(&probe);
+            steps++;
+        }
+        const int32_t run = 24 + (before - probe.world_x + 1) / 2;
         p->world_x = px + run;
         p->world_y = py;
+        p->sub_x = 0.0f;
+        p->sub_y = 0.0f;
         p->src_x = p->world_x;
         p->src_y = p->world_y;
         p->dest_x = px;
