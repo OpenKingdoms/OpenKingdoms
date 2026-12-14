@@ -267,6 +267,16 @@ static int weapon_scan_skips(const UnitWeapon *wp, const Unit *t) {
     return t->paralyzed_ticks != 0 || (td && td->immune_to_paralyzer);
 }
 
+/* A switcher fires only the weapon in hand (legacy:233882-233896), so
+ * its search passes over what that weapon would too. */
+static int unit_hand_skips(const Unit *u, const Unit *t) {
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!d || !(d->cap_flags & UNIT_CAP_W_SWITCH)) return 0;
+    int slot = u->weapon_slot;
+    return slot > 0 && slot < d->num_weapons &&
+           weapon_scan_skips(&d->weapons[slot], t);
+}
+
 static int weapon_damage_for_category(const UnitWeapon *wp, const char *category);
 
 /* Nearest visible enemy of u within radius, or -1. wp non-NULL makes it
@@ -300,7 +310,7 @@ static int ugrid_nearest_enemy(const Unit *u, int self_idx, int64_t radius,
                     if (td && td->is_feature) continue;
                 }
                 if (wp && (!weapon_can_target_unit(wp, t) ||
-                           weapon_scan_skips(wp, t)))
+                           weapon_scan_skips(wp, t) || unit_hand_skips(u, t)))
                     continue;
                 if (wp && (unit_skips(u, t) ||
                            (holds && !unit_reach_ok(u, wp, t))))
@@ -356,7 +366,8 @@ static int ugrid_random_enemy(const Unit *u, int self_idx, int64_t radius,
                     continue;
                 const UnitDef *td = Units_GetDef(t->def_idx);
                 if (td && td->is_feature) continue;
-                if (!weapon_can_target_unit(wp, t) || weapon_scan_skips(wp, t))
+                if (!weapon_can_target_unit(wp, t) || weapon_scan_skips(wp, t) ||
+                    unit_hand_skips(u, t))
                     continue;
                 if (unit_skips(u, t) || (holds && !unit_reach_ok(u, wp, t)))
                     continue;
@@ -18953,11 +18964,10 @@ static void Units_TickCombat(void) {
                 if (slot < 0 || slot >= def->num_weapons) slot = 0;
                 target_allowed = weapon_can_target_unit(&def->weapons[slot],
                                                         &g_units[u->target]);
-                /* A paralyzer lets go of a held target it took for itself
-                 * (legacy:19262-19284) that the search, by the first weapon,
-                 * passes over too. A player's own order keeps it. */
+                /* The paralyzer in hand lets go of a held target it took
+                 * for itself (legacy:19262-19284). A player's own order
+                 * keeps it. */
                 if (target_allowed && unit_attack_own(u) &&
-                    weapon_scan_skips(&def->weapons[0], &g_units[u->target]) &&
                     weapon_scan_skips(&def->weapons[slot], &g_units[u->target]))
                     target_allowed = 0;
             }
