@@ -4079,6 +4079,51 @@ TEST(a_list_guard_gives_its_unit_back_when_the_charge_is_gone) {
     oq_end();
 }
 
+/* With its charge gone a guard's list goes on to its next step, held until
+ * the list ends. A patrol after it keeps the unit, and a list given over a
+ * guard leaves no hold behind. */
+TEST(a_list_guard_runs_on_when_its_charge_is_gone) {
+    ASSERT_NOT_NULL(oq_world());
+    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+    int mover = Units_Spawn(OQ_BOW, 2, 1, OQ_CX, OQ_CY);
+    int walker = Units_Spawn(OQ_BOW, 2, 1, OQ_CX, OQ_CY + 64);
+    int swapped = Units_Spawn(OQ_BOW, 2, 1, OQ_CX, OQ_CY - 64);
+    int gone = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX + 48, OQ_CY);
+    int gate = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX + 48, OQ_CY - 64);
+    ASSERT(mover >= 0 && walker >= 0 && swapped >= 0 && gone >= 0 && gate >= 0);
+    MissionOrders_NameUnit("GONE", gone);
+    MissionOrders_NameUnit("GATE", gate);
+    ASSERT_EQ_INT(2, MissionOrders_Give(mover, "g GONE, m 64 60"));
+    ASSERT_EQ_INT(3, MissionOrders_Give(walker, "g GONE, p 60 66, p 64 66"));
+    ASSERT_EQ_INT(1, MissionOrders_Give(swapped, "g GATE"));
+    MissionScript_Tick();
+    ASSERT_EQ_INT(UNIT_CMD_GUARD, oq_unit(mover)->cmd_kind);
+    ASSERT_EQ_INT(UNIT_CMD_GUARD, oq_unit(swapped)->cmd_kind);
+    ASSERT_EQ_INT(1, MissionOrders_Give(swapped, "w 1"));
+
+    oq_kill(gone);
+    MissionScript_Tick();
+    ASSERT_EQ_INT(1, MissionOrders_Running(mover));
+    ASSERT_EQ_INT(UNIT_CMD_MOVE, oq_unit(mover)->cmd_kind);
+    ASSERT_EQ_INT(UNIT_CMD_PATROL, oq_unit(walker)->cmd_kind);
+    int t = 0;
+    for (; t < 1200 && (MissionOrders_Running(mover) ||
+                        MissionOrders_Running(swapped)); t++) {
+        if (MissionOrders_Running(mover))
+            ASSERT_EQ_INT(1, MissionOrders_Holds(mover));
+        oq_ticks(1);
+        MissionScript_Tick();
+    }
+    ASSERT(t < 1200);
+    ASSERT_EQ_INT(0, MissionOrders_Running(swapped));
+    ASSERT_EQ_INT(0, MissionOrders_Holds(swapped));
+    ASSERT_EQ_INT(0, MissionOrders_Holds(mover));
+    ASSERT_EQ_INT(0, MissionOrders_Running(walker));
+    ASSERT_EQ_INT(1, MissionOrders_Holds(walker));
+    MissionScript_End();
+    oq_end();
+}
+
 /* A guard that fights an enemy for its charge is still on its guard,
  * so the list keeps it from the computer player. */
 TEST(a_list_guard_that_fights_for_its_charge_stays_held) {
@@ -4271,6 +4316,7 @@ int main(int argc, char **argv) {
     RUN(cob_entry_points_fire_once);
     RUN(a_mission_list_holds_its_attack_and_lets_a_guard_go);
     RUN(a_list_guard_gives_its_unit_back_when_the_charge_is_gone);
+    RUN(a_list_guard_runs_on_when_its_charge_is_gone);
     RUN(a_list_guard_that_fights_for_its_charge_stays_held);
     RUN(an_order_that_replaces_a_list_guard_ends_its_list);
     TEST_REPORT();

@@ -1399,8 +1399,9 @@ pull request, not here.
   - `g NAME` guards the named unit. A player's order that would end any
     guard ends it and the list, a Shift-queued one waits behind it, and
     the computer player leaves the guard in place, as in the original.
-    Once the guarded unit is gone the guard goes back to its house's full
-    control, as every list that ends does in the cases seen so far.
+    Once the guarded unit is gone the list goes on to its next step, and
+    the unit goes back to its house's full control when the list ends, as
+    every list that ends does in the cases seen so far.
   - The computer plays the second seat when its line calls it strategic,
     as every shipped chapter does. The original plays every seat a line
     names, a passive one on a fifth of the brain's share. A strategic
