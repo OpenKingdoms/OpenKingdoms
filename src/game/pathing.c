@@ -2205,6 +2205,13 @@ static int start_reaches_cell(const PlanCtx *c, int cx, int cy,
     return 0;
 }
 
+/* Squared px from a cell's centre to a point. */
+static int64_t cell_d2(int cx, int cy, int32_t x, int32_t y) {
+    int64_t dx = (int64_t)cell_to_world(cx) - x;
+    int64_t dy = (int64_t)cell_to_world(cy) - y;
+    return dx * dx + dy * dy;
+}
+
 /* Shift a goal off ground no route can end on. ignore_live skips the
  * live occupancy check, which is what a goal that IS a unit wants:
  * the target's own parked footprint must not push the route a cell
@@ -2240,11 +2247,41 @@ static int nearest_open(const PlanCtx *c, int *x, int *y, int ignore_live) {
     return 0;
 }
 
-/* Squared px from a cell's centre to a point. */
-static int64_t cell_d2(int cx, int cy, int32_t x, int32_t y) {
-    int64_t dx = (int64_t)cell_to_world(cx) - x;
-    int64_t dy = (int64_t)cell_to_world(cy) - y;
-    return dx * dx + dy * dy;
+/* A meeting's shift: the open cell nearest (px, py) in a straight line,
+ * lowest index on a tie. Every cell a search opens passes cell_ok, so a
+ * search that reaches this cell has none nearer to find. */
+static int nearest_open_to(const PlanCtx *c, int *x, int *y, int ignore_live,
+                           int32_t px, int32_t py) {
+    *x = clampi(*x, 0, c->cw - 1);
+    *y = clampi(*y, 0, c->ch - 1);
+    if (cell_ok_live(c, *x, *y, !ignore_live)) return 1;
+    int best_x = -1, best_y = -1;
+    int64_t best_d2 = INT64_MAX;
+    /* Found within 16 rings, as nearest_open, and sure of it by 24. */
+    for (int r = 1; r <= 24; r++) {
+        int64_t low = (int64_t)r * PATH_CELL_PX - PATH_CELL_PX / 2;
+        if (best_x < 0 ? r > 16 : low * low > best_d2) break;
+        for (int yy = *y - r; yy <= *y + r; yy++) {
+            for (int xx = *x - r; xx <= *x + r; xx++) {
+                if (xx != *x - r && xx != *x + r &&
+                    yy != *y - r && yy != *y + r) {
+                    continue;
+                }
+                if (!cell_ok(c, xx, yy)) continue;
+                int64_t d2 = cell_d2(xx, yy, px, py);
+                if (d2 < best_d2 || (d2 == best_d2 &&
+                    (yy < best_y || (yy == best_y && xx < best_x)))) {
+                    best_d2 = d2;
+                    best_x = xx;
+                    best_y = yy;
+                }
+            }
+        }
+    }
+    if (best_x < 0) return 0;
+    *x = best_x;
+    *y = best_y;
+    return 1;
 }
 
 static int heuristic(int ax, int ay, int bx, int by) {
@@ -2715,8 +2752,10 @@ static int plan_query(const struct GameWorld *world,
     int meet = query->meet_px > 0;
     int64_t meet_r2 = (int64_t)query->meet_px * query->meet_px;
     int64_t best_d2 = INT64_MAX;
-    if (!nearest_open(&c, &gx, &gy, query->goal_is_unit ? 1 : 0) && !meet)
-        return 0;
+    int live = query->goal_is_unit ? 1 : 0;
+    int open_goal = meet ? nearest_open_to(&c, &gx, &gy, live, goal_x, goal_y)
+                         : nearest_open(&c, &gx, &gy, live);
+    if (!open_goal && !meet) return 0;
 
     PlanBuffers *b = plan_buffers_begin(cells);
     if (!b) return 0;
@@ -2906,7 +2945,7 @@ static int plan_query(const struct GameWorld *world,
             if (n0 < 0) return 0;
             sbit = s->bit;
         }
-        if (chain_len == 0 && n0 == 0 && meet && end != goal) {
+        if (chain_len == 0 && n0 == 0 && meet) {
             /* Nothing nearer: the one point is where the unit stands. */
             out_path->x[0] = start_x;
             out_path->y[0] = start_y;
