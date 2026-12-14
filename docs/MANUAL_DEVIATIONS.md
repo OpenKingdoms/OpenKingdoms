@@ -1089,12 +1089,18 @@ pull request, not here.
 - Change: a ship, a unit whose move class needs a minimum water depth,
   keeps its hull off other ships' hulls. The hull is a line from bow to
   stern with half the beam round it, read from the ship's 3DO. Its
-  cells, its water and the route planner are unchanged.
+  cells and its water are unchanged.
   - A step that brings two hulls within 2 px is refused unless it takes
     the ship no closer, a turn that swings a hull 3 px into another is
     held, and ships give way by their hulls. Two ships that close no
     ground for 8 s, one pressing on the other, go by the cells alone, as
-    in the original.
+    in the original. A ship held 4 s on the hull of a ship at rest,
+    still on its parked cells and pressing on nothing, does the same.
+  - A ship's route search keeps it off the hulls of ships at rest, and
+    of ships within 256 px moving slower than it can sail, so a fast
+    ship sails round a slow one rather than trailing it. Held on such a
+    hull, it searches again at once and then every second. With no way
+    round the hulls it takes the way the cells leave.
   - A ship stopped short of its point by another settles within two of
     its own lengths, or behind one of its own that ended a move there.
   - A yard begins a ship once the last hull is off the pad and sends

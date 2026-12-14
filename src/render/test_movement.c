@@ -1853,6 +1853,95 @@ TEST(a_fleet_sails_a_narrow_strait) {
     mv_end();
 }
 
+/* A ship sent past one that stands across its way, its hull far longer
+ * than its cells, sails round the hull rather than into it (M-012). */
+TEST(a_ship_sails_round_a_ship_standing_in_its_way) {
+    ASSERT_NOT_NULL(mv_sea());
+    int s = Units_Spawn(MV_DEF_MANOWAR, 1, 0, 1536, 1536);
+    int m = Units_Spawn(MV_DEF_IRONCLAD, 1, 0, 936, 1536);
+    ASSERT(s >= 0 && m >= 0);
+    Units_DebugSetAggro(s, UNIT_AGGRO_PASSIVE);
+    Units_DebugSetAggro(m, UNIT_AGGRO_PASSIVE);
+    ((Unit *)mv_unit(s))->heading = 0.0f;
+    ((Unit *)mv_unit(m))->heading = 1.5707963f;
+    int32_t gx = 2136, gy = 1536;
+    Units_OrderMove(m, gx, gy);
+    int pair[2] = { s, m };
+    float worst = 0.0f;
+    int t = 0;
+    for (; t < 1800 && mv_dist2(mv_unit(m), gx, gy) > 48 * 48; t++) {
+        Units_TickEngines();
+        float o = mv_worst_overlap(pair, 2);
+        if (o > worst) worst = o;
+    }
+    printf("(there after %d ticks, worst overlap %.1f px) ", t, (double)worst);
+    ASSERT(t < 1800);
+    ASSERT(worst <= 4.0f);
+    mv_end();
+}
+
+/* A fast ship behind a slow one on the same line goes by it, clear of its
+ * hull, rather than trailing it (M-012). */
+TEST(a_fast_ship_goes_by_a_slow_one_ahead) {
+    ASSERT_NOT_NULL(mv_sea());
+    int s = Units_Spawn(MV_DEF_TREB, 1, 0, 900, 1536);
+    int f = Units_Spawn(MV_DEF_SKIFF, 1, 0, 620, 1536);
+    ASSERT(s >= 0 && f >= 0);
+    Units_DebugSetAggro(s, UNIT_AGGRO_PASSIVE);
+    Units_DebugSetAggro(f, UNIT_AGGRO_PASSIVE);
+    ((Unit *)mv_unit(s))->heading = 1.5707963f;
+    ((Unit *)mv_unit(f))->heading = 1.5707963f;
+    Units_OrderMove(s, 2700, 1536);
+    Units_OrderMove(f, 2900, 1536);
+    int pair[2] = { s, f };
+    float worst = 0.0f;
+    int t = 0, by = -1;
+    for (; t < 2400 && mv_dist2(mv_unit(f), 2900, 1536) > 48 * 48; t++) {
+        Units_TickEngines();
+        float o = mv_worst_overlap(pair, 2);
+        if (o > worst) worst = o;
+        if (by < 0 && mv_unit(f)->world_x > mv_unit(s)->world_x + 200) by = t;
+    }
+    printf("(ahead after %d ticks, there after %d, the slow one at %d, worst "
+           "overlap %.1f px) ", by, t, mv_unit(s)->world_x, (double)worst);
+    ASSERT(by >= 0);
+    ASSERT(t < 2400);
+    ASSERT(worst <= 4.0f);
+    mv_end();
+}
+
+/* With no way round a ship that stands across a strait, a ship held on
+ * its hull goes through by the cells alone, as in the original. */
+TEST(a_ship_held_with_no_way_round_goes_through) {
+    GameWorld *w = mv_sea();
+    ASSERT_NOT_NULL(w);
+    /* Land either side of a channel 11 cells (176 px) wide, 40 long: room
+     * by the cells either side of the Galley, none round its hull. */
+    const int c0 = 91, c1 = 101, x0 = 40, x1 = 80;
+    for (int ty = 0; ty <= MV_TILES; ty++)
+        for (int tx = x0; tx <= x1; tx++)
+            if (ty < c0 || ty > c1)
+                w->tnt.heightmap[(size_t)ty * w->tnt.height_w + tx] = 120;
+    TAK_PathCacheReset();
+    int s = Units_Spawn(MV_DEF_GALLEY, 1, 0, 60 * 16, 1544);
+    int m = Units_Spawn(MV_DEF_IRONCLAD, 1, 0, 20 * 16, 1544);
+    ASSERT(s >= 0 && m >= 0);
+    Units_DebugSetAggro(s, UNIT_AGGRO_PASSIVE);
+    Units_DebugSetAggro(m, UNIT_AGGRO_PASSIVE);
+    ((Unit *)mv_unit(s))->heading = 0.0f;
+    ((Unit *)mv_unit(m))->heading = 1.5707963f;
+    int32_t gx = 120 * 16, gy = 1544;
+    Units_OrderMove(m, gx, gy);
+    int t = 0;
+    for (; t < 3600 && mv_unit(m)->world_x <= (x1 + 2) * 16; t++)
+        Units_TickEngines();
+    printf("(through after %d ticks) ", t);
+    /* Held from about tick 420: through on the 4 s hold, not the 8 s
+     * rungs of the order's ladder. */
+    ASSERT(t < 1250);
+    mv_end();
+}
+
 /* ── Flyers ──────────────────────────────────────────────────────────────── */
 
 /* The Harpy from units/zonharp.fbi, with a script that has the flight
@@ -4850,6 +4939,9 @@ int main(int argc, char **argv) {
     RUN(a_loaded_world_sees_the_ships_a_running_one_does);
     RUN(two_ships_caught_bow_to_bow_get_past_each_other);
     RUN(a_shipyard_in_a_corner_launches_its_whole_queue);
+    RUN(a_ship_sails_round_a_ship_standing_in_its_way);
+    RUN(a_fast_ship_goes_by_a_slow_one_ahead);
+    RUN(a_ship_held_with_no_way_round_goes_through);
     RUN(a_ship_mending_another_does_not_swing_round);
     RUN(a_skiff_bow_to_bow_with_a_ship_mends_it);
     RUN(a_fleet_sails_a_narrow_strait);

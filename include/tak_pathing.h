@@ -81,6 +81,13 @@ int TAK_PathPlanForMoveClass(const struct GameWorld *world,
                              int player_id,
                              TAK_Path *out_path);
 
+/* A ship's hull as a search keeps clear of it: the line from a to b, in
+ * px, and the reach r round it. */
+typedef struct TAK_PathAvoid {
+    int32_t ax, ay, bx, by, r;
+} TAK_PathAvoid;
+#define TAK_PATH_AVOID_MAX 32
+
 /* Who is planning. footprint_x/z are in 16-px tiles; 0 takes the move
  * class footprint (1 without a class). self_plus1 is the planner's own
  * occupancy id so its parked footprint never blocks its own start.
@@ -104,6 +111,11 @@ typedef struct TAK_PathQuery {
      * its start if none is nearer. A walk out of closed ground is not held. */
     int meet_px;
     int32_t meet_x, meet_y;
+    /* Hulls a ship's search keeps its centre off (M-012): no placement
+     * or straight line comes nearer than r to the line from a to b. The
+     * start, and a goal that is a unit, are never shut in by one. */
+    int avoid_n;
+    const struct TAK_PathAvoid *avoid;
 } TAK_PathQuery;
 
 /* Footprint-aware plan. A cell is open when the largest square

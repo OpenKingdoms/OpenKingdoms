@@ -706,6 +706,9 @@ static int setup(const char *map_name) {
         u->stall_order_y = 1300 + i;
         u->stall_ticks = (int16_t)(180 + i);
         u->stall_esc = (uint8_t)(i % 4);
+        u->hull_pin = (uint16_t)(i * 37);
+        u->hull_pin_x = 100 + i;
+        u->hull_pin_y = -7 - i;
         u->route_seg_x = 1100 + i;
         u->route_seg_y = 1150 + i;
         u->route_check_cd = (int16_t)(4 + i);
@@ -1863,7 +1866,8 @@ static uint32_t rec_u32(const uint8_t *r, int at) {
  * that fires them all took at 1069, version 22 the legs past sixteen
  * at 1081 with their bits without end at 1465, version 23 the heading
  * each weapon's aim was asked for at 1467, version 24 a flyer's course
- * and floor at 1473, and version 25 a building's placement roll at 1477. */
+ * and floor at 1473, version 25 a building's placement roll at 1477,
+ * and version 26 a ship's hold on a hull at 1479. */
 TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     char err[TAK_SAVE_ERR_MAX] = { 0 };
     ASSERT_EQ_INT(0, setup(NULL));
@@ -1875,9 +1879,9 @@ TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     const uint8_t *recs = (const uint8_t *)Save_Records(r, TAK_SECT_UNIT,
                                                         &version, &n, &stored);
     ASSERT_NOT_NULL(recs);
-    ASSERT_EQ_INT(25, (int)version);
+    ASSERT_EQ_INT(26, (int)version);
     ASSERT_EQ_INT(496 + 24 * 16 + 29 + 65 + 9 + 8 + 1 + 1 + 7 + 24 + 12 + 11 + 2 + 8 + 3 + 2 + 3 + 4 + 12 +
-                  24 * 16 + 2 + 6 + 4 + 2,
+                  24 * 16 + 2 + 6 + 4 + 2 + 10,
                   (int)stored);
     const uint8_t *r1 = recs + (size_t)1 * stored;
     /* The bowman's formation group at 487 and its second leg at 520. */

@@ -1360,6 +1360,10 @@ typedef struct Unit {
     int32_t    stall_order_x, stall_order_y;
     int16_t    stall_ticks;
     uint8_t    stall_esc;       /* rungs of the ladder taken so far */
+    /* Ticks a ship has been held on a hull, and where it was first held
+     * (M-012). */
+    uint16_t   hull_pin;
+    int32_t    hull_pin_x, hull_pin_y;
     /* Route following state (legacy mover, legacy:183376-183801).
      * route_seg is the start of the segment being walked, the point
      * before path_x[path_index]. route_check_cd counts down to the next

@@ -1618,7 +1618,54 @@ typedef struct PlanCtx {
     const int32_t *field[PATH_FIELD_MARKS];
     int32_t field_goal[PATH_FIELD_MARKS];
     int field_n;
+    /* The query's hulls, each reach squared and cut back to leave the
+     * start, and a goal that is a unit, outside it. */
+    TAK_PathAvoid avoid[TAK_PATH_AVOID_MAX];
+    int64_t avoid_r2[TAK_PATH_AVOID_MAX];
+    int avoid_n;
 } PlanCtx;
+
+/* Squared px from (x, y) to the line of a hull. */
+static int64_t avoid_d2(const TAK_PathAvoid *a, int32_t x, int32_t y) {
+    int64_t vx = (int64_t)a->bx - a->ax, vy = (int64_t)a->by - a->ay;
+    int64_t wx = (int64_t)x - a->ax, wy = (int64_t)y - a->ay;
+    int64_t len2 = vx * vx + vy * vy, t = vx * wx + vy * wy;
+    if (len2 <= 0 || t <= 0) return wx * wx + wy * wy;
+    if (t >= len2) {
+        int64_t ex = (int64_t)x - a->bx, ey = (int64_t)y - a->by;
+        return ex * ex + ey * ey;
+    }
+    int64_t cr = wx * vy - wy * vx;
+    return cr * cr / len2;
+}
+
+static int avoid_hit(const PlanCtx *c, int32_t x, int32_t y) {
+    for (int i = 0; i < c->avoid_n; i++)
+        if (avoid_d2(&c->avoid[i], x, y) < c->avoid_r2[i]) return 1;
+    return 0;
+}
+
+/* Takes the query's hulls into the plan, none reaching the start or a
+ * goal that is a unit. */
+static void avoid_setup(PlanCtx *c, const TAK_PathQuery *q, int32_t sx,
+                        int32_t sy, int32_t gx, int32_t gy) {
+    c->avoid_n = 0;
+    int n = q->avoid ? q->avoid_n : 0;
+    if (n > TAK_PATH_AVOID_MAX) n = TAK_PATH_AVOID_MAX;
+    for (int i = 0; i < n; i++) {
+        const TAK_PathAvoid *a = &q->avoid[i];
+        int64_t r2 = (int64_t)a->r * a->r;
+        int64_t d2 = avoid_d2(a, sx, sy);
+        if (d2 < r2) r2 = d2;
+        if (q->goal_is_unit) {
+            d2 = avoid_d2(a, gx, gy);
+            if (d2 < r2) r2 = d2;
+        }
+        if (r2 <= 0) continue;
+        c->avoid[c->avoid_n] = *a;
+        c->avoid_r2[c->avoid_n++] = r2;
+    }
+}
 
 /* What walking a cell of ground no route may stand on costs. Ten is
  * one cell of open ground, so this is a hundred cells of detour: a
@@ -1668,6 +1715,10 @@ static int placement_legal(const PlanCtx *c, int tx0, int ty0, int live) {
             }
         }
     }
+    if (live && c->avoid_n &&
+        avoid_hit(c, tx0 * TAK_OCC_TILE_PX + c->fx * 8,
+                  ty0 * TAK_OCC_TILE_PX + c->fz * 8))
+        return 0;
     return 1;
 }
 
@@ -2603,6 +2654,7 @@ static int live_line_ok(const PlanCtx *c, int32_t ax, int32_t ay,
         if (tx == lx && ty == ly) continue;
         lx = tx;
         ly = ty;
+        if (c->avoid_n && avoid_hit(c, x, y)) return 0;
         for (int r = 0; r < c->fz; r++)
             for (int k = 0; k < c->fx; k++)
                 if (Occ_QueryTilePlan(c->world, tx + k, ty + r,
@@ -2620,6 +2672,7 @@ int TAK_PathLineClear(const struct GameWorld *world,
     PlanCtx c;
     plan_ctx_setup(&c, world, query);
     if (c.cw <= 0 || c.ch <= 0) return 0;
+    avoid_setup(&c, query, ax, ay, bx, by);
     return body_line_ok(&c, ax, ay, bx, by) &&
            step_line_ok(&c, ax, ay, bx, by) && live_line_ok(&c, ax, ay, bx, by);
 }
@@ -2755,6 +2808,7 @@ static int plan_query(const struct GameWorld *world,
     int cells = c.cw * c.ch;
     if (c.cw <= 0 || c.ch <= 0 || cells <= 0) return 0;
     if (!g_plan_link[0].a0) plan_link_init();
+    avoid_setup(&c, query, start_x, start_y, goal_x, goal_y);
 
     int sx = clampi(world_to_cell(start_x), 0, c.cw - 1);
     int sy = clampi(world_to_cell(start_y), 0, c.ch - 1);
