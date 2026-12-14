@@ -1358,7 +1358,10 @@ pull request, not here.
   - A run of patrol points goes on the unit as one queued patrol, as in
     the original, and the list ends there. An order after the run is
     never reached. What the original does with one is not known, and no
-    shipped list has one after two or more points.
+    shipped list has one after two or more points. A run of more than the
+    33 points a unit holds, one in hand and 32 queued, stays with the
+    list, which moves the rest onto the queue as the unit goes round. No
+    shipped list has more than 22.
   - `m A, m B` gives B to the unit queued behind A and gives it again
     once the unit has taken it up, so the unit keeps going through A as
     the original's does. Any other order after a move waits for the

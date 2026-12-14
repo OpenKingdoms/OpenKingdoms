@@ -140,6 +140,11 @@ int Units_OrderLeg(int handle, const UnitMoveLeg *leg, int queued) {
     return 1;
 }
 
+int Units_SetPatrolLeg(int handle, int index, int32_t x, int32_t y) {
+    (void)handle; (void)index; (void)x; (void)y;
+    return 0;
+}
+
 int Units_OrderUnload(int handle, int32_t x, int32_t y) {
     return Units_OrderMove(handle, x, y);
 }

@@ -3340,6 +3340,61 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
         MissionScript_End();
         mv_end();
     }
+    /* 39 points round a square, more than the unit's queue holds: the list
+     * keeps the rest and the unit still goes round every one in order. */
+    enum { LONG = 39 };
+    int32_t lx[LONG], ly[LONG];
+    char list[LONG * 12];
+    int len = 0;
+    for (int i = 0; i < LONG; i++) {
+        int e = (i + 1) * 3, side = e / 30, along = e % 30;
+        int sx = side == 0 ? along : side == 1 ? 30 : side == 2 ? 30 - along : 0;
+        int sy = side == 0 ? 0 : side == 1 ? along : side == 2 ? 30 : 30 - along;
+        lx[i] = (50 + sx) * 16;
+        ly[i] = (94 + sy) * 16;
+        len += snprintf(list + len, sizeof list - (size_t)len, "%sp %d %d",
+                        i ? ", " : "", 50 + sx, 94 + sy);
+    }
+    ASSERT_NOT_NULL(mv_world());
+    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+    int h = Units_Spawn(MV_DEF_HORSE, 1, 0, 800, 1504);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    ASSERT_EQ_INT(LONG, MissionOrders_Give(h, list));
+    MissionScript_Tick();
+    ASSERT_EQ_INT(UNIT_MOVE_LEGS_MAX, (int)mv_unit(h)->leg_count);
+    int stop = 0, round_ticks = 0, kept = 1;
+    int64_t worst = 0, at = INT64_MAX;
+    for (int t = 0; t < 12000 && stop < 2 * (LONG + 1); t++) {
+        if (t == 1500) {   /* the list's part of the route goes through a save */
+            static unsigned char saved[1 << 14];
+            ASSERT(MissionScript_SaveSize() <= sizeof saved);
+            MissionScript_SaveState(saved);
+            ASSERT_EQ_INT(0, MissionScript_LoadState(saved, MissionScript_SaveSize()));
+        }
+        MissionScript_Tick();
+        Units_TickEngines();
+        const Unit *u = mv_unit(h);
+        int i = stop % (LONG + 1);
+        int32_t gx = i < LONG ? lx[i] : 800, gy = i < LONG ? ly[i] : 1504;
+        int64_t d2 = mv_dist2(u, gx, gy);
+        if (d2 < at) at = d2;
+        if (u->cmd_x != gx || u->cmd_y != gy) {
+            if (at > worst) worst = at;
+            at = INT64_MAX;
+            stop++;
+            round_ticks = t + 1;
+        }
+        if (u->cmd_kind != UNIT_CMD_PATROL || u->leg_count != UNIT_MOVE_LEGS_MAX)
+            kept = 0;
+    }
+    printf("(%d points: %d stops in %d ticks, worst %.0f px off one) ", LONG,
+           stop, round_ticks, sqrt((double)worst));
+    ASSERT_EQ_INT(2 * (LONG + 1), stop);
+    ASSERT(worst <= 12 * 12);
+    ASSERT_EQ_INT(1, kept);
+    MissionScript_End();
+    mv_end();
 }
 
 /* A ship's patrol sails onto each open point with no long rest there, and
