@@ -51,7 +51,7 @@ enum { LF_ARCHER = 0, LF_BOLT, LF_FIREBALL, LF_LIGHTNING, LF_FLAME, LF_SIEGE,
        LF_ROVEROAM, LF_HAWK, LF_MASON, LF_FREEZER, LF_ICEMAN, LF_BREATHER,
        LF_TURRET, LF_STUNNER, LF_RADAR, LF_JAMMER, LF_PRIEST, LF_PATIENT, LF_SHAMAN, LF_FIRE,
        LF_SLOWBLADE, LF_BLADEROAM, LF_PICKY, LF_STONE, LF_TRACKER, LF_TWOBOW,
-       LF_GUIDED, LF_UNGUIDED, LF_DEF_COUNT };
+       LF_GUIDED, LF_UNGUIDED, LF_BEACON, LF_DEF_COUNT };
 
 /* The shooter stands west of the target on one row of cells. */
 #define LF_SX   800
@@ -440,6 +440,15 @@ static GameWorld *lf_world(int line_of_sight, int fog) {
     strncpy(wp->damage_type, "paralyzer", sizeof(wp->damage_type) - 1);
     wp->paralyzer = 1;
     wp->reload_ticks = 30;
+    /* A Lighthouse's numbers: a fixed stunner throwing a 125 frame hold
+     * every 2.4 s to 480 px. */
+    lf_fill(&defs[LF_BEACON], "TESTBEACON", 0.0f, 3000);
+    defs[LF_BEACON].sight_distance = 650;
+    wp = lf_weapon(&defs[LF_BEACON], "TESTBEACONW", "Ballistic", 695, 480, 125);
+    wp->is_gravity = 1;
+    strncpy(wp->damage_type, "paralyzer", sizeof(wp->damage_type) - 1);
+    wp->paralyzer = 1;
+    wp->reload_ticks = 144;
     /* A scout that sees 100 px and has radar to 600, and a radar
      * jammer reaching 150 as a mod could make one. */
     lf_fill(&defs[LF_RADAR], "TESTRADAR", 1.2f, 300);
@@ -3806,6 +3815,74 @@ TEST(a_paralyzer_hold_adds_up_to_a_minute_and_is_passed_over) {
     ASSERT_EQ_INT(w, picked);
 }
 
+/* A unit standing by lets go of the target it picked once a paralyzer
+ * holds it (legacy:19262-19284), so a Lighthouse spends its next beam
+ * on a free enemy, not the held one. */
+TEST(a_standing_paralyzer_lets_go_of_a_target_once_held) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int s = lf_spawn(LF_BEACON, 1, LF_SX, LF_ROW);
+    int v = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW);
+    /* The free one stands off the line to the held one, so no beam
+     * meant for it lands on the held one in the way. */
+    int w = lf_spawn(LF_TARGET, 2, LF_SX + 250, LF_ROW + 200);
+    ASSERT(s >= 0 && v >= 0 && w >= 0);
+    Units_DebugSetAggro(s, UNIT_AGGRO_OFFENSIVE);
+    /* The beacon picks the nearer one and holds it. */
+    int i = 0;
+    for (; i < 600 && !lf_unit(v)->paralyzed_ticks; i++) Units_TickEngines();
+    int first_hold = lf_unit(v)->paralyzed_ticks;
+    /* Through that hold, count beams that land on it again, and see
+     * whether the free one is taken. */
+    int rehits = 0, w_held_at = -1, target_v_ticks = 0, k = 0;
+    int last = lf_unit(v)->paralyzed_ticks;
+    for (; k < 3000 && lf_unit(v)->paralyzed_ticks; k++) {
+        Units_TickEngines();
+        int now = lf_unit(v)->paralyzed_ticks;
+        if (now > last) rehits++;
+        last = now;
+        if (lf_unit(s)->target == v) target_v_ticks++;
+        if (w_held_at < 0 && lf_unit(w)->paralyzed_ticks) w_held_at = k;
+    }
+    lf_end();
+    printf("(first hold %d at tick %d, held %d ticks, %d more beams on it, "
+           "beacon on it %d ticks, free one held at %d) ",
+           first_hold, i, k, rehits, target_v_ticks, w_held_at);
+    ASSERT(first_hold >= 240 && first_hold <= 250);
+    ASSERT_EQ_INT(0, rehits);
+    ASSERT(w_held_at >= 0);
+}
+
+/* A player's own attack order is kept on a held target, and every beam
+ * adds to the hold, as in the original. */
+TEST(a_players_paralyzer_order_keeps_firing_at_a_held_target) {
+    ASSERT_NOT_NULL(lf_world(0, 0));
+    int s = lf_spawn(LF_BEACON, 1, LF_SX, LF_ROW);
+    int v = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW);
+    int w = lf_spawn(LF_TARGET, 2, LF_SX + 250, LF_ROW + 200);
+    ASSERT(s >= 0 && v >= 0 && w >= 0);
+    Units_DebugSetAggro(s, UNIT_AGGRO_OFFENSIVE);
+    ASSERT(Units_OrderAttack(s, v));
+    int i = 0;
+    for (; i < 600 && !lf_unit(v)->paralyzed_ticks; i++) Units_TickEngines();
+    int rehits = 0, off_v = 0, w_held = 0;
+    int last = lf_unit(v)->paralyzed_ticks;
+    for (int k = 0; k < 1200; k++) {
+        Units_TickEngines();
+        int now = lf_unit(v)->paralyzed_ticks;
+        if (now > last) rehits++;
+        last = now;
+        if (lf_unit(s)->target != v) off_v++;
+        if (lf_unit(w)->paralyzed_ticks) w_held = 1;
+    }
+    lf_end();
+    printf("(first hold at tick %d, %d more beams on it, off it %d ticks) ",
+           i, rehits, off_v);
+    ASSERT(i < 600);
+    ASSERT(rehits >= 7);
+    ASSERT_EQ_INT(0, off_v);
+    ASSERT_EQ_INT(0, w_held);
+}
+
 /* An AimWeapon that takes a quarter second, says the weapon is aimed
  * on port 22 and returns 0, as the shipped scripts' does. */
 static const uint32_t LF_AIM_SCRIPT[] = {
@@ -6635,6 +6712,8 @@ int main(int argc, char **argv) {
     RUN(a_unit_that_cannot_turn_in_place_shoots_without_turning);
     RUN(a_paralyzer_holds_its_target_without_wounding_it);
     RUN(a_paralyzer_hold_adds_up_to_a_minute_and_is_passed_over);
+    RUN(a_standing_paralyzer_lets_go_of_a_target_once_held);
+    RUN(a_players_paralyzer_order_keeps_firing_at_a_held_target);
     RUN(a_weapon_fires_once_its_script_says_aimed_and_aims_while_it_reloads);
     RUN(a_weapon_its_script_never_says_aimed_fires_after_two_seconds_stopped_in_reach);
     RUN(a_turret_fires_only_once_it_has_turned_onto_its_target);
