@@ -588,8 +588,10 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
                     u->cmd_kind == UNIT_CMD_PATROL &&
                     u->leg_count >= UNIT_MOVE_LEGS_MAX) {
                     /* The rest stays with the list, slid onto the full
-                     * queue as the unit goes round. */
+                     * queue as the unit goes round. It holds the unit no
+                     * more than a list that ended here would. */
                     p->started = 2;
+                    p->holds = 0;
                     p->watch = 0;
                     p->wait_left = u->patrol_x;
                     p->mark = u->patrol_y;
@@ -1251,7 +1253,8 @@ int MissionScript_LoadState(const unsigned char *data, unsigned len) {
         p->wait_left = in_i32(&in);
         p->mark = in_i32(&in);
         if (p->unit < 0 || p->unit >= MS_MAX_UNITS || p->pc >= p->count ||
-            ms.steps_used + p->count > MS_STEPS) {
+            ms.steps_used + p->count > MS_STEPS ||
+            (p->started == 2 && (p->watch < 0 || p->watch > p->count))) {
             p->unit = -1;
             return -1;
         }

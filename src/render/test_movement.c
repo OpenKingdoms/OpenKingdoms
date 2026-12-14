@@ -3395,6 +3395,24 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
     ASSERT_EQ_INT(1, kept);
     MissionScript_End();
     mv_end();
+    /* After an `s` a run that fits gives the unit back, and so does one
+     * the list keeps part of. */
+    for (int n = UNIT_MOVE_LEGS_MAX + 1; n <= UNIT_MOVE_LEGS_MAX + 2; n++) {
+        len = snprintf(list, sizeof list, "s");
+        for (int i = 0; i < n; i++)
+            len += snprintf(list + len, sizeof list - (size_t)len, ", p %d %d",
+                            lx[i] / 16, ly[i] / 16);
+        ASSERT_NOT_NULL(mv_world());
+        ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+        h = Units_Spawn(MV_DEF_HORSE, 1, 0, 800, 1504);
+        ASSERT(h >= 0);
+        ASSERT_EQ_INT(n + 1, MissionOrders_Give(h, list));
+        MissionScript_Tick();
+        ASSERT_EQ_INT(n > UNIT_MOVE_LEGS_MAX + 1, MissionOrders_Running(h));
+        ASSERT_EQ_INT(0, MissionOrders_Holds(h));
+        MissionScript_End();
+        mv_end();
+    }
 }
 
 /* A ship's patrol sails onto each open point with no long rest there, and
