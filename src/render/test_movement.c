@@ -1437,14 +1437,19 @@ static float mv_seg_dist(float p1x, float p1y, float q1x, float q1y,
     return sqrtf(cx * cx + cy * cy);
 }
 
-/* How far two hulls run into each other, 0 when they are clear. */
-static float mv_hull_overlap(const Unit *a, const Unit *b) {
+/* How far two hulls, each grown by pad px, run into each other, 0 when
+ * they are clear. */
+static float mv_hull_overlap_by(const Unit *a, const Unit *b, float pad) {
     float a0x, a0y, a1x, a1y, ar, b0x, b0y, b1x, b1y, br;
     mv_hull_line(a, &a0x, &a0y, &a1x, &a1y, &ar);
     mv_hull_line(b, &b0x, &b0y, &b1x, &b1y, &br);
     float d = mv_seg_dist(a0x, a0y, a1x, a1y, b0x, b0y, b1x, b1y);
-    float o = ar + br - d;
+    float o = ar + br + pad - d;
     return o > 0.0f ? o : 0.0f;
+}
+
+static float mv_hull_overlap(const Unit *a, const Unit *b) {
+    return mv_hull_overlap_by(a, b, 0.0f);
 }
 
 static float mv_worst_overlap(const int *h, int n) {
@@ -1866,16 +1871,19 @@ TEST(a_ship_sails_round_a_ship_standing_in_its_way) {
     ((Unit *)mv_unit(m))->heading = 1.5707963f;
     int32_t gx = 2136, gy = 1536;
     Units_OrderMove(m, gx, gy);
-    int pair[2] = { s, m };
     float worst = 0.0f;
-    int t = 0;
+    int t = 0, pressed = 0;
     for (; t < 1800 && mv_dist2(mv_unit(m), gx, gy) > 48 * 48; t++) {
         Units_TickEngines();
-        float o = mv_worst_overlap(pair, 2);
+        float o = mv_hull_overlap(mv_unit(s), mv_unit(m));
         if (o > worst) worst = o;
+        /* Within 4 px of the hull: pressed on it rather than round it. */
+        if (mv_hull_overlap_by(mv_unit(s), mv_unit(m), 4.0f) > 0.0f) pressed++;
     }
-    printf("(there after %d ticks, worst overlap %.1f px) ", t, (double)worst);
+    printf("(there after %d ticks, %d pressed on the hull, worst overlap "
+           "%.1f px) ", t, pressed, (double)worst);
     ASSERT(t < 1800);
+    ASSERT(pressed < 30);
     ASSERT(worst <= 4.0f);
     mv_end();
 }
@@ -1911,7 +1919,8 @@ TEST(a_fast_ship_goes_by_a_slow_one_ahead) {
 }
 
 /* With no way round a ship that stands across a strait, a ship held on
- * its hull goes through by the cells alone, as in the original. */
+ * its hull goes through by the cells alone, the original's rule, after
+ * the engine's own 4 s. */
 TEST(a_ship_held_with_no_way_round_goes_through) {
     GameWorld *w = mv_sea();
     ASSERT_NOT_NULL(w);

@@ -1622,6 +1622,7 @@ typedef struct PlanCtx {
      * start, and a goal that is a unit, outside it. */
     TAK_PathAvoid avoid[TAK_PATH_AVOID_MAX];
     int64_t avoid_r2[TAK_PATH_AVOID_MAX];
+    int32_t avoid_box[TAK_PATH_AVOID_MAX][4];
     int avoid_n;
 } PlanCtx;
 
@@ -1639,9 +1640,27 @@ static int64_t avoid_d2(const TAK_PathAvoid *a, int32_t x, int32_t y) {
     return cr * cr / len2;
 }
 
+/* Whether (x, y) is nearer than r2 squared to the line of a hull, with
+ * no division: inside the span, cross squared against r2 times length. */
+static int avoid_in(const TAK_PathAvoid *a, int64_t r2, int32_t x, int32_t y) {
+    int64_t vx = (int64_t)a->bx - a->ax, vy = (int64_t)a->by - a->ay;
+    int64_t wx = (int64_t)x - a->ax, wy = (int64_t)y - a->ay;
+    int64_t len2 = vx * vx + vy * vy, t = vx * wx + vy * wy;
+    if (len2 <= 0 || t <= 0) return wx * wx + wy * wy < r2;
+    if (t >= len2) {
+        int64_t ex = (int64_t)x - a->bx, ey = (int64_t)y - a->by;
+        return ex * ex + ey * ey < r2;
+    }
+    int64_t cr = wx * vy - wy * vx;
+    return cr * cr < r2 * len2;
+}
+
 static int avoid_hit(const PlanCtx *c, int32_t x, int32_t y) {
-    for (int i = 0; i < c->avoid_n; i++)
-        if (avoid_d2(&c->avoid[i], x, y) < c->avoid_r2[i]) return 1;
+    for (int i = 0; i < c->avoid_n; i++) {
+        const int32_t *b = c->avoid_box[i];
+        if (x <= b[0] || x >= b[2] || y <= b[1] || y >= b[3]) continue;
+        if (avoid_in(&c->avoid[i], c->avoid_r2[i], x, y)) return 1;
+    }
     return 0;
 }
 
@@ -1662,6 +1681,11 @@ static void avoid_setup(PlanCtx *c, const TAK_PathQuery *q, int32_t sx,
             if (d2 < r2) r2 = d2;
         }
         if (r2 <= 0) continue;
+        int32_t *b = c->avoid_box[c->avoid_n];
+        b[0] = (a->ax < a->bx ? a->ax : a->bx) - a->r;
+        b[1] = (a->ay < a->by ? a->ay : a->by) - a->r;
+        b[2] = (a->ax > a->bx ? a->ax : a->bx) + a->r;
+        b[3] = (a->ay > a->by ? a->ay : a->by) + a->r;
         c->avoid[c->avoid_n] = *a;
         c->avoid_r2[c->avoid_n++] = r2;
     }

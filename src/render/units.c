@@ -799,7 +799,6 @@ static void unit_clear_path(Unit *u) {
     u->stall_order_y = 0;
     u->stall_ticks = 0;
     u->stall_esc = 0;
-    u->hull_pin = 0;
 }
 
 static int unit_def_can_repair(const UnitDef *d) {
@@ -14028,7 +14027,7 @@ static void ships_rebuild(void) {
  * another by the cells alone (M-012). */
 #define SHIP_STALL_PASS 2
 /* A ship held this long on the hull of one that rests goes through it by
- * the cells alone, as in the original (M-012). */
+ * the cells alone, the original's rule. The 4 s is the engine's own. */
 #define SHIP_PIN_PASS_TICKS 240
 /* Ground a held ship wins from where it was first held to be free. */
 #define SHIP_PIN_FREE_PX 16
@@ -14039,11 +14038,10 @@ static void ships_rebuild(void) {
 #define SHIP_PASS_BY_PX 256
 #define SHIP_ROUND_TICKS 60
 
-/* Whether ship o rests: still, parked on its cells and pressing on
- * nothing. */
+/* Whether ship o rests: still, parked on its cells and not walking. */
 static int ship_rests(const Unit *o) {
-    return o->occ_parked && o->cur_speed_ppt <= 0.0f && !o->hull_pin &&
-           !o->blocked_ticks;
+    return o->occ_parked && o->cur_speed_ppt <= 0.0f &&
+           o->anim_state != UNIT_ANIM_MOVING;
 }
 
 /* Whether held ship u may go through ship o: u has been held long
@@ -14582,8 +14580,12 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
         g_path_plan_calls += 1.0;
         n = TAK_PathPlanQuery(w, u->world_x, u->world_y, gx, gy, &q, &path);
         g_path_work_this_tick += TAK_PathLastWork();
-        /* With no way round the hulls, take the way by the cells. */
-        if (n <= 0 && q.avoid_n > 0) {
+        /* With no way round the hulls, take the way by the cells, if
+         * the tick's budget has a search left. */
+        if (n <= 0 && q.avoid_n > 0 && g_path_budget_this_tick > 0 &&
+            g_path_work_this_tick < UNIT_PATH_TICK_WORK) {
+            g_path_budget_this_tick--;
+            g_path_plan_calls += 1.0;
             q.avoid_n = 0;
             n = TAK_PathPlanQuery(w, u->world_x, u->world_y, gx, gy, &q, &path);
             g_path_work_this_tick += TAK_PathLastWork();
@@ -19917,6 +19919,8 @@ static void Units_TickCombat(void) {
 
         CMB_MARK(2);
         enter_state(u, desired);
+        /* A ship that stops walking is no longer held on a hull. */
+        if (u->hull_pin && u->anim_state != UNIT_ANIM_MOVING) u->hull_pin = 0;
 
         /* Per-state per-tick work. */
         switch (u->anim_state) {
