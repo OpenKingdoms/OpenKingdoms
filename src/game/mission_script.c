@@ -333,7 +333,7 @@ int MissionOrders_Give(int handle, const char *text) {
     /* A list that gives an order takes the unit from the computer player
      * until it ends. A patrol, a `d` or an attack on a place leaves out the
      * MakeSelectable at its end, so only an `s` gives the unit back
-     * (legacy:228755-228765). A guard is taken to stand with the patrol. */
+     * (legacy:228755-228765). A guard holds it until its charge is gone. */
     if (keeps) ms.held_id[handle] = u->stable_id;
     if (steps > 0) {
         MsProgram *p = &ms.program[slot];
@@ -739,13 +739,16 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
         return 1;
 
     case MS_STEP_GUARD: {
-        /* The list ends on the guard, so the player's next order ends it
-         * for good (seen in the original). */
+        /* Held while the charge lives. Another order ends the list (seen
+         * in the original), and either way the unit goes back to its house. */
         int t = ms_ident_unit(s->ref);
-        if (t < 0 || !Units_OrderGuard(handle, t)) {
-            ms_let_go(handle);
-            if (t < 0) return 1;
+        if (t < 0) { ms_let_go(handle); return 1; }
+        if (!p->started) {
+            if (Units_OrderGuard(handle, t)) { p->started = 1; return 0; }
+        } else if (u->cmd_kind == UNIT_CMD_GUARD) {
+            return 0;
         }
+        ms_let_go(handle);
         ms_program_free(p);
         return 0;
     }

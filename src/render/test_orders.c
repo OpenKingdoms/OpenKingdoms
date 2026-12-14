@@ -47,7 +47,7 @@
 
 enum { OQ_BUILDER = 0, OQ_SOLDIER, OQ_ARCHER, OQ_BARRACKS, OQ_HELPER, OQ_GATE,
        OQ_HALL, OQ_BOW, OQ_CANNON, OQ_FLYER, OQ_LIMITED, OQ_SPY, OQ_KING,
-       OQ_DEF_COUNT };
+       OQ_CARRIER, OQ_DEF_COUNT };
 
 static void oq_fill(UnitDef *d, const char *name, float velocity, int fx, int fz) {
     memset(d, 0, sizeof(*d));
@@ -156,6 +156,9 @@ static GameWorld *oq_world(void) {
     defs[OQ_SPY].min_cloak_distance = 80;
     defs[OQ_SPY].cap_flags |= UNIT_CAP_CLOAK;
     oq_fill(&defs[OQ_KING], "TESTKING", 1.4f, 1, 1);
+    oq_fill(&defs[OQ_CARRIER], "TESTBARGE", 1.4f, 2, 2);
+    defs[OQ_CARRIER].cap_flags |= UNIT_CAP_TRANSPORT;
+    defs[OQ_CARRIER].transport_capacity = 4;
     /* FBI category lines, for the select keys. */
     strcpy(defs[OQ_BUILDER].category, "TEST BUILDER");
     strcpy(defs[OQ_HELPER].category, "TEST BUILDER");
@@ -3999,7 +4002,8 @@ TEST(a_mission_list_holds_its_attack_and_lets_a_guard_go) {
     int skiff = Units_Spawn(OQ_BOW, 1, 0, OQ_CX + 48, OQ_CY);
     int foe = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX + 600, OQ_CY);
     int other = Units_Spawn(OQ_HELPER, 2, 1, OQ_CX - 300, OQ_CY);
-    ASSERT(ship >= 0 && skiff >= 0 && foe >= 0 && other >= 0);
+    int barge = Units_Spawn(OQ_CARRIER, 1, 0, OQ_CX - 96, OQ_CY);
+    ASSERT(ship >= 0 && skiff >= 0 && foe >= 0 && other >= 0 && barge >= 0);
     MissionOrders_NameUnit("YANKY", ship);
     ASSERT_EQ_INT(2, MissionOrders_Give(ship, "s, a TESTSWORD"));
     ASSERT_EQ_INT(2, MissionOrders_Give(skiff, "s, g YANKY"));
@@ -4009,6 +4013,14 @@ TEST(a_mission_list_holds_its_attack_and_lets_a_guard_go) {
     ASSERT_EQ_INT(1, MissionOrders_Locked(ship));
     ASSERT_EQ_INT(0, oq_command(TAK_CMD_STOP, ship, 0, 0, -1, -1, 0));
     ASSERT_EQ_INT(0, oq_command(TAK_CMD_MOVE, ship, OQ_CX, OQ_CY + 200, -1, -1, 0));
+    ASSERT_EQ_INT(0, oq_command(TAK_CMD_RALLY, ship, OQ_CX, OQ_CY + 200, -1, -1,
+                                TAK_CMD_ARG_QUEUE));
+    /* A plain rally only sets the rally point, which is not an order. */
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_RALLY, ship, OQ_CX, OQ_CY + 200, -1, -1, 0));
+    /* A pickup would order the ship to board, so the barge takes none. */
+    ASSERT_EQ_INT(0, oq_command(TAK_CMD_LOAD, barge, 0, 0, ship, -1, 0));
+    ASSERT(oq_unit(barge)->cmd_kind != UNIT_CMD_LOAD);
+    ASSERT_EQ_INT(UNIT_CMD_ATTACK, oq_unit(ship)->cmd_kind);
     ASSERT_EQ_INT(foe, oq_unit(ship)->target);
     /* A target it took for itself goes back to the list's. */
     ASSERT_EQ_INT(1, Units_OrderAttack(ship, other));
@@ -4022,6 +4034,7 @@ TEST(a_mission_list_holds_its_attack_and_lets_a_guard_go) {
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_MOVE, skiff, OQ_CX, OQ_CY + 200, -1, -1, 0));
     MissionScript_Tick();
     ASSERT_EQ_INT(UNIT_CMD_MOVE, oq_unit(skiff)->cmd_kind);
+    ASSERT_EQ_INT(0, MissionOrders_Running(skiff));
 
     /* With none of the type left the list is done and the ship is the
      * player's. */
@@ -4030,6 +4043,38 @@ TEST(a_mission_list_holds_its_attack_and_lets_a_guard_go) {
     ASSERT_EQ_INT(0, MissionOrders_Running(ship));
     ASSERT_EQ_INT(0, MissionOrders_Locked(ship));
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_STOP, ship, 0, 0, -1, -1, 0));
+    MissionScript_End();
+    oq_end();
+}
+
+/* A list's guard keeps its unit from the computer player while the
+ * charge lives. Once the charge is gone, before the guard or during it,
+ * the unit is the computer's again. */
+TEST(a_list_guard_gives_its_unit_back_when_the_charge_is_gone) {
+    ASSERT_NOT_NULL(oq_world());
+    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+    int early = Units_Spawn(OQ_BOW, 2, 1, OQ_CX, OQ_CY);
+    int late = Units_Spawn(OQ_BOW, 2, 1, OQ_CX, OQ_CY + 64);
+    int gone = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX + 48, OQ_CY);
+    int gate = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX + 48, OQ_CY + 64);
+    ASSERT(early >= 0 && late >= 0 && gone >= 0 && gate >= 0);
+    MissionOrders_NameUnit("GONE", gone);
+    MissionOrders_NameUnit("GATE", gate);
+    ASSERT_EQ_INT(1, MissionOrders_Give(early, "g GONE"));
+    ASSERT_EQ_INT(1, MissionOrders_Give(late, "g GATE"));
+    oq_kill(gone);
+    MissionScript_Tick();
+    ASSERT_EQ_INT(0, MissionOrders_Running(early));
+    ASSERT_EQ_INT(0, MissionOrders_Holds(early));
+
+    ASSERT_EQ_INT(UNIT_CMD_GUARD, oq_unit(late)->cmd_kind);
+    oq_ticks(60);
+    MissionScript_Tick();
+    ASSERT_EQ_INT(1, MissionOrders_Holds(late));
+    oq_kill(gate);
+    MissionScript_Tick();
+    ASSERT_EQ_INT(0, MissionOrders_Running(late));
+    ASSERT_EQ_INT(0, MissionOrders_Holds(late));
     MissionScript_End();
     oq_end();
 }
@@ -4151,5 +4196,6 @@ int main(int argc, char **argv) {
     RUN(the_revive_cursor_shows_over_a_body_the_selection_can_raise);
     RUN(cob_entry_points_fire_once);
     RUN(a_mission_list_holds_its_attack_and_lets_a_guard_go);
+    RUN(a_list_guard_gives_its_unit_back_when_the_charge_is_gone);
     TEST_REPORT();
 }
