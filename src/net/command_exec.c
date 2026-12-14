@@ -41,7 +41,7 @@ static int exec_gives_orders(int type) {
         case TAK_CMD_REPAIR: case TAK_CMD_RECLAIM: case TAK_CMD_RECLAIM_FEATURE:
         case TAK_CMD_RESURRECT_FEATURE: case TAK_CMD_CAPTURE: case TAK_CMD_LOAD:
         case TAK_CMD_LOAD_UNITS: case TAK_CMD_UNLOAD: case TAK_CMD_STOP:
-        case TAK_CMD_SPECIAL_WEAPON: case TAK_CMD_BUILD:
+        case TAK_CMD_SPECIAL_WEAPON: case TAK_CMD_BUILD: case TAK_CMD_RALLY:
             return 1;
         default:
             return 0;

@@ -66,7 +66,8 @@ int  MissionOrders_Running(int handle);
 int  MissionOrders_Holds(int handle);
 /* 0 while an order list keeps the unit out of the player's hand: from
  * the list's start to its first `s` or its end, or for good after a
- * patrol, a `d` or an attack on a place (legacy:228749-228765, legacy:8911). */
+ * patrol, a guard, a `d` or an attack on a place (legacy:228749-228765,
+ * legacy:8911). */
 int  MissionOrders_Selectable(int handle);
 /* 1 while the unit's list is on an attack, when it takes no order from
  * its player. */

@@ -742,8 +742,10 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
         /* The list ends on the guard, so the player's next order ends it
          * for good (seen in the original). */
         int t = ms_ident_unit(s->ref);
-        if (t < 0) return 1;
-        if (!Units_OrderGuard(handle, t)) ms_let_go(handle);
+        if (t < 0 || !Units_OrderGuard(handle, t)) {
+            ms_let_go(handle);
+            if (t < 0) return 1;
+        }
         ms_program_free(p);
         return 0;
     }
