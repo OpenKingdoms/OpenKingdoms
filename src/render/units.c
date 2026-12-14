@@ -18953,10 +18953,11 @@ static void Units_TickCombat(void) {
                 if (slot < 0 || slot >= def->num_weapons) slot = 0;
                 target_allowed = weapon_can_target_unit(&def->weapons[slot],
                                                         &g_units[u->target]);
-                /* A paralyzer lets go of a target it took for itself once
-                 * that is held (legacy:19262-19284). A player's own order
-                 * keeps it, as in the original. */
+                /* A paralyzer lets go of a held target it took for itself
+                 * (legacy:19262-19284) that the search, by the first weapon,
+                 * passes over too. A player's own order keeps it. */
                 if (target_allowed && unit_attack_own(u) &&
+                    weapon_scan_skips(&def->weapons[0], &g_units[u->target]) &&
                     weapon_scan_skips(&def->weapons[slot], &g_units[u->target]))
                     target_allowed = 0;
             }
