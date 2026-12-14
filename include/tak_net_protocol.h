@@ -258,8 +258,11 @@
  * and at three tenths of its top speed at most.
  * 114: a rider makes for the point half way to its transport, neither
  * plans a way that leads off from the other, and a pair left out of reach
- * that way plans without the bound. */
-#define TAK_ENGINE_BUILD_ID           114
+ * that way plans without the bound.
+ * 117: a ship's search keeps off the hulls of ships at rest and of slower
+ * ships near it, and a ship held 4 s on the hull of one at rest goes
+ * through it by the cells. */
+#define TAK_ENGINE_BUILD_ID           117
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
