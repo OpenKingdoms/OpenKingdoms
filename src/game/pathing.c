@@ -2240,6 +2240,13 @@ static int nearest_open(const PlanCtx *c, int *x, int *y, int ignore_live) {
     return 0;
 }
 
+/* Squared px from a cell's centre to a point. */
+static int64_t cell_d2(int cx, int cy, int32_t x, int32_t y) {
+    int64_t dx = (int64_t)cell_to_world(cx) - x;
+    int64_t dy = (int64_t)cell_to_world(cy) - y;
+    return dx * dx + dy * dy;
+}
+
 static int heuristic(int ax, int ay, int bx, int by) {
     int dx = iabs32(ax - bx);
     int dy = iabs32(ay - by);
@@ -2703,7 +2710,13 @@ static int plan_query(const struct GameWorld *world,
         out_path->start_x = cell_to_world(sx);
         out_path->start_y = cell_to_world(sy);
     }
-    if (!nearest_open(&c, &gx, &gy, query->goal_is_unit ? 1 : 0)) return 0;
+    /* A meeting search ends at the cell it reaches nearest the goal in a
+     * straight line, so it runs on a goal with no ground near it too. */
+    int meet = query->meet_px > 0;
+    int64_t meet_r2 = (int64_t)query->meet_px * query->meet_px;
+    int64_t best_d2 = INT64_MAX;
+    if (!nearest_open(&c, &gx, &gy, query->goal_is_unit ? 1 : 0) && !meet)
+        return 0;
 
     PlanBuffers *b = plan_buffers_begin(cells);
     if (!b) return 0;
@@ -2760,6 +2773,11 @@ static int plan_query(const struct GameWorld *world,
         heap_push(heap, &heap_n, f, start);
         best = start;
         best_h = plan_h(&c, start, gx, gy);
+        /* A meeting moves only to a cell nearer than the unit stands. */
+        if (meet) {
+            int64_t dx = (int64_t)start_x - goal_x, dy = (int64_t)start_y - goal_y;
+            best_d2 = dx * dx + dy * dy;
+        }
     }
 
     static const int dirs[8][3] = {
@@ -2786,12 +2804,19 @@ static int plan_query(const struct GameWorld *world,
             capped = 1;
             break;
         }
-        if (cur == goal) { found = 1; break; }
         int cx = cur % c.cw;
         int cy = cur / c.cw;
+        if (meet && cur != start) {
+            int64_t d2 = cell_d2(cx, cy, goal_x, goal_y);
+            if (d2 < best_d2 || (d2 == best_d2 && cur < best)) {
+                best_d2 = d2;
+                best = cur;
+            }
+        }
+        if (cur == goal) { found = 1; break; }
         /* f was set to g plus this cell's estimate, together with g. */
         int cur_h = f[cur] - g[cur];
-        if (cur_h < best_h) {
+        if (!meet && cur_h < best_h) {
             best_h = cur_h;
             best = cur;
         }
@@ -2812,6 +2837,9 @@ static int plan_query(const struct GameWorld *world,
             const PlanLink *lk = &g_plan_link[di];
             int ni = cur + lk->offset_y * c.cw + dirs[di][0];
             if (closed[ni]) continue;
+            if (meet && cell_d2(cx + dirs[di][0], cy + dirs[di][1],
+                                query->meet_x, query->meet_y) > meet_r2)
+                continue;
             if (lk->diag) {
                 int C = M[lk->side_c], D = M[lk->side_d];
                 if (!C || !D) continue;
@@ -2834,6 +2862,7 @@ static int plan_query(const struct GameWorld *world,
             /* Nearest the goal by this search, as a trapped start's. */
             best = -1;
             best_h = INT_MAX;
+            best_d2 = INT64_MAX;
             out_path->start_x = start_x;
             out_path->start_y = start_y;
             for (int i = 0; i < seeds; i++) {
@@ -2855,8 +2884,9 @@ static int plan_query(const struct GameWorld *world,
     if (walked) expanded += g_esc.settled;
     g_dbg_work += (uint64_t)expanded;
     g_last_work = expanded;
-    if (found || (capped && best >= 0 && best != start)) {
-        int end = found ? goal : best;
+    if (found || (capped && best >= 0 && best != start) ||
+        (meet && best >= 0)) {
+        int end = found && !meet ? goal : best;
         /* Back to where the search began: the start, or one of the
          * starts the walk out reached. */
         int root = end, chain_len = 0;
@@ -2876,7 +2906,12 @@ static int plan_query(const struct GameWorld *world,
             if (n0 < 0) return 0;
             sbit = s->bit;
         }
-        if (chain_len == 0 && n0 == 0) {
+        if (chain_len == 0 && n0 == 0 && meet && end != goal) {
+            /* Nothing nearer: the one point is where the unit stands. */
+            out_path->x[0] = start_x;
+            out_path->y[0] = start_y;
+            out_path->count = 1;
+        } else if (chain_len == 0 && n0 == 0) {
             /* Already in the goal cell: one point, so a caller can
              * tell "here" from "no route". */
             path_put(out_path, &c, end);
