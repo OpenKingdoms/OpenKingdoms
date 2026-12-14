@@ -1918,36 +1918,97 @@ TEST(a_fast_ship_goes_by_a_slow_one_ahead) {
     mv_end();
 }
 
-/* With no way round a ship that stands across a strait, a ship held on
- * its hull goes through by the cells alone, the original's rule, after
- * the engine's own 4 s. */
-TEST(a_ship_held_with_no_way_round_goes_through) {
+/* A channel 11 cells (176 px) wide between cell columns 40 and 80, room
+ * by the cells either side of a Galley standing across it, none round its
+ * hull, and an Iron Clad west of it facing east. */
+#define MV_CHANNEL_END ((80 + 2) * 16)
+static int mv_channel_galley(int *s, int *m) {
     GameWorld *w = mv_sea();
-    ASSERT_NOT_NULL(w);
-    /* Land either side of a channel 11 cells (176 px) wide, 40 long: room
-     * by the cells either side of the Galley, none round its hull. */
+    if (!w) return 0;
     const int c0 = 91, c1 = 101, x0 = 40, x1 = 80;
     for (int ty = 0; ty <= MV_TILES; ty++)
         for (int tx = x0; tx <= x1; tx++)
             if (ty < c0 || ty > c1)
                 w->tnt.heightmap[(size_t)ty * w->tnt.height_w + tx] = 120;
     TAK_PathCacheReset();
-    int s = Units_Spawn(MV_DEF_GALLEY, 1, 0, 60 * 16, 1544);
-    int m = Units_Spawn(MV_DEF_IRONCLAD, 1, 0, 20 * 16, 1544);
-    ASSERT(s >= 0 && m >= 0);
-    Units_DebugSetAggro(s, UNIT_AGGRO_PASSIVE);
-    Units_DebugSetAggro(m, UNIT_AGGRO_PASSIVE);
-    ((Unit *)mv_unit(s))->heading = 0.0f;
-    ((Unit *)mv_unit(m))->heading = 1.5707963f;
-    int32_t gx = 120 * 16, gy = 1544;
-    Units_OrderMove(m, gx, gy);
+    *s = Units_Spawn(MV_DEF_GALLEY, 1, 0, 60 * 16, 1544);
+    *m = Units_Spawn(MV_DEF_IRONCLAD, 1, 0, 20 * 16, 1544);
+    if (*s < 0 || *m < 0) return 0;
+    Units_DebugSetAggro(*s, UNIT_AGGRO_PASSIVE);
+    Units_DebugSetAggro(*m, UNIT_AGGRO_PASSIVE);
+    ((Unit *)mv_unit(*s))->heading = 0.0f;
+    ((Unit *)mv_unit(*m))->heading = 1.5707963f;
+    return 1;
+}
+
+/* With no way round a ship that stands across a strait, a ship held on
+ * its hull goes through by the cells alone, the original's rule, after
+ * the engine's own 4 s. */
+TEST(a_ship_held_with_no_way_round_goes_through) {
+    int s, m;
+    ASSERT(mv_channel_galley(&s, &m));
+    Units_OrderMove(m, 120 * 16, 1544);
     int t = 0;
-    for (; t < 3600 && mv_unit(m)->world_x <= (x1 + 2) * 16; t++)
+    for (; t < 3600 && mv_unit(m)->world_x <= MV_CHANNEL_END; t++)
         Units_TickEngines();
     printf("(through after %d ticks) ", t);
     /* Held from about tick 420: through on the 4 s hold, not the 8 s
      * rungs of the order's ladder. */
     ASSERT(t < 1250);
+    mv_end();
+}
+
+/* A held ship whose order is given again and again, as a mission's
+ * orders are, keeps its hold and goes through on it (M-012). */
+TEST(a_held_ship_keeps_its_hold_through_orders_given_again) {
+    int s, m;
+    ASSERT(mv_channel_galley(&s, &m));
+    int t = 0, most = 0;
+    for (; t < 3600 && mv_unit(m)->world_x <= MV_CHANNEL_END; t++) {
+        if (t % 30 == 0) Units_OrderMove(m, 120 * 16, 1544);
+        Units_TickEngines();
+        if (mv_unit(m)->hull_pin > most) most = mv_unit(m)->hull_pin;
+    }
+    printf("(through after %d ticks, held %d at most) ", t, most);
+    ASSERT(most >= 240);
+    ASSERT(t < 1250);
+    mv_end();
+}
+
+/* A ship walking back to its post after a fight of its own has no order,
+ * and is held and goes through on its hold all the same (M-012). */
+TEST(a_ship_walking_back_to_its_post_keeps_its_hold) {
+    int s, m;
+    ASSERT(mv_channel_galley(&s, &m));
+    Unit *mu = (Unit *)mv_unit(m);
+    mu->post_set = UNIT_POST_FIGHT;
+    mu->post_x = 120 * 16;
+    mu->post_y = 1544;
+    int t = 0, most = 0;
+    for (; t < 3600 && mv_unit(m)->world_x <= MV_CHANNEL_END; t++) {
+        Units_TickEngines();
+        if (mv_unit(m)->hull_pin > most) most = mv_unit(m)->hull_pin;
+    }
+    printf("(through after %d ticks, held %d at most) ", t, most);
+    ASSERT(most >= 240);
+    ASSERT(t < 1250);
+    mv_end();
+}
+
+/* A held ship told to stop is no longer held, so it rests and others
+ * may go round or through it (M-012). */
+TEST(a_held_ship_that_stops_lets_go_of_its_hold) {
+    int s, m;
+    ASSERT(mv_channel_galley(&s, &m));
+    Units_OrderMove(m, 120 * 16, 1544);
+    int t = 0;
+    for (; t < 1200 && mv_unit(m)->hull_pin < 60; t++) Units_TickEngines();
+    ASSERT(mv_unit(m)->hull_pin >= 60);
+    Units_OrderStop(m);
+    for (int k = 0; k < 4; k++) Units_TickEngines();
+    printf("(held 60 ticks by tick %d, %d after the stop) ", t,
+           (int)mv_unit(m)->hull_pin);
+    ASSERT_EQ_INT(0, (int)mv_unit(m)->hull_pin);
     mv_end();
 }
 
@@ -4951,6 +5012,9 @@ int main(int argc, char **argv) {
     RUN(a_ship_sails_round_a_ship_standing_in_its_way);
     RUN(a_fast_ship_goes_by_a_slow_one_ahead);
     RUN(a_ship_held_with_no_way_round_goes_through);
+    RUN(a_held_ship_keeps_its_hold_through_orders_given_again);
+    RUN(a_ship_walking_back_to_its_post_keeps_its_hold);
+    RUN(a_held_ship_that_stops_lets_go_of_its_hold);
     RUN(a_ship_mending_another_does_not_swing_round);
     RUN(a_skiff_bow_to_bow_with_a_ship_mends_it);
     RUN(a_fleet_sails_a_narrow_strait);

@@ -14580,10 +14580,16 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
         g_path_plan_calls += 1.0;
         n = TAK_PathPlanQuery(w, u->world_x, u->world_y, gx, gy, &q, &path);
         g_path_work_this_tick += TAK_PathLastWork();
-        /* With no way round the hulls, take the way by the cells, if
-         * the tick's budget has a search left. */
-        if (n <= 0 && q.avoid_n > 0 && g_path_budget_this_tick > 0 &&
-            g_path_work_this_tick < UNIT_PATH_TICK_WORK) {
+        /* With no way round the hulls, take the way by the cells, from
+         * the tick's budget like any search, or try again next tick. */
+        if (n <= 0 && q.avoid_n > 0) {
+            if (g_path_budget_this_tick <= 0 ||
+                g_path_work_this_tick >= UNIT_PATH_TICK_WORK) {
+                u->path_pending = 1;
+                u->path_replan_cd = 0;
+                if (u->path_wait < 255) u->path_wait++;
+                return;
+            }
             g_path_budget_this_tick--;
             g_path_plan_calls += 1.0;
             q.avoid_n = 0;
@@ -19311,6 +19317,7 @@ static void Units_TickCombat(void) {
             u->paralyzed_ticks--;
             u->velocity = 0;
             u->cur_speed_ppt = 0.0f;
+            u->hull_pin = 0;
             enter_state(u, UNIT_ANIM_IDLE);
             update_move_rate(u, def, 0);
             bank_tick(u, i, def, 0.0f);
