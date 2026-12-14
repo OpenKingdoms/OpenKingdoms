@@ -100,6 +100,12 @@ void BattleConfig_AssignStarts(const BattleConfig *cfg, int count,
     }
 }
 
+void BattleConfig_SetMissionDefaults(BattleConfig *cfg) {
+    if (!cfg) return;
+    BattleConfig_SetDefaults(cfg);
+    cfg->power_codes = 1;
+}
+
 void BattleConfig_SetDefaults(BattleConfig *cfg) {
     if (!cfg) return;
     memset(cfg, 0, sizeof(*cfg));

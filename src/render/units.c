@@ -23552,7 +23552,11 @@ static int unit_health_bar_rect(const struct GameWorld *world, const Unit *u,
                                 SDL_Rect *out) {
     if (!g_health_bars_on || !world || !u || u->alive != 1) return 0;
     if (u->health < 1) return 0;
-    if (u->player_id != g_local_player && !world->cfg.power_codes) return 0;
+    /* A mission allows the codes with no lobby to say so, and shows no
+     * bar over another player's unit. */
+    if (u->player_id != g_local_player &&
+        (!world->cfg.power_codes || world->mission.objective_count > 0 ||
+         world->mission.placement_count > 0)) return 0;
     if (!unit_visible_to_local_player(world, u)) return 0;
     float sx = (float)(u->world_x - world->cam_x);
     float sy = (float)(u->world_y - world->cam_y)

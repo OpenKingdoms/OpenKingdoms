@@ -593,8 +593,19 @@ TEST(the_executor_runs_the_seat_commands) {
     g_cmd.arg = 1;
     g_cmd.build_type_id = 100;
     ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
-    w->cfg.power_codes = 1;
+    /* A campaign mission's config allows them, with no room to ask. */
+    BattleConfig mission;
+    BattleConfig_SetMissionDefaults(&mission);
+    w->cfg.power_codes = mission.power_codes;
     ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    /* The option shows another player's damage bar, but not on a mission. */
+    SDL_Rect bar;
+    Units_SetHealthBarsOn(1);
+    ASSERT_EQ_INT(1, Units_DebugHealthBarRect(theirs, &bar));
+    w->mission.placement_count = 1;
+    ASSERT_EQ_INT(0, Units_DebugHealthBarRect(theirs, &bar));
+    w->mission.placement_count = 0;
+    Units_SetHealthBarsOn(0);
 
     /* Resigning takes, once, and the seat issues nothing after it. */
     cp_cmd(TAK_CMD_RESIGN, 1);

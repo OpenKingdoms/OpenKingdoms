@@ -1211,6 +1211,8 @@ pull request, not here.
     `+Gods`, `+BurnOne`, `+BurnAll` and `+LotsaBlood` need only the
     room's power codes, like the rest, and `+ShootAll`, beside
     `+GiveMana` in the open table, needs none.
+  - A campaign mission has no room to set the option, so it allows
+    power codes, which the original's campaign missions take.
   - `+UNITNAME PLAYER`, `+AI PLAYER` and `+Control PLAYER` are power
     codes too, where the original takes them only in its developer mode.
     The player is a number from 0 as the original reads it, player 0

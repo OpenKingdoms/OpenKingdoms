@@ -128,6 +128,10 @@ typedef struct BattleConfig {
  * (Taros), line-of-sight on, 1500 units/side, no map selected yet. */
 void BattleConfig_SetDefaults(BattleConfig *cfg);
 
+/* The defaults a campaign mission starts from: a mission has no lobby
+ * to allow power codes, and the original takes them in one. */
+void BattleConfig_SetMissionDefaults(BattleConfig *cfg);
+
 /* Who starts where, the original's rule: a seat that claimed a start
  * keeps it, and the other open seats take the starts left over in seat
  * order. With random start locations on they trade those starts among
