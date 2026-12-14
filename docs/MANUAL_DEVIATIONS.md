@@ -1391,8 +1391,8 @@ pull request, not here.
     ended. The original hands it over at the `s`.
   - The player may select a unit its list holds before its first `s`,
     where the original's player cannot, and order it on any step but an
-    `a`. On an `a` the unit takes no order, a stop among them, as in the
-    original. The loss leaves such a unit out until its first `s` or its
+    `a`. On an `a` the unit takes no order, a stop among them, as the
+    original does on `a TYPE`. Its other forms are taken to do the same. The loss leaves such a unit out until its first `s` or its
     list's end, as the original's does.
   - `g NAME` ends the list on a guard of the named unit, which the
     player's next order ends, as in the original. It is taken to keep the
