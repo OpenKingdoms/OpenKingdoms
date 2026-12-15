@@ -14150,6 +14150,12 @@ static void ship_pin_tick(Unit *u, const UnitDef *hd, int self) {
 
 static TAK_PathAvoid g_ship_avoid[TAK_PATH_AVOID_MAX];
 
+/* How far, squared, a route of n points ends from (gx, gy). */
+static int64_t unit_route_end_d2(const TAK_Path *p, int n, int32_t gx, int32_t gy) {
+    int64_t dx = (int64_t)p->x[n - 1] - gx, dy = (int64_t)p->y[n - 1] - gy;
+    return dx * dx + dy * dy;
+}
+
 /* The hulls ship u's search goes round, nearest first, all but its
  * target's (M-012). Returns how many. */
 static int ship_avoid_fill(const Unit *u, const UnitDef *def,
@@ -14582,21 +14588,33 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
         g_path_plan_calls += 1.0;
         n = TAK_PathPlanQuery(w, u->world_x, u->world_y, gx, gy, &q, &path);
         g_path_work_this_tick += TAK_PathLastWork();
-        /* With no way round the hulls, take the way by the cells, from
-         * the tick's budget like any search, or try again next tick. */
-        if (n <= 0 && q.avoid_n > 0) {
-            if (g_path_budget_this_tick <= 0 ||
-                g_path_work_this_tick >= UNIT_PATH_TICK_WORK) {
+        /* With no way round the hulls, or the part a capped search found,
+         * take the way by the cells if it ends nearer, from the tick's
+         * budget like any search. With no route yet, try again next tick. */
+        int64_t short2 = n > 0 ? unit_route_end_d2(&path, n, gx, gy) : INT64_MAX;
+        int cells_too = q.avoid_n > 0 &&
+                        (n <= 0 || (TAK_PathLastCapped() && !q.meet_px));
+        if (cells_too && (g_path_budget_this_tick <= 0 ||
+                          g_path_work_this_tick >= UNIT_PATH_TICK_WORK)) {
+            cells_too = 0;
+            if (n <= 0) {
                 u->path_pending = 1;
                 u->path_replan_cd = 0;
                 if (u->path_wait < 255) u->path_wait++;
                 return;
             }
+        }
+        if (cells_too) {
             g_path_budget_this_tick--;
             g_path_plan_calls += 1.0;
             q.avoid_n = 0;
-            n = TAK_PathPlanQuery(w, u->world_x, u->world_y, gx, gy, &q, &path);
+            TAK_Path cells;
+            int nc = TAK_PathPlanQuery(w, u->world_x, u->world_y, gx, gy, &q, &cells);
             g_path_work_this_tick += TAK_PathLastWork();
+            if (nc > 0 && unit_route_end_d2(&cells, nc, gx, gy) < short2) {
+                path = cells;
+                n = nc;
+            }
         }
     }
     u->path_pending = 0;

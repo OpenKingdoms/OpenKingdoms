@@ -105,11 +105,17 @@ static void mv_water_class(MoveClassDef *c, const char *name, int fp, int min_de
     c->bad_water_slope = 127;
 }
 
+/* Tiles per side of the next world only, MV_TILES unless a test wants
+ * more. */
+static int g_mv_tiles = MV_TILES;
+
 /* A flat world with an occupancy layer, two move classes and two
  * synthetic defs. A sea world is the same under water deep enough to
  * sail, with the game's water classes and ships besides. Returns NULL
  * if anything could not be built. */
 static GameWorld *mv_world_with(int sea) {
+    const int tiles = g_mv_tiles;
+    g_mv_tiles = MV_TILES;
     BattleConfig cfg;
     BattleConfig_SetDefaults(&cfg);
     cfg.line_of_sight = 0;
@@ -118,15 +124,15 @@ static GameWorld *mv_world_with(int sea) {
     if (World_BeginLoad(NULL, &cfg, "synthetic", "aramon") != 0) return NULL;
     GameWorld *w = World_Get();
     if (!w) return NULL;
-    w->map_pixels_w = MV_TILES * 16;
-    w->map_pixels_h = MV_TILES * 16;
+    w->map_pixels_w = tiles * 16;
+    w->map_pixels_h = tiles * 16;
     w->viewport_w = 640;
     w->viewport_h = 480;
     w->water_height = sea ? MV_WATER : 0;
-    w->tnt.width_tiles = MV_TILES;
-    w->tnt.height_tiles = MV_TILES;
-    w->tnt.height_w = MV_TILES + 1;
-    w->tnt.height_h = MV_TILES + 1;
+    w->tnt.width_tiles = tiles;
+    w->tnt.height_tiles = tiles;
+    w->tnt.height_w = tiles + 1;
+    w->tnt.height_h = tiles + 1;
     size_t hn = (size_t)w->tnt.height_w * (size_t)w->tnt.height_h;
     w->tnt.heightmap = (uint8_t *)tak_malloc(hn);
     if (!w->tnt.heightmap) return NULL;
@@ -1918,21 +1924,21 @@ TEST(a_fast_ship_goes_by_a_slow_one_ahead) {
     mv_end();
 }
 
-/* A channel 11 cells (176 px) wide between cell columns 40 and 80, room
- * by the cells either side of a Galley standing across it, none round its
- * hull, and an Iron Clad west of it facing east. */
+/* A channel 11 cells (176 px) wide between cell columns x0 and x0 + 40,
+ * room by the cells either side of a Galley standing across it, none
+ * round its hull, and an Iron Clad west of it facing east. */
 #define MV_CHANNEL_END ((80 + 2) * 16)
-static int mv_channel_galley(int *s, int *m) {
+static int mv_channel_galley_at(int *s, int *m, int x0) {
     GameWorld *w = mv_sea();
     if (!w) return 0;
-    const int c0 = 91, c1 = 101, x0 = 40, x1 = 80;
-    for (int ty = 0; ty <= MV_TILES; ty++)
+    const int c0 = 91, c1 = 101, x1 = x0 + 40;
+    for (int ty = 0; ty < w->tnt.height_h; ty++)
         for (int tx = x0; tx <= x1; tx++)
             if (ty < c0 || ty > c1)
                 w->tnt.heightmap[(size_t)ty * w->tnt.height_w + tx] = 120;
     TAK_PathCacheReset();
-    *s = Units_Spawn(MV_DEF_GALLEY, 1, 0, 60 * 16, 1544);
-    *m = Units_Spawn(MV_DEF_IRONCLAD, 1, 0, 20 * 16, 1544);
+    *s = Units_Spawn(MV_DEF_GALLEY, 1, 0, (x0 + 20) * 16, 1544);
+    *m = Units_Spawn(MV_DEF_IRONCLAD, 1, 0, (x0 - 20) * 16, 1544);
     if (*s < 0 || *m < 0) return 0;
     Units_DebugSetAggro(*s, UNIT_AGGRO_PASSIVE);
     Units_DebugSetAggro(*m, UNIT_AGGRO_PASSIVE);
@@ -1940,6 +1946,8 @@ static int mv_channel_galley(int *s, int *m) {
     ((Unit *)mv_unit(*m))->heading = 1.5707963f;
     return 1;
 }
+
+static int mv_channel_galley(int *s, int *m) { return mv_channel_galley_at(s, m, 40); }
 
 /* With no way round a ship that stands across a strait, a ship held on
  * its hull goes through by the cells alone, the original's rule, after
@@ -1954,6 +1962,21 @@ TEST(a_ship_held_with_no_way_round_goes_through) {
     printf("(through after %d ticks) ", t);
     /* Held from about tick 420: through on the 4 s hold, not the 8 s
      * rungs of the order's ladder. */
+    ASSERT(t < 1250);
+    mv_end();
+}
+
+/* The same with more sea behind the held ship than a search opens: the
+ * search round the hulls stops short, and the cells' way is taken. */
+TEST(a_ship_held_before_a_wide_sea_goes_through) {
+    int s, m;
+    g_mv_tiles = 384;
+    ASSERT(mv_channel_galley_at(&s, &m, 100));
+    Units_OrderMove(m, 180 * 16, 1544);
+    int t = 0;
+    for (; t < 3600 && mv_unit(m)->world_x <= (140 + 2) * 16; t++)
+        Units_TickEngines();
+    printf("(through after %d ticks) ", t);
     ASSERT(t < 1250);
     mv_end();
 }
@@ -5024,6 +5047,7 @@ int main(int argc, char **argv) {
     RUN(a_ship_sails_round_a_ship_standing_in_its_way);
     RUN(a_fast_ship_goes_by_a_slow_one_ahead);
     RUN(a_ship_held_with_no_way_round_goes_through);
+    RUN(a_ship_held_before_a_wide_sea_goes_through);
     RUN(a_held_ship_keeps_its_hold_through_orders_given_again);
     RUN(a_ship_put_aboard_lets_go_of_its_hold);
     RUN(a_ship_walking_back_to_its_post_keeps_its_hold);

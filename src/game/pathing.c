@@ -317,6 +317,8 @@ static PlanBuffers *plan_buffers_begin(int cells) {
 static int g_last_work;
 
 int TAK_PathLastWork(void) { return g_last_work; }
+static int g_last_capped;
+int TAK_PathLastCapped(void) { return g_last_capped; }
 
 void TAK_PathDebugGetCounters(TAK_PathDebugCounters *out) {
     if (!out) return;
@@ -2807,6 +2809,7 @@ int TAK_PathPlanQuery(const struct GameWorld *world,
                       const TAK_PathQuery *query,
                       TAK_Path *out_path) {
     g_last_work = 0;
+    g_last_capped = 0;
     if (!world || !out_path || !query || world->map_pixels_w <= 0 ||
         world->map_pixels_h <= 0) {
         return 0;
@@ -3040,6 +3043,7 @@ static int plan_query(const struct GameWorld *world,
     if (walked) expanded += g_esc.settled;
     g_dbg_work += (uint64_t)expanded;
     g_last_work = expanded;
+    if (capped) g_last_capped = 1;
     if (found || (capped && best >= 0 && best != start) ||
         (meet && best >= 0)) {
         int end = found && !meet ? goal : best;

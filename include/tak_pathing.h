@@ -59,6 +59,9 @@ void TAK_PathDebugFlowWhole(int on);
 void TAK_PathCacheReset(void);
 /* Cells the last TAK_PathPlanQuery opened, the measure of its work. */
 int  TAK_PathLastWork(void);
+/* Whether the last TAK_PathPlanQuery stopped at its cap on cells opened,
+ * so any route it gave is the part it found. */
+int  TAK_PathLastCapped(void);
 /* A blocking feature came or went over tiles tx0..tx1 by ty0..ty1
  * (inclusive). The cached layers are patched to what a fresh build
  * would hold, which costs the area and not the map. */
