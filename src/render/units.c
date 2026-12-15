@@ -18754,8 +18754,8 @@ static UnitAnimState unit_pickup_tick(Unit *u, int idx, const UnitDef *def,
 }
 
 /* The approach ran out short of reach and the rider is not coming: the
- * pickup is dropped (legacy:14434-14446). Ours: after 10 frames of that, or
- * at once on a walk given up, the two first try the long way, unbounded. */
+ * pickup is dropped (legacy:14434-14446). Ours: the long way first, after 10
+ * frames standing or on a walk given up, which any move of the rider resets. */
 static void unit_pickup_arrived(Unit *u, const UnitDef *def, int gave_up) {
     if (u->target < 0 || u->target >= g_unit_count) return;
     const Unit *t = &g_units[u->target];
@@ -18763,8 +18763,10 @@ static void unit_pickup_arrived(Unit *u, const UnitDef *def, int gave_up) {
     int64_t dx = (int64_t)t->world_x - u->world_x;
     int64_t dy = (int64_t)t->world_y - u->world_y;
     if (dx * dx + dy * dy <= (int64_t)td * td) return;
-    if (t->velocity != 0 || t->cur_speed_ppt > 0.0f) return;
-    if (!gave_up && (++u->xfer_wait & 0x7f) < 20) return;
+    if (!gave_up) {
+        if (t->velocity != 0 || t->cur_speed_ppt > 0.0f) return;
+        if ((++u->xfer_wait & 0x7f) < 20) return;
+    }
     if (!(u->xfer_wait & XFER_LONG_WAY)) {
         u->xfer_wait = XFER_LONG_WAY;
         unit_clear_path(u);

@@ -3874,6 +3874,43 @@ TEST(a_rider_cut_off_from_its_ship_never_walks_off_and_gets_aboard) {
     mv_end();
 }
 
+/* A rider held where it stands, by a spike beside it and a crowd pressing
+ * onto its spot, keeps its speed up as it pushes. The galley's walk given
+ * up out of reach starts the long way, and the pickup ends either way. */
+TEST(a_rider_held_in_place_does_not_hold_its_transport) {
+    GameWorld *w = mv_mesa();
+    ASSERT_NOT_NULL(w);
+    ((UnitDef *)Units_GetDef(MV_DEF_GALLEY))->transport_distance = 100;
+    int kx = MV_MESA_X1 - 1, ky = (MV_MESA_Y0 + MV_MESA_Y1) / 2;
+    w->tnt.heightmap[(ky - 1) * w->tnt.height_w + kx - 1] = 255;
+    TAK_PathCacheReset();
+    int32_t rx = kx * 16, ry = ky * 16;
+    int rider = Units_Spawn(MV_DEF_KNIGHT, 1, 0, rx, ry);
+    int ship = Units_Spawn(MV_DEF_GALLEY, 1, 0, rx - 900, ry);
+    for (int i = 0; i < 8; i++) {
+        int h = Units_Spawn(MV_DEF_WALKER, 1, 0, rx - 64 + (i % 4) * 32,
+                            ry + (i < 4 ? -64 : 64));
+        Units_OrderMove(h, rx, ry);
+    }
+    ASSERT_EQ_INT(1, Units_OrderLoadList(ship, &rider, 1, 0));
+    int t, lifted = 0, pushing = 0;
+    for (t = 1; t <= 6000; t++) {
+        Units_TickEngines();
+        const Unit *r = mv_unit(rider), *s = mv_unit(ship);
+        if (r->alive == UNIT_ALIVE_TRANSPORTED || s->cmd_kind != UNIT_CMD_LOAD)
+            break;
+        if (r->velocity != 0) pushing++;
+        /* XFER_LONG_WAY in units.c: the bound is off for this pickup. */
+        if (!lifted && (s->xfer_wait & 0x80)) lifted = t;
+    }
+    printf("(pushing %d of %d ticks, long way from %d, the pickup ends at %d) ",
+           pushing, t - 1, lifted, t);
+    ASSERT(pushing >= (t - 1) * 9 / 10);
+    ASSERT(lifted > 0);
+    ASSERT(t <= 6000);
+    mv_end();
+}
+
 /* ── the narrow band (#60) ── */
 
 /* A band of land with deep water north and a cliff south. Its east end
@@ -4401,6 +4438,7 @@ int main(int argc, char **argv) {
     RUN(unload_out_of_range_stops_at_transport_distance);
     RUN(unload_into_deep_water_is_refused);
     RUN(a_rider_cut_off_from_its_ship_never_walks_off_and_gets_aboard);
+    RUN(a_rider_held_in_place_does_not_hold_its_transport);
     RUN(a_unit_on_a_band_is_never_stuck);
     RUN(a_route_cache_rebuild_tests_each_feature_once);
     TEST_REPORT();
