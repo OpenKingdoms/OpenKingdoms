@@ -1450,12 +1450,14 @@ pull request, not here.
   and yardmap turn with it, and with them the site test, the blocked and
   water cells and a builder's approach. The order, the save, the state
   hash and the client's hello carry the facing. A new placement starts
-  unturned, a lodestone never turns, and the 2D view places unturned but
-  draws turned buildings, so a match can mix clients. A turned
-  building's scripts read its unturned orientation, and a factory never
-  swings its base toward its own pad.
+  unturned, a lodestone never takes a quarter turn, and the 2D view
+  places unturned but draws turned buildings, so a match can mix
+  clients. A turned building's scripts read its unturned orientation
+  and its placement roll, and a factory never swings its base toward
+  its own pad.
 - Why: a choice for the 3D view and the remaster. The original places
-  every building facing south.
+  every building facing south, turned only by the roll its `buildangle`
+  gives (docs/notes/economy.md, "Placing a building").
 - Citation: keys.tdf binds nothing to R, [ or ]. The original reads a
   footprint's centre back from its top left cell (legacy:184168,
   legacy:184216), which a turned footprint does with its sides swapped.
@@ -2141,5 +2143,22 @@ pull request, not here.
   folder with no choice. `Paths_PrefDir` in `src/core/paths.c` decides
   the folder, tested in `src/core/test_paths.c`, and the page's profile
   functions are tested in `scripts/test_shell_replays.js`.
+
+## D-064: A mission's building rolls in its body, not on its pad
+
+- Change: a building a mission file places takes its placement roll as
+  one made any other way does. Its body stands at the mission's angle
+  turned by the roll and its pad lies straight at that angle. The
+  original leaves the body square and turns the pad by the roll.
+- Why: the original's picture reads as a fault. A building a builder
+  puts up, a script creates or a code spawns has its body turned and
+  its pad straight, and only a mission's placement differs.
+- Citation: two grabs of a test mission in the original, from separate
+  launches. The pads of the six buildings placed at 180 lay turned by
+  six different amounts within half of `buildangle`, and the bodies
+  stood square. docs/notes/economy.md, "Placing a building".
+  `Units_SetPlacementHeading` in `src/render/units.c`, tested by
+  a_mission_building_rolls_like_any_other in
+  `src/render/test_build_facing.c`.
 
 *(More entries added as deviations land.)*

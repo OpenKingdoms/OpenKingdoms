@@ -884,15 +884,23 @@ TEST(a_units_name_as_a_code_makes_that_unit) {
     w->resigned[3] = 1;
     ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
     ASSERT_EQ_INT(-1, cp_find_owned(CP_DEF_WALKER, 3));
-    /* A building stands on the cell grid, as its build site would. */
+    /* A building stands on the cell grid, as its build site would, and
+     * turned by the roll its buildangle gives, as in the original. */
+    ((UnitDef *)Units_GetDef(CP_DEF_HALL))->build_angle = 8192;   /* test-only */
+    World_SeedRand(7919u);
     cp_code(1, TAK_CODE_UNIT, 0);
     g_cmd.build_type_id = CP_DEF_HALL;
     g_cmd.target_x = 2405;
     g_cmd.target_y = 2391;
     g_cmd.target_unit_id = 1;
     ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ((UnitDef *)Units_GetDef(CP_DEF_HALL))->build_angle = 0;
     int hall = cp_find_owned(CP_DEF_HALL, 1);
     ASSERT(hall >= 0);
+    const int hall_roll = cp_unit(hall)->build_roll;
+    ASSERT(hall_roll != 0 && hall_roll >= -4096 && hall_roll <= 4096);
+    ASSERT(cp_unit(hall)->heading ==
+           3.14159265f + (float)hall_roll * (6.2831853f / 65536.0f));
     int32_t hx = 2405, hy = 2391;
     Units_SnapBuildSite(CP_DEF_HALL, &hx, &hy);
     ASSERT_EQ_INT(hx, cp_unit(hall)->world_x);

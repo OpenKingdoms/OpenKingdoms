@@ -545,7 +545,7 @@ meteor, and earthen wave spells, plus mana costs, nimbus effects, etc.)
 | footprintz | int | Building depth in map cells |
 | maxslope | int | Max terrain slope for placement |
 | maxwaterdepth | int | Max water depth for placement |
-| buildangle | int | Angular orientation when built (in angular units) |
+| buildangle | int | Width of the random turn a placed unit takes, 65536 per turn, half each way |
 | builddistance | int | Range at which builder can construct |
 | workertime | int | Build speed multiplier |
 | yardmap | string | Grid of cell types: `.`=open, `o`=blocked, `c`=exit path |

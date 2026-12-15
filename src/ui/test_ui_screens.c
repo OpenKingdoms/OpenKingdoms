@@ -7721,7 +7721,8 @@ TEST(hud_idle_frames_selection_and_queue_badges) {
     ASSERT(gate_def >= 0);
     int32_t kx = 0, ky = 0, gx = 0, gy = 0;
     ASSERT(inspect_find_site(keep_def, ax, ay, &kx, &ky));
-    int keep = Units_Spawn(keep_def, 2, 1, kx, ky);
+    /* Unrolled, so the click below lands on it whatever the seed. */
+    int keep = Units_DebugSpawnFacing(keep_def, 2, kx, ky, 0);
     ASSERT(keep >= 0);
     ASSERT(inspect_find_site(gate_def, ax, ay, &gx, &gy));
     int gate = Units_Spawn(gate_def, 2, 1, gx, gy);

@@ -1637,6 +1637,38 @@ TEST(a_shipyard_builds_past_an_idle_ship_on_its_pad) {
     mv_end();
 }
 
+/* A yard tests its pad with the hull turned by the roll the ship is begun
+ * with. A long ship rolled across the pad would lie on another side's ship
+ * moored abeam, 6 px clear of a straight one, so the yard waits and draws
+ * again. */
+TEST(a_shipyard_tests_its_pad_with_the_rolled_hull) {
+    int waited = 0;
+    for (uint32_t seed = 1; seed <= 4; seed++) {
+        ASSERT_NOT_NULL(mv_sea());
+        int32_t yx = 1536, yy = 1536;
+        int yard = Units_Spawn(MV_DEF_YARD, 1, 0, yx, yy);
+        int moored = Units_Spawn(MV_DEF_GALLEY, 2, 1, yx + 60, yy);
+        ASSERT(yard >= 0 && moored >= 0);
+        Units_DebugSetAggro(moored, UNIT_AGGRO_PASSIVE);
+        ((UnitDef *)Units_GetDef(MV_DEF_GALLEY))->build_angle = 32768;   /* test-only */
+        mv_run(2);
+        World_SeedRand(seed * 7919u);
+        ASSERT_EQ_INT(0, Units_FactoryEnqueue(yard, MV_DEF_GALLEY));
+        int t = 0;
+        for (; t < 6000 && mv_unit(yard)->build_target < 0; t++) Units_TickEngines();
+        int f = mv_unit(yard)->build_target;
+        ASSERT(f >= 0 && f != moored);
+        printf("(seed %u: begun after %d ticks, rolled %.0f, overlap %.1f px) ", seed, t,
+               (double)((mv_unit(f)->heading - 3.14159265f) * (65536.0f / 6.2831853f)),
+               (double)Units_DebugHullOverlap(f, moored));
+        ASSERT_EQ_INT(yx + 60, mv_unit(moored)->world_x);
+        ASSERT(Units_DebugHullOverlap(f, moored) == 0.0f);
+        if (t > 0) waited = 1;
+        mv_end();
+    }
+    ASSERT(waited);
+}
+
 /* A ship parked near the rally point is no business of the yard's while
  * its products sail past it (M-012). 200 px east it is clear of the spots
  * the yard sends a product that stops short to. */
@@ -4200,6 +4232,7 @@ int main(int argc, char **argv) {
     RUN(ships_sent_to_one_place_keep_their_hulls_apart);
     RUN(a_shipyard_launches_ship_after_ship);
     RUN(a_shipyard_builds_past_an_idle_ship_on_its_pad);
+    RUN(a_shipyard_tests_its_pad_with_the_rolled_hull);
     RUN(a_shipyard_leaves_a_ship_parked_by_its_rally_point_alone);
     RUN(a_loaded_world_sees_the_ships_a_running_one_does);
     RUN(two_ships_caught_bow_to_bow_get_past_each_other);

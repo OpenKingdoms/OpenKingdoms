@@ -707,6 +707,9 @@ typedef struct UnitDef {
     int      footprint_x;
     int      footprint_z;
     int      max_slope;
+    /* FBI buildangle: the width of the random turn a placed unit takes,
+     * in 65536ths of a turn. 0 or absent places it straight. */
+    int      build_angle;
 
     /* Occupancy inputs. `bmcode` is the FBI build-menu code
      * (legacy:162925): 0 means a building, and only buildings get a
@@ -1133,6 +1136,9 @@ typedef struct Unit {
     /* A building's quarter turns clockwise from how the original
      * places it, 0 to 3. Always 0 for a mobile unit. */
     uint8_t    facing;
+    /* The placement roll a building's Create saw, in 65536ths of a turn,
+     * within half of the def's buildangle either way. 0 for a mover. */
+    int16_t    build_roll;
     /* COB SET-VALUE port state written by unit scripts (0x10082000)
      * and read back by GET ports 1 / 5 / 18. */
     uint8_t    cob_activation;    /* port 1  ACTIVATION    */
@@ -1545,7 +1551,8 @@ void              Units_LoadFinish(void);
  * team_color_idx (0..11) picks which entry of the team-color palette
  * tints flagged vertices at render time. Returns a unit handle
  * (index >= 0) on success, -1 if the array is full or def_idx is
- * invalid. */
+ * invalid. A unit whose file has a buildangle takes its placement roll
+ * here, however it is made. */
 int               Units_Spawn(int def_idx, int player_id, int team_color_idx,
                                int32_t world_x, int32_t world_y);
 
@@ -1672,6 +1679,10 @@ void              Units_DebugRotateAll(float delta_rad);
 /* Set one unit's heading (radians, 0 = facing north). No-op if `handle`
  * is out of range or the slot is not alive. */
 void              Units_SetHeading(int handle, float heading);
+
+/* The heading a mission places a new unit at. The roll the unit took as
+ * it was made turns on top, as on a unit made any other way (D-064). */
+void              Units_SetPlacementHeading(int handle, float heading);
 
 /* Apply a mission-authored starting health percentage after spawn.
  * pct is clamped to 0..100; units with a positive max health stay at
@@ -2844,7 +2855,8 @@ void              Units_DebugSetBuildables(int def_idx, const int *list, int n);
  * would ask for with corpse type 1. Returns the feature instance, or -1. */
 int               Units_DebugLeaveCorpse(int handle);
 /* Test hook: spawn a finished unit standing at a facing, the way a
- * build, a capture or a raise spawns it. Returns the handle, or -1. */
+ * build, a capture or a raise spawns it, but with no placement roll.
+ * Returns the handle, or -1. */
 int               Units_DebugSpawnFacing(int def_idx, int player_id,
                                          int32_t world_x, int32_t world_y, int facing);
 
