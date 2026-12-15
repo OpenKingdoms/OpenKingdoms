@@ -3742,8 +3742,10 @@ TEST(a_patrolling_walker_turns_back_at_a_building_on_its_point) {
 /* A building before the one on a patrol point, touching it or nearer than
  * the footprint is wide, is no part of it: the leg is searched as before. */
 TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
+    static const int32_t at[3] = { 16, -16, -32 };   /* the point, off the far middle */
     for (int ship = 0; ship < 2; ship++) {
-        for (int gap = 0; gap < 2; gap++) {
+        for (int pt = 0; pt < 6; pt++) {
+            int gap = pt & 1;
             ASSERT_NOT_NULL(ship ? mv_sea() : mv_world());
             UnitDef *t = (UnitDef *)Units_GetDef(MV_DEF_HUT);   /* test-only */
             t->footprint_x = 5;
@@ -3755,7 +3757,7 @@ TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
             Units_MissionPlacePoint(MV_DEF_HUT, 0, &bx, &by);
             ASSERT(Units_Spawn(MV_DEF_HUT, 1, 0, bx, by) >= 0);
             ASSERT(Units_Spawn(MV_DEF_HUT, 1, 0, bx - (5 + gap) * 16, by) >= 0);
-            int32_t near = bx - (5 + gap) * 16 - 40, px = bx + 16;
+            int32_t near = bx - (5 + gap) * 16 - 40, px = bx + at[pt / 2];
             int h = Units_Spawn(ship ? MV_DEF_FLAGSHIP : MV_DEF_WALKER, 1, 0, bx - 700, by);
             ASSERT(h >= 0);
             Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
@@ -3767,9 +3769,9 @@ TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
                 u = mv_unit(h);
                 if (u->cmd_x != px) end = mv_dist2(u, px, by);
             }
-            printf("(%s, %d tile gap: leg ends %.0f px from the point, the near face %d) ",
-                   ship ? "ship" : "walker", gap, end < 0 ? -1.0 : sqrt((double)end),
-                   px - near);
+            printf("(%s, %d tile gap, point %d px off the far middle: leg ends %.0f px "
+                   "from it, the near face %d) ", ship ? "ship" : "walker", gap, px - bx,
+                   end < 0 ? -1.0 : sqrt((double)end), px - near);
             ASSERT(end >= 0);
             ASSERT(end < (int64_t)(px - near) * (px - near));
             mv_end();

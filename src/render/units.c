@@ -14322,9 +14322,14 @@ static int32_t unit_way_built_px(const GameWorld *w, const Unit *u,
                                  int32_t ax, int32_t ay, int32_t x, int32_t y,
                                  int32_t len, int32_t upto) {
     if (len <= 0 || unit_fp_on_built(w, u, ax, ay)) return -1;
+    /* The building on the point is the one under the point itself, or any
+     * under the footprint there when that tile is free. */
     uint16_t on[8];
-    int n = 0;
-    unit_fp_buildings(w, u, x, y, on, &n, 1);
+    int n = 0, ptx = Occ_TileOf(x), pty = Occ_TileOf(y);
+    if (Occ_QueryTileStatic(w, ptx, pty, u->player_id) == 1)
+        on[n++] = w->occ[(size_t)pty * w->occ_w + ptx].unit_plus1;
+    else
+        unit_fp_buildings(w, u, x, y, on, &n, 1);
     int32_t at = -1;
     for (int32_t d = 8; d < len && (at >= 0 || d <= upto); d += 8) {
         int b = unit_fp_buildings(w, u, ax + (int32_t)((int64_t)(x - ax) * d / len),
