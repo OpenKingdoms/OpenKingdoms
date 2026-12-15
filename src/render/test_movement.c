@@ -3654,7 +3654,7 @@ TEST(a_patrolling_ship_rounds_its_points_and_keeps_off_a_tower_on_one) {
     ASSERT_EQ_INT(3, MissionOrders_Give(h, "p 81 50, p 103 88, p 37 88"));
     static const int32_t px[4] = { 1296, 1648, 592, 592 }, py[4] = { 800, 1408, 1408, 800 };
     int stop = 0, lap_from = 0, lap = 0, refused = 0;
-    int64_t at = INT64_MAX, worst = 0, tower = INT64_MAX, gave_up = 0;
+    int64_t at = INT64_MAX, worst = 0, tower = INT64_MAX, gave_up[2] = { 0, 0 };
     for (int k = 0; k < 7200 && stop < 9; k++) {
         MissionScript_Tick();
         Units_TickEngines();
@@ -3667,7 +3667,7 @@ TEST(a_patrolling_ship_rounds_its_points_and_keeps_off_a_tower_on_one) {
         if (u->route_flags & (UNIT_ROUTE_BLOCKED | UNIT_ROUTE_BLOCKED_HARD)) refused++;
         /* On to the next stop when it makes for another place. */
         if (u->cmd_x != px[i] || u->cmd_y != py[i]) {
-            if (i == 0 && stop == 4) gave_up = td2;
+            if (i == 0 && stop < 8) gave_up[stop / 4] = td2;
             if (i != 0 && at > worst) worst = at;
             if (stop == 4) lap_from = k;
             if (stop == 8) lap = k - lap_from;
@@ -3676,14 +3676,17 @@ TEST(a_patrolling_ship_rounds_its_points_and_keeps_off_a_tower_on_one) {
         }
     }
     printf("(round in %d ticks, worst %.0f px off an open point, %d refused steps, "
-           "turns %.0f px from the tower's middle and comes to %.0f) ",
-           lap, sqrt((double)worst), refused, sqrt((double)gave_up),
-           sqrt((double)tower));
+           "turns %.0f and %.0f px from the tower's middle and comes to %.0f) ",
+           lap, sqrt((double)worst), refused, sqrt((double)gave_up[0]),
+           sqrt((double)gave_up[1]), sqrt((double)tower));
     ASSERT_EQ_INT(9, stop);
     ASSERT(worst <= 8 * 8);
     ASSERT(lap > 0 && lap <= 52 * 60);
     ASSERT_EQ_INT(0, refused);
-    ASSERT(gave_up >= 110 * 110 && gave_up <= 150 * 150);
+    for (int a = 0; a < 2; a++)
+        ASSERT(gave_up[a] >= 110 * 110 && gave_up[a] <= 150 * 150);
+    /* Never nearer than its half width and the tower's, 32 and 40 px. */
+    ASSERT(tower > 72 * 72);
     MissionScript_End();
     mv_end();
 }
