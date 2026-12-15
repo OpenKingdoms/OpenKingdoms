@@ -561,13 +561,9 @@ void Terrain_WalkableTilesRect(const struct GameWorld *world, int max_slope,
     }
 }
 
-/* ── Water ─────────────────────────────────────────────────────────
- *
- * A tile with a corner under the sea draws at 0.75, then again tinted by
- * a grey per corner and added (docs/notes/2026-09-04-rendering-visuals.md,
- * "Terrain and water", legacy:225818). The grey's shape is fitted to grabs
- * of the original: a rate of 0.12 to 0.2 Hz and its third harmonic, both
- * scaled by depth over the sea level, on render time. */
+/* A tile with a corner under the sea draws at 0.75, then again tinted by a
+ * grey per corner and added (legacy:225818). The grey runs on render time,
+ * never the sim's, so lockstep is untouched. */
 #define WATER_BASE_GREY   0xC0
 #define WATER_SHORE_GREY  60.0
 #define WATER_AMPLITUDE   11.5
@@ -621,7 +617,7 @@ static int water_quad_cmp(const void *a, const void *b) {
     return qa->chunk_idx - qb->chunk_idx;
 }
 
-#define WATER_MAX_VISIBLE 16384       /* a 4K window shows about 8300 tiles */
+#define WATER_MAX_VISIBLE 32768       /* an 8K window shows about 32600 tiles */
 static WaterQuad  g_water_quads[WATER_MAX_VISIBLE];
 static float      g_water_xy[WATER_MAX_QUADS * 8];
 static float      g_water_uv[WATER_MAX_QUADS * 8];
@@ -673,8 +669,8 @@ static void water_draw_run(const struct GameWorld *world, TAK_Platform *plat,
     GPU_SetTextureBlend(tex, GPU_BLEND_NONE);
 }
 
-/* The original's software path draws no water pass, so neither does the
- * software renderer. */
+/* The original's software path draws no water pass (legacy:225942), so
+ * neither does the software renderer. */
 static int water_drawn(const struct GameWorld *world, TAK_Platform *plat) {
     SDL_RendererInfo info;
     if (world->water_height <= 0 || !world->tnt.heightmap) return 0;
