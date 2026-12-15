@@ -14268,8 +14268,8 @@ static int unit_on_patrol_leg(const Unit *u) {
            u->post_set != UNIT_POST_FIGHT;
 }
 
-/* As in the original, a ship's leg to a built on point ends this far short
- * of where its footprint meets it, seen so far ahead, at this share of top. */
+/* A ship's leg to a built on point ends this far short of where its footprint
+ * meets it, looks so far ahead, and keeps under this share of its top speed. */
 #define UNIT_PATROL_SHORT_PX 72
 #define UNIT_PATROL_LOOK_PX  256
 #define UNIT_PATROL_BUILT_SHARE 0.3f
