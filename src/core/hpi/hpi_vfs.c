@@ -503,10 +503,17 @@ static int loose_path_in(const char *dir, const char *path, char *full, size_t c
     return stat(full, &st) == 0 && !(st.st_mode & S_IFDIR);
 }
 
-/* The mod folder holding this path, the last one first, as a full path. */
+static const char *strip_archive_prefix(const char *path, size_t *out_archive);
+
+/* The mod folder holding this path, the last one first, as a full path.
+ * A folder mod keeps files at their paths inside the archives, so
+ * data/guis/x.gui is also looked for as guis/x.gui (docs/MODDING.md). */
 static int mod_dir_find(const char *path, char *full, size_t cap) {
+    const char *alt = strip_archive_prefix(path, NULL);
     for (int i = mod_dir_count; i-- > 0;)
-        if (loose_path_in(mod_dirs[i], path, full, cap)) return 1;
+        if (loose_path_in(mod_dirs[i], path, full, cap) ||
+            (alt && loose_path_in(mod_dirs[i], alt, full, cap)))
+            return 1;
     return 0;
 }
 
