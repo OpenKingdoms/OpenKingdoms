@@ -3709,8 +3709,8 @@ TEST(a_patrolling_walker_turns_back_at_a_building_on_its_point) {
     ASSERT(h >= 0);
     Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
     ASSERT_EQ_INT(1, MissionOrders_Give(h, "p 103 94"));
-    int legs = 0, refused = 0;
-    int32_t east = 0, cx = mv_unit(h)->cmd_x;
+    int legs = 0, refused = 0, built_legs = 0;
+    int32_t east = 0, cx = mv_unit(h)->cmd_x, off = 0;
     for (int k = 0; k < 3000; k++) {
         MissionScript_Tick();
         Units_TickEngines();
@@ -3718,15 +3718,23 @@ TEST(a_patrolling_walker_turns_back_at_a_building_on_its_point) {
         if (u->route_flags & (UNIT_ROUTE_BLOCKED | UNIT_ROUTE_BLOCKED_HARD)) refused++;
         if (u->world_x > east) east = u->world_x;
         if (u->cmd_x != cx) {
+            /* The leg to the built on point ends within a step of the face. */
+            if (cx == 103 * 16) {
+                if (tx - 72 - u->world_x > off) off = tx - 72 - u->world_x;
+                built_legs++;
+            }
             cx = u->cmd_x;
             legs++;
         }
     }
     printf("(%d legs in 3000 ticks, %d refused steps, as far east as %d px short of "
-           "the building's west face) ", legs, refused, tx - 72 - east);
+           "the building's west face, legs on it end at most %d px short) ", legs, refused,
+           tx - 72 - east, off);
     ASSERT(legs >= 4);
+    ASSERT(built_legs >= 2);
     ASSERT_EQ_INT(0, refused);
     ASSERT(east < tx - 72);
+    ASSERT(off <= 12);
     MissionScript_End();
     mv_end();
 }
