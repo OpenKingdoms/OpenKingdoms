@@ -1868,10 +1868,8 @@ static void test_a_unit_in_a_door_leaves_the_short_way(void) {
     occ_world_free(&world);
 }
 
-/* A meeting whose point lies in a shut cell, near its east side. The cell
- * north of it, where the unit stands, and the one east of it are one
- * step off it each, but the east one is nearer the point in a straight
- * line. The route ends there, not at the unit's own cell. */
+/* A meeting's point in a shut cell: the unit's cell and the one east are
+ * as many grid steps off, but the east one is nearer in a straight line. */
 static void test_a_meeting_ends_on_the_open_cell_nearest_its_point(void) {
     TAK_PathCacheReset();
     GameWorld world;
