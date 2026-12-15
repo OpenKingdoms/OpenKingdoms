@@ -2698,7 +2698,8 @@ int TAK_PathLineClear(const struct GameWorld *world,
         world->map_pixels_h <= 0) return 0;
     PlanCtx c;
     plan_ctx_setup(&c, world, query);
-    if (c.cw <= 0 || c.ch <= 0) return 0;
+    /* Without the clearance cache the body test reads less, so search. */
+    if (c.cw <= 0 || c.ch <= 0 || !c.clear) return 0;
     avoid_setup(&c, query, ax, ay, bx, by);
     return body_line_ok(&c, ax, ay, bx, by) &&
            step_line_ok(&c, ax, ay, bx, by) && live_line_ok(&c, ax, ay, bx, by);

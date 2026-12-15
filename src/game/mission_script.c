@@ -450,9 +450,8 @@ static void ms_route_stop(const MsProgram *p, int from, int to, int i,
     *y = s->b * MS_CELL;
 }
 
-/* The unit holds a window of such a route. Each queued point carries its
- * stop's number plus one in heading, so equal points stay apart, and once
- * the unit goes on the queue gets the stops after the one it is making for. */
+/* The unit holds a window of such a route, slid on as it goes. Each queued
+ * point carries its stop number plus one in heading, so equal points differ. */
 static int ms_patrol_slide(MsProgram *p, int handle, const Unit *u) {
     int run = 0;
     while (run < u->leg_count && u->legs[run].kind == UNIT_LEG_PATROL) run++;
@@ -472,9 +471,8 @@ static int ms_patrol_slide(MsProgram *p, int handle, const Unit *u) {
         if (x != u->legs[0].x || y != u->legs[0].y) return 0;
         j = (tag - 1 + m - 2) % m;
     } else {
-        /* One point queued, and the unit has put the one it came from there
-         * in place of the list's next, which it is now making for. All three
-         * places are the list's, or a player's queue is left alone. */
+        /* One point queued: the unit took the list's next and queued the stop
+         * it came from. Unless all three places are the list's, leave it. */
         int32_t ax, ay, bx, by;
         ms_route_stop(p, from, to, p->watch, &ax, &ay);
         ms_route_stop(p, from, to, (p->watch + 1) % m, &bx, &by);
@@ -584,15 +582,14 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
             }
             if (!took) return 1;
             p->started = 1;
-            /* A move after a move goes queued, so the unit keeps going
-             * through the point, as in the original (D-018). */
+            /* A move after a move goes queued, as Shift does, so a flyer
+             * keeps going through the point, as in the original (D-018). */
             ms_queue_move_behind(p, p->pc, handle);
             return 0;
         }
         {
-            /* Done once the unit has taken the queued move up. That move is
-             * given, so its step queues the one after it and is not given
-             * again, which would clear what a player queued behind it. */
+            /* Done once the unit has taken the queued move up. Its step starts
+             * as given, since giving it again clears what a player queued. */
             const MsStep *n = ms_move_behind(p, p->pc);
             if (n && ms_move_taken(u, n)) {
                 ms_queue_move_behind(p, p->pc + 1, handle);
@@ -604,9 +601,8 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
         return ms_idle(u);
 
     case MS_STEP_PATROL: {
-        /* The run of points goes on the unit as one queued patrol, as in the
-         * original, and the unit's own patrol goes round them and the place it
-         * began. The engine gives a frame none, and lets the list's hold go. */
+        /* The unit takes the run as one queued patrol and goes round it, as in
+         * the original. The engine gives a frame none and lets it go. */
         if (p->started == 2) return ms_patrol_slide(p, handle, u);
         if (!Units_OrderPatrol(handle, s->a * MS_CELL, s->b * MS_CELL)) {
             ms_let_go(handle);
@@ -627,9 +623,8 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
                 if (!Units_OrderLeg(handle, &leg, 1) &&
                     u->cmd_kind == UNIT_CMD_PATROL &&
                     u->leg_count >= UNIT_MOVE_LEGS_MAX) {
-                    /* The rest stays with the list, slid onto the full
-                     * queue as the unit goes round. It holds the unit no
-                     * more than a list that ended here would. */
+                    /* The rest stays with the list and slides onto the full
+                     * queue. It holds the unit as a list ended here would. */
                     p->started = 2;
                     p->holds = 0;
                     p->watch = 0;
