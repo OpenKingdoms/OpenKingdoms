@@ -3153,9 +3153,11 @@ static void projectile_detonate_at(Projectile *p, int idx) {
     if (p->area_of_effect > 0) {
         struck = projectile_struck_unit(p);
     } else {
+        /* No areaofeffect: a landing passes the shooter's own units by,
+         * as in the original. */
         for (int ui = 0; ui < g_unit_count; ui++) {
             Unit *v = &g_units[ui];
-            if (v->alive != 1 || ui == p->shooter) continue;
+            if (v->alive != 1 || ui == p->shooter || v->player_id == p->player_id) continue;
             int64_t vx = v->world_x - p->world_x;
             int64_t vy = v->world_y - p->world_y;
             if (vx * vx + vy * vy > (int64_t)24 * 24) continue;

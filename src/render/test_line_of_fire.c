@@ -1471,6 +1471,35 @@ TEST(a_small_blast_on_a_unit_hits_it_alone) {
     lf_end();
 }
 
+/* A shot fired at the ground with no areaofeffect lands harmless on the
+ * shooter's own unit, as in the original. Any areaofeffect still hurts it. */
+TEST(a_landing_with_no_areaofeffect_spares_the_shooters_own) {
+    for (int spared = 0; spared < 2; spared++) {
+        GameWorld *w = lf_world(0, 0);
+        ASSERT_NOT_NULL(w);
+        TAK_Rules_Set(&w->cfg, TAK_ENH_FRIENDS_SPARED, spared);
+        int s = lf_spawn(LF_ARCHER, 1, LF_SX, LF_ROW);
+        int own = lf_spawn(LF_TARGET, 1, LF_TX, LF_ROW);
+        int s2 = lf_spawn(LF_SWIRL, 1, LF_SX, LF_ROW + 200);
+        int own2 = lf_spawn(LF_TARGET, 1, LF_TX, LF_ROW + 200);
+        /* Past an own unit at the aim, an ally takes the landing, unless
+         * friends are spared (D-024). */
+        int own3 = lf_spawn(LF_TARGET, 1, LF_TX, LF_ROW + 400);
+        int ally = lf_spawn(LF_TARGET, 3, LF_TX + 10, LF_ROW + 400);
+        ASSERT(s >= 0 && own >= 0 && s2 >= 0 && own2 >= 0 && own3 >= 0 && ally >= 0);
+        for (int i = 0; i < 4; i++) Units_TickEngines();
+        ASSERT(Units_DebugFireGround(s, 0, LF_TX, LF_ROW));
+        ASSERT(Units_DebugBlastAt(s2, 0, LF_TX + 2, LF_ROW + 200));
+        ASSERT(Units_DebugBlastAt(s, 0, LF_TX, LF_ROW + 400));
+        for (int i = 0; i < 300; i++) Units_TickEngines();
+        ASSERT_EQ_INT(1000, lf_unit(own)->health);
+        ASSERT(lf_unit(own2)->health < 1000);
+        ASSERT_EQ_INT(1000, lf_unit(own3)->health);
+        ASSERT_EQ_INT(spared ? 1000 : 960, lf_unit(ally)->health);
+        lf_end();
+    }
+}
+
 /* A splash shot that strikes its target bursts on the target's body, as
  * one struck inside a unit's quad does in the original, so the target
  * takes the whole hit (legacy:245414-245424, 245164-245217). A lit shot
@@ -6790,6 +6819,7 @@ int main(int argc, char **argv) {
     RUN(a_blast_falls_off_like_the_originals);
     RUN(a_blast_reaches_half_its_area_to_the_side_of_a_unit);
     RUN(a_small_blast_on_a_unit_hits_it_alone);
+    RUN(a_landing_with_no_areaofeffect_spares_the_shooters_own);
     RUN(a_splash_shot_that_strikes_its_target_bursts_on_it);
     TEST_SUITE("Scenery");
     RUN(a_cannon_fells_a_tree_to_its_stump);
