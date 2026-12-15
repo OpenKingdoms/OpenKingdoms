@@ -3320,8 +3320,7 @@ TEST(a_mission_lists_moves_keep_what_the_player_queues) {
 }
 
 /* A mission list's patrol points go on the unit as one queued patrol, which
- * it walks round with the place it began, as in the original (D-018). A hut on
- * a point the list repeats, and a last point that is the first, hold nothing up. */
+ * it walks round with the place it began, as in the original (D-018). */
 TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
     static const struct { const char *list; int n; int32_t x[4], y[4]; int hut; } run[] = {
         { "p 75 94, p 75 119, p 50 119", 3,
@@ -3540,9 +3539,8 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
         MissionScript_End();
         mv_end();
     }
-    /* Part way round the 39 points: a patrol the player gives, one point of
-     * it on the start, is left alone, and so is one to the list's next stop
-     * with one point queued. A queue cut to one point still goes round. */
+    /* Part way round the 39 points a patrol the player gives is left alone,
+     * and a queue cut to one point still goes round. */
     len = 0;
     for (int i = 0; i < LONG; i++)
         len += snprintf(list + len, sizeof list - (size_t)len, "%sp %d %d",
@@ -3631,9 +3629,8 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
     }
 }
 
-/* A ship's patrol sails onto each open point with no long rest there, and
- * gives a point a tower stands on up well short of it without touching the
- * tower, as in the original, whose round here takes 52 s at the most. */
+/* A ship's patrol sails onto each open point and gives one a tower stands on
+ * up well short, as in the original, whose round here takes 52 s at most. */
 TEST(a_patrolling_ship_rounds_its_points_and_keeps_off_a_tower_on_one) {
     ASSERT_NOT_NULL(mv_sea());
     ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
@@ -3688,8 +3685,7 @@ TEST(a_patrolling_ship_rounds_its_points_and_keeps_off_a_tower_on_one) {
 }
 
 /* A walker's patrol leg to a point a building stands on goes straight at it
- * and is over up against the building, as in the original: it does not
- * walk round to the side the point lies nearest. */
+ * and is over up against the building, as in the original. */
 TEST(a_patrolling_walker_turns_back_at_a_building_on_its_point) {
     ASSERT_NOT_NULL(mv_world());
     ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));

@@ -14268,9 +14268,8 @@ static int unit_on_patrol_leg(const Unit *u) {
            u->post_set != UNIT_POST_FIGHT;
 }
 
-/* A ship's patrol leg to a built on point ends this far short of where its
- * footprint meets the building. It looks so far ahead for that place, and
- * is by then at this share of its top speed, as in the original. */
+/* As in the original, a ship's leg to a built on point ends this far short
+ * of where its footprint meets it, seen so far ahead, at this share of top. */
 #define UNIT_PATROL_SHORT_PX 72
 #define UNIT_PATROL_LOOK_PX  256
 #define UNIT_PATROL_BUILT_SHARE 0.3f
@@ -14296,9 +14295,8 @@ static int unit_fp_on_built(const GameWorld *w, const Unit *u,
     return 0;
 }
 
-/* How far from (ax, ay) on the straight way to (x, y), `len` px off, the
- * footprint first lies on what is built at (x, y), in steps of 8 px to
- * `upto`. -1 for nowhere, or where something else built comes first. */
+/* How far from (ax, ay) to (x, y), `len` px, by 8 px to `upto`, the footprint
+ * first meets what is built at (x, y). -1 for none or something else first. */
 static int32_t unit_way_built_px(const GameWorld *w, const Unit *u,
                                  int32_t ax, int32_t ay, int32_t x, int32_t y,
                                  int32_t len, int32_t upto) {
@@ -14313,9 +14311,8 @@ static int32_t unit_way_built_px(const GameWorld *w, const Unit *u,
     return at < 0 && upto >= len ? len : at;
 }
 
-/* Whether a patrol leg from the point (ax, ay) to (x, y) is one given up
- * short: (x, y) is built on, and (ax, ay) is not already that near what is,
- * or if built on itself is further off than a ship looks. Not a flyer's. */
+/* Whether a walker's or ship's patrol leg from (ax, ay) to a built on (x, y)
+ * is given up short: begun clear of it, or built on and further than a look. */
 static int unit_patrol_leg_short(const GameWorld *w, const Unit *u,
                                  int32_t ax, int32_t ay, int32_t x, int32_t y) {
     const UnitDef *d = Units_GetDef(u->def_idx);
@@ -14358,9 +14355,8 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
     /* A formation's point is its own: a member parked there now is on
      * its way to its own and does not move the goal. */
     if (u->cmd_kind == UNIT_CMD_MOVE && u->move_group) q.goal_is_unit = 1;
-    /* A patrol leg goes straight at its point while its way there is clear,
-     * as in the original, or for a leg to a built on point clear to where
-     * the leg is given up. A refused step searches. */
+    /* A patrol leg goes straight while clear to its point, or to where a built
+     * on one is given up, as in the original. A refused step searches. */
     if (unit_on_patrol_leg(u) && gx == u->cmd_x && gy == u->cmd_y &&
         !(u->route_flags & (UNIT_ROUTE_BLOCKED | UNIT_ROUTE_BLOCKED_HARD))) {
         int32_t len = unit_dist_px(u->world_x, u->world_y, gx, gy);
@@ -15680,9 +15676,8 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             v = u->cur_speed_ppt;
             flew = 1;
         } else if (shut >= 0 || (off_built && he > 65536 / 32)) {
-            /* By a built on patrol point a ship goes no faster than a share
-             * of its top speed, from before it gives the leg up until it
-             * faces its next point, as in the original. */
+            /* By a built on patrol point a ship keeps under a share of its top
+             * speed until it faces its next point, as in the original. */
             float slow = max_ppt * UNIT_PATROL_BUILT_SHARE;
             float room = shut >= 0 ? (float)(shut - UNIT_PATROL_SHORT_PX - 16) : 0.0f;
             float need = brake_pf > 0.0f
@@ -19705,9 +19700,8 @@ static void Units_TickCombat(void) {
                     float corner_next;
                     int corner_on = !air_leg_on &&
                                     flyer_corner(u, u->cmd_x, u->cmd_y, &corner_next) >= 0.0f;
-                    /* A walker or a ship goes on from a patrol point it is
-                     * on, or from where it gave one up short, at the speed
-                     * it has, and its turn brakes it, as in the original. */
+                    /* A walker or ship keeps its speed off a patrol point or
+                     * where it gave one up, as in the original. */
                     int way_on = !def->can_fly && unit_on_patrol_leg(u) &&
                                  !(u->route_flags & UNIT_ROUTE_BLOCKED) &&
                                  (unit_dist_px(u->world_x, u->world_y,
