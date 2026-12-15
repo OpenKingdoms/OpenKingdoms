@@ -3739,13 +3739,14 @@ TEST(a_patrolling_walker_turns_back_at_a_building_on_its_point) {
     mv_end();
 }
 
-/* A building before the one on a patrol point, touching it or nearer than
- * the footprint is wide, is not the point's: the leg is not given up at it. */
+/* A building touching the one on a patrol point is not the point's: the leg
+ * is given up short only where no other building is met before the point's. */
 TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
     static const int32_t at[3] = { 16, -16, -32 };   /* the point, off the far middle */
     for (int ship = 0; ship < 2; ship++) {
-        for (int pt = 0; pt < 6; pt++) {
-            int gap = pt & 1;
+        for (int pt = 0; pt < 10; pt++) {
+            /* From the west the near building comes first, from the east last. */
+            int gap = pt & 1, east = pt >= 6;
             ASSERT_NOT_NULL(ship ? mv_sea() : mv_world());
             UnitDef *t = (UnitDef *)Units_GetDef(MV_DEF_HUT);   /* test-only */
             t->footprint_x = 5;
@@ -3757,26 +3758,64 @@ TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
             Units_MissionPlacePoint(MV_DEF_HUT, 0, &bx, &by);
             ASSERT(Units_Spawn(MV_DEF_HUT, 1, 0, bx, by) >= 0);
             ASSERT(Units_Spawn(MV_DEF_HUT, 1, 0, bx - (5 + gap) * 16, by) >= 0);
-            int32_t near = bx - (5 + gap) * 16 - 40, px = bx + at[pt / 2];
-            int h = Units_Spawn(ship ? MV_DEF_FLAGSHIP : MV_DEF_WALKER, 1, 0, bx - 700, by);
+            int32_t near = bx - (5 + gap) * 16 - 40;
+            int32_t px = bx + (east ? at[1 + (pt - 6) / 2] : at[pt / 2]);
+            int h = Units_Spawn(ship ? MV_DEF_FLAGSHIP : MV_DEF_WALKER, 1, 0,
+                                east ? bx + 700 : bx - 700, by);
             ASSERT(h >= 0);
             Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
             ASSERT(Units_OrderPatrol(h, px, by));
             const Unit *u = mv_unit(h);
             int64_t end = -1;
+            int32_t ex = 0, ey = 0;
             for (int k = 0; k < 6000 && end < 0; k++) {
                 Units_TickEngines();
                 u = mv_unit(h);
-                if (u->cmd_x != px) end = mv_dist2(u, px, by);
+                if (u->cmd_x != px) {
+                    end = mv_dist2(u, px, by);
+                    ex = u->world_x - bx;
+                    ey = u->world_y - by;
+                }
             }
-            printf("(%s, %d tile gap, point %d px off the far middle: leg ends %.0f px "
-                   "from it, the near face %d) ", ship ? "ship" : "walker", gap, px - bx,
-                   end < 0 ? -1.0 : sqrt((double)end), px - near);
+            printf("(%s from the %s, %d tile gap, point %d px off the far middle: leg ends "
+                   "at (%d,%d) from that middle) ", ship ? "ship" : "walker",
+                   east ? "east" : "west", gap, px - bx, ex, ey);
             ASSERT(end >= 0);
-            ASSERT(end < (int64_t)(px - near) * (px - near));
+            if (east) {
+                /* Given up on the straight way, short of the east face. */
+                ASSERT(ex > 40 && ey >= -8 && ey <= 8);
+            } else {
+                ASSERT(end < (int64_t)(px - near) * (px - near));
+            }
             mv_end();
         }
     }
+    /* Three two by two buildings touching in a row, the point on the middle
+     * one: met with the others at once, it is given up short head on. */
+    ASSERT_NOT_NULL(mv_sea());
+    UnitDef *t = (UnitDef *)Units_GetDef(MV_DEF_HUT);   /* test-only */
+    t->bmcode = 0;
+    t->max_water_depth = 255;
+    ASSERT_EQ_INT(0, Units_DebugSetYardmap(MV_DEF_HUT, "oooo"));
+    int32_t bx = 100 * 16, by = 94 * 16;
+    Units_MissionPlacePoint(MV_DEF_HUT, 0, &bx, &by);
+    for (int i = -1; i <= 1; i++)
+        ASSERT(Units_Spawn(MV_DEF_HUT, 1, 0, bx + i * 32, by) >= 0);
+    int h = Units_Spawn(MV_DEF_FLAGSHIP, 1, 0, bx, by + 700);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    ASSERT(Units_OrderPatrol(h, bx, by));
+    const Unit *u = mv_unit(h);
+    int64_t end = -1;
+    for (int k = 0; k < 6000 && end < 0; k++) {
+        Units_TickEngines();
+        u = mv_unit(h);
+        if (u->cmd_y != by) end = mv_dist2(u, bx, by);
+    }
+    printf("(ship head on at three in a row: leg ends at (%d,%d) from the point) ",
+           u->world_x - bx, u->world_y - by);
+    ASSERT(end >= 100 * 100 && u->world_x - bx >= -8 && u->world_x - bx <= 8);
+    mv_end();
 }
 
 /* A patrol leg given up short at a building on its point keeps its speed, and

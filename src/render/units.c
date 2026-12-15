@@ -14295,10 +14295,10 @@ static int unit_fp_on_built(const GameWorld *w, const Unit *u,
     return 0;
 }
 
-/* The buildings under the footprint at (x, y). With `add` set they go into
- * on[], up to 8, else 1 for one of on[] and 2 for another, or both. */
+/* The buildings under the footprint at (x, y), against on[]: 1 for one of its
+ * first np, 2 for one of the rest, 4 for another, which `add` appends, up to 8. */
 static int unit_fp_buildings(const GameWorld *w, const Unit *u, int32_t x,
-                             int32_t y, uint16_t *on, int *n, int add) {
+                             int32_t y, uint16_t *on, int *n, int np, int add) {
     int fx, fz, r = 0;
     unit_occ_fp(u, &fx, &fz);
     int tx0 = Occ_TileOf(x - fx * 8), ty0 = Occ_TileOf(y - fz * 8);
@@ -14309,8 +14309,9 @@ static int unit_fp_buildings(const GameWorld *w, const Unit *u, int32_t x,
             uint16_t b = w->occ[(size_t)ty * w->occ_w + tx].unit_plus1;
             int k = 0;
             while (k < *n && on[k] != b) k++;
-            if (k < *n) r |= 1;
-            else if (!add) r |= 2;
+            if (k < np) r |= 1;
+            else if (k < *n) r |= 2;
+            else if (!add) r |= 4;
             else if (*n < 8) on[(*n)++] = b;
         }
     return r;
@@ -14322,20 +14323,21 @@ static int32_t unit_way_built_px(const GameWorld *w, const Unit *u,
                                  int32_t ax, int32_t ay, int32_t x, int32_t y,
                                  int32_t len, int32_t upto) {
     if (len <= 0 || unit_fp_on_built(w, u, ax, ay)) return -1;
-    /* The building on the point is the one under the point itself, or any
-     * under the footprint there when that tile is free. */
+    /* The point's building is the one on its tile, or with that tile free all
+     * under the footprint there. Others under it there may be met with it. */
     uint16_t on[8];
     int n = 0, ptx = Occ_TileOf(x), pty = Occ_TileOf(y);
     if (Occ_QueryTileStatic(w, ptx, pty, u->player_id) == 1)
         on[n++] = w->occ[(size_t)pty * w->occ_w + ptx].unit_plus1;
-    else
-        unit_fp_buildings(w, u, x, y, on, &n, 1);
+    int np = n;
+    unit_fp_buildings(w, u, x, y, on, &n, np, 1);
+    if (np == 0) np = n;
     int32_t at = -1;
     for (int32_t d = 8; d < len && (at >= 0 || d <= upto); d += 8) {
         int b = unit_fp_buildings(w, u, ax + (int32_t)((int64_t)(x - ax) * d / len),
                                   ay + (int32_t)((int64_t)(y - ay) * d / len),
-                                  on, &n, 0);
-        if (b & 2) return -2;
+                                  on, &n, np, 0);
+        if (at < 0 && b && (!(b & 1) || (b & 4))) return -2;
         if (at >= 0 && !b) return -1;
         if (at < 0 && b) at = d;
     }
