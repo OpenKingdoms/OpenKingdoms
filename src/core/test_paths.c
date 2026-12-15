@@ -4,6 +4,7 @@
  * directory beside the test binary. */
 
 #include "tak_paths.h"
+#include "tak_rules.h"
 #include "tak_settings.h"
 
 #include <stdio.h>
@@ -162,6 +163,21 @@ static int test_settings_hold_text_as_well_as_numbers(void) {
     ASSERT_STR("42nd Regiment", Settings_GetStr("PlayerName", ""));
 
     Settings_SetDirectory(NULL);
+    return 0;
+}
+
+/* A lobby keeps its Custom enhancements as a spec, so every set the
+ * registry can make reads back whole and names the same set. */
+static int test_settings_keep_every_enhancement_spec(void) {
+    for (uint32_t m = 0; m < (1u << TAK_ENH_ID_END); m++) {
+        char spec[128];
+        TAK_Rules_Format(m, spec, sizeof spec);
+        Settings_SetStr("Skirmish.Enhancements", spec);
+        uint32_t back = 0;
+        ASSERT_STR(spec, Settings_GetStr("Skirmish.Enhancements", ""));
+        ASSERT(TAK_Rules_Parse(Settings_GetStr("Skirmish.Enhancements", ""), &back, NULL, 0) == 0);
+        ASSERT(back == m);
+    }
     return 0;
 }
 
@@ -595,6 +611,7 @@ int main(void) {
         { "save_file",                    test_save_file },
         { "settings_override_still_works", test_settings_override_still_works },
         { "settings_hold_text",           test_settings_hold_text_as_well_as_numbers },
+        { "settings_keep_enhancements",   test_settings_keep_every_enhancement_spec },
         { "platform_default_restored",    test_platform_default_restored },
         { "config_dir_from_environment",  test_config_dir_from_environment },
         { "test_build_keeps_off_prefs",   test_test_build_never_reaches_player_prefs },
