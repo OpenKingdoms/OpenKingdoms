@@ -1397,11 +1397,14 @@ pull request, not here.
     such a unit out until its first `s` or its list's end, as the
     original's does.
   - `g NAME` guards the named unit. A player's order that would end any
-    guard ends it and the list, a Shift-queued one waits behind it, and
-    the computer player leaves the guard in place, as in the original.
+    guard ends it and the list. A Shift-queued one waits behind it, and a
+    front-of-queue one, a guard of another unit among them, goes ahead of
+    it. The computer player leaves the guard in place, as in the original.
     Once the guarded unit is gone the list goes on to its next step, and
     the unit goes back to its house's full control when the list ends, as
-    every list that ends does in the cases seen so far.
+    every list that ends does in the cases seen so far. A patrol later in
+    the list with no `s` before it still keeps the unit after the list
+    ends, as the original's patrol does.
   - The computer plays the second seat when its line calls it strategic,
     as every shipped chapter does. The original plays every seat a line
     names, a passive one on a fifth of the brain's share. A strategic
