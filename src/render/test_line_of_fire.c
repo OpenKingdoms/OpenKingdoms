@@ -1295,8 +1295,8 @@ TEST(lightning_with_the_pool_full_still_meets_the_rock) {
 }
 
 /* With the pool full a beam still stops on the first thing in its way:
- * an enemy wall there takes the hit, and a rock there counts as a shot
- * stopped short. */
+ * an enemy wall there takes the hit, an ally there takes it unless friends
+ * are spared (D-024), and a rock there counts as a shot stopped short. */
 TEST(a_beam_with_the_pool_full_strikes_what_is_in_its_way) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
@@ -1307,8 +1307,12 @@ TEST(a_beam_with_the_pool_full_strikes_what_is_in_its_way) {
     int s2 = lf_spawn(LF_LIGHTNING, 1, LF_SX, LF_ROW + 200);
     int wall = lf_spawn(LF_WALL, 2, 1104, LF_ROW + 200);
     int t2 = lf_spawn(LF_TARGET, 2, LF_TX, LF_ROW + 200);
+    int s3 = lf_spawn(LF_LIGHTNING, 1, LF_SX, LF_ROW + 400);
+    int ally = lf_spawn(LF_TARGET, 3, 1104, LF_ROW + 400);
+    int t3 = lf_spawn(LF_TARGET, 2, LF_TX, LF_ROW + 400);
     int filler = lf_spawn(LF_ARCHER, 1, LF_SX, LF_ROW + 600);
     ASSERT(s >= 0 && t >= 0 && s2 >= 0 && wall >= 0 && t2 >= 0 && filler >= 0);
+    ASSERT(s3 >= 0 && ally >= 0 && t3 >= 0);
     for (int i = 0; i < 4; i++) Units_TickEngines();
     for (int i = 0; i < 5000; i++)
         Units_DebugFireGround(filler, 0, LF_SX + 300, LF_ROW + 600);
@@ -1320,6 +1324,12 @@ TEST(a_beam_with_the_pool_full_strikes_what_is_in_its_way) {
     ASSERT(Units_DebugFireAt(s2, 0, t2));
     ASSERT(lf_unit(wall)->health < 500);
     ASSERT_EQ_INT(1000, lf_unit(t2)->health);
+    for (int spared = 0; spared < 2; spared++) {
+        TAK_Rules_Set(&w->cfg, TAK_ENH_FRIENDS_SPARED, spared);
+        ASSERT(Units_DebugFireAt(s3, 0, t3));
+        ASSERT_EQ_INT(950, lf_unit(ally)->health);
+        ASSERT_EQ_INT(1000, lf_unit(t3)->health);
+    }
     Units_CommandAttackUnit(s, t);
     ASSERT_EQ_INT(t, lf_unit(s)->target);
     ASSERT(Units_DebugFireAt(s, 0, t));
