@@ -47,7 +47,7 @@ row is sim scope, and the protocol test fails on a local row.
 | Key | Name | What a player reads | Scope | Deviation |
 | --- | --- | --- | --- | --- |
 | `battlefield.remastered` | Remastered Battlefield | More scenery breaks, sweeping spells reach it, fire hurts and rubble blocks until swept | sim | D-036 |
-| `battlefield.friends_spared` | Relaxed Friendly Fire | Instead of AoE attacks being able to hurt your or an ally's units all the time, they will only hurt allied forces when ground fired. Projectiles intercepted by allies also deal no damage to them. | sim | D-024 |
+| `battlefield.friends_spared` | Relaxed Friendly Fire | Projectiles intercepted by allies will not deal direct damage to them. AoE blasts still hurt allies but only when ground fired. | sim | D-024 |
 | `map.whole_area` | Whole map | The whole map is playable: units, the camera and the radar reach every edge, where the original closes a border | sim | D-062 |
 | `sight.true_3d` | True 3D sight | Sight reaches the same way in every direction, and a unit shows when any part of it is in sight | sim | D-061 |
 
