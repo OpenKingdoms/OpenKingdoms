@@ -987,7 +987,8 @@ TEST(the_shooters_own_wall_lets_its_arrow_through) {
 
 /* An ally's wall stops the arrow and takes it, as in the original
  * (legacy:245419, legacy:245029-245031). With friends spared it stops the
- * arrow and takes nothing (D-024). */
+ * arrow and takes nothing, aimed at a foe or at the ground, but a blast
+ * fired at the ground that it stops still hurts it (D-024). */
 TEST(an_allied_wall_stops_the_arrow_and_takes_it_unless_friends_are_spared) {
     for (int spared = 0; spared < 2; spared++) {
         GameWorld *w = lf_world(0, 0);
@@ -996,12 +997,23 @@ TEST(an_allied_wall_stops_the_arrow_and_takes_it_unless_friends_are_spared) {
         int s = lf_spawn(LF_ARCHER, 1, LF_SX, LF_ROW);
         int t = lf_spawn(LF_TARGET, 2, LF_TX, LF_ROW);
         int wl = lf_spawn(LF_WALL, 3, 1008, LF_ROW);
-        ASSERT(s >= 0 && t >= 0 && wl >= 0);
+        int s2 = lf_spawn(LF_SPLASH, 1, LF_SX, LF_ROW + 200);
+        int wl2 = lf_spawn(LF_WALL, 3, 1008, LF_ROW + 200);
+        ASSERT(s >= 0 && t >= 0 && wl >= 0 && s2 >= 0 && wl2 >= 0);
         LfShot r = lf_fire(s, t, 300);
         ASSERT(r.fired);
         ASSERT(r.x >= 976 && r.x <= 1024);
         ASSERT_EQ_INT(1000, lf_unit(t)->health);
         ASSERT_EQ_INT(spared ? 500 : 460, lf_unit(wl)->health);
+        ASSERT(Units_DebugFireGround(s, 0, LF_TX, LF_ROW));
+        ASSERT(Units_DebugFireGround(s2, 0, LF_TX, LF_ROW + 200));
+        for (int i = 0; i < 300; i++) Units_TickEngines();
+        printf("(%s: wall %d after a ground arrow, wall %d after a ground blast) ",
+               spared ? "spared" : "classic", (int)lf_unit(wl)->health,
+               (int)lf_unit(wl2)->health);
+        ASSERT_EQ_INT(spared ? 500 : 420, lf_unit(wl)->health);
+        ASSERT_EQ_INT(460, lf_unit(wl2)->health);
+        ASSERT_EQ_INT(1000, lf_unit(t)->health);
         lf_end();
     }
 }

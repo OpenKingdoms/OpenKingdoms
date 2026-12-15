@@ -2876,18 +2876,24 @@ static void spell_strike(const Projectile *p, int victim_idx, int scale_pct) {
  * whole hit and the blast goes no further (legacy:245029). */
 #define BLAST_DIRECT_BELOW 17
 
-/* Friends spared (D-024), the one reader of the enhancement. Off, as in
- * the original, a blast spares only the unit that fired (legacy:245150)
- * and what stops a shot takes it (legacy:245029-245031). */
+/* Relaxed Friendly Fire (D-024), the one reader of the enhancement. Off,
+ * as in the original, a blast spares only the unit that fired
+ * (legacy:245150) and what stops a shot takes it (legacy:245029-245031). */
 static int friends_spared_on(void) {
     const GameWorld *w = World_Get();
     return w && TAK_Rules_On(&w->cfg, TAK_ENH_FRIENDS_SPARED);
 }
 
-/* With it on, a shot aimed at a unit harms only enemies. One fired at
- * the ground spares nobody under either rule. */
+/* With it on, the blast of a shot aimed at a unit harms only enemies.
+ * One fired at the ground spares nobody under either rule. */
 static int shot_spares_friends(const Projectile *p) {
     return !p->friendly_fire && friends_spared_on();
+}
+
+/* With it on, a unit that is no enemy takes nothing from a direct hit,
+ * a shot under BLAST_DIRECT_BELOW it stopped, however the shot was aimed. */
+static int direct_hit_spares(const Projectile *p, const Unit *v) {
+    return friends_spared_on() && !unit_players_are_enemies(v->player_id, p->player_id);
 }
 
 static uint32_t unit_isqrt64(uint64_t v);
@@ -3160,6 +3166,8 @@ static void projectile_detonate_at(Projectile *p, int idx) {
     projectile_impact_fx(p, struck >= 0 ? &g_units[struck] : NULL);
     if (p->area_of_effect >= BLAST_DIRECT_BELOW || struck < 0) {
         apply_projectile_area_damage(p);
+    } else if (direct_hit_spares(p, &g_units[struck])) {
+        /* A friend it came down on takes nothing (D-024). */
     } else if (p->mind_control) {
         spell_strike(p, struck, 100);
     } else if (p->blast_flags & UNIT_BLAST_PARALYZER) {
@@ -3480,8 +3488,8 @@ static int shot_body_air(void *user, int32_t x, int32_t y, int h, int owner) {
 }
 
 /* A shot comes down on unit vi: a blast from an areaofeffect of 17, else
- * vi takes the hit, aimed at or not (legacy:245029-245031). With friends
- * spared (D-024) no unit but an enemy takes it. The caller ends the shot. */
+ * vi takes the hit, aimed at or not (legacy:245029-245031). With Relaxed
+ * Friendly Fire (D-024) no unit but an enemy takes it. The caller ends the shot. */
 static void shot_strike_unit(Projectile *p, int idx, int vi) {
     Unit *v = &g_units[vi];
     projectile_impact_fx(p, v);
@@ -3490,13 +3498,12 @@ static void shot_strike_unit(Projectile *p, int idx, int vi) {
         blast_scenery(p, vi);
         return;
     }
-    int enemy = unit_players_are_enemies(v->player_id, p->player_id);
-    if (shot_spares_friends(p) && !enemy) return;
+    if (direct_hit_spares(p, v)) return;
     if (p->mind_control) {
         /* A direct hit rolls in place of the damage (legacy:245361), on
          * another player's unit (legacy:247769, 247865-247896,
-         * 247964-247996). With friends spared only an enemy rolls. */
-        if (enemy || !friends_spared_on()) spell_strike(p, vi, 100);
+         * 247964-247996). */
+        spell_strike(p, vi, 100);
         return;
     }
     if (p->blast_flags & UNIT_BLAST_PARALYZER) {
@@ -16148,7 +16155,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
                                      u->player_id, u->team_color_idx);
         /* A beam that found no free slot draws nothing, but its ray
          * still stops on the first thing in its way, which takes the
-         * hit, an ally too unless friends are spared (D-024). */
+         * hit, an ally too unless Relaxed Friendly Fire is on (D-024). */
         if (bslot < 0) {
             int vi = target_handle;
             int32_t rx0, ry0, rx1, ry1;
