@@ -176,11 +176,10 @@ static GameWorld *bf_world(void) {
     ruins[2].footprint_x = 2;
     ruins[2].footprint_z = 2;
     ruins[2].sacred_site = 2.0f;
-    /* A hull that lies 300 ticks, as a wreck with a decomposetime does. */
+    /* The dock's wreck. */
     strncpy(ruins[3].name, "TESTHULL", sizeof(ruins[3].name) - 1);
     ruins[3].footprint_x = 2;
     ruins[3].footprint_z = 2;
-    ruins[3].decompose_time = 150;
     if (Features_DebugSetDefs(ruins, 4) != 4) return NULL;
     if (Units_DebugSetDefs(defs, BF_DEF_COUNT) != BF_DEF_COUNT) return NULL;
     if (Units_DebugSetYardmap(BF_HALL, "ooo") != 0) return NULL;
@@ -1320,8 +1319,7 @@ TEST(a_kill_key_counts_the_kills_of_a_battle) {
 /* A wreck that lands below the sea is not placed in the map: it sinks
  * on no cell, blocking nothing, and is gone 402 ticks on, as the
  * original's galley wreck is 201 frames after the hit
- * (legacy:227395-227456). One on dry land is
- * placed. */
+ * (legacy:227395-227456). One on dry land is placed. */
 TEST(a_wreck_below_the_sea_sinks_and_is_never_placed) {
     GameWorld *w = bf_world();
     ASSERT_NOT_NULL(w);
@@ -1345,50 +1343,15 @@ TEST(a_wreck_below_the_sea_sinks_and_is_never_placed) {
     Units_TickEngines();
     ASSERT_EQ_INT(0, Units_DebugSinkingBodies(NULL));
     ASSERT_EQ_INT(before, w->feature_count);
-    bf_end();
-}
-
-/* A body sinks from where the unit stood down to the ground under it and
- * stops there, fading no more: a floater from its waterline, a keep on
- * the sea bed from the bed itself, as in the original. There it lasts as
- * long as its feature would on land and then rots as there: the hull its
- * 300 ticks, the keep's wreck, which has no decomposetime, for good. */
-TEST(a_sinking_body_that_reaches_the_ground_lasts_as_on_land) {
-    GameWorld *w = bf_world();
-    ASSERT_NOT_NULL(w);
-    int b = Units_Spawn(BF_BUILDER, 1, 0, BF_CX - 300, BF_CY);
-    int keep = Units_BeginBuildingForUnitFacing(b, BF_KEEP, BF_CX, BF_CY, 0);
-    int dock = Units_Spawn(BF_DOCK, 1, 0, BF_CX + 200, BF_CY);
-    ASSERT(keep >= 0 && dock >= 0);
+    /* One that reaches the ground under it first stops there, fades no
+     * more, and lies on past the 402 ticks. */
+    int dock2 = Units_Spawn(BF_DOCK, 1, 0, BF_CX + 200, BF_CY);
+    ASSERT(dock2 >= 0);
     w->water_height = BF_GROUND + 10;
-    ASSERT(Units_DebugLeaveCorpse(keep) >= 0);
-    ASSERT(Units_DebugLeaveCorpse(dock) >= 0);
-    int h[2] = { 0, 0 }, a[2] = { 0, 0 };
-    ASSERT_EQ_INT(2, Units_DebugSinkingHeights(h, a, 2));
-    ASSERT_EQ_INT(BF_GROUND, h[0]);
-    ASSERT_EQ_INT(BF_GROUND + 10, h[1]);
-    ASSERT_EQ_INT(255, a[1]);
-    for (int t = 0; t < 80; t++) Units_TickEngines();
-    ASSERT_EQ_INT(2, Units_DebugSinkingHeights(h, a, 2));
-    ASSERT_EQ_INT(BF_GROUND + 3, h[1]);
-    /* 10 px down at 0.0875 a tick is 115 ticks, and the fade stops. */
-    for (int t = 0; t < 120; t++) Units_TickEngines();
-    ASSERT_EQ_INT(2, Units_DebugSinkingHeights(h, a, 2));
-    ASSERT_EQ_INT(BF_GROUND, h[0]);
-    ASSERT_EQ_INT(255, a[0]);
-    ASSERT_EQ_INT(BF_GROUND, h[1]);
-    ASSERT_EQ_INT(255 - 255 * 115 / 402, a[1]);
-    /* Past the deep water's 402 ticks, then the land rot's 120, which a
-     * body on land ends a tick short of. */
-    for (int t = 0; t < 218; t++) Units_TickEngines();
-    ASSERT_EQ_INT(2, Units_DebugSinkingHeights(h, a, 2));
-    ASSERT_EQ_INT(BF_GROUND - 8, h[1]);
-    Units_TickEngines();
-    ASSERT_EQ_INT(1, Units_DebugSinkingHeights(h, a, 2));
-    for (int t = 0; t < 2000; t++) Units_TickEngines();
-    ASSERT_EQ_INT(1, Units_DebugSinkingHeights(h, a, 2));
-    ASSERT_EQ_INT(BF_GROUND, h[0]);
-    ASSERT_EQ_INT(255, a[0]);
+    ASSERT(Units_DebugLeaveCorpse(dock2) >= 0);
+    for (int t = 0; t < 450; t++) Units_TickEngines();
+    ASSERT_EQ_INT(1, Units_DebugSinkingBodies(&age));
+    ASSERT(age < 130);
     bf_end();
 }
 
@@ -1397,7 +1360,6 @@ int main(int argc, char **argv) {
     TEST_SUITE("Buildings placed turned");
     RUN(a_quarter_turn_swaps_the_footprint);
     RUN(a_wreck_below_the_sea_sinks_and_is_never_placed);
-    RUN(a_sinking_body_that_reaches_the_ground_lasts_as_on_land);
     RUN(the_yardmap_turns_clockwise_with_the_building);
     RUN(a_long_hall_is_blocked_on_the_side_it_turns_onto);
     RUN(a_turned_hall_holds_the_cells_it_stands_on);

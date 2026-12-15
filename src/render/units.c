@@ -13602,18 +13602,6 @@ int Units_DebugSinkingBodies(int *out_age) {
     return n;
 }
 
-int Units_DebugSinkingHeights(int *out_height, int *out_alpha, int most) {
-    const GameWorld *w = World_Get();
-    int n = 0;
-    for (int i = 0; w && i < w->feature_count && n < most; i++) {
-        if (!w->features[i].unplaced) continue;
-        out_height[n] = (int)floorf(sea_body_height(w, &w->features[i]));
-        if (out_alpha) out_alpha[n] = sea_body_alpha(&w->features[i]);
-        n++;
-    }
-    return n;
-}
-
 /* Thrown pieces and their blood fall as a shot does, to the ground under
  * each, as in the original. A piece goes there and a speck stains it. */
 static void tick_thrown_pieces(void) {
@@ -13709,12 +13697,11 @@ void Units_DebugExplode(int handle, int piece, int32_t how) {
     if (handle >= 0 && handle < g_unit_count) cob_host_explode(&g_units[handle], piece, how);
 }
 
-int Units_DebugThrownPieces(int *out_height, int *out_x) {
+int Units_DebugThrownPieces(int *out_height) {
     int n = 0;
     for (int i = 0; i < THROWN_PIECES_MAX; i++) {
         if (!g_thrown[i].alive) continue;
         if (out_height && n == 0) *out_height = (int)floorf(g_thrown[i].h);
-        if (out_x && n == 0) *out_x = (int)floorf(g_thrown[i].x);
         n++;
     }
     return n;

@@ -1757,14 +1757,11 @@ int               Units_DebugKillHandle(int handle);
 /* Run a script's EXPLODE of model piece `piece` with type word `how`
  * for the unit. For tests. */
 void              Units_DebugExplode(int handle, int piece, int32_t how);
-/* How many thrown pieces are in the air, and the first one's height and x. */
-int               Units_DebugThrownPieces(int *out_height, int *out_x);
+/* How many thrown pieces are in the air, and the first one's height. */
+int               Units_DebugThrownPieces(int *out_height);
 /* How many bodies lie unplaced in the sea, and the first one's ticks
  * going down. */
 int               Units_DebugSinkingBodies(int *out_age);
-/* The drawn heights and alphas of up to `most` of them, in list order.
- * out_alpha may be NULL. */
-int               Units_DebugSinkingHeights(int *out_height, int *out_alpha, int most);
 /* Test hook: the same death by a blow of a weapon of this damagetype. */
 int               Units_DebugKillHandleBy(int handle, const char *damage_type);
 /* Test hook: take a unit out at once, as elimination does, script or
