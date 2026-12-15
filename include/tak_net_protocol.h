@@ -255,8 +255,11 @@
  * ship's patrol leg with a clear straight way steers straight at its point
  * and keeps its speed on it. A patrol point that is built on is given up
  * short of the building: by a walker up against it, by a ship 72 px off
- * and at three tenths of its top speed at most. */
-#define TAK_ENGINE_BUILD_ID           113
+ * and at three tenths of its top speed at most.
+ * 114: a rider makes for the point half way to its transport, neither
+ * plans a way that leads off from the other, and a pair left out of reach
+ * that way plans without the bound. */
+#define TAK_ENGINE_BUILD_ID           114
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
