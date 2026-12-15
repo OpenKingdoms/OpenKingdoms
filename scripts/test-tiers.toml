@@ -74,7 +74,7 @@ paths = [
 [[tier1]]
 name = "fog"
 paths = ["src/game/fog.c"]
-ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_fog|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
+ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_fog|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_sim_probe_death|test_unit_stall|test_view3d)$"
 ui = [
   ["a_feature_past_the_known_map_is_cut_by_the_fog", 1],
   ["sound_arrow_material_follows_bodytype", 1],
@@ -88,7 +88,7 @@ ui = [
 [[tier1]]
 name = "economy"
 paths = ["src/game/economy.c"]
-ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_economy|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
+ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_economy|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_sim_probe_death|test_unit_stall|test_view3d)$"
 ui = [
   ["the_sweep_button_sends_a_builder_to_clear_a_map_feature", 1],
   ["skirmish_ai_full_progression", 1],
@@ -100,7 +100,7 @@ ui = [
 [[tier1]]
 name = "movement"
 paths = ["src/game/pathing.c", "src/game/occupancy.c", "src/game/moveinfo.c"]
-ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_line_of_fire|test_moveinfo|test_movement|test_orders|test_pathing|test_render_cache|test_savegame|test_savegame_no_data|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
+ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_line_of_fire|test_moveinfo|test_movement|test_orders|test_pathing|test_render_cache|test_savegame|test_savegame_no_data|test_savestate|test_sim_probe|test_sim_probe_death|test_unit_stall|test_view3d)$"
 ui = [
   ["the_sweep_button_sends_a_builder_to_clear_a_map_feature", 1],
   ["own_unit_walks_through_its_gate_and_gate_opens", 1],
@@ -121,7 +121,7 @@ paths = [
   "src/sound/game_sound.c",
   "src/sound/ambient.c",
 ]
-ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_sound|test_unit_stall|test_view3d)$"
+ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_sim_probe_death|test_sound|test_unit_stall|test_view3d)$"
 ui = [
   ["sound_", 3],
   ["end_screen_shows_defeat_when_a_missions_army_dies", 1],
@@ -134,7 +134,7 @@ ui = [
 [[tier1]]
 name = "hud"
 paths = ["src/ui/hud.c", "src/ui/hud_text.c", "src/ui/hud_layout.c", "src/render/minimap.c"]
-ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_hud_layout|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
+ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_hud_layout|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_sim_probe_death|test_unit_stall|test_view3d)$"
 ui = [
   ["the_sweep_button_sends_a_builder_to_clear_a_map_feature", 1],
   ["hud_", 4],
@@ -170,7 +170,7 @@ paths = [
   "src/ui/simple_screen.c",
   "src/render/main_menu.c",
 ]
-ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_gui_loader|test_gui_loader_no_data|test_line_of_fire|test_maps|test_movement|test_orders|test_render_cache|test_savegame|test_savegame_no_data|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
+ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_gui_loader|test_gui_loader_no_data|test_line_of_fire|test_maps|test_movement|test_orders|test_render_cache|test_savegame|test_savegame_no_data|test_savestate|test_sim_probe|test_sim_probe_death|test_unit_stall|test_view3d)$"
 ui = [
   ["battle_", 5],
   ["mp_room", 8],
@@ -198,7 +198,7 @@ ui = [
 [[tier1]]
 name = "gui"
 paths = ["src/ui/gui_loader.c", "src/ui/gui_render.c"]
-ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_gui_loader|test_gui_loader_no_data|test_line_of_fire|test_maps|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
+ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_gui_loader|test_gui_loader_no_data|test_line_of_fire|test_maps|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_sim_probe_death|test_unit_stall|test_view3d)$"
 ui = [
   ["battle_", 5],
   ["mp_room", 8],
@@ -229,7 +229,7 @@ paths = [
   "src/render/obj3d.c",
   "src/render/blit.c",
 ]
-ctest = "^(fuzz_gltf|test_blit|test_build_facing|test_capture|test_command_pipeline|test_gaf|test_gltf|test_jpg|test_jpg_no_data|test_line_of_fire|test_movement|test_obj3d|test_orders|test_render_cache|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
+ctest = "^(fuzz_gltf|test_blit|test_build_facing|test_capture|test_command_pipeline|test_gaf|test_gltf|test_jpg|test_jpg_no_data|test_line_of_fire|test_movement|test_obj3d|test_orders|test_render_cache|test_savestate|test_sim_probe|test_sim_probe_death|test_unit_stall|test_view3d)$"
 ui = [
   ["render_probe", 6],
   ["shadow", 2],
@@ -240,7 +240,7 @@ ui = [
 [[tier1]]
 name = "mission"
 paths = ["src/game/mission.c"]
-ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_line_of_fire|test_mission|test_mission_script|test_mission_script_data|test_movement|test_orders|test_render_cache|test_savegame|test_savegame_no_data|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
+ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_line_of_fire|test_mission|test_mission_script|test_mission_script_data|test_movement|test_orders|test_render_cache|test_savegame|test_savegame_no_data|test_savestate|test_sim_probe|test_sim_probe_death|test_unit_stall|test_view3d)$"
 ui = [
   ["the_first_mission_runs_its_script_and_its_orders", 1],
   ["black_peace_follows_its_mission_file", 1],
@@ -251,7 +251,7 @@ ui = [
 [[tier1]]
 name = "scripted maps"
 paths = ["src/game/map_scenario.c"]
-ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
+ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_line_of_fire|test_movement|test_orders|test_render_cache|test_savestate|test_sim_probe|test_sim_probe_death|test_unit_stall|test_view3d)$"
 ui = [
   ["a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot", 1],
   ["a_match_world_rebuilt_from_a_snapshot_plays_on_alike", 1],
@@ -260,7 +260,7 @@ ui = [
 [[tier1]]
 name = "commands"
 paths = ["src/net/commands.c"]
-ctest = "^(test_build_facing|test_capture|test_client|test_command_pipeline|test_commands|test_line_of_fire|test_movement|test_orders|test_render_cache|test_replay|test_savestate|test_sim_probe|test_unit_stall|test_view3d)$"
+ctest = "^(test_build_facing|test_capture|test_client|test_command_pipeline|test_commands|test_line_of_fire|test_movement|test_orders|test_render_cache|test_replay|test_savestate|test_sim_probe|test_sim_probe_death|test_unit_stall|test_view3d)$"
 ui = [
   ["a_beaten_seat_looking_around_keeps_the_battles_hash", 1],
   ["skirmish_lost_battle_plays_on_between_the_computers", 1],
