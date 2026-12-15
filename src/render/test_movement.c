@@ -3740,7 +3740,7 @@ TEST(a_patrolling_walker_turns_back_at_a_building_on_its_point) {
 }
 
 /* A building before the one on a patrol point, touching it or nearer than
- * the footprint is wide, is no part of it: the leg is searched as before. */
+ * the footprint is wide, is not the point's: the leg is not given up at it. */
 TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
     static const int32_t at[3] = { 16, -16, -32 };   /* the point, off the far middle */
     for (int ship = 0; ship < 2; ship++) {
