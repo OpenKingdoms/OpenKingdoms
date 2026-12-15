@@ -3421,7 +3421,7 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
     ASSERT_EQ_INT(LONG, MissionOrders_Give(h, list));
     MissionScript_Tick();
     ASSERT_EQ_INT(UNIT_MOVE_LEGS_MAX, (int)mv_unit(h)->leg_count);
-    int stop = 0, round_ticks = 0, kept = 1;
+    int stop = 0, round_ticks = 0, kept = 1, order = 1;
     int64_t worst = 0, at = INT64_MAX;
     for (int t = 0; t < 12000 && stop < 2 * (LONG + 1); t++) {
         if (t == 1500) {   /* the list's part of the route goes through a save */
@@ -3438,6 +3438,9 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
         int64_t d2 = mv_dist2(u, gx, gy);
         if (d2 < at) at = d2;
         if (u->cmd_x != gx || u->cmd_y != gy) {
+            int n = (stop + 1) % (LONG + 1);
+            int32_t nx = n < LONG ? lx[n] : 800, ny = n < LONG ? ly[n] : 1504;
+            if (u->cmd_x != nx || u->cmd_y != ny) order = 0;
             if (at > worst) worst = at;
             at = INT64_MAX;
             stop++;
@@ -3446,9 +3449,10 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
         if (u->cmd_kind != UNIT_CMD_PATROL || u->leg_count != UNIT_MOVE_LEGS_MAX)
             kept = 0;
     }
-    printf("(%d points: %d stops in %d ticks, worst %.0f px off one) ", LONG,
-           stop, round_ticks, sqrt((double)worst));
+    printf("(%d points: %d stops in %d ticks, in order %d, worst %.0f px off one) ",
+           LONG, stop, round_ticks, order, sqrt((double)worst));
     ASSERT_EQ_INT(2 * (LONG + 1), stop);
+    ASSERT_EQ_INT(1, order);
     ASSERT(worst <= 12 * 12);
     ASSERT_EQ_INT(1, kept);
     MissionScript_End();
