@@ -473,9 +473,15 @@ static int ms_patrol_slide(MsProgram *p, int handle, const Unit *u) {
         j = (tag - 1 + m - 2) % m;
     } else {
         /* One point queued, and the unit has put the one it came from there
-         * in place of the list's next, which it is now making for. */
+         * in place of the list's next, which it is now making for. All three
+         * places are the list's, or a player's queue is left alone. */
+        int32_t ax, ay, bx, by;
+        ms_route_stop(p, from, to, p->watch, &ax, &ay);
+        ms_route_stop(p, from, to, (p->watch + 1) % m, &bx, &by);
         ms_route_stop(p, from, to, (p->watch + 2) % m, &x, &y);
-        if (tag != 0 || run != 1 || x != u->cmd_x || y != u->cmd_y) return 0;
+        if (tag != 0 || run != 1 || x != u->cmd_x || y != u->cmd_y ||
+            bx != u->patrol_x || by != u->patrol_y ||
+            ax != u->legs[0].x || ay != u->legs[0].y) return 0;
         j = (p->watch + 1) % m;
     }
     if (j == p->watch) return 0;

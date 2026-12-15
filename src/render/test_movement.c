@@ -3496,15 +3496,15 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
         mv_end();
     }
     /* Part way round the 39 points: a patrol the player gives, one point of
-     * it on the start, is left alone, and a queue cut to one point still
-     * goes round the route in order. */
+     * it on the start, is left alone, and so is one to the list's next stop
+     * with one point queued. A queue cut to one point still goes round. */
     len = 0;
     for (int i = 0; i < LONG; i++)
         len += snprintf(list + len, sizeof list - (size_t)len, "%sp %d %d",
                         i ? ", " : "", lx[i] / 16, ly[i] / 16);
-    for (int cut = 0; cut < 2; cut++) {
-        static const int32_t px[4] = { 1000, 800, 1100, 1100 };
-        static const int32_t py[4] = { 1700, 1504, 1700, 1800 };
+    for (int cut = 0; cut < 3; cut++) {
+        int32_t px[4] = { 1000, 800, 1100, 1100 }, py[4] = { 1700, 1504, 1700, 1800 };
+        int pn = 4;
         ASSERT_NOT_NULL(mv_world());
         ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
         h = Units_Spawn(MV_DEF_HORSE, 1, 0, 800, 1504);
@@ -3517,11 +3517,25 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
         }
         Unit *w = (Unit *)mv_unit(h);   /* test-only */
         int32_t sx = w->world_x, sy = w->world_y;
-        if (cut) {
+        int next = -1, seen = 0, order = 1, mine = 1;
+        int32_t gx = w->cmd_x, gy = w->cmd_y;
+        for (int i = 0; i <= LONG; i++)
+            if ((i < LONG ? lx[i] : 800) == gx && (i < LONG ? ly[i] : 1504) == gy)
+                next = i + 1;
+        ASSERT(next > 0);
+        if (cut == 2) {
+            int i = next % (LONG + 1);
+            px[0] = i < LONG ? lx[i] : 800;
+            py[0] = i < LONG ? ly[i] : 1504;
+            px[1] = 1100;
+            py[1] = 1800;
+            pn = 2;
+        }
+        if (cut == 1) {
             w->leg_count = 1;
         } else {
             ASSERT(Units_OrderPatrol(h, px[0], py[0]));
-            for (int i = 1; i < 4; i++) {
+            for (int i = 1; i < pn; i++) {
                 UnitMoveLeg leg;
                 memset(&leg, 0, sizeof leg);
                 leg.kind = UNIT_LEG_PATROL;
@@ -3530,25 +3544,22 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
                 ASSERT(Units_OrderLeg(h, &leg, 1));
             }
         }
-        int next = -1, seen = 0, order = 1, mine = 1;
-        int32_t gx = w->cmd_x, gy = w->cmd_y;
-        for (int i = 0; i <= LONG; i++)
-            if ((i < LONG ? lx[i] : 800) == gx && (i < LONG ? ly[i] : 1504) == gy)
-                next = i + 1;
+        gx = w->cmd_x;
+        gy = w->cmd_y;
         worst = 0;
         at = INT64_MAX;
         for (int t = 0; t < 6000 && seen < LONG + 6; t++) {
             MissionScript_Tick();
-            for (int i = 0; !cut && i < w->leg_count; i++) {
+            for (int i = 0; cut != 1 && i < w->leg_count; i++) {
                 int found = w->legs[i].x == sx && w->legs[i].y == sy;
-                for (int k = 0; k < 4; k++)
+                for (int k = 0; k < pn; k++)
                     found |= w->legs[i].x == px[k] && w->legs[i].y == py[k];
                 if (!found) mine = 0;
             }
             Units_TickEngines();
             int64_t d2 = mv_dist2(w, gx, gy);
             if (d2 < at) at = d2;
-            if (cut && (w->cmd_x != gx || w->cmd_y != gy)) {
+            if (cut == 1 && (w->cmd_x != gx || w->cmd_y != gy)) {
                 int i = next % (LONG + 1);
                 if (w->cmd_x != (i < LONG ? lx[i] : 800) ||
                     w->cmd_y != (i < LONG ? ly[i] : 1504)) order = 0;
@@ -3560,7 +3571,7 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
                 seen++;
             }
         }
-        if (cut) {
+        if (cut == 1) {
             printf("(cut to one point: %d stops in order %d, worst %.0f px off one) ",
                    seen, order, sqrt((double)worst));
             ASSERT(next > 0);
