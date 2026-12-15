@@ -3739,6 +3739,44 @@ TEST(a_patrolling_walker_turns_back_at_a_building_on_its_point) {
     mv_end();
 }
 
+/* A building before the one on a patrol point, touching it or nearer than
+ * the footprint is wide, is no part of it: the leg is searched as before. */
+TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
+    for (int ship = 0; ship < 2; ship++) {
+        for (int gap = 0; gap < 2; gap++) {
+            ASSERT_NOT_NULL(ship ? mv_sea() : mv_world());
+            UnitDef *t = (UnitDef *)Units_GetDef(MV_DEF_HUT);   /* test-only */
+            t->footprint_x = 5;
+            t->footprint_z = 5;
+            t->bmcode = 0;
+            t->max_water_depth = 255;
+            ASSERT_EQ_INT(0, Units_DebugSetYardmap(MV_DEF_HUT, "ooooooooooooooooooooooooo"));
+            int32_t bx = 100 * 16, by = 94 * 16;
+            Units_MissionPlacePoint(MV_DEF_HUT, 0, &bx, &by);
+            ASSERT(Units_Spawn(MV_DEF_HUT, 1, 0, bx, by) >= 0);
+            ASSERT(Units_Spawn(MV_DEF_HUT, 1, 0, bx - (5 + gap) * 16, by) >= 0);
+            int32_t near = bx - (5 + gap) * 16 - 40, px = bx + 16;
+            int h = Units_Spawn(ship ? MV_DEF_FLAGSHIP : MV_DEF_WALKER, 1, 0, bx - 700, by);
+            ASSERT(h >= 0);
+            Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+            ASSERT(Units_OrderPatrol(h, px, by));
+            const Unit *u = mv_unit(h);
+            int64_t end = -1;
+            for (int k = 0; k < 6000 && end < 0; k++) {
+                Units_TickEngines();
+                u = mv_unit(h);
+                if (u->cmd_x != px) end = mv_dist2(u, px, by);
+            }
+            printf("(%s, %d tile gap: leg ends %.0f px from the point, the near face %d) ",
+                   ship ? "ship" : "walker", gap, end < 0 ? -1.0 : sqrt((double)end),
+                   px - near);
+            ASSERT(end >= 0);
+            ASSERT(end < (int64_t)(px - near) * (px - near));
+            mv_end();
+        }
+    }
+}
+
 /* The Dark Priest from units/tarpries.fbi, a flying builder, and a two
  * tile frame for it that takes 30 s. */
 enum { MV_PRIEST = MV_DEF_COUNT, MV_PRIEST_COUNT };
@@ -4754,6 +4792,7 @@ int main(int argc, char **argv) {
     RUN(a_mission_lists_patrol_is_one_route_round_its_start);
     RUN(a_patrolling_ship_rounds_its_points_and_keeps_off_a_tower_on_one);
     RUN(a_patrolling_walker_turns_back_at_a_building_on_its_point);
+    RUN(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched);
     TEST_SUITE("State hash");
     RUN(a_repeated_run_hashes_the_same);
     RUN(a_cold_planner_hashes_the_same);
