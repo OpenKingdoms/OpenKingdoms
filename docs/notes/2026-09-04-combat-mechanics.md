@@ -1129,9 +1129,16 @@ driven by the waypoint driver at legacy:11565. It fights on the way
 and then takes up its route again. A patrol a mission gives its units
 is a patrol too, over all its waypoints. A leg to a point the unit
 cannot stand on ends where its route ends, and the patrol takes its
-next leg (legacy:11565). On a waypoint it cannot reach the driver sets
-an unreachable flag. A draw of 1 in 3 then ends the order outright,
-and the flag clears again with a chance of 1 in 15 on each attempt.
+next leg (legacy:11565). A Flagship sent at a point a tower stands on
+is seen in screen grabs of the original to turn for its next point
+about 130 px from the tower's middle, and to come no nearer to it than
+about 82 px. On a clear leg it sails onto the point itself, braking as
+it comes and turning there with way on. A walker sent at a point a
+building stands on is seen in play to walk close until it meets the
+building and to turn for its next point at once. On a waypoint it
+cannot reach the driver sets an unreachable flag. A draw of 1 in 3 then
+ends the order outright, and the flag clears again with a chance of 1
+in 15 on each attempt.
 
 Between its legs a patrol looks with the standby search and takes what
 it finds by the same two missions as an idle unit on maneuver,

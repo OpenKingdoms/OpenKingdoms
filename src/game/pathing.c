@@ -2544,6 +2544,42 @@ static int plan_ctx_setup(PlanCtx *c, const struct GameWorld *world,
     return ci;
 }
 
+/* Is nothing the search goes round under a body walking a to b: nothing
+ * built, another's gate, or a parked unit? */
+static int live_line_ok(const PlanCtx *c, int32_t ax, int32_t ay,
+                        int32_t bx, int32_t by) {
+    int64_t dx = (int64_t)bx - ax, dy = (int64_t)by - ay;
+    int64_t adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    int64_t steps = adx > ady ? adx : ady;
+    int lx = INT_MIN, ly = INT_MIN;
+    for (int64_t s = 0; s <= steps; s++) {
+        int32_t x = steps ? ax + (int32_t)(dx * s / steps) : ax;
+        int32_t y = steps ? ay + (int32_t)(dy * s / steps) : ay;
+        int tx = Occ_TileOf(x - c->fx * 8), ty = Occ_TileOf(y - c->fz * 8);
+        if (tx == lx && ty == ly) continue;
+        lx = tx;
+        ly = ty;
+        for (int r = 0; r < c->fz; r++)
+            for (int k = 0; k < c->fx; k++)
+                if (Occ_QueryTilePlan(c->world, tx + k, ty + r,
+                                      c->player_id, c->self_plus1) == 1)
+                    return 0;
+    }
+    return 1;
+}
+
+int TAK_PathLineClear(const struct GameWorld *world,
+                      int32_t ax, int32_t ay, int32_t bx, int32_t by,
+                      const TAK_PathQuery *query) {
+    if (!world || !query || world->map_pixels_w <= 0 ||
+        world->map_pixels_h <= 0) return 0;
+    PlanCtx c;
+    plan_ctx_setup(&c, world, query);
+    if (c.cw <= 0 || c.ch <= 0) return 0;
+    return body_line_ok(&c, ax, ay, bx, by) &&
+           step_line_ok(&c, ax, ay, bx, by) && live_line_ok(&c, ax, ay, bx, by);
+}
+
 /* plan_mask with the memo read in place. */
 static int plan_mask_fast(const PlanCtx *c, int x, int y) {
     if ((unsigned)x >= (unsigned)c->cw || (unsigned)y >= (unsigned)c->ch) return 0;

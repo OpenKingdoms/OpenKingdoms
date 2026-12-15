@@ -111,6 +111,13 @@ int TAK_PathPlanQuery(const struct GameWorld *world,
                       const TAK_PathQuery *query,
                       TAK_Path *out_path);
 
+/* Whether the query's body can go from a to b in one straight line: on
+ * ground its class crosses at every pixel, over nothing the search goes
+ * round. A unit on the move and the owner's own gate do not shut it. */
+int TAK_PathLineClear(const struct GameWorld *world,
+                      int32_t ax, int32_t ay, int32_t bx, int32_t by,
+                      const TAK_PathQuery *query);
+
 /* Clearance at a 16-px tile for a move class: the side of the largest
  * square of tiles with this tile at its top left that the class can
  * cross and no structure stands on. 0 when the tile itself is blocked. */

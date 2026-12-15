@@ -2019,6 +2019,11 @@ int               Units_OrderLeg(int handle, const UnitMoveLeg *leg, int queued)
  * one it displaces waits ahead of the queued ones. A patrol, a load or a
  * boarding in hand has no queued form and is replaced, as with Ctrl. */
 #define UNIT_ORDER_FRONT 3
+/* Moves the queued patrol point at index, for a route longer than the
+ * queue that its giver slides along, and puts tag in its heading, which a
+ * patrol point has no use for. 0 when that leg is no patrol point. */
+int               Units_SetPatrolLeg(int handle, int index, int32_t world_x,
+                                     int32_t world_y, uint16_t tag);
 /* The orders a unit holds, the one in hand first and then each queued
  * leg, patrol points with the one the route comes back through, and a
  * factory's rally with its standing orders. Writes up to cap, returns

@@ -40,6 +40,7 @@ static uint32_t g_next_id;
 static int g_move_calls, g_attack_calls, g_patrol_calls, g_kill_calls, g_selfd_calls;
 static int g_leg_calls, g_last_leg_kind, g_ground_calls;
 static int32_t g_last_leg_x, g_last_leg_y;
+static int32_t g_leg_x[8], g_leg_y[8];   /* the legs given, in order */
 static int g_last_move_handle, g_last_attack_handle, g_last_attack_target;
 static int32_t g_last_move_x, g_last_move_y;
 static int g_factory_orders, g_factory_left;
@@ -52,6 +53,8 @@ static void mock_reset(void) {
     g_move_calls = g_attack_calls = g_patrol_calls = g_kill_calls = g_selfd_calls = 0;
     g_leg_calls = g_last_leg_kind = g_ground_calls = 0;
     g_last_leg_x = g_last_leg_y = 0;
+    memset(g_leg_x, 0, sizeof g_leg_x);
+    memset(g_leg_y, 0, sizeof g_leg_y);
     g_last_move_handle = g_last_attack_handle = g_last_attack_target = -1;
     g_factory_orders = 0;
     g_factory_left = 0;
@@ -130,7 +133,17 @@ int Units_OrderLeg(int handle, const UnitMoveLeg *leg, int queued) {
     g_last_leg_kind = leg->kind;
     g_last_leg_x = leg->x;
     g_last_leg_y = leg->y;
+    if (g_leg_calls <= 8) {
+        g_leg_x[g_leg_calls - 1] = leg->x;
+        g_leg_y[g_leg_calls - 1] = leg->y;
+    }
     return 1;
+}
+
+int Units_SetPatrolLeg(int handle, int index, int32_t x, int32_t y,
+                       uint16_t tag) {
+    (void)handle; (void)index; (void)x; (void)y; (void)tag;
+    return 0;
 }
 
 int Units_OrderUnload(int handle, int32_t x, int32_t y) {
@@ -283,11 +296,18 @@ TEST(a_list_is_worked_through_one_order_at_a_time) {
     ASSERT_EQ_INT(1, g_move_calls);
     ASSERT_EQ_INT(160, g_last_move_x);
     ASSERT_EQ_INT(320, g_last_move_y);
-    /* The next order waits for this one. */
+    /* The move after it goes queued behind it, and the list waits until
+     * the unit takes that one up, so it never stops at the point (D-018). */
+    ASSERT_EQ_INT(1, g_leg_calls);
+    ASSERT_EQ_INT(UNIT_LEG_MOVE, g_last_leg_kind);
+    ASSERT_EQ_INT(480, g_last_leg_x);
+    ASSERT_EQ_INT(640, g_last_leg_y);
     ticks(300);
     ASSERT_EQ_INT(1, g_move_calls);
-    mock_arrive(u);
+    g_units[u].cmd_x = 480;
+    g_units[u].cmd_y = 640;
     ticks(2);
+    ASSERT_EQ_INT(1, g_leg_calls);
     /* The unit is whose it was. */
     ASSERT_EQ_INT(2, (int)g_units[u].player_id);
     ASSERT_EQ_INT(2, g_move_calls);
@@ -484,33 +504,44 @@ TEST(a_wait_for_attack_ends_when_the_named_unit_is_hurt) {
     MissionScript_End();
 }
 
-TEST(a_patrol_of_several_points_goes_round_them) {
+/* A run of patrol points goes on the unit at once as one queued patrol,
+ * as in the original, and the list gives it nothing after that (D-018). */
+TEST(a_patrol_of_several_points_is_queued_on_the_unit_at_once) {
     mock_reset();
     int sword = mock_def("ARASWORD", 1.0f);
     ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
     int u = Units_Spawn(sword, 2, 1, 0, 0);
     ASSERT_EQ_INT(3, MissionOrders_Give(u, "p 10 0, p 10 10, p 0 10"));
     ticks(1);
-    ASSERT_EQ_INT(160, g_units[u].cmd_x);
-    ASSERT_EQ_INT(1, g_leg_calls);
-    ASSERT_EQ_INT(UNIT_LEG_PATROL, g_last_leg_kind);
-    ASSERT_EQ_INT(160, g_last_leg_y);
-    /* Short of its point, as a flyer is (D-051), its patrol turns for the next. */
-    g_units[u].world_x = 32;
-    g_units[u].cmd_x = 160; g_units[u].cmd_y = 160;
-    ticks(2);
-    ASSERT_EQ_INT(160, g_units[u].cmd_y);
-    ASSERT_EQ_INT(2, g_leg_calls);
-    ASSERT_EQ_INT(0, g_last_leg_x);
-    g_units[u].world_x = 160; g_units[u].world_y = 160;
-    ticks(2);
-    ASSERT_EQ_INT(0, g_units[u].cmd_x);
-    g_units[u].world_x = 0; g_units[u].world_y = 160;
-    ticks(2);
-    /* And round again. */
+    ASSERT_EQ_INT(1, g_patrol_calls);
     ASSERT_EQ_INT(160, g_units[u].cmd_x);
     ASSERT_EQ_INT(0, g_units[u].cmd_y);
-    ASSERT_EQ_INT(1, MissionOrders_Running(u));
+    ASSERT_EQ_INT(2, g_leg_calls);
+    ASSERT_EQ_INT(UNIT_LEG_PATROL, g_last_leg_kind);
+    ASSERT_EQ_INT(160, g_leg_x[0]);
+    ASSERT_EQ_INT(160, g_leg_y[0]);
+    ASSERT_EQ_INT(0, g_leg_x[1]);
+    ASSERT_EQ_INT(160, g_leg_y[1]);
+    /* The route is the unit's from here: on a point or turning for the
+     * next, it is given no order again. The list still holds it. */
+    ASSERT_EQ_INT(0, MissionOrders_Running(u));
+    ASSERT_EQ_INT(1, MissionOrders_Holds(u));
+    g_units[u].world_x = 160;
+    ticks(2);
+    g_units[u].cmd_y = 160;
+    g_units[u].world_y = 160;
+    ticks(2);
+    ASSERT_EQ_INT(1, g_patrol_calls);
+    ASSERT_EQ_INT(2, g_leg_calls);
+    /* A point the list repeats is queued as often as it is written. */
+    int v = Units_Spawn(sword, 2, 1, 0, 0);
+    ASSERT_EQ_INT(4, MissionOrders_Give(v, "p 10 0, p 20 0, p 20 0, p 30 0"));
+    ticks(1);
+    ASSERT_EQ_INT(2, g_patrol_calls);
+    ASSERT_EQ_INT(5, g_leg_calls);
+    ASSERT_EQ_INT(320, g_leg_x[2]);
+    ASSERT_EQ_INT(320, g_leg_x[3]);
+    ASSERT_EQ_INT(480, g_leg_x[4]);
     MissionScript_End();
 }
 
@@ -1014,7 +1045,7 @@ int main(int argc, char **argv) {
     RUN(a_wait_ends_early_when_an_enemy_comes_near);
     RUN(an_attack_on_a_type_hunts_every_one_of_it);
     RUN(a_wait_for_attack_ends_when_the_named_unit_is_hurt);
-    RUN(a_patrol_of_several_points_goes_round_them);
+    RUN(a_patrol_of_several_points_is_queued_on_the_unit_at_once);
     RUN(a_map_script_creates_triggers_orders_and_calls_the_mission);
     RUN(every_unit_that_steps_into_a_trigger_on_one_tick_is_heard);
     RUN(a_unit_aboard_a_transport_is_still_in_the_mission);
