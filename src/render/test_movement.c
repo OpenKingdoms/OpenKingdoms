@@ -3274,6 +3274,51 @@ TEST(a_mission_list_takes_a_flyer_through_its_moves) {
     mv_end();
 }
 
+/* A move a player queues while a list's `m A, m B, m D` runs is kept: the
+ * unit goes A, B, the player's C and then D, and stops at D. */
+TEST(a_mission_lists_moves_keep_what_the_player_queues) {
+    static const int32_t px[4] = { 1200, 1200, 1000, 800 };
+    static const int32_t py[4] = { 1504, 1904, 1700, 1904 };
+    ASSERT_NOT_NULL(mv_world());
+    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+    int h = Units_Spawn(MV_DEF_HORSE, 1, 0, 800, 1504);
+    ASSERT(h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+    ASSERT_EQ_INT(3, MissionOrders_Give(h, "m 75 94, m 75 119, m 50 119"));
+    MissionScript_Tick();
+    UnitMoveLeg leg;
+    memset(&leg, 0, sizeof leg);
+    leg.kind = UNIT_LEG_MOVE;
+    leg.x = px[2];
+    leg.y = py[2];
+    ASSERT(Units_OrderLeg(h, &leg, 1));
+    const Unit *u = mv_unit(h);
+    int32_t gx = u->cmd_x, gy = u->cmd_y;
+    int seen = 1, order = gx == px[0] && gy == py[0];
+    for (int t = 0; t < 4000; t++) {
+        MissionScript_Tick();
+        Units_TickEngines();
+        u = mv_unit(h);
+        if (u->cmd_kind == UNIT_CMD_NONE && u->leg_count == 0 &&
+            !MissionOrders_Running(h)) break;
+        if (u->cmd_kind != UNIT_CMD_NONE && (u->cmd_x != gx || u->cmd_y != gy)) {
+            gx = u->cmd_x;
+            gy = u->cmd_y;
+            if (seen >= 4 || gx != px[seen] || gy != py[seen]) order = 0;
+            seen++;
+        }
+    }
+    int64_t d2 = mv_dist2(u, px[3], py[3]);
+    printf("(%d places, in order %d, %.0f px from D at the end) ", seen, order,
+           sqrt((double)d2));
+    ASSERT_EQ_INT(4, seen);
+    ASSERT_EQ_INT(1, order);
+    ASSERT_EQ_INT(UNIT_CMD_NONE, (int)u->cmd_kind);
+    ASSERT(d2 <= 12 * 12);
+    MissionScript_End();
+    mv_end();
+}
+
 /* A mission list's patrol points go on the unit as one queued patrol, which
  * it walks round with the place it began, as in the original (D-018). A hut on
  * a point the list repeats, and a last point that is the first, hold nothing up. */
@@ -4697,6 +4742,7 @@ int main(int argc, char **argv) {
     RUN(a_flyer_turning_at_the_maps_edge_slides_along_its_rim);
     RUN(a_flyer_cuts_its_queued_corners_at_speed);
     RUN(a_mission_list_takes_a_flyer_through_its_moves);
+    RUN(a_mission_lists_moves_keep_what_the_player_queues);
     RUN(a_mission_lists_patrol_is_one_route_round_its_start);
     RUN(a_patrolling_ship_rounds_its_points_and_keeps_off_a_tower_on_one);
     RUN(a_patrolling_walker_turns_back_at_a_building_on_its_point);

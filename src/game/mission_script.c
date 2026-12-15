@@ -495,14 +495,45 @@ static int ms_patrol_slide(MsProgram *p, int handle, const Unit *u) {
     return 0;
 }
 
-/* The move the list gives straight after the move at pc, or NULL. */
-static const MsStep *ms_move_behind(const MsProgram *p) {
-    const MsStep *s = &ms.step[p->first + p->pc];
-    if (s->type != MS_STEP_MOVE || p->pc + 1 >= p->count) return NULL;
+/* The move the list gives straight after the move at `at`, or NULL. */
+static const MsStep *ms_move_behind(const MsProgram *p, int at) {
+    const MsStep *s = &ms.step[p->first + at];
+    if (s->type != MS_STEP_MOVE || at + 1 >= p->count) return NULL;
     return s[1].type == MS_STEP_MOVE ? s + 1 : NULL;
 }
 
-/* 1 when the order at pc is finished and the list moves on. */
+/* A move the list queues carries this in heading, which a move that does
+ * not face has no use for, so a player's move to the same place differs. */
+#define MS_LIST_MOVE 0xffffu
+
+/* Queues the move after the one at `at`, behind anything the unit holds. */
+static void ms_queue_move_behind(const MsProgram *p, int at, int handle) {
+    const MsStep *n = ms_move_behind(p, at);
+    if (!n) return;
+    UnitMoveLeg leg;
+    memset(&leg, 0, sizeof leg);
+    leg.kind = UNIT_LEG_MOVE;
+    leg.x = n->a * MS_CELL;
+    leg.y = n->b * MS_CELL;
+    leg.heading = MS_LIST_MOVE;
+    Units_OrderLeg(handle, &leg, 1);
+}
+
+static int ms_list_move_queued(const Unit *u) {
+    for (int i = 0; i < u->leg_count; i++)
+        if (u->legs[i].kind == UNIT_LEG_MOVE && u->legs[i].heading == MS_LIST_MOVE &&
+            !u->legs[i].face && !u->legs[i].group) return 1;
+    return 0;
+}
+
+/* The unit has the list's queued move in hand: none is queued any more. */
+static int ms_move_taken(const Unit *u, const MsStep *n) {
+    return u->cmd_kind == UNIT_CMD_MOVE && u->cmd_x == n->a * MS_CELL &&
+           u->cmd_y == n->b * MS_CELL && !ms_list_move_queued(u);
+}
+
+/* 1 when the order at pc is finished and the list moves on, 2 when the next
+ * order is already given. */
 static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     MsStep *s = &ms.step[p->first + p->pc];
     switch (s->type) {
@@ -555,23 +586,20 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
             p->started = 1;
             /* A move after a move goes queued, so the unit keeps going
              * through the point, as in the original (D-018). */
-            const MsStep *n = ms_move_behind(p);
-            if (n) {
-                UnitMoveLeg leg;
-                memset(&leg, 0, sizeof leg);
-                leg.kind = UNIT_LEG_MOVE;
-                leg.x = n->a * MS_CELL;
-                leg.y = n->b * MS_CELL;
-                Units_OrderLeg(handle, &leg, 1);
-            }
+            ms_queue_move_behind(p, p->pc, handle);
             return 0;
         }
         {
-            /* Done once the unit has taken the queued move up. */
-            const MsStep *n = ms_move_behind(p);
-            if (n && u->cmd_kind == UNIT_CMD_MOVE &&
-                u->cmd_x == n->a * MS_CELL && u->cmd_y == n->b * MS_CELL)
-                return 1;
+            /* Done once the unit has taken the queued move up. That move is
+             * given, so its step queues the one after it and is not given
+             * again, which would clear what a player queued behind it. */
+            const MsStep *n = ms_move_behind(p, p->pc);
+            if (n && ms_move_taken(u, n)) {
+                ms_queue_move_behind(p, p->pc + 1, handle);
+                return 2;
+            }
+            /* Between two legs the unit is idle a tick with the move queued. */
+            if (n && ms_list_move_queued(u)) return 0;
         }
         return ms_idle(u);
 
@@ -703,10 +731,11 @@ static void ms_orders_tick(void) {
                 p->started = 0;
                 break;
             }
-            if (!ms_step_run(p, handle, u) || p->unit < 0) break;
+            int done = ms_step_run(p, handle, u);
+            if (!done || p->unit < 0) break;
             ms.done_orders++;
             p->pc++;
-            p->started = 0;
+            p->started = done == 2;
             if (p->pc >= p->count) { ms_program_free(p); break; }
         }
     }

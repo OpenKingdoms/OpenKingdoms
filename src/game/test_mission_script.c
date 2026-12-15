@@ -310,8 +310,8 @@ TEST(a_list_is_worked_through_one_order_at_a_time) {
     ASSERT_EQ_INT(1, g_leg_calls);
     /* The unit is whose it was. */
     ASSERT_EQ_INT(2, (int)g_units[u].player_id);
-    ASSERT_EQ_INT(2, g_move_calls);
-    ASSERT_EQ_INT(480, g_last_move_x);
+    /* The move it took up is not given again, which would clear its queue. */
+    ASSERT_EQ_INT(1, g_move_calls);
     mock_arrive(u);
     ticks(2);
     ASSERT_EQ_INT(0, MissionOrders_Running(u));
