@@ -28,8 +28,10 @@
 #include "tak_memory.h"
 #include "tak_world.h"
 #include "tak_features.h"
+#include "tak_trig.h"
 
 #include <SDL.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -559,10 +561,135 @@ void Terrain_WalkableTilesRect(const struct GameWorld *world, int max_slope,
     }
 }
 
-void Terrain_Render(const struct GameWorld *world, TAK_Platform *plat) {
+/* A tile with a corner under the sea draws at 0.75, then again tinted by a
+ * grey per corner and added (legacy:225818). The grey runs on render time,
+ * never the sim's, so lockstep is untouched. */
+#define WATER_BASE_GREY   0xC0
+#define WATER_SHORE_GREY  60.0
+#define WATER_AMPLITUDE   11.5
+#define WATER_MEAN_DROP   0.4         /* deep water averages darker, per unit of d */
+#define WATER_RATE_LO     0.122
+#define WATER_RATE_SPAN   0.077
+#define WATER_FUND_LO     0.8
+#define WATER_FUND_SPAN   2.34
+#define WATER_MAX_QUADS   4096        /* a run's indices stay within uint16 */
+
+static uint32_t water_hash(uint32_t x, uint32_t z, uint32_t salt) {
+    uint32_t h = x * 0x8DA6B343u ^ z * 0xD8163841u ^ salt * 0xCB1AB31Fu;
+    h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16;
+    return h;
+}
+
+static double water_unit(uint32_t x, uint32_t z, uint32_t salt) {
+    return (double)(water_hash(x, z, salt) >> 8) / (double)(1u << 24);
+}
+
+/* A corner's depth below the sea, 0 at or above it. Corners are every
+ * other height cell, the edge row and column repeated. */
+static int water_depth(const struct GameWorld *world, int cx, int cz) {
+    const TNTFile *t = &world->tnt;
+    if (!t->heightmap || t->height_w <= 0 || t->height_h <= 0) return 0;
+    if (cx >= t->height_w) cx = t->height_w - 1;
+    if (cz >= t->height_h) cz = t->height_h - 1;
+    int d = world->water_height - t->heightmap[(size_t)cz * t->height_w + cx];
+    return d > 0 ? d : 0;
+}
+
+static uint8_t water_grey(const struct GameWorld *world, int cx, int cz, double seconds) {
+    int depth = water_depth(world, cx, cz);
+    if (depth <= 0) return (uint8_t)WATER_SHORE_GREY;
+    const double two_pi = 6.283185307179586;
+    double d     = WATER_AMPLITUDE * depth / world->water_height;
+    double rate  = WATER_RATE_LO + WATER_RATE_SPAN * water_unit(cx, cz, 1);
+    double fund  = WATER_FUND_LO + WATER_FUND_SPAN * water_unit(cx, cz, 2);
+    double turns = rate * seconds;
+    double p     = two_pi * (turns - floor(turns));
+    double c = WATER_SHORE_GREY - WATER_MEAN_DROP * d
+             + d * (fund * tak_sinf((float)(p + two_pi * water_unit(cx, cz, 3)))
+                    + tak_sinf((float)(3.0 * p + two_pi * water_unit(cx, cz, 4))));
+    return (uint8_t)(c < 0.0 ? 0.0 : c > 255.0 ? 255.0 : c + 0.5);
+}
+
+typedef struct WaterQuad { int chunk_idx, bx, by; } WaterQuad;
+
+static int water_quad_cmp(const void *a, const void *b) {
+    const WaterQuad *qa = (const WaterQuad *)a, *qb = (const WaterQuad *)b;
+    return qa->chunk_idx - qb->chunk_idx;
+}
+
+#define WATER_MAX_VISIBLE 32768       /* an 8K window shows about 32600 tiles */
+static WaterQuad  g_water_quads[WATER_MAX_VISIBLE];
+static float      g_water_xy[WATER_MAX_QUADS * 8];
+static float      g_water_uv[WATER_MAX_QUADS * 8];
+static uint32_t   g_water_base[WATER_MAX_QUADS * 4];
+static uint32_t   g_water_grey[WATER_MAX_QUADS * 4];
+static uint16_t   g_water_idx[WATER_MAX_QUADS * 6];
+
+static uint32_t water_rgba(uint8_t v) {
+    SDL_Color c = { v, v, v, 255 };
+    uint32_t out;
+    memcpy(&out, &c, sizeof out);
+    return out;
+}
+
+/* Draws one chunk's run of water tiles: the base pass, then the tinted
+ * pass added over it. */
+static void water_draw_run(const struct GameWorld *world, TAK_Platform *plat,
+                           const WaterQuad *q, int n, double seconds) {
+    const TerrainChunkEntry *ce = &world->grid->chunks[q[0].chunk_idx];
+    const uint32_t base = water_rgba(WATER_BASE_GREY);
+    for (int i = 0; i < n; i++) {
+        const TerrainBlock *b = &world->grid->blocks[q[i].by * world->grid->blocks_w + q[i].bx];
+        float x0 = (float)(q[i].bx * TAK_BLOCK_MAP_PX - world->cam_x);
+        float y0 = (float)(q[i].by * TAK_BLOCK_MAP_PX - world->cam_y);
+        float x1 = x0 + TAK_BLOCK_MAP_PX, y1 = y0 + TAK_BLOCK_MAP_PX;
+        float u0 = (float)(b->tex_x * TAK_SUB_CHUNK_PX) / (float)ce->tex_w;
+        float v0 = (float)(b->tex_y * TAK_SUB_CHUNK_PX) / (float)ce->tex_h;
+        float u1 = u0 + (float)TAK_SUB_CHUNK_PX / (float)ce->tex_w;
+        float v1 = v0 + (float)TAK_SUB_CHUNK_PX / (float)ce->tex_h;
+        const float xy[8] = { x0, y0, x1, y0, x1, y1, x0, y1 };
+        const float uv[8] = { u0, v0, u1, v0, u1, v1, u0, v1 };
+        memcpy(&g_water_xy[i * 8], xy, sizeof xy);
+        memcpy(&g_water_uv[i * 8], uv, sizeof uv);
+        int cx = q[i].bx * 2, cz = q[i].by * 2;
+        g_water_grey[i * 4 + 0] = water_rgba(water_grey(world, cx,     cz,     seconds));
+        g_water_grey[i * 4 + 1] = water_rgba(water_grey(world, cx + 2, cz,     seconds));
+        g_water_grey[i * 4 + 2] = water_rgba(water_grey(world, cx + 2, cz + 2, seconds));
+        g_water_grey[i * 4 + 3] = water_rgba(water_grey(world, cx,     cz + 2, seconds));
+        for (int k = 0; k < 4; k++) g_water_base[i * 4 + k] = base;
+        const uint16_t v = (uint16_t)(i * 4);
+        const uint16_t idx[6] = { v, (uint16_t)(v + 1), (uint16_t)(v + 2),
+                                  v, (uint16_t)(v + 2), (uint16_t)(v + 3) };
+        memcpy(&g_water_idx[i * 6], idx, sizeof idx);
+    }
+    GPU_Texture *tex = ce->tex;
+    GPU_DrawGeometryRaw(plat, tex, g_water_xy, g_water_base, g_water_uv, n * 4, g_water_idx, n * 6);
+    GPU_SetTextureBlend(tex, GPU_BLEND_ADD);
+    GPU_DrawGeometryRaw(plat, tex, g_water_xy, g_water_grey, g_water_uv, n * 4, g_water_idx, n * 6);
+    GPU_SetTextureBlend(tex, GPU_BLEND_NONE);
+}
+
+/* The original's software path draws no water pass (legacy:225942), so
+ * neither does the software renderer. */
+static int water_drawn(const struct GameWorld *world, TAK_Platform *plat) {
+    SDL_RendererInfo info;
+    if (world->water_height <= 0 || !world->tnt.heightmap) return 0;
+    if (SDL_GetRendererInfo(plat->renderer, &info) != 0) return 0;
+    return (info.flags & SDL_RENDERER_SOFTWARE) == 0;
+}
+
+static int water_block(const struct GameWorld *world, int bx, int by) {
+    int cx = bx * 2, cz = by * 2;
+    return water_depth(world, cx, cz) > 0 || water_depth(world, cx + 2, cz) > 0 ||
+           water_depth(world, cx, cz + 2) > 0 || water_depth(world, cx + 2, cz + 2) > 0;
+}
+
+void Terrain_Render(const struct GameWorld *world, TAK_Platform *plat, uint32_t clock_ms) {
     if (!world || !plat) return;
     const TerrainGrid *g = world->grid;
     if (!g || !g->blocks || !g->chunks) return;
+    const int water = water_drawn(world, plat);
+    int water_n = 0;
 
     const int32_t cam_x      = world->cam_x;
     const int32_t cam_y      = world->cam_y;
@@ -597,6 +724,11 @@ void Terrain_Render(const struct GameWorld *world, TAK_Platform *plat) {
             if (sx + TAK_SUB_CHUNK_PX > ce->tex_w) continue;
             if (sy + TAK_SUB_CHUNK_PX > ce->tex_h) continue;
 
+            if (water && water_n < WATER_MAX_VISIBLE && water_block(world, bx, by)) {
+                g_water_quads[water_n++] = (WaterQuad){ b->chunk_idx, bx, by };
+                continue;
+            }
+
             SDL_Rect src = { sx, sy, TAK_SUB_CHUNK_PX, TAK_SUB_CHUNK_PX };
             SDL_Rect dst = {
                 bx * TAK_BLOCK_MAP_PX - (int)cam_x,
@@ -606,5 +738,15 @@ void Terrain_Render(const struct GameWorld *world, TAK_Platform *plat) {
             };
             GPU_DrawToWindow(plat, ce->tex, &src, &dst);
         }
+    }
+    if (water_n == 0) return;
+    qsort(g_water_quads, (size_t)water_n, sizeof *g_water_quads, water_quad_cmp);
+    const double seconds = clock_ms / 1000.0;
+    for (int i = 0; i < water_n;) {
+        int n = 1;
+        while (i + n < water_n && n < WATER_MAX_QUADS &&
+               g_water_quads[i + n].chunk_idx == g_water_quads[i].chunk_idx) n++;
+        water_draw_run(world, plat, &g_water_quads[i], n, seconds);
+        i += n;
     }
 }

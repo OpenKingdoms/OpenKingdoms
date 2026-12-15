@@ -113,6 +113,10 @@ A corner's animated colour is built in five steps.
    result c is a grey level, and the corner's colour is opaque grey,
    alpha 0xFF with R, G and B all c.
 
+Grabs of the original measure the shore corner at 60, not 64, and no
+wrap past 255. They show each water corner as a sine at a rate f plus
+one at exactly 3f, not two sines at one rate (see #610).
+
 Neighbouring tiles share their corners' phases, so the shimmer runs
 across tile edges with no seams. The values of the amplitude and phase
 rate scalars are not established.
