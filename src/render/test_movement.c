@@ -3429,9 +3429,15 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
     for (int t = 0; t < 12000 && stop < 2 * (LONG + 1); t++) {
         if (t == 1500) {   /* the list's part of the route goes through a save */
             static unsigned char saved[1 << 14];
-            ASSERT(MissionScript_SaveSize() <= sizeof saved);
+            unsigned size = MissionScript_SaveSize();
+            ASSERT(size <= sizeof saved);
+            ASSERT_EQ_INT(1, MissionOrders_Running(h));
             MissionScript_SaveState(saved);
-            ASSERT_EQ_INT(0, MissionScript_LoadState(saved, MissionScript_SaveSize()));
+            /* A load follows a fresh Begin, so only the save brings the list back. */
+            ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+            ASSERT_EQ_INT(0, MissionOrders_Running(h));
+            ASSERT_EQ_INT(0, MissionScript_LoadState(saved, size));
+            ASSERT_EQ_INT(1, MissionOrders_Running(h));
         }
         MissionScript_Tick();
         Units_TickEngines();
