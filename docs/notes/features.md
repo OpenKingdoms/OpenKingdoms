@@ -54,8 +54,24 @@ cell plus the adjust keys (legacy:227423), and it keeps the unit's
 exact position, facing and team colour (legacy:128220-128232, 227429).
 Placing it clears whatever features stand in its footprint, and an
 indestructible one refuses it (legacy:128173-128185, 128843). A body
-that lands below sea level sinks instead (legacy:227440-227450). The
-engine departs here, see D-004.
+that lands below sea level sinks instead (legacy:227440-227450).
+
+The engine never places such a body in the map. It keeps it in the
+feature list on no cell, so it blocks nothing, stops no shot, takes no
+blast or fire, clears nothing where it falls and casts no shadow. It
+sinks at 0.0875 of a world unit a tick from where the unit was drawn,
+fading in a straight line over 402 ticks, and goes then. In the
+original a galley's wreck sinks and fades the same way and is gone 201
+frames after the hit. One that reaches the ground under it first stops
+there, stops fading, and lies as long as its feature would on land,
+then rots as a body on land does. A wreck a unit leaves over the sea
+blocks nothing and can be swept in the original. The engine sweeps it
+as any wreck, and a raise goes by the feature's own bits, as on land.
+Bodies in the sea can share a cell, so an order holds its own body by
+the unit that left it and ends when that body goes.
+The body is simulation state, so the hash and a save hold it. The
+classic view draws it before the fog, which lies over it, as in the
+original. The 3D view does not draw it.
 
 ## Rot
 
@@ -113,6 +129,31 @@ A unit script's EXPLODE asks the host to throw the named piece. The
 original does that only when the local player can see the unit, and
 the pieces fly on the C library's generator, so they are a picture and
 draw nothing from the simulation's generator (legacy:306894-306899).
+
+Without bit 32 the piece is thrown. In the original only that piece's
+own faces draw, flung out and turning as they fall under the pull a
+ballistic shot falls under, 0.031 world px a tick each tick. A piece
+goes the moment it reaches the ground under it, with no rest and no
+fade. From the ground the last goes 37 frames after the hit, and from
+a flyer 150 px up it falls all the way to the ground. The engine
+throws it out at 0.25 to 0.5 px a tick and up at 0.5 to 1, speeds
+fitted to those flight times. At most 256 are in the air, the oldest
+giving way, and a piece with no faces throws nothing. The 3D view
+draws the specks and stains but no thrown piece.
+
+Every unit that throws a piece bleeds in the original, in its
+`bloodcolor1` to `bloodcolor3`, and red when its file names none and
+its script answers `QueryBlood`. Each piece brings 10 to 14 specks at
+random, about 12 on average. Each flies until it reaches the ground or
+the sea and stains it there. A stain has no timer and draws on any ground once seen, under
+the fog too, and never on ground not yet seen. Bodies with stains
+round them show under the fog in the original where two sides fought
+out of sight, with no pieces and no blood in the air. The blood seems
+to come from the unit itself, apart from the throw, so the reading
+above stands for the piece. The engine throws pieces and blood for
+every death and draws a piece or a speck in the air only in sight.
+Stains are seen only and are in no save. The speck speeds were fitted
+to stains on the ground and were not measured.
 
 ## What a blast reaches
 

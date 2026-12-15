@@ -2827,6 +2827,7 @@ if(BUILD_TESTING)
     add_test(NAME test_orders      COMMAND test_orders)
     add_test(NAME test_capture     COMMAND test_capture)
     add_test(NAME test_sim_probe   COMMAND test_sim_probe)
+    add_test(NAME test_sim_probe_death COMMAND test_sim_probe --death)
     add_test(NAME test_float_guard COMMAND ${CMAKE_COMMAND}
              -DFILES=${TAK_INTEGER_ONLY_ARG}
              -P ${CMAKE_SOURCE_DIR}/cmake/float_guard.cmake)

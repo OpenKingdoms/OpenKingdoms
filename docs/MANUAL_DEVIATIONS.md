@@ -248,15 +248,14 @@ pull request, not here.
 - Citation: The manual is silent. Behaviour note
   `docs/notes/features.md`.
 
-## D-004: No underwater corpse sink
+## D-004: Withdrawn
 
-- Change: A corpse that lands below sea level is placed like any other
-  and rots on the normal schedule, where the original sinks it straight
-  away (legacy:227440-227450).
-- Why: There is no water rendering or water gameplay yet, and bodies in
-  water are rare on land maps. The sink can land with water.
-- Citation: The manual is silent. Behaviour note
+- Change: none. This entry left a corpse that lands below sea level to
+  rot on the normal schedule.
+- Why: withdrawn. A body below the sea is now never placed and sinks
+  as the original's does (legacy:227395-227456). See
   `docs/notes/features.md`.
+- Citation: none.
 
 ## M-001: Route following near obstacles
 

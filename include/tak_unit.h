@@ -169,6 +169,9 @@ typedef struct UnitWeapon {
      * frames instead of wounding it (legacy:250385-250398,
      * legacy:233857-233878). */
     uint8_t paralyzer;
+    /* The death type a kill by this weapon passes to Killed and Dying,
+     * UNIT_DEATH_CAUSE_*, from its damagetype. */
+    uint8_t death_cause;
     /* lightmap: small, medium or large, UNIT_GLOW_*. Drawing only. */
     uint8_t lightmap;
     /* nimbus: its cast plays the side's nimbus sheet round the caster
@@ -342,6 +345,7 @@ typedef struct Projectile {
     uint8_t  visual_kind;         /* UNIT_PROJECTILE_VIS_* */
     uint8_t  friendly_fire;       /* ground shot: damage ALL teams */
     uint8_t  mind_control;        /* copied from the firing weapon */
+    uint8_t  death_cause;         /* copied from the firing weapon */
     int32_t  dest_x, dest_y;      /* detonation point when target < 0 */
     char     hit_sound_class[24]; /* copied from the firing weapon */
     char     hit_sound[24];
@@ -493,6 +497,34 @@ typedef struct ProjectileEffect {
     uint16_t sheet_ticks;
 } ProjectileEffect;
 
+/* Blood on the ground: where a speck came down, in its colour. Seen
+ * only, so it is in no save and no hash. */
+typedef struct UnitStain {
+    int32_t  world_x, world_y, height;
+    uint32_t argb;      /* 0 for a slot never used */
+} UnitStain;
+
+/* Every stain there is room for, live or not, how many, and the slot
+ * the next one takes, which holds the oldest. out_next may be NULL. */
+const UnitStain *Units_GetStains(int *out_count, int *out_next);
+/* Whether the screen draws a stain: on any ground once seen, in sight
+ * or under the fog. */
+int Units_StainShows(const struct GameWorld *world, const UnitStain *s);
+
+/* A speck of blood in the air, from a thrown piece, in world px and px
+ * a tick. Seen only, so it is in no save and no hash. */
+typedef struct UnitGibSpeck {
+    uint8_t  alive;
+    uint32_t argb;
+    float    x, y, h;
+    float    vx, vy, vh;
+} UnitGibSpeck;
+
+/* Every such speck there is room for, live or not, and how many. */
+const UnitGibSpeck *Units_GetGibSpecks(int *out_count);
+/* "160 35 0" as an RGB triple. 0 when the text holds no three numbers. */
+int Units_ParseBloodColor(const char *text, uint8_t rgb[3]);
+
 /* The light flash sizes, as a weapon's `lightmap` names them. */
 enum { UNIT_GLOW_NONE = 0, UNIT_GLOW_SMALL, UNIT_GLOW_MEDIUM, UNIT_GLOW_LARGE };
 
@@ -548,6 +580,10 @@ typedef struct UnitDef {
     char     damage_category[32];              /* damagecategory lookup key */
     char     soundclass[32];                   /* voice class, unit_default when absent (legacy:162820) */
     char     bodytype[16];                     /* hit sound material, "default" when absent (legacy:163138) */
+    /* bloodcolor1..3 of the unit file as RGB, and whether it names any.
+     * A unit with none whose script answers QueryBlood bleeds red. */
+    uint8_t  has_blood;
+    uint8_t  blood_rgb[3][3];
     float    mogrium_bounty;                   /* mana granted to the killer (def+0x222) */
     int      unitnumber;
     float    buildtime;
@@ -936,6 +972,13 @@ typedef struct UnitWeaponState {
 #define UNIT_ALIVE_DYING       2
 #define UNIT_ALIVE_TRANSPORTED 3
 
+/* The death type Killed and Dying hear. A fire kill leaves a burning
+ * body and an explosion kill throws every piece and leaves none, as the
+ * original shows (legacy:227088-227181). Anything else is the default. */
+#define UNIT_DEATH_CAUSE_DEFAULT   0
+#define UNIT_DEATH_CAUSE_FIRE      2
+#define UNIT_DEATH_CAUSE_EXPLOSION 3
+
 /* Whiteout death length. The original subtracts 0.03 from a fade that
  * starts at 1.0 once per 30 Hz tick and destroys the unit at zero
  * (legacy:236366-236372), which is 34 ticks. Our simulation runs at
@@ -982,10 +1025,12 @@ typedef struct UnitMoveLeg {
 #define UNIT_LEG_SPECIAL      12   /* the special weapon at target, or x, y */
 /* A sweep over a box centred on x, y, heading its half size in cells,
  * across << 8 | down. target is UNIT_LEG_AREA_LAST | the cell of the last
- * thing it went for, x << 12 | y, or 0. */
+ * thing it went for, x << 12 | y, or 0. UNIT_LEG_AREA_SEA marks a body
+ * in the sea, which can share its cell with what is placed there. */
 #define UNIT_LEG_SWEEP_AREA   13
 #define UNIT_LEG_KINDS        14
 #define UNIT_LEG_AREA_LAST    0x80000000u
+#define UNIT_LEG_AREA_SEA     0x40000000u
 /* A pickup, as Units_OrdersOf reports one. Pickups keep a queue of their
  * own, so no leg holds one. */
 #define UNIT_LEG_LOAD         14
@@ -1093,6 +1138,9 @@ typedef struct Unit {
      * feature. */
     int16_t    reclaim_tile_x, reclaim_tile_y;
     float      reclaim_accum;   /* fractional feature HP removed */
+    /* When that feature is a body in the sea, the stable id of the unit
+     * that left it (MapFeature.sea_from), else 0. Also a raise's. */
+    uint32_t   reclaim_sea;
     /* What the death script asked to leave behind, read back from
      * Killed's out-param the moment the unit dies: 0 nothing, 1 the
      * def's corpse, 2 the wreck that corpse decays to (legacy:227142,
@@ -1703,6 +1751,19 @@ void              Units_DebugBumpVelocity(int32_t delta);
  * Units_TickEngines. */
 int               Units_DebugKillFirst(void);
 int               Units_DebugKillHandle(int handle);
+/* Run a script's EXPLODE of model piece `piece` with type word `how`
+ * for the unit. For tests. */
+void              Units_DebugExplode(int handle, int piece, int32_t how);
+/* How many thrown pieces are in the air, and the first one's height and x. */
+int               Units_DebugThrownPieces(int *out_height, int *out_x);
+/* How many bodies lie unplaced in the sea, and the first one's ticks
+ * going down. */
+int               Units_DebugSinkingBodies(int *out_age);
+/* The drawn heights and alphas of up to `most` of them, in list order.
+ * out_alpha may be NULL. */
+int               Units_DebugSinkingHeights(int *out_height, int *out_alpha, int most);
+/* Test hook: the same death by a blow of a weapon of this damagetype. */
+int               Units_DebugKillHandleBy(int handle, const char *damage_type);
 /* Test hook: take a unit out at once, as elimination does, script or
  * no script. */
 int               Units_DebugRemove(int handle);
@@ -2284,6 +2345,9 @@ int               Units_SelfDestructing(int handle);
 /* The self destruct goes off now, as a mission's `d` order has it.
  * Returns the handle, or -1 when there is no live finished unit there. */
 int               Units_SelfDestructNow(int handle);
+/* The death type a kill by a weapon of this damagetype passes to the
+ * unit's Killed and Dying: UNIT_DEATH_CAUSE_*. */
+int               Units_DeathCauseOf(const char *damage_type);
 /* The cloak order, on or off, for a unit that can cloak. Returns 1 when
  * it was taken. */
 int               Units_OrderCloak(int handle, int on);

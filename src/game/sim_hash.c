@@ -141,6 +141,7 @@ static uint32_t hash_unit(uint32_t h, const Unit *u) {
     h = TAK_HashI32(h, u->reclaim_tile_x);
     h = TAK_HashI32(h, u->reclaim_tile_y);
     h = TAK_HashF32(h, u->reclaim_accum);
+    if (u->reclaim_sea) h = TAK_HashU32(h, u->reclaim_sea);
     h = TAK_HashI32(h, u->corpse_type);
     h = TAK_HashI32(h, u->raise_mode);
     h = TAK_HashI32(h, u->raise_left);
@@ -438,6 +439,8 @@ static uint32_t hash_projectiles(uint32_t h) {
             h = TAK_HashI32(h, 0x400);
             h = TAK_HashI32(h, p[i].turn_rate);
         }
+        /* Whether a kill by it leaves a body. */
+        if (p[i].death_cause) h = TAK_HashI32(h, 0x300 | p[i].death_cause);
         h = TAK_HashI32(h, p[i].dest_x);
         h = TAK_HashI32(h, p[i].dest_y);
         h = TAK_HashI32(h, p[i].is_beam);
@@ -535,6 +538,11 @@ static uint32_t hash_features(uint32_t h, const GameWorld *w) {
         if (f->rubble) h = TAK_HashI32(h, 0x400);
         if (f->sparks) h = TAK_HashI32(h, 0x800 | f->sparks);
         if (f->swept) h = TAK_HashI32(h, 0x1000 | f->swept);
+        if (f->unplaced) {
+            h = TAK_HashI32(h, 0x2000 | f->sea_age);
+            h = TAK_HashI32(h, f->sea_lift);
+            h = TAK_HashU32(h, f->sea_from);
+        }
     }
     /* The wind and the frames the scenery keeps, where a map blows or
      * a feature has been set to work. */

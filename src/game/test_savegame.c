@@ -518,6 +518,11 @@ static int setup(const char *map_name) {
         g_world->features[i].sink_ticks = (int16_t)(i * 7);
         g_world->features[i].facing = (uint8_t)(i & 3);  /* a turned wreck */
     }
+    /* The last went down in the sea and is part way to the ground. */
+    g_world->features[FIX_FEAT - 1].unplaced = 1;
+    g_world->features[FIX_FEAT - 1].sea_age = 37;
+    g_world->features[FIX_FEAT - 1].sea_lift = 123456;
+    g_world->features[FIX_FEAT - 1].sea_from = 4242;
 
     /* Fog is history: two seats, each with its own explored ground. */
     g_world->fog_cell_px = 32;
@@ -667,6 +672,7 @@ static int setup(const char *map_name) {
         u->reclaim_tile_x = -1;
         u->reclaim_tile_y = -1;
         u->reclaim_accum = 0.125f * (float)i;
+        u->reclaim_sea = (uint32_t)(i & 1) * 4242u;
         u->carried_by = -1;
         u->xfer_cargo = -1;
         u->mana = 25.0f + (float)i;
@@ -871,6 +877,7 @@ static int setup(const char *map_name) {
         p->visual_kind = UNIT_PROJECTILE_VIS_ARROW;
         p->friendly_fire = (uint8_t)(i & 1);
         p->mind_control = (uint8_t)((i + 1) & 1);
+        p->death_cause = (uint8_t)(i == 0 ? UNIT_DEATH_CAUSE_EXPLOSION : UNIT_DEATH_CAUSE_FIRE);
         p->path_flags = (uint8_t)(UNIT_PROJ_PATH_TESTED | (i & 7));
         p->dest_x = 3400;
         p->dest_y = 3500;
@@ -1673,6 +1680,9 @@ TEST(handles_still_point_at_the_same_units) {
     ASSERT_EQ_INT(0, (int)g_projectiles[1].alive);
     ASSERT_EQ_INT(2, g_projectiles[0].shooter);
     ASSERT_EQ_STR("ARMOURED", g_projectiles[0].damage_scales[0].category);
+    /* And whether a kill by it leaves a body. */
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_EXPLOSION, (int)g_projectiles[0].death_cause);
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_FIRE, (int)g_projectiles[2].death_cause);
 }
 
 /* A wandering shot comes back part way through its run, its art by
@@ -1857,8 +1867,9 @@ static uint32_t rec_u32(const uint8_t *r, int at) {
  * unit's weapon took at 1065, version 21 what each weapon of a unit
  * that fires them all took at 1069, version 22 the legs past sixteen
  * at 1081 with their bits without end at 1465, and version 23 the
- * heading each weapon's aim was asked for at 1467, and version 24 a
- * flyer's course and floor at 1473. */
+ * heading each weapon's aim was asked for at 1467, version 24 a
+ * flyer's course and floor at 1473, and build 118 the body in the sea a
+ * feature order holds at 1477. */
 TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     char err[TAK_SAVE_ERR_MAX] = { 0 };
     ASSERT_EQ_INT(0, setup(NULL));
@@ -1872,7 +1883,7 @@ TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     ASSERT_NOT_NULL(recs);
     ASSERT_EQ_INT(24, (int)version);
     ASSERT_EQ_INT(496 + 24 * 16 + 29 + 65 + 9 + 8 + 1 + 1 + 7 + 24 + 12 + 11 + 2 + 8 + 3 + 2 + 3 + 4 + 12 +
-                  24 * 16 + 2 + 6 + 4,
+                  24 * 16 + 2 + 6 + 4 + 4,
                   (int)stored);
     const uint8_t *r1 = recs + (size_t)1 * stored;
     /* The bowman's formation group at 487 and its second leg at 520. */
