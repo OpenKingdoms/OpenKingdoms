@@ -14358,6 +14358,17 @@ static int unit_patrol_gives_up_short(const GameWorld *w, const Unit *u,
            unit_patrol_leg_short(w, u, u->patrol_x, u->patrol_y, gx, gy);
 }
 
+/* For such a leg, how far on from where the unit stands its footprint meets
+ * the building: the leg is over within unit_patrol_short_px. Else below 0. */
+static int32_t unit_patrol_shut_px(const GameWorld *w, const Unit *u,
+                                   int32_t gx, int32_t gy) {
+    if (!unit_patrol_gives_up_short(w, u, gx, gy)) return -1;
+    return unit_way_built_px(w, u, u->world_x, u->world_y, gx, gy,
+                             unit_dist_px(u->world_x, u->world_y, gx, gy),
+                             def_hull(u->def_idx) ? UNIT_PATROL_LOOK_PX
+                                                  : 2 * UNIT_PATROL_TOUCH_PX);
+}
+
 static void unit_replan_path(Unit *u, const UnitDef *def,
                              const GameWorld *w,
                              int32_t gx, int32_t gy) {
@@ -15539,12 +15550,8 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     if (ring > 0.0f && (float)gd2 <= ring * ring) return 1;
     /* A leg to a patrol point that is built on ends short of what is built:
      * a walker's up against it, a ship's further off, as in the original. */
-    int32_t shut = -1;
+    int32_t shut = unit_patrol_shut_px(w, u, gx, gy);
     int ship = def_hull(u->def_idx) != NULL;
-    if (unit_patrol_gives_up_short(w, u, gx, gy))
-        shut = unit_way_built_px(w, u, u->world_x, u->world_y, gx, gy,
-                                 unit_dist_px(u->world_x, u->world_y, gx, gy),
-                                 ship ? UNIT_PATROL_LOOK_PX : 2 * UNIT_PATROL_TOUCH_PX);
     if (shut >= 0 && shut <= unit_patrol_short_px(u)) return 1;
     if (!ship) shut = -1;
     /* Whether a ship is leaving such a point, the one its leg began at. */
@@ -19728,12 +19735,14 @@ static void Units_TickCombat(void) {
                                     flyer_corner(u, u->cmd_x, u->cmd_y, &corner_next) >= 0.0f;
                     /* A walker or ship keeps its speed off a patrol point or
                      * where it gave one up, as in the original. */
+                    int32_t way_shut = unit_patrol_shut_px(World_Get(), u,
+                                                           u->cmd_x, u->cmd_y);
                     int way_on = !def->can_fly && unit_on_patrol_leg(u) &&
                                  !(u->route_flags & UNIT_ROUTE_BLOCKED) &&
                                  (unit_dist_px(u->world_x, u->world_y,
                                                u->cmd_x, u->cmd_y) < 8 ||
-                                  unit_patrol_gives_up_short(World_Get(), u,
-                                                             u->cmd_x, u->cmd_y));
+                                  (way_shut >= 0 &&
+                                   way_shut <= unit_patrol_short_px(u)));
                     if (!corner_on && !way_on) {
                         u->velocity = 0; u->cur_speed_ppt = 0.0f;
                     } else if (corner_on) {

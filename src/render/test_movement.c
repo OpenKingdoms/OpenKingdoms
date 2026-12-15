@@ -3777,6 +3777,40 @@ TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
     }
 }
 
+/* A patrol leg given up short at a building on its point keeps its speed, and
+ * one searched round another building first stops where its route ends. */
+TEST(a_searched_patrol_leg_to_a_built_point_stops_at_its_end) {
+    for (int k = 0; k < 4; k++) {
+        int before = k & 1;
+        ASSERT_NOT_NULL(mv_world());
+        UnitDef *t = (UnitDef *)Units_GetDef(MV_DEF_HUT);   /* test-only */
+        t->footprint_x = 5;
+        t->footprint_z = 5;
+        t->bmcode = 0;
+        ASSERT_EQ_INT(0, Units_DebugSetYardmap(MV_DEF_HUT, "ooooooooooooooooooooooooo"));
+        int32_t bx = 100 * 16, by = 94 * 16;
+        Units_MissionPlacePoint(MV_DEF_HUT, 0, &bx, &by);
+        ASSERT(Units_Spawn(MV_DEF_HUT, 1, 0, bx, by) >= 0);
+        if (before) ASSERT(Units_Spawn(MV_DEF_HUT, 1, 0, bx - 9 * 16, by) >= 0);
+        int h = Units_Spawn(k < 2 ? MV_DEF_WALKER : MV_DEF_HORSE, 1, 0, bx - 600, by);
+        ASSERT(h >= 0);
+        Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+        ASSERT(Units_OrderPatrol(h, bx + 16, by));
+        const Unit *u = mv_unit(h);
+        float speed = -1.0f;
+        for (int n = 0; n < 6000 && speed < 0.0f; n++) {
+            Units_TickEngines();
+            u = mv_unit(h);
+            if (u->cmd_x != bx + 16) speed = u->cur_speed_ppt;
+        }
+        printf("(%s%s: %.2f px a tick as the leg ends) ", k < 2 ? "walker" : "horseman",
+               before ? ", another building first" : "", (double)speed);
+        if (before) ASSERT(speed == 0.0f);
+        else ASSERT(speed > 0.0f);
+        mv_end();
+    }
+}
+
 /* The Dark Priest from units/tarpries.fbi, a flying builder, and a two
  * tile frame for it that takes 30 s. */
 enum { MV_PRIEST = MV_DEF_COUNT, MV_PRIEST_COUNT };
@@ -4793,6 +4827,7 @@ int main(int argc, char **argv) {
     RUN(a_patrolling_ship_rounds_its_points_and_keeps_off_a_tower_on_one);
     RUN(a_patrolling_walker_turns_back_at_a_building_on_its_point);
     RUN(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched);
+    RUN(a_searched_patrol_leg_to_a_built_point_stops_at_its_end);
     TEST_SUITE("State hash");
     RUN(a_repeated_run_hashes_the_same);
     RUN(a_cold_planner_hashes_the_same);
