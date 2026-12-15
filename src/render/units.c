@@ -17513,6 +17513,7 @@ static void patrol_next_leg(Unit *u) {
             u->legs[k - 1] = u->legs[k];
         back.x = u->patrol_x;
         back.y = u->patrol_y;
+        back.heading = 0;   /* a list's stop number went with the place */
         u->legs[run - 1] = back;
     }
     u->patrol_x = u->cmd_x;
