@@ -2845,7 +2845,9 @@ static int plan_query(const struct GameWorld *world,
         }
         int cx = cur % c.cw;
         int cy = cur / c.cw;
-        if (meet && cur != start) {
+        /* Under a walk out the unit's own cell is a place the walk
+         * reaches, as any other, and not where it stands. */
+        if (meet && (cur != start || c.allow_pinch)) {
             int64_t d2 = cell_d2(cx, cy, goal_x, goal_y);
             if (d2 < best_d2 || (d2 == best_d2 && cur < best)) {
                 best_d2 = d2;

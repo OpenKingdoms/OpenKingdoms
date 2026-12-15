@@ -1902,6 +1902,37 @@ static void test_a_meeting_ends_on_the_open_cell_nearest_its_point(void) {
     occ_world_free(&world);
 }
 
+/* A 2 by 2 unit that has to walk out, met at its own cell, which the walk
+ * out reaches. The route is that walk, onto the cell, and not none. */
+static void test_a_meeting_at_its_own_cell_walks_out_onto_it(void) {
+    TAK_PathCacheReset();
+    GameWorld world;
+    if (!strip_world(&world, 24, 16)) { EXPECT(0); return; }
+    strip_land(&world, 0, 0, 48, 32);
+    if (!strip_marks(&world)) { EXPECT(0); occ_world_free(&world); return; }
+    strip_shut(22, 24);
+    strip_shut(19, 25);
+    strip_shut(21, 27);
+    MoveClassDef mc;
+    strip_class(&mc, 2);
+    TAK_PathQuery q;
+    strip_query(&q, &mc, 1);
+    int32_t sx = 344, sy = 408, gx = 10 * 32 + 16, gy = 12 * 32 + 16;
+    q.meet_px = 200;
+    q.meet_x = gx;
+    q.meet_y = gy;
+    TAK_Path path;
+    int n = TAK_PathPlanQuery(&world, sx, sy, gx, gy, &q, &path);
+    EXPECT(n > 0);
+    if (n > 0) {
+        EXPECT(path.start_x == sx && path.start_y == sy);
+        EXPECT(path.x[n - 1] / 32 == 10 && path.y[n - 1] / 32 == 12);
+        EXPECT(strip_route_walkable(&world, &mc, sx, sy, &path, 0));
+    }
+    strip_marks_free();
+    occ_world_free(&world);
+}
+
 /* A walk out never crosses water: the mover never relaxes it. The unit
  * stands a tile into the sea beside a spit, with the far shore straight
  * across the bay and the only dry way round by the field. */
@@ -2120,6 +2151,7 @@ int main(void) {
     test_a_walk_out_keeps_its_turn();
     test_a_unit_in_a_door_leaves_the_short_way();
     test_a_meeting_ends_on_the_open_cell_nearest_its_point();
+    test_a_meeting_at_its_own_cell_walks_out_onto_it();
     test_a_walk_out_never_crosses_water();
     test_a_body_too_wide_for_a_pockets_way_out_has_no_route();
     test_a_pocket_beside_a_sealed_goal_still_walks_out();
