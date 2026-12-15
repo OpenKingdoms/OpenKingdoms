@@ -340,7 +340,7 @@ typedef struct Projectile {
     uint8_t  alive;
     uint8_t  player_id;
     uint8_t  visual_kind;         /* UNIT_PROJECTILE_VIS_* */
-    uint8_t  friendly_fire;       /* ground shot: damage ALL teams */
+    uint8_t  friendly_fire;       /* fired at the ground or by no unit */
     uint8_t  mind_control;        /* copied from the firing weapon */
     int32_t  dest_x, dest_y;      /* detonation point when target < 0 */
     char     hit_sound_class[24]; /* copied from the firing weapon */

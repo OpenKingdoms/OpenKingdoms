@@ -2696,8 +2696,8 @@ static void play_projectile_hit_sound(const Projectile *p, const Unit *victim) {
 }
 
 /* Alarm cues for the local player (legacy:15223-15234). A commander
- * of the viewer hit by another player raises AlarmMon, at most once in
- * fifteen seconds, on screen or off (legacy:221328-221340). Any other
+ * of the viewer hit by a unit, its own side's too, raises AlarmMon, at most
+ * once in fifteen seconds, on screen or off (legacy:221328-221340). Any other
  * unit raises the underattack_sound of its own side's sidedata while it
  * is off screen, at most once in that side's underattack_delay seconds
  * (legacy:221298-221325). Both timers run on the clock, as the
@@ -2711,7 +2711,6 @@ static void unit_alarm_on_damage(const Unit *victim, int shooter_handle);
 static void unit_alarm_on_damage_impl(const Unit *victim, int shooter_handle) {
     if (!victim || (int)victim->player_id != Units_LocalPlayer()) return;
     if (shooter_handle < 0 || shooter_handle >= g_unit_count) return;
-    if (g_units[shooter_handle].player_id == victim->player_id) return;
     const UnitDef *d = Units_GetDef(victim->def_idx);
     const uint64_t now = SDL_GetTicks64();
     if (d && d->commander) {
@@ -2877,6 +2876,28 @@ static void spell_strike(const Projectile *p, int victim_idx, int scale_pct) {
  * whole hit and the blast goes no further (legacy:245029). */
 #define BLAST_DIRECT_BELOW 17
 
+/* Relaxed Friendly Fire (D-024), the one reader of the enhancement. Off,
+ * as in the original, a blast spares only the unit that fired
+ * (legacy:245150) and what stops a shot takes it (legacy:245029-245031). */
+static int friends_spared_on(void) {
+    const GameWorld *w = World_Get();
+    return w && TAK_Rules_On(&w->cfg, TAK_ENH_FRIENDS_SPARED);
+}
+
+/* With it on, the blast of a shot aimed at a unit harms only enemies.
+ * One fired at the ground spares nobody under either rule. */
+static int shot_spares_friends(const Projectile *p) {
+    return !p->friendly_fire && friends_spared_on();
+}
+
+/* With it on, a unit that is no enemy takes nothing from the whole hit of
+ * a shot it stopped with no areaofeffect, however aimed. With any
+ * areaofeffect the blast's rule decides, whatever BLAST_DIRECT_BELOW says. */
+static int direct_hit_spares(const Projectile *p, const Unit *v) {
+    return friends_spared_on() && !unit_players_are_enemies(v->player_id, p->player_id) &&
+           (p->area_of_effect <= 0 || !p->friendly_fire);
+}
+
 static uint32_t unit_isqrt64(uint64_t v);
 static void unit_body_span(const Unit *v, int *base, int *bottom, int *top);
 
@@ -2918,12 +2939,13 @@ static void apply_projectile_area_damage(const Projectile *p) {
     if ((aoe >> 1) <= 0) return;
     /* A capture adds a unit. The splash reaches only those here now. */
     int standing = g_unit_count;
+    int spares = shot_spares_friends(p);
     for (int ui = 0; ui < standing; ui++) {
         Unit *victim = &g_units[ui];
         if (victim->alive != 1) continue;
         /* The firing unit is never in its own splash (legacy:245150). */
         if (ui == p->shooter) continue;
-        if (!p->friendly_fire &&
+        if (spares &&
             !unit_players_are_enemies(victim->player_id, p->player_id)) continue;
         int d = blast_unit_distance(victim, p->world_x, p->world_y, p->height);
         if (d >= (aoe >> 1)) continue;
@@ -3133,9 +3155,11 @@ static void projectile_detonate_at(Projectile *p, int idx) {
     if (p->area_of_effect > 0) {
         struck = projectile_struck_unit(p);
     } else {
+        /* No areaofeffect: a landing passes the shooter's own units by,
+         * as in the original. */
         for (int ui = 0; ui < g_unit_count; ui++) {
             Unit *v = &g_units[ui];
-            if (v->alive != 1 || ui == p->shooter) continue;
+            if (v->alive != 1 || ui == p->shooter || v->player_id == p->player_id) continue;
             int64_t vx = v->world_x - p->world_x;
             int64_t vy = v->world_y - p->world_y;
             if (vx * vx + vy * vy > (int64_t)24 * 24) continue;
@@ -3146,6 +3170,8 @@ static void projectile_detonate_at(Projectile *p, int idx) {
     projectile_impact_fx(p, struck >= 0 ? &g_units[struck] : NULL);
     if (p->area_of_effect >= BLAST_DIRECT_BELOW || struck < 0) {
         apply_projectile_area_damage(p);
+    } else if (direct_hit_spares(p, &g_units[struck])) {
+        /* A friend there takes nothing from no areaofeffect (D-024). */
     } else if (p->mind_control) {
         spell_strike(p, struck, 100);
     } else if (p->blast_flags & UNIT_BLAST_PARALYZER) {
@@ -3465,11 +3491,10 @@ static int shot_body_air(void *user, int32_t x, int32_t y, int h, int owner) {
     return -1;
 }
 
-/* A shot comes down on unit vi, its target or one in its way. A blast
- * when the weapon's areaofeffect is 17 or more, else that unit takes
- * the hit whether or not it was aimed at (legacy:245029-245031). A unit
- * of another player that is no enemy stops the shot and takes nothing
- * (D-024). Leaves the shot alive: the caller ends it. */
+/* A shot comes down on unit vi: a blast from an areaofeffect of 17, else
+ * vi takes the hit, aimed at or not (legacy:245029-245031). Relaxed
+ * Friendly Fire (D-024) may spare a friend, see direct_hit_spares. The
+ * caller ends the shot. */
 static void shot_strike_unit(Projectile *p, int idx, int vi) {
     Unit *v = &g_units[vi];
     projectile_impact_fx(p, v);
@@ -3478,12 +3503,12 @@ static void shot_strike_unit(Projectile *p, int idx, int vi) {
         blast_scenery(p, vi);
         return;
     }
-    int enemy = unit_players_are_enemies(v->player_id, p->player_id);
-    if (!p->friendly_fire && !enemy) return;
+    if (direct_hit_spares(p, v)) return;
     if (p->mind_control) {
-        /* A direct hit rolls at full strength and replaces the damage
-         * (legacy:245361). */
-        if (enemy) spell_strike(p, vi, 100);
+        /* A direct hit rolls in place of the damage (legacy:245361), on
+         * another player's unit (legacy:247769, 247865-247896,
+         * 247964-247996). */
+        spell_strike(p, vi, 100);
         return;
     }
     if (p->blast_flags & UNIT_BLAST_PARALYZER) {
@@ -16134,8 +16159,8 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
                                      target_handle, shooter_idx,
                                      u->player_id, u->team_color_idx);
         /* A beam that found no free slot draws nothing, but its ray
-         * still stops on the first thing in its way, and an enemy there
-         * takes the hit (D-024). */
+         * still stops on the first thing in its way, which takes the
+         * hit, an ally too unless Relaxed Friendly Fire is on (D-024). */
         if (bslot < 0) {
             int vi = target_handle;
             int32_t rx0, ry0, rx1, ry1;
@@ -16154,7 +16179,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
                           t->world_x, t->world_y, rx1, ry1);
             if (kind != TAK_SHOT_UNIT || vi < 0 || vi >= g_unit_count) return;
             Unit *v = &g_units[vi];
-            if (vi != target_handle &&
+            if (vi != target_handle && friends_spared_on() &&
                 !unit_players_are_enemies(u->player_id, v->player_id)) return;
             const UnitDef *td = Units_GetDef(v->def_idx);
             int dmg = weapon_damage_for_category(
@@ -16302,8 +16327,6 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
     wander_launch(shot, wp, u, tx, ty);
 }
 
-/* Ground shot: projectile flies to (cmd_x, cmd_y) with no unit target
- * — splash there damages everything (friendly fire, legacy). */
 /* A storm's drop falls this far, drifting from the east and south by these
  * px in 1000 of it, as a capture of the original's Fire Storm shows. */
 #define FX_RAIN_FALL_PX  1000
@@ -16568,6 +16591,8 @@ static void flame_particle(const Projectile *p, int idx) {
     e->flame_beam = (int16_t)(idx + 1);
 }
 
+/* A shot at the ground flies to (cmd_x, cmd_y) with no unit target. Its
+ * blast spares only the unit that fired, whatever the rules (D-024). */
 static void fire_ground_shot_now(Unit *u, int shooter_idx, int slot,
                                  const UnitWeapon *wp, int run_fire_script) {
     if (!u || !wp) return;

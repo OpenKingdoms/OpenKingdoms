@@ -985,18 +985,49 @@ TEST(the_shooters_own_wall_lets_its_arrow_through) {
     lf_end();
 }
 
-TEST(an_allied_wall_stops_the_arrow_and_takes_nothing) {
-    ASSERT_NOT_NULL(lf_world(0, 0));
-    int s = lf_spawn(LF_ARCHER, 1, LF_SX, LF_ROW);
-    int t = lf_spawn(LF_TARGET, 2, LF_TX, LF_ROW);
-    int wl = lf_spawn(LF_WALL, 3, 1008, LF_ROW);
-    ASSERT(s >= 0 && t >= 0 && wl >= 0);
-    LfShot r = lf_fire(s, t, 300);
-    ASSERT(r.fired);
-    ASSERT(r.x >= 976 && r.x <= 1024);
-    ASSERT_EQ_INT(1000, lf_unit(t)->health);
-    ASSERT_EQ_INT(500, lf_unit(wl)->health);
-    lf_end();
+/* An ally's wall stops the arrow and takes it, as in the original
+ * (legacy:245419, legacy:245029-245031). With friends spared it takes
+ * nothing from an arrow, which has no areaofeffect, however aimed. A shot
+ * with any areaofeffect spares it only when aimed at a foe (D-024). */
+TEST(an_allied_wall_stops_the_arrow_and_takes_it_unless_friends_are_spared) {
+    for (int spared = 0; spared < 2; spared++) {
+        GameWorld *w = lf_world(0, 0);
+        ASSERT_NOT_NULL(w);
+        TAK_Rules_Set(&w->cfg, TAK_ENH_FRIENDS_SPARED, spared);
+        int s = lf_spawn(LF_ARCHER, 1, LF_SX, LF_ROW);
+        int t = lf_spawn(LF_TARGET, 2, LF_TX, LF_ROW);
+        int wl = lf_spawn(LF_WALL, 3, 1008, LF_ROW);
+        int s2 = lf_spawn(LF_SPLASH, 1, LF_SX, LF_ROW + 200);
+        int wl2 = lf_spawn(LF_WALL, 3, 1008, LF_ROW + 200);
+        int s3 = lf_spawn(LF_SWIRL, 1, LF_SX, LF_ROW + 400);
+        int wl3 = lf_spawn(LF_WALL, 3, 1008, LF_ROW + 400);
+        int t3 = lf_spawn(LF_TARGET, 2, LF_TX, LF_ROW + 400);
+        ASSERT(s >= 0 && t >= 0 && wl >= 0 && s2 >= 0 && wl2 >= 0);
+        ASSERT(s3 >= 0 && wl3 >= 0 && t3 >= 0);
+        LfShot r = lf_fire(s, t, 300);
+        ASSERT(r.fired);
+        ASSERT(r.x >= 976 && r.x <= 1024);
+        ASSERT_EQ_INT(1000, lf_unit(t)->health);
+        ASSERT_EQ_INT(spared ? 500 : 460, lf_unit(wl)->health);
+        /* The Fire Swirl's areaofeffect of 10 deals a whole hit, but it is
+         * an areaofeffect all the same. */
+        ASSERT(lf_fire(s3, t3, 300).fired);
+        ASSERT_EQ_INT(spared ? 500 : 460, lf_unit(wl3)->health);
+        ASSERT(Units_DebugFireGround(s3, 0, LF_TX, LF_ROW + 400));
+        ASSERT(Units_DebugFireGround(s, 0, LF_TX, LF_ROW));
+        ASSERT(Units_DebugFireGround(s2, 0, LF_TX, LF_ROW + 200));
+        for (int i = 0; i < 300; i++) Units_TickEngines();
+        printf("(%s: wall %d after a ground arrow, wall %d after a ground blast, "
+               "wall %d after a ground swirl) ", spared ? "spared" : "classic",
+               (int)lf_unit(wl)->health, (int)lf_unit(wl2)->health,
+               (int)lf_unit(wl3)->health);
+        ASSERT_EQ_INT(spared ? 500 : 420, lf_unit(wl)->health);
+        ASSERT_EQ_INT(460, lf_unit(wl2)->health);
+        ASSERT_EQ_INT(spared ? 460 : 420, lf_unit(wl3)->health);
+        ASSERT_EQ_INT(1000, lf_unit(t)->health);
+        ASSERT_EQ_INT(1000, lf_unit(t3)->health);
+        lf_end();
+    }
 }
 
 TEST(a_bolt_and_a_fireball_through_an_enemy_wall_hit_the_wall) {
@@ -1288,8 +1319,8 @@ TEST(lightning_with_the_pool_full_still_meets_the_rock) {
 }
 
 /* With the pool full a beam still stops on the first thing in its way:
- * an enemy wall there takes the hit, and a rock there counts as a shot
- * stopped short. */
+ * an enemy wall there takes the hit, an ally there takes it unless friends
+ * are spared (D-024), and a rock there counts as a shot stopped short. */
 TEST(a_beam_with_the_pool_full_strikes_what_is_in_its_way) {
     GameWorld *w = lf_world(0, 0);
     ASSERT_NOT_NULL(w);
@@ -1300,8 +1331,12 @@ TEST(a_beam_with_the_pool_full_strikes_what_is_in_its_way) {
     int s2 = lf_spawn(LF_LIGHTNING, 1, LF_SX, LF_ROW + 200);
     int wall = lf_spawn(LF_WALL, 2, 1104, LF_ROW + 200);
     int t2 = lf_spawn(LF_TARGET, 2, LF_TX, LF_ROW + 200);
+    int s3 = lf_spawn(LF_LIGHTNING, 1, LF_SX, LF_ROW + 400);
+    int ally = lf_spawn(LF_TARGET, 3, 1104, LF_ROW + 400);
+    int t3 = lf_spawn(LF_TARGET, 2, LF_TX, LF_ROW + 400);
     int filler = lf_spawn(LF_ARCHER, 1, LF_SX, LF_ROW + 600);
     ASSERT(s >= 0 && t >= 0 && s2 >= 0 && wall >= 0 && t2 >= 0 && filler >= 0);
+    ASSERT(s3 >= 0 && ally >= 0 && t3 >= 0);
     for (int i = 0; i < 4; i++) Units_TickEngines();
     for (int i = 0; i < 5000; i++)
         Units_DebugFireGround(filler, 0, LF_SX + 300, LF_ROW + 600);
@@ -1313,6 +1348,12 @@ TEST(a_beam_with_the_pool_full_strikes_what_is_in_its_way) {
     ASSERT(Units_DebugFireAt(s2, 0, t2));
     ASSERT(lf_unit(wall)->health < 500);
     ASSERT_EQ_INT(1000, lf_unit(t2)->health);
+    for (int spared = 0; spared < 2; spared++) {
+        TAK_Rules_Set(&w->cfg, TAK_ENH_FRIENDS_SPARED, spared);
+        ASSERT(Units_DebugFireAt(s3, 0, t3));
+        ASSERT_EQ_INT(950, lf_unit(ally)->health);
+        ASSERT_EQ_INT(1000, lf_unit(t3)->health);
+    }
     Units_CommandAttackUnit(s, t);
     ASSERT_EQ_INT(t, lf_unit(s)->target);
     ASSERT(Units_DebugFireAt(s, 0, t));
@@ -1353,6 +1394,48 @@ TEST(a_remote_spell_behind_a_ridge_still_lands) {
 }
 
 /* ── blasts ────────────────────────────────────────────────────────── */
+
+/* A blast hurts every unit in its reach but the one that fired, whether
+ * the shot was aimed at a foe or at the ground, as in the original
+ * (legacy:245150). With friends spared, one aimed at a foe leaves the
+ * shooter's own unit and an ally's whole (D-024). */
+TEST(a_blast_hurts_friends_however_it_is_aimed_unless_friends_are_spared) {
+    for (int k = 0; k < 4; k++) {
+        int spared = k >> 1, ground = k & 1;
+        GameWorld *w = lf_world(0, 0);
+        ASSERT_NOT_NULL(w);
+        TAK_Rules_Set(&w->cfg, TAK_ENH_FRIENDS_SPARED, spared);
+        int s = lf_spawn(LF_SPLASH, 1, LF_SX, LF_ROW);
+        int foe = lf_spawn(LF_TARGET, 2, LF_TX, LF_ROW);
+        int own = lf_spawn(LF_TARGET, 1, LF_TX, LF_ROW + 12);
+        int ally = lf_spawn(LF_TARGET, 3, LF_TX + 8, LF_ROW);
+        /* A second shooter with its foe inside the blast's reach of it. */
+        int s2 = lf_spawn(LF_SPLASH, 1, LF_SX, LF_ROW + 400);
+        int foe2 = lf_spawn(LF_TARGET, 2, LF_SX + 16, LF_ROW + 400);
+        ASSERT(s >= 0 && foe >= 0 && own >= 0 && ally >= 0 && s2 >= 0 && foe2 >= 0);
+        for (int i = 0; i < 4; i++) Units_TickEngines();
+        if (ground) {
+            /* Aimed just past the foe, whose body stops it. */
+            ASSERT(Units_DebugFireGround(s, 0, LF_TX + 24, LF_ROW));
+            ASSERT(Units_DebugFireGround(s2, 0, LF_SX + 12, LF_ROW + 400));
+        } else {
+            ASSERT(Units_DebugFireAt(s, 0, foe));
+            ASSERT(Units_DebugFireAt(s2, 0, foe2));
+        }
+        for (int i = 0; i < 150; i++) Units_TickEngines();
+        printf("(%s at %s: foe %d, own %d, ally %d) ", spared ? "spared" : "classic",
+               ground ? "the ground" : "a foe", (int)lf_unit(foe)->health,
+               (int)lf_unit(own)->health, (int)lf_unit(ally)->health);
+        int friends = spared && !ground ? 1000 : 960;
+        ASSERT_EQ_INT(960, lf_unit(foe)->health);
+        ASSERT_EQ_INT(friends, lf_unit(own)->health);
+        ASSERT_EQ_INT(friends, lf_unit(ally)->health);
+        ASSERT_EQ_INT(960, lf_unit(foe2)->health);
+        ASSERT_EQ_INT(300, lf_unit(s)->health);
+        ASSERT_EQ_INT(300, lf_unit(s2)->health);
+        lf_end();
+    }
+}
 
 /* The original's falloff: half the areaofeffect, all of it at the
  * centre, edge + (1 - edge) * (d / r - 1)^2 out to the radius
@@ -1398,6 +1481,35 @@ TEST(a_small_blast_on_a_unit_hits_it_alone) {
     ASSERT_EQ_INT(960, lf_unit(t)->health);
     ASSERT_EQ_INT(1000, lf_unit(by)->health);
     lf_end();
+}
+
+/* A shot fired at the ground with no areaofeffect lands harmless on the
+ * shooter's own unit, as in the original. Any areaofeffect still hurts it. */
+TEST(a_landing_with_no_areaofeffect_spares_the_shooters_own) {
+    for (int spared = 0; spared < 2; spared++) {
+        GameWorld *w = lf_world(0, 0);
+        ASSERT_NOT_NULL(w);
+        TAK_Rules_Set(&w->cfg, TAK_ENH_FRIENDS_SPARED, spared);
+        int s = lf_spawn(LF_ARCHER, 1, LF_SX, LF_ROW);
+        int own = lf_spawn(LF_TARGET, 1, LF_TX, LF_ROW);
+        int s2 = lf_spawn(LF_SWIRL, 1, LF_SX, LF_ROW + 200);
+        int own2 = lf_spawn(LF_TARGET, 1, LF_TX, LF_ROW + 200);
+        /* Past an own unit at the aim, an ally takes the landing, unless
+         * friends are spared (D-024). */
+        int own3 = lf_spawn(LF_TARGET, 1, LF_TX, LF_ROW + 400);
+        int ally = lf_spawn(LF_TARGET, 3, LF_TX + 10, LF_ROW + 400);
+        ASSERT(s >= 0 && own >= 0 && s2 >= 0 && own2 >= 0 && own3 >= 0 && ally >= 0);
+        for (int i = 0; i < 4; i++) Units_TickEngines();
+        ASSERT(Units_DebugFireGround(s, 0, LF_TX, LF_ROW));
+        ASSERT(Units_DebugBlastAt(s2, 0, LF_TX + 2, LF_ROW + 200));
+        ASSERT(Units_DebugBlastAt(s, 0, LF_TX, LF_ROW + 400));
+        for (int i = 0; i < 300; i++) Units_TickEngines();
+        ASSERT_EQ_INT(1000, lf_unit(own)->health);
+        ASSERT(lf_unit(own2)->health < 1000);
+        ASSERT_EQ_INT(1000, lf_unit(own3)->health);
+        ASSERT_EQ_INT(spared ? 1000 : 960, lf_unit(ally)->health);
+        lf_end();
+    }
 }
 
 /* A splash shot that strikes its target bursts on the target's body, as
@@ -6700,7 +6812,7 @@ int main(int argc, char **argv) {
     TEST_SUITE("Shots through a wall");
     RUN(an_enemy_wall_takes_the_arrow);
     RUN(the_shooters_own_wall_lets_its_arrow_through);
-    RUN(an_allied_wall_stops_the_arrow_and_takes_nothing);
+    RUN(an_allied_wall_stops_the_arrow_and_takes_it_unless_friends_are_spared);
     RUN(a_bolt_and_a_fireball_through_an_enemy_wall_hit_the_wall);
     RUN(lightning_through_an_enemy_wall_strikes_the_wall);
     RUN(a_catapult_throws_over_a_wall);
@@ -6715,9 +6827,11 @@ int main(int argc, char **argv) {
     RUN(a_remote_spell_behind_a_ridge_still_lands);
     RUN(a_shot_at_the_shooters_feet_leaves_the_shooter_whole);
     TEST_SUITE("Blasts");
+    RUN(a_blast_hurts_friends_however_it_is_aimed_unless_friends_are_spared);
     RUN(a_blast_falls_off_like_the_originals);
     RUN(a_blast_reaches_half_its_area_to_the_side_of_a_unit);
     RUN(a_small_blast_on_a_unit_hits_it_alone);
+    RUN(a_landing_with_no_areaofeffect_spares_the_shooters_own);
     RUN(a_splash_shot_that_strikes_its_target_bursts_on_it);
     TEST_SUITE("Scenery");
     RUN(a_cannon_fells_a_tree_to_its_stump);

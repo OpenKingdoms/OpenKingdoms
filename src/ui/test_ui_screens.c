@@ -3071,7 +3071,8 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     ASSERT_EQ_STR("Enhanced", enh_kept);
     /* The room on Enhanced, remastered on 0x0080 and the others at 16 plus
      * their ids, takes 3D sight off. */
-    ASSERT_EQ_INT((int)(TAK_ROOMOPT_REMASTERED | (1u << 16) | (1u << 18)), (int)enh_room);
+    ASSERT_EQ_INT((int)(TAK_ROOMOPT_REMASTERED | (1u << 16) | (1u << 18) | (1u << 19)),
+                  (int)enh_room);
     ASSERT(ehost >= 0);
     ASSERT_EQ_INT(1, room_rules);
     ASSERT_EQ_INT(0, took_enh);
