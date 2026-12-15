@@ -115,8 +115,8 @@ typedef struct TAK_PathQuery {
     int meet_px;
     int32_t meet_x, meet_y;
     /* Hulls a ship's search keeps its centre off (M-012): no placement
-     * or straight line comes nearer than r to the line from a to b. The
-     * start, and a goal that is a unit, are never shut in by one. */
+     * comes nearer than r to the line from a to b, a leg between two may.
+     * The start, and a goal that is a unit, are never shut in by one. */
     int avoid_n;
     const struct TAK_PathAvoid *avoid;
 } TAK_PathQuery;
