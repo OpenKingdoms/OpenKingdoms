@@ -24,9 +24,10 @@ static const TAK_EnhInfo k_rows[] = {
       "blocks until swept",
       "Battlefield", TAK_ENH_SIM, "D-036", "src/game/features.c",
       TAK_IN_PRESET(TAK_PRESET_ENHANCED), TAK_ROOMOPT_REMASTERED },
-    { TAK_ENH_FRIENDS_SPARED, "battlefield.friends_spared", "Friends spared",
-      "A shot aimed at an enemy spares your own and allied units in its "
-      "blast, and an ally in its way, where the original hurts both",
+    { TAK_ENH_FRIENDS_SPARED, "battlefield.friends_spared", "Relaxed Friendly Fire",
+      "Instead of AoE attacks being able to hurt your or an ally's units all "
+      "the time, they will only hurt allied forces when ground fired. "
+      "Projectiles intercepted by allies also deal no damage to them.",
       "Battlefield", TAK_ENH_SIM, "D-024", "src/render/units.c",
       TAK_IN_PRESET(TAK_PRESET_ENHANCED), ROOM_BIT(TAK_ENH_FRIENDS_SPARED) },
     { TAK_ENH_WHOLE_MAP, "map.whole_area", "Whole map",

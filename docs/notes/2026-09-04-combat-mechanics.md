@@ -404,9 +404,9 @@ auras.
 A shot with an `areaofeffect` of 17 or more bursts where it stopped.
 One under 17 hits the unit that stopped it, target or not, and nothing
 else (legacy:245029-245031). An ally that stops a shot takes it like
-anyone else. The engine plays this in Classic. Its friends spared
-enhancement departs, see D-024. A shot that ends on a feature, the sea
-or the ground does the harm of its burst and nothing else.
+anyone else. The engine plays this in Classic. Its Relaxed Friendly
+Fire enhancement departs, see D-024. A shot that ends on a feature, the
+sea or the ground does the harm of its burst and nothing else.
 
 A burst reaches half the `areaofeffect` (legacy:245089). Each unit is
 measured from the burst to the nearest point of its model's box, the

@@ -7,7 +7,7 @@ deviation needs a recorded reason.
 Some deviations are enhancements: off by default, so the original's rule
 plays, and on when a player or a game built on the engine chooses them.
 [ENHANCEMENTS.md](ENHANCEMENTS.md) lists them with their keys and says how
-to add one. Today they are D-024 for friends spared, D-036 for the
+to add one. Today they are D-024 for Relaxed Friendly Fire, D-036 for the
 remastered battlefield, D-061 for true 3D sight and D-062 for the whole map.
 
 Format per entry, in a few lines. Measurements and history go in the
@@ -1476,29 +1476,30 @@ pull request, not here.
 - Citation: the original's move order names a single point for the whole
   selection (see D-018 on its per unit order lists).
 
-## D-024: Friends spared, an enhancement
+## D-024: Relaxed Friendly Fire, an enhancement
 
-- Change: with `battlefield.friends_spared` on, a shot aimed at a unit
-  harms only enemies. Its blast passes over the shooter's own and allied
-  units, and an ally that stops such a shot from a weapon with an
-  areaofeffect under 17 takes nothing, a mind control, stone or ice roll
-  included. A shot fired at a point on the ground hurts an ally that stops
-  it, and its blast spares only the firing unit, under both rules. A death
-  weapon's blast spares nobody. Off in Classic, on in the Enhanced preset.
+- Change: with `battlefield.friends_spared` on, shown as Relaxed Friendly
+  Fire, a unit of the shooter's own or an ally's takes nothing from a
+  shot with an areaofeffect under 17 that stops on it, however the shot
+  was aimed, a mind control, stone or ice roll included. The blast of a
+  shot aimed at a unit passes over them too. The blast of a shot fired at
+  a point on the ground spares only the firing unit under both rules, an
+  ally that stopped the shot included. A death weapon's blast spares
+  nobody. Off in Classic, on in the Enhanced preset.
 - Why: the original damages what stops a shot, ally or not, and its
   blast spares only the firing unit, however the shot was aimed. Off,
   the engine plays that. On, archers do not wound an ally's front line
-  and a mage's blast does not burn its own swordsmen. A shot is stopped
-  by a unit, building or wall of any player but the shooter's under both
-  rules.
+  and a mage's blast aimed at a foe does not burn its own swordsmen. A
+  shot is stopped by a unit, building or wall of any player but the
+  shooter's under both rules.
 - Citation: the cell test's owner check (legacy:245419), the struck
   unit's hit (legacy:245029-245031), the area pass (legacy:245150), the
   mind control hit (legacy:247769), the stone and ice hits
   (legacy:247865-247896, legacy:247964-247996).
   docs/notes/2026-09-04-combat-mechanics.md. `friends_spared_on` in
-  `src/render/units.c` is the only reader of the flag. The two cases
-  named for friends spared in `src/render/test_line_of_fire.c`, and the
-  sim probe's pinned pass with it on. The manual is silent.
+  `src/render/units.c` is the only reader of the flag. The cases in
+  `src/render/test_line_of_fire.c` that turn it on, and the sim probe's
+  pinned pass with it on. The manual is silent.
 
 ## D-025: A unit lets go of a target its shots cannot reach
 
