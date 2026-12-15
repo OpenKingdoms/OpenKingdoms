@@ -1723,7 +1723,8 @@ int               Units_DebugKillHandle(int handle);
 int               Units_DebugRemove(int handle);
 /* Set a standing unit down at (x, y) at once, for tests. */
 int               Units_DebugPlace(int handle, int32_t x, int32_t y);
-/* The cells one tick's route searches may open, for tests; 0 restores it. */
+/* For tests: no route search starts once a tick's searches have opened this
+ * many cells, though one started may pass it. 0 restores the default. */
 void              Units_DebugSetPathTickWork(int work);
 /* Whether (x, y) is inside the unit's selection quad as it stands. */
 int               Units_DebugQuadHolds(int handle, int32_t x, int32_t y);
