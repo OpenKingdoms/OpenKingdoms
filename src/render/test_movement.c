@@ -3821,8 +3821,10 @@ TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
             ASSERT(end >= 0);
             ASSERT_EQ_INT(1, turned);
             if (east) {
-                /* Given up on the straight way, short of the east face. */
-                ASSERT(ex > 40 && ey >= -8 && ey <= 8);
+                /* Given up on the straight way, off the east face by the footprint's
+                 * half and 72 px for a ship or 8 for a walker, within a tile. */
+                ASSERT(ex > 40 && ex <= (ship ? 40 + 32 + 72 : 40 + 16 + 8) + 16);
+                ASSERT(ey >= -8 && ey <= 8);
             } else {
                 ASSERT(end < (int64_t)(px - near) * (px - near));
             }
@@ -3859,7 +3861,9 @@ TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
     printf("(ship head on at three in a row: leg ends at (%d,%d) from the point) ",
            u->world_x - bx, u->world_y - by);
     ASSERT_EQ_INT(1, turned);
-    ASSERT(end >= 100 * 100 && u->world_x - bx >= -8 && u->world_x - bx <= 8);
+    /* Off the row's 16 px half by the footprint's 32 and 72 px, within a tile. */
+    ASSERT(end >= 100 * 100 && end <= (16 + 32 + 72 + 16) * (16 + 32 + 72 + 16));
+    ASSERT(u->world_x - bx >= -8 && u->world_x - bx <= 8);
     mv_end();
 }
 
