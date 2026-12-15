@@ -1658,11 +1658,13 @@ TEST(a_shipyard_tests_its_pad_with_the_rolled_hull) {
         for (; t < 6000 && mv_unit(yard)->build_target < 0; t++) Units_TickEngines();
         int f = mv_unit(yard)->build_target;
         ASSERT(f >= 0 && f != moored);
+        double rolled = (mv_unit(f)->heading - 3.14159265f) * (65536.0f / 6.2831853f);
         printf("(seed %u: begun after %d ticks, rolled %.0f, overlap %.1f px) ", seed, t,
-               (double)((mv_unit(f)->heading - 3.14159265f) * (65536.0f / 6.2831853f)),
-               (double)Units_DebugHullOverlap(f, moored));
+               rolled, (double)Units_DebugHullOverlap(f, moored));
         ASSERT_EQ_INT(yx + 60, mv_unit(moored)->world_x);
         ASSERT(Units_DebugHullOverlap(f, moored) == 0.0f);
+        /* Each seed's accepted roll is off straight, so the frame must carry it. */
+        ASSERT(fabs(rolled) >= 1.0 && fabs(rolled) <= 16385.0);
         if (t > 0) waited = 1;
         mv_end();
     }
