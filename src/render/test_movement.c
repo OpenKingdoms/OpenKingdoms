@@ -3311,30 +3311,44 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
         }
         ASSERT_EQ_INT(0, MissionOrders_Running(h));
         ASSERT_EQ_INT(1, MissionOrders_Holds(h));
-        /* The route is its points and then the place it began. */
-        int stop = 0, round_ticks = 0, kept = 1;
+        /* The route is its points and then the place it began, each place the
+         * unit makes for in turn, equal points in a row as one. */
+        int32_t ex[5], ey[5];
+        int en = 0;
+        for (int i = 0; i <= n; i++) {
+            int32_t x = i < n ? run[k].x[i] : 800, y = i < n ? run[k].y[i] : 1504;
+            int nx = i + 1 <= n ? i + 1 : 0;
+            if (x != (nx < n ? run[k].x[nx] : 800) || y != (nx < n ? run[k].y[nx] : 1504)) {
+                ex[en] = x;
+                ey[en++] = y;
+            }
+        }
+        int32_t gx = u->cmd_x, gy = u->cmd_y;
+        int seen = 1, order = gx == ex[0] && gy == ey[0], round_ticks = 0, kept = 1;
         int64_t worst = 0, at = INT64_MAX;
-        for (int t = 0; t < 9000 && stop < 2 * (n + 1); t++) {
+        for (int t = 0; t < 9000 && seen <= 2 * en; t++) {
             MissionScript_Tick();
             Units_TickEngines();
             u = mv_unit(h);
-            int i = stop % (n + 1);
-            int32_t gx = i < n ? run[k].x[i] : 800, gy = i < n ? run[k].y[i] : 1504;
             int64_t d2 = mv_dist2(u, gx, gy);
             if (d2 < at) at = d2;
-            /* On to the next stop when the unit makes for another place. */
             if (u->cmd_x != gx || u->cmd_y != gy) {
-                if ((run[k].hut < 0 || (i != run[k].hut && i != run[k].hut + 1)) &&
-                    at > worst) worst = at;
+                int on_hut = run[k].hut >= 0 && gx == run[k].x[run[k].hut] &&
+                             gy == run[k].y[run[k].hut];
+                if (!on_hut && at > worst) worst = at;
                 at = INT64_MAX;
-                stop++;
+                gx = u->cmd_x;
+                gy = u->cmd_y;
+                if (gx != ex[seen % en] || gy != ey[seen % en]) order = 0;
+                seen++;
                 round_ticks = t + 1;
             }
             if (u->cmd_kind != UNIT_CMD_PATROL || u->leg_count != n - 1) kept = 0;
         }
-        printf("(%d points: %d stops in %d ticks, worst %.0f px off one) ", n, stop,
+        printf("(%d points: %d places in %d ticks, worst %.0f px off one) ", n, seen,
                round_ticks, sqrt((double)worst));
-        ASSERT_EQ_INT(2 * (n + 1), stop);
+        ASSERT_EQ_INT(2 * en + 1, seen);
+        ASSERT_EQ_INT(1, order);
         ASSERT(worst <= 12 * 12);
         ASSERT_EQ_INT(1, kept);
         MissionScript_End();
