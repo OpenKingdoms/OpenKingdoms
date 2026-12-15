@@ -1925,9 +1925,8 @@ TEST(a_fast_ship_goes_by_a_slow_one_ahead) {
     mv_end();
 }
 
-/* A channel 11 cells (176 px) wide between cell columns x0 and x0 + 40,
- * room by the cells either side of a Galley standing across it, none
- * round its hull, and an Iron Clad west of it facing east. */
+/* An 11 cell channel from column x0 to x0 + 40, a Galley across it with room
+ * by the cells and none round its hull, and an Iron Clad west of it. */
 #define MV_CHANNEL_END ((80 + 2) * 16)
 static GameWorld *mv_channel_at(int x0) {
     GameWorld *w = mv_sea();
@@ -1958,9 +1957,8 @@ static int mv_channel_galley_at(int *s, int *m, int x0) {
 
 static int mv_channel_galley(int *s, int *m) { return mv_channel_galley_at(s, m, 40); }
 
-/* With no way round a ship that stands across a strait, a ship held on
- * its hull goes through by the cells alone, the original's rule, after
- * the engine's own 4 s. */
+/* With no way round a ship across a strait, a ship held on its hull goes
+ * through by the cells alone, the original's rule, after the engine's 4 s. */
 TEST(a_ship_held_with_no_way_round_goes_through) {
     int s, m;
     ASSERT(mv_channel_galley(&s, &m));
@@ -1990,9 +1988,8 @@ TEST(a_ship_held_before_a_wide_sea_goes_through) {
     mv_end();
 }
 
-/* The same with no work left for the cells' way on the tick the search
- * round the hulls stops at its cap, the held ship's second: the part it
- * found is walked, the rest asked for again, and the order goes on. */
+/* The same with no work left for the cells' way when the hull search caps:
+ * its part is walked, the rest asked for next tick, and the order goes on. */
 TEST(a_ship_whose_tick_ran_out_of_searches_still_goes_through) {
     int s, m;
     g_mv_tiles = 384;
