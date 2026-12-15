@@ -4221,6 +4221,27 @@ TEST(an_order_on_a_body_in_the_sea_leaves_what_stands_on_its_cell) {
     oq_end();
 }
 
+/* A dragged sweep over two bodies in the sea on one cell clears both:
+ * each is known by the unit that left it, not by the cell. */
+TEST(an_area_sweep_clears_every_body_in_the_sea_on_a_cell) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    oq_sweep_defs(0);
+    const int tx = 60, tz = 60;
+    const int32_t cx = tx * 16 + 8, cy = tz * 16 + 8;
+    oq_sea_pocket(w, tx, tz);
+    const int before = w->feature_count;
+    ASSERT(Features_AddUnplaced(w, OQ_BODY, tx, tz, cx, cy, 0, 0, 0, 0, 11) >= 0);
+    ASSERT(Features_AddUnplaced(w, OQ_BODY, tx, tz, cx, cy, 0, 0, 0, 0, 12) >= 0);
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, cx + 96, cy);
+    ASSERT(b >= 0);
+    ASSERT(oq_command(TAK_CMD_RECLAIM_FEATURE, b, cx, cy, -1, (2 << 8) | 2,
+                      TAK_CMD_ARG_AREA) > 0);
+    for (int t = 0; t < 3000 && w->feature_count > before; t++) oq_ticks(1);
+    ASSERT_EQ_INT(before, w->feature_count);
+    oq_end();
+}
+
 /* A body for a thrown piece: a torso with one face and a point with
  * none. Allocated, so the def frees it as it frees a bake. */
 static int oq_gib_body(int def) {
@@ -4523,6 +4544,7 @@ int main(int argc, char **argv) {
     RUN(a_shot_carries_its_weapons_death_type_to_the_kill);
     RUN(a_body_in_the_sea_is_swept_and_blocks_nothing);
     RUN(an_order_on_a_body_in_the_sea_leaves_what_stands_on_its_cell);
+    RUN(an_area_sweep_clears_every_body_in_the_sea_on_a_cell);
     RUN(a_thrown_piece_falls_to_the_ground_and_its_blood_stains_it);
     RUN(a_death_out_of_sight_still_stains);
     TEST_REPORT();

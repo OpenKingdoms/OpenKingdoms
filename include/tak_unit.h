@@ -1027,8 +1027,9 @@ typedef struct UnitMoveLeg {
 #define UNIT_LEG_SPECIAL      12   /* the special weapon at target, or x, y */
 /* A sweep over a box centred on x, y, heading its half size in cells,
  * across << 8 | down. target is UNIT_LEG_AREA_LAST | the cell of the last
- * thing it went for, x << 12 | y, or 0. UNIT_LEG_AREA_SEA marks a body
- * in the sea, which can share its cell with what is placed there. */
+ * thing it went for, x << 12 | y, or 0. For a body in the sea, which can
+ * share its cell, it is UNIT_LEG_AREA_SEA | the low 30 bits of the stable
+ * id of the unit that left it. */
 #define UNIT_LEG_SWEEP_AREA   13
 #define UNIT_LEG_KINDS        14
 #define UNIT_LEG_AREA_LAST    0x80000000u

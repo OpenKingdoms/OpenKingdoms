@@ -5560,6 +5560,8 @@ static int leg_takeable(const Unit *u, const UnitMoveLeg *leg) {
  * head of the queue behind it. It ends when nothing is left, or when the
  * nearest is the one it went for last and could not clear
  * (legacy:12880-12927, legacy:220463-220540). */
+static int sweep_take_feature(int h, int fi);
+
 static int sweep_area_take(int h, const UnitMoveLeg *leg) {
     Unit *u = &g_units[h];
     const UnitDef *d = Units_GetDef(u->def_idx);
@@ -5571,7 +5573,6 @@ static int sweep_area_take(int h, const UnitMoveLeg *leg) {
     int animate = (d->cap_flags & UNIT_CAP_ANIMATE) && d->animate_type[0];
     int best = -1;
     int64_t best_d2 = 0;
-    int32_t bx = 0, by = 0;
     for (int i = 0; i < w->feature_count; i++) {
         const struct MapFeature *mf = &w->features[i];
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
@@ -5593,16 +5594,17 @@ static int sweep_area_take(int h, const UnitMoveLeg *leg) {
         if (best < 0 || dx * dx + dy * dy < best_d2) {
             best = i;
             best_d2 = dx * dx + dy * dy;
-            bx = cx;
-            by = cy;
         }
     }
     if (best < 0) return 0;
-    uint32_t last = UNIT_LEG_AREA_LAST | (w->features[best].unplaced ? UNIT_LEG_AREA_SEA : 0u) |
-                    ((uint32_t)w->features[best].tile_x << 12) |
-                    (uint32_t)w->features[best].tile_z;
+    /* Bodies in the sea share cells, so one is known by the unit that
+     * left it. */
+    const struct MapFeature *bf = &w->features[best];
+    uint32_t last = UNIT_LEG_AREA_LAST |
+                    (bf->unplaced ? UNIT_LEG_AREA_SEA | (bf->sea_from & 0x3fffffffu)
+                                  : ((uint32_t)bf->tile_x << 12) | (uint32_t)bf->tile_z);
     if (leg->target == last) return 0;
-    if (!Units_OrderReclaimFeature(h, bx, by, -1)) return 0;
+    if (!sweep_take_feature(h, best)) return 0;
     if (u->leg_count < UNIT_MOVE_LEGS_MAX) {
         memmove(&u->legs[1], &u->legs[0], sizeof u->legs[0] * u->leg_count);
         u->legs[0] = *leg;
@@ -6752,6 +6754,30 @@ static int sweep_raise_target(const GameWorld *w, const UnitDef *d,
     }
     *out_mode = 0;
     return -1;
+}
+
+static void issue_feature_order(Unit *u, const GameWorld *w, int fi,
+                                int cmd, int mode);
+
+/* An area sweep's order on the feature it picked, which may share its
+ * spot with another: a raise first, as a click gives, then the sweep. */
+static int sweep_take_feature(int h, int fi) {
+    GameWorld *w = World_Get();
+    Unit *u = order_unit(h);
+    if (!w || !u || fi < 0 || fi >= w->feature_count) return 0;
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    const FeatureDef *fd = Features_GetByIndex(w->features[fi].global_idx);
+    if (!d || !fd || !(d->cap_flags & UNIT_CAP_RECLAIM) || d->max_velocity <= 0.0f)
+        return 0;
+    if ((d->cap_flags & UNIT_CAP_RESURRECT) && fd->resurrectable)
+        issue_feature_order(u, w, fi, UNIT_CMD_RESURRECT, 0);
+    else if ((d->cap_flags & UNIT_CAP_ANIMATE) && d->animate_type[0] && fd->animatable)
+        issue_feature_order(u, w, fi, UNIT_CMD_RESURRECT, 1);
+    else if (fd->reclaimable)
+        issue_feature_order(u, w, fi, UNIT_CMD_RECLAIM, 0);
+    else
+        return 0;
+    return 1;
 }
 
 static void issue_feature_order(Unit *u, const GameWorld *w, int fi,
