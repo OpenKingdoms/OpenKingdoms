@@ -116,6 +116,7 @@ static int g_mv_tiles = MV_TILES;
 static GameWorld *mv_world_with(int sea) {
     const int tiles = g_mv_tiles;
     g_mv_tiles = MV_TILES;
+    Units_DebugSetPathTickWork(0);
     BattleConfig cfg;
     BattleConfig_SetDefaults(&cfg);
     cfg.line_of_sight = 0;
@@ -1928,15 +1929,19 @@ TEST(a_fast_ship_goes_by_a_slow_one_ahead) {
  * room by the cells either side of a Galley standing across it, none
  * round its hull, and an Iron Clad west of it facing east. */
 #define MV_CHANNEL_END ((80 + 2) * 16)
-static int mv_channel_galley_at(int *s, int *m, int x0) {
+static GameWorld *mv_channel_at(int x0) {
     GameWorld *w = mv_sea();
-    if (!w) return 0;
+    if (!w) return NULL;
     const int c0 = 91, c1 = 101, x1 = x0 + 40;
     for (int ty = 0; ty < w->tnt.height_h; ty++)
         for (int tx = x0; tx <= x1; tx++)
             if (ty < c0 || ty > c1)
                 w->tnt.heightmap[(size_t)ty * w->tnt.height_w + tx] = 120;
     TAK_PathCacheReset();
+    return w;
+}
+
+static int mv_channel_ships(int *s, int *m, int x0) {
     *s = Units_Spawn(MV_DEF_GALLEY, 1, 0, (x0 + 20) * 16, 1544);
     *m = Units_Spawn(MV_DEF_IRONCLAD, 1, 0, (x0 - 20) * 16, 1544);
     if (*s < 0 || *m < 0) return 0;
@@ -1945,6 +1950,10 @@ static int mv_channel_galley_at(int *s, int *m, int x0) {
     ((Unit *)mv_unit(*s))->heading = 0.0f;
     ((Unit *)mv_unit(*m))->heading = 1.5707963f;
     return 1;
+}
+
+static int mv_channel_galley_at(int *s, int *m, int x0) {
+    return mv_channel_at(x0) && mv_channel_ships(s, m, x0);
 }
 
 static int mv_channel_galley(int *s, int *m) { return mv_channel_galley_at(s, m, 40); }
@@ -1978,6 +1987,32 @@ TEST(a_ship_held_before_a_wide_sea_goes_through) {
         Units_TickEngines();
     printf("(through after %d ticks) ", t);
     ASSERT(t < 1250);
+    mv_end();
+}
+
+/* The same with no work left for the cells' way on the tick the search
+ * round the hulls stops at its cap, the held ship's second: the part it
+ * found is walked, the rest asked for again, and the order goes on. */
+TEST(a_ship_whose_tick_ran_out_of_searches_still_goes_through) {
+    int s, m;
+    g_mv_tiles = 384;
+    ASSERT(mv_channel_galley_at(&s, &m, 100));
+    Units_DebugSetPathTickWork(4096);
+    Units_OrderMove(m, 180 * 16, 1544);
+    int t = 0, held = -1, end = -1;
+    for (; t < 3600 && mv_unit(m)->world_x <= (140 + 2) * 16; t++) {
+        Units_TickEngines();
+        const Unit *mu = mv_unit(m);
+        if (held < 0 && mu->hull_pin >= 2) {
+            held = t;
+            end = mu->path_len ? mu->path_x[mu->path_len - 1] : -1;
+            Units_DebugSetPathTickWork(0);
+        }
+    }
+    printf("(held on tick %d, its route then ends at x %d, through after %d "
+           "ticks) ", held, end, t);
+    ASSERT(t < 1250);
+    ASSERT(end >= 0 && end < 140 * 16);
     mv_end();
 }
 
@@ -5048,6 +5083,7 @@ int main(int argc, char **argv) {
     RUN(a_fast_ship_goes_by_a_slow_one_ahead);
     RUN(a_ship_held_with_no_way_round_goes_through);
     RUN(a_ship_held_before_a_wide_sea_goes_through);
+    RUN(a_ship_whose_tick_ran_out_of_searches_still_goes_through);
     RUN(a_held_ship_keeps_its_hold_through_orders_given_again);
     RUN(a_ship_put_aboard_lets_go_of_its_hold);
     RUN(a_ship_walking_back_to_its_post_keeps_its_hold);

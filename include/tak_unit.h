@@ -1723,6 +1723,8 @@ int               Units_DebugKillHandle(int handle);
 int               Units_DebugRemove(int handle);
 /* Set a standing unit down at (x, y) at once, for tests. */
 int               Units_DebugPlace(int handle, int32_t x, int32_t y);
+/* The cells one tick's route searches may open, for tests; 0 restores it. */
+void              Units_DebugSetPathTickWork(int work);
 /* Whether (x, y) is inside the unit's selection quad as it stands. */
 int               Units_DebugQuadHolds(int handle, int32_t x, int32_t y);
 /* Corpse model meshes currently baked and cached. */

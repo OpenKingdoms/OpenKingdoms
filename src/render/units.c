@@ -8564,6 +8564,7 @@ static int ship_spot_spoken_for(const ShipYardWay *yw, const UnitDef *d, int sel
  * them in one tick was a 35 ms tick. Counted, so every machine agrees. */
 #define UNIT_PATH_TICK_WORK (3 * 8192)
 static int g_path_work_this_tick;
+static int g_path_tick_work = UNIT_PATH_TICK_WORK;   /* tests narrow it */
 static int occ_step_blocked(const GameWorld *w, const Unit *u, int handle,
                             int32_t x, int32_t y);
 
@@ -8596,7 +8597,7 @@ static int unit_body_bad_mc(const GameWorld *w, const Unit *u,
 /* Whether ship u has a route to (x, y) it can take the first steps of. */
 static int ship_route_starts(const GameWorld *w, const Unit *u, const UnitDef *d,
                              int32_t x, int32_t y) {
-    if (g_path_work_this_tick >= UNIT_PATH_TICK_WORK) return 0;
+    if (g_path_work_this_tick >= g_path_tick_work) return 0;
     int self = (int)(u - g_units);
     TAK_PathQuery q;
     memset(&q, 0, sizeof(q));
@@ -14566,6 +14567,7 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
         q.meet_px = unit_dist_px(u->world_x, u->world_y, o->world_x,
                                  o->world_y) + UNIT_MEET_SLACK_PX;
     }
+    int again = 0;   /* a part kept, the rest asked for next tick */
     double plan_t0 = eng_now_ms();
     /* A group move reads its route off the group's shared field and
      * takes nothing from the search budget, so the whole group sets
@@ -14579,7 +14581,7 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
          * or holds — it must never beeline at the goal, or it walks
          * into the first cliff and grinds there. */
         if (g_path_budget_this_tick <= 0 ||
-            g_path_work_this_tick >= UNIT_PATH_TICK_WORK) {
+            g_path_work_this_tick >= g_path_tick_work) {
             u->path_pending = 1;
             if (u->path_wait < 255) u->path_wait++;
             return;
@@ -14590,13 +14592,15 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
         g_path_work_this_tick += TAK_PathLastWork();
         /* With no way round the hulls, or the part a capped search found,
          * take the way by the cells if it ends nearer, from the tick's
-         * budget like any search. With no route yet, try again next tick. */
+         * budget like any search. With no budget left, a part is walked
+         * and asked for again next tick, and with no route the unit waits. */
         int64_t short2 = n > 0 ? unit_route_end_d2(&path, n, gx, gy) : INT64_MAX;
         int cells_too = q.avoid_n > 0 &&
                         (n <= 0 || (TAK_PathLastCapped() && !q.meet_px));
         if (cells_too && (g_path_budget_this_tick <= 0 ||
-                          g_path_work_this_tick >= UNIT_PATH_TICK_WORK)) {
+                          g_path_work_this_tick >= g_path_tick_work)) {
             cells_too = 0;
+            again = 1;
             if (n <= 0) {
                 u->path_pending = 1;
                 u->path_replan_cd = 0;
@@ -14617,7 +14621,7 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
             }
         }
     }
-    u->path_pending = 0;
+    u->path_pending = (uint8_t)again;
     u->path_wait = 0;
     g_path_prof_ms += eng_now_ms() - plan_t0;
     u->path_goal_x = gx;
@@ -14802,6 +14806,9 @@ static NavAction unit_plan_tick(Unit *u, const UnitDef *def,
             u->path_replan_cd = (int16_t)(30 + (u->stable_id & 15));
             unit_replan_path(u, def, w, final_x, final_y);
         }
+    } else if (u->path_pending && u->path_len > 0) {
+        /* A part route walked while the tick had no budget for the rest. */
+        unit_replan_path(u, def, w, final_x, final_y);
     }
     /* ── The #60 watchdog ──────────────────────────────────────────
      * Route or no route, a live move order that has not closed any
@@ -14908,12 +14915,12 @@ static NavAction unit_plan_tick(Unit *u, const UnitDef *def,
 /* Where the order really ends. A goal on ground the planner had to
  * shift away from (a click on a building or a cliff) is served by the
  * route's last point, or the unit would press against the obstacle
- * for ever. */
+ * for ever. A route still to be asked for again ends nothing. */
 static void unit_effective_goal(const Unit *u, int32_t gx, int32_t gy,
                                 int32_t *ex, int32_t *ey) {
     *ex = gx;
     *ey = gy;
-    if (u->path_len == 0) return;
+    if (u->path_len == 0 || u->path_pending) return;
     int32_t lx = u->path_x[u->path_len - 1];
     int32_t ly = u->path_y[u->path_len - 1];
     int64_t dx = (int64_t)lx - gx;
@@ -27101,6 +27108,10 @@ int Units_DebugRemove(int handle) {
 int Units_DebugQuadHolds(int handle, int32_t x, int32_t y) {
     if (handle < 0 || handle >= g_unit_count) return 0;
     return unit_quad_holds(&g_units[handle], x, y);
+}
+
+void Units_DebugSetPathTickWork(int work) {
+    g_path_tick_work = work > 0 ? work : UNIT_PATH_TICK_WORK;
 }
 
 int Units_DebugPlace(int handle, int32_t x, int32_t y) {
