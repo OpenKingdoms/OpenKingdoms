@@ -408,7 +408,9 @@ int Features_InstanceInSight(const struct GameWorld *world, int idx) {
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
     /* A body in the sea shows on any ground the viewer has explored. */
     if (mf->unplaced)
-        return Fog_StateAt(world, mf->world_x, mf->world_y) != TAK_FOG_UNEXPLORED;
+        return Fog_StatePoint(world, Fog_Viewer(), mf->world_x, mf->world_y,
+                              Terrain_SampleHeight(world, mf->world_x, mf->world_y)) !=
+               TAK_FOG_UNEXPLORED;
     int fp_x, fp_z;
     Features_InstanceFootprint(world, idx, &fp_x, &fp_z);
     int32_t x0 = (int32_t)mf->tile_x * 16, z0 = (int32_t)mf->tile_z * 16;

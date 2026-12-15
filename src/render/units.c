@@ -24315,7 +24315,9 @@ static void submit_thrown_pieces(TAK_Platform *plat, const struct GameWorld *wor
             sy < world->cam_y - 128 || sy > world->cam_y + world->viewport_h + 64)
             continue;
         /* A piece from a death in the fog flies unseen. */
-        if (!Fog_ShowsAt(world, (int32_t)floorf(t->x), (int32_t)floorf(t->y))) continue;
+        if (!Fog_ShowsPoint(world, (int32_t)floorf(t->x), (int32_t)floorf(t->y),
+                            (int32_t)floorf(t->h)))
+            continue;
         const UnitDef *d = Units_GetDef(t->def_idx);
         const UnitMesh *m = d ? d->mesh_per_color[t->color_idx < 12 ? t->color_idx : 0] : NULL;
         for (int c = 0; d && !m && c < 12; c++) m = d->mesh_per_color[c];
@@ -26843,7 +26845,8 @@ static void render_gib_specks(const struct GameWorld *world, TAK_Platform *plat,
     for (int i = 0; i < UNIT_GIB_SPECKS_MAX; i++) {
         const UnitGibSpeck *s = &g_gib_specks[i];
         if (s->alive && (s->vy >= 0.0f) == (front != 0) &&
-            Fog_ShowsAt(world, (int32_t)floorf(s->x), (int32_t)floorf(s->y)))
+            Fog_ShowsPoint(world, (int32_t)floorf(s->x), (int32_t)floorf(s->y),
+                           (int32_t)floorf(s->h)))
             blood_point(world, r, (int32_t)floorf(s->x), (int32_t)floorf(s->y),
                         (int32_t)floorf(s->h), s->argb);
     }

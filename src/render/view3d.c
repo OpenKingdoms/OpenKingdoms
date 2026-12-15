@@ -1649,7 +1649,7 @@ static void draw_wakes(const GameWorld *world, const float planes[6][4]) {
         if (!g->alive) continue;
         float c[3] = { g->x, g->h, g->y };
         if (!Camera3D_SphereInFrustum(planes, c, V3_WAKE_PX) ||
-            !Fog_ShowsAt(world, (int32_t)g->x, (int32_t)g->y)) continue;
+            !Fog_ShowsPoint(world, (int32_t)g->x, (int32_t)g->y, (int32_t)g->h)) continue;
         wake_quad(&nv, &ni, c, rx, rz, 0, g->argb, 1.0f);
     }
     /* Blood on the ground: the same speck, lying flat. The newest first,
