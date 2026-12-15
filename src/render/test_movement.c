@@ -3315,6 +3315,9 @@ TEST(a_mission_lists_moves_keep_what_the_player_queues) {
     ASSERT_EQ_INT(1, order);
     ASSERT_EQ_INT(UNIT_CMD_NONE, (int)u->cmd_kind);
     ASSERT(d2 <= 12 * 12);
+    /* The list is over too, not only the walk. */
+    ASSERT_EQ_INT(0, (int)u->leg_count);
+    ASSERT_EQ_INT(0, MissionOrders_Running(h));
     MissionScript_End();
     mv_end();
 }
