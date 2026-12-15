@@ -1637,10 +1637,8 @@ TEST(a_shipyard_builds_past_an_idle_ship_on_its_pad) {
     mv_end();
 }
 
-/* A yard tests its pad with the hull turned by the roll the ship is begun
- * with. A long ship rolled across the pad would lie on another side's ship
- * moored abeam, 6 px clear of a straight one, so the yard waits and draws
- * again. */
+/* A yard begins its ship turned as its pad test was, and waits while that
+ * pose lies on a Galley moored abeam, 6 px clear of a straight one. */
 TEST(a_shipyard_tests_its_pad_with_the_rolled_hull) {
     int waited = 0;
     for (uint32_t seed = 1; seed <= 4; seed++) {
