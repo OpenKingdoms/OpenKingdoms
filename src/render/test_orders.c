@@ -4159,7 +4159,8 @@ TEST(a_list_guard_that_fights_for_its_charge_stays_held) {
 
 /* An order that replaces the guard ends the list: a Ctrl order or a guard
  * of another unit. A Shift order waits behind the guard and a
- * front-of-queue one takes the guard up again after it, so the list holds. */
+ * front-of-queue one takes the guard up again after it, so the list holds,
+ * a front-of-queue guard of another unit or two of them included. */
 TEST(an_order_that_replaces_a_list_guard_ends_its_list) {
     ASSERT_NOT_NULL(oq_world());
     ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
@@ -4168,16 +4169,23 @@ TEST(an_order_that_replaces_a_list_guard_ends_its_list) {
     int front = Units_Spawn(OQ_BOW, 1, 0, OQ_CX - 48, OQ_CY);
     int kept = Units_Spawn(OQ_BOW, 1, 0, OQ_CX, OQ_CY - 48);
     int other = Units_Spawn(OQ_BOW, 1, 0, OQ_CX, OQ_CY + 48);
+    int ahead = Units_Spawn(OQ_BOW, 1, 0, OQ_CX + 48, OQ_CY + 48);
+    int twice = Units_Spawn(OQ_BOW, 1, 0, OQ_CX - 48, OQ_CY + 48);
     int buddy = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX - 96, OQ_CY);
+    int pal = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 96, OQ_CY);
     ASSERT(yanky >= 0 && queued >= 0 && front >= 0 && kept >= 0 &&
-           other >= 0 && buddy >= 0);
+           other >= 0 && ahead >= 0 && twice >= 0 && buddy >= 0 && pal >= 0);
     MissionOrders_NameUnit("YANKY", yanky);
-    int guards[4] = { queued, front, kept, other };
-    for (int k = 0; k < 4; k++)
+    int guards[6] = { queued, front, kept, other, ahead, twice };
+    for (int k = 0; k < 6; k++)
         ASSERT_EQ_INT(2, MissionOrders_Give(guards[k], "s, g YANKY"));
     MissionScript_Tick();
-    for (int k = 0; k < 4; k++)
+    for (int k = 0; k < 6; k++)
         ASSERT_EQ_INT(UNIT_CMD_GUARD, oq_unit(guards[k])->cmd_kind);
+    const uint16_t ahead_arg = TAK_CMD_ARG_QUEUE | TAK_CMD_ARG_FRONT;
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_GUARD, ahead, 0, 0, buddy, -1, ahead_arg));
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_GUARD, twice, 0, 0, buddy, -1, ahead_arg));
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_GUARD, twice, 0, 0, pal, -1, ahead_arg));
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_MOVE, queued, OQ_CX, OQ_CY + 200, -1, -1,
                                 TAK_CMD_ARG_QUEUE));
     ASSERT_EQ_INT(1, oq_command(TAK_CMD_MOVE, front, OQ_CX, OQ_CY + 200, -1, -1,
@@ -4194,6 +4202,11 @@ TEST(an_order_that_replaces_a_list_guard_ends_its_list) {
     ASSERT_EQ_INT(0, MissionOrders_Running(kept));
     ASSERT_EQ_INT(0, MissionOrders_Running(other));
     ASSERT_EQ_INT(buddy, oq_unit(other)->target);
+    ASSERT_EQ_INT(buddy, oq_unit(ahead)->target);
+    ASSERT_EQ_INT(1, MissionOrders_Running(ahead));
+    ASSERT_EQ_INT(pal, oq_unit(twice)->target);
+    ASSERT_EQ_INT(UNIT_LEG_GUARD, oq_unit(twice)->legs[0].kind);
+    ASSERT_EQ_INT(1, MissionOrders_Running(twice));
     MissionScript_End();
     oq_end();
 }

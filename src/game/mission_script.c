@@ -563,13 +563,14 @@ static int ms_move_taken(const Unit *u, const MsStep *n) {
 }
 
 /* On its guard of the charge, or on work queued ahead of that guard: a
- * fight or a repair the guard took for itself, or a front-of-queue order. */
+ * fight or a repair the guard took for itself, or a front-of-queue order,
+ * another guard among them. */
 static int ms_on_guard(const Unit *u, int charge) {
-    if (u->cmd_kind == UNIT_CMD_GUARD) return u->target == charge;
+    if (u->cmd_kind == UNIT_CMD_GUARD && u->target == charge) return 1;
     const Unit *c = ms_unit(charge);
     for (int i = 0; c && i < u->leg_count; i++)
-        if (u->legs[i].kind == UNIT_LEG_GUARD)
-            return u->legs[i].target == c->stable_id;
+        if (u->legs[i].kind == UNIT_LEG_GUARD &&
+            u->legs[i].target == c->stable_id) return 1;
     return 0;
 }
 
