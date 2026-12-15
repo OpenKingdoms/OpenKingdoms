@@ -3674,7 +3674,7 @@ TEST(a_patrolling_ship_rounds_its_points_and_keeps_off_a_tower_on_one) {
     Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
     ASSERT_EQ_INT(3, MissionOrders_Give(h, "p 81 50, p 103 88, p 37 88"));
     static const int32_t px[4] = { 1296, 1648, 592, 592 }, py[4] = { 800, 1408, 1408, 800 };
-    int stop = 0, lap_from = 0, lap = 0, refused = 0;
+    int stop = 0, lap_from = 0, lap = 0, refused = 0, order = 1;
     int64_t at = INT64_MAX, worst = 0, tower = INT64_MAX, gave_up[2] = { 0, 0 };
     for (int k = 0; k < 7200 && stop < 9; k++) {
         MissionScript_Tick();
@@ -3686,8 +3686,11 @@ TEST(a_patrolling_ship_rounds_its_points_and_keeps_off_a_tower_on_one) {
         int64_t td2 = mv_dist2(u, tx, ty);
         if (td2 < tower) tower = td2;
         if (u->route_flags & (UNIT_ROUTE_BLOCKED | UNIT_ROUTE_BLOCKED_HARD)) refused++;
-        /* On to the next stop when it makes for another place. */
+        /* On to the next stop when it makes for another place, still on patrol. */
         if (u->cmd_x != px[i] || u->cmd_y != py[i]) {
+            if (u->cmd_kind != UNIT_CMD_PATROL || u->cmd_x != px[(i + 1) % 4] ||
+                u->cmd_y != py[(i + 1) % 4])
+                order = 0;
             if (i == 0 && stop < 8) gave_up[stop / 4] = td2;
             if (i != 0 && at > worst) worst = at;
             if (stop == 4) lap_from = k;
@@ -3696,11 +3699,12 @@ TEST(a_patrolling_ship_rounds_its_points_and_keeps_off_a_tower_on_one) {
             stop++;
         }
     }
-    printf("(round in %d ticks, worst %.0f px off an open point, %d refused steps, "
-           "turns %.0f and %.0f px from the tower's middle and comes to %.0f) ",
-           lap, sqrt((double)worst), refused, sqrt((double)gave_up[0]),
+    printf("(round in %d ticks, in order %d, worst %.0f px off an open point, %d refused "
+           "steps, turns %.0f and %.0f px from the tower's middle and comes to %.0f) ",
+           lap, order, sqrt((double)worst), refused, sqrt((double)gave_up[0]),
            sqrt((double)gave_up[1]), sqrt((double)tower));
     ASSERT_EQ_INT(9, stop);
+    ASSERT_EQ_INT(1, order);
     ASSERT(worst <= 8 * 8);
     ASSERT(lap > 0 && lap <= 52 * 60);
     ASSERT_EQ_INT(0, refused);
@@ -3733,7 +3737,7 @@ TEST(a_patrolling_walker_turns_back_at_a_building_on_its_point) {
     ASSERT(h >= 0);
     Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
     ASSERT_EQ_INT(1, MissionOrders_Give(h, "p 103 94"));
-    int legs = 0, refused = 0, built_legs = 0;
+    int legs = 0, refused = 0, built_legs = 0, order = 1;
     int32_t east = 0, cx = mv_unit(h)->cmd_x, off = 0;
     for (int k = 0; k < 3000; k++) {
         MissionScript_Tick();
@@ -3742,6 +3746,11 @@ TEST(a_patrolling_walker_turns_back_at_a_building_on_its_point) {
         if (u->route_flags & (UNIT_ROUTE_BLOCKED | UNIT_ROUTE_BLOCKED_HARD)) refused++;
         if (u->world_x > east) east = u->world_x;
         if (u->cmd_x != cx) {
+            /* Still on patrol, to the point or back to where it began. */
+            int built = cx == 103 * 16;
+            if (u->cmd_kind != UNIT_CMD_PATROL || u->cmd_x != (built ? 1100 : 103 * 16) ||
+                u->cmd_y != (built ? 1512 : 94 * 16))
+                order = 0;
             /* The leg to the built on point ends within a step of the face. */
             if (cx == 103 * 16) {
                 if (tx - 72 - u->world_x > off) off = tx - 72 - u->world_x;
@@ -3751,10 +3760,11 @@ TEST(a_patrolling_walker_turns_back_at_a_building_on_its_point) {
             legs++;
         }
     }
-    printf("(%d legs in 3000 ticks, %d refused steps, as far east as %d px short of "
-           "the building's west face, legs on it end at most %d px short) ", legs, refused,
-           tx - 72 - east, off);
+    printf("(%d legs in 3000 ticks in order %d, %d refused steps, as far east as %d px short "
+           "of the building's west face, legs on it end at most %d px short) ", legs, order,
+           refused, tx - 72 - east, off);
     ASSERT(legs >= 4);
+    ASSERT_EQ_INT(1, order);
     ASSERT(built_legs >= 2);
     ASSERT_EQ_INT(0, refused);
     ASSERT(east < tx - 72);
@@ -3791,7 +3801,8 @@ TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
             ASSERT(Units_OrderPatrol(h, px, by));
             const Unit *u = mv_unit(h);
             int64_t end = -1;
-            int32_t ex = 0, ey = 0;
+            int32_t ex = 0, ey = 0, from = east ? bx + 700 : bx - 700;
+            int turned = 0;
             for (int k = 0; k < 6000 && end < 0; k++) {
                 Units_TickEngines();
                 u = mv_unit(h);
@@ -3799,12 +3810,16 @@ TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
                     end = mv_dist2(u, px, by);
                     ex = u->world_x - bx;
                     ey = u->world_y - by;
+                    /* The patrol goes on, back to where it began. */
+                    turned = u->cmd_kind == UNIT_CMD_PATROL && u->cmd_x == from &&
+                             u->cmd_y == by;
                 }
             }
             printf("(%s from the %s, %d tile gap, point %d px off the far middle: leg ends "
                    "at (%d,%d) from that middle) ", ship ? "ship" : "walker",
                    east ? "east" : "west", gap, px - bx, ex, ey);
             ASSERT(end >= 0);
+            ASSERT_EQ_INT(1, turned);
             if (east) {
                 /* Given up on the straight way, short of the east face. */
                 ASSERT(ex > 40 && ey >= -8 && ey <= 8);
@@ -3831,13 +3846,19 @@ TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
     ASSERT(Units_OrderPatrol(h, bx, by));
     const Unit *u = mv_unit(h);
     int64_t end = -1;
+    int turned = 0;
     for (int k = 0; k < 6000 && end < 0; k++) {
         Units_TickEngines();
         u = mv_unit(h);
-        if (u->cmd_y != by) end = mv_dist2(u, bx, by);
+        if (u->cmd_y != by) {
+            end = mv_dist2(u, bx, by);
+            turned = u->cmd_kind == UNIT_CMD_PATROL && u->cmd_x == bx &&
+                     u->cmd_y == by + 700;
+        }
     }
     printf("(ship head on at three in a row: leg ends at (%d,%d) from the point) ",
            u->world_x - bx, u->world_y - by);
+    ASSERT_EQ_INT(1, turned);
     ASSERT(end >= 100 * 100 && u->world_x - bx >= -8 && u->world_x - bx <= 8);
     mv_end();
 }
@@ -3863,13 +3884,20 @@ TEST(a_searched_patrol_leg_to_a_built_point_stops_at_its_end) {
         ASSERT(Units_OrderPatrol(h, bx + 16, by));
         const Unit *u = mv_unit(h);
         float speed = -1.0f;
+        int turned = 0;
         for (int n = 0; n < 6000 && speed < 0.0f; n++) {
             Units_TickEngines();
             u = mv_unit(h);
-            if (u->cmd_x != bx + 16) speed = u->cur_speed_ppt;
+            if (u->cmd_x != bx + 16) {
+                speed = u->cur_speed_ppt;
+                /* Stopped or not, the patrol goes on back to where it began. */
+                turned = u->cmd_kind == UNIT_CMD_PATROL && u->cmd_x == bx - 600 &&
+                         u->cmd_y == by;
+            }
         }
         printf("(%s%s: %.2f px a tick as the leg ends) ", k < 2 ? "walker" : "horseman",
                before ? ", another building first" : "", (double)speed);
+        ASSERT_EQ_INT(1, turned);
         if (before) ASSERT(speed == 0.0f);
         else ASSERT(speed > 0.0f);
         mv_end();
