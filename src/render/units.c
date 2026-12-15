@@ -2890,10 +2890,12 @@ static int shot_spares_friends(const Projectile *p) {
     return !p->friendly_fire && friends_spared_on();
 }
 
-/* With it on, a unit that is no enemy takes nothing from a direct hit,
- * a shot under BLAST_DIRECT_BELOW it stopped, however the shot was aimed. */
+/* With it on, a unit that is no enemy takes nothing from the whole hit of
+ * a shot it stopped with no areaofeffect, however aimed. With any
+ * areaofeffect the blast's rule decides, whatever BLAST_DIRECT_BELOW says. */
 static int direct_hit_spares(const Projectile *p, const Unit *v) {
-    return friends_spared_on() && !unit_players_are_enemies(v->player_id, p->player_id);
+    return friends_spared_on() && !unit_players_are_enemies(v->player_id, p->player_id) &&
+           (p->area_of_effect <= 0 || !p->friendly_fire);
 }
 
 static uint32_t unit_isqrt64(uint64_t v);
@@ -3169,7 +3171,7 @@ static void projectile_detonate_at(Projectile *p, int idx) {
     if (p->area_of_effect >= BLAST_DIRECT_BELOW || struck < 0) {
         apply_projectile_area_damage(p);
     } else if (direct_hit_spares(p, &g_units[struck])) {
-        /* A friend it came down on takes nothing (D-024). */
+        /* A friend there takes nothing from no areaofeffect (D-024). */
     } else if (p->mind_control) {
         spell_strike(p, struck, 100);
     } else if (p->blast_flags & UNIT_BLAST_PARALYZER) {
@@ -3490,8 +3492,9 @@ static int shot_body_air(void *user, int32_t x, int32_t y, int h, int owner) {
 }
 
 /* A shot comes down on unit vi: a blast from an areaofeffect of 17, else
- * vi takes the hit, aimed at or not (legacy:245029-245031). With Relaxed
- * Friendly Fire (D-024) no unit but an enemy takes it. The caller ends the shot. */
+ * vi takes the hit, aimed at or not (legacy:245029-245031). Relaxed
+ * Friendly Fire (D-024) may spare a friend, see direct_hit_spares. The
+ * caller ends the shot. */
 static void shot_strike_unit(Projectile *p, int idx, int vi) {
     Unit *v = &g_units[vi];
     projectile_impact_fx(p, v);

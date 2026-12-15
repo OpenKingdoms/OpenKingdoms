@@ -986,9 +986,9 @@ TEST(the_shooters_own_wall_lets_its_arrow_through) {
 }
 
 /* An ally's wall stops the arrow and takes it, as in the original
- * (legacy:245419, legacy:245029-245031). With friends spared it stops the
- * arrow and takes nothing, aimed at a foe or at the ground, but a blast
- * fired at the ground that it stops still hurts it (D-024). */
+ * (legacy:245419, legacy:245029-245031). With friends spared it takes
+ * nothing from an arrow, which has no areaofeffect, however aimed. A shot
+ * with any areaofeffect spares it only when aimed at a foe (D-024). */
 TEST(an_allied_wall_stops_the_arrow_and_takes_it_unless_friends_are_spared) {
     for (int spared = 0; spared < 2; spared++) {
         GameWorld *w = lf_world(0, 0);
@@ -999,21 +999,33 @@ TEST(an_allied_wall_stops_the_arrow_and_takes_it_unless_friends_are_spared) {
         int wl = lf_spawn(LF_WALL, 3, 1008, LF_ROW);
         int s2 = lf_spawn(LF_SPLASH, 1, LF_SX, LF_ROW + 200);
         int wl2 = lf_spawn(LF_WALL, 3, 1008, LF_ROW + 200);
+        int s3 = lf_spawn(LF_SWIRL, 1, LF_SX, LF_ROW + 400);
+        int wl3 = lf_spawn(LF_WALL, 3, 1008, LF_ROW + 400);
+        int t3 = lf_spawn(LF_TARGET, 2, LF_TX, LF_ROW + 400);
         ASSERT(s >= 0 && t >= 0 && wl >= 0 && s2 >= 0 && wl2 >= 0);
+        ASSERT(s3 >= 0 && wl3 >= 0 && t3 >= 0);
         LfShot r = lf_fire(s, t, 300);
         ASSERT(r.fired);
         ASSERT(r.x >= 976 && r.x <= 1024);
         ASSERT_EQ_INT(1000, lf_unit(t)->health);
         ASSERT_EQ_INT(spared ? 500 : 460, lf_unit(wl)->health);
+        /* The Fire Swirl's areaofeffect of 10 deals a whole hit, but it is
+         * an areaofeffect all the same. */
+        ASSERT(lf_fire(s3, t3, 300).fired);
+        ASSERT_EQ_INT(spared ? 500 : 460, lf_unit(wl3)->health);
+        ASSERT(Units_DebugFireGround(s3, 0, LF_TX, LF_ROW + 400));
         ASSERT(Units_DebugFireGround(s, 0, LF_TX, LF_ROW));
         ASSERT(Units_DebugFireGround(s2, 0, LF_TX, LF_ROW + 200));
         for (int i = 0; i < 300; i++) Units_TickEngines();
-        printf("(%s: wall %d after a ground arrow, wall %d after a ground blast) ",
-               spared ? "spared" : "classic", (int)lf_unit(wl)->health,
-               (int)lf_unit(wl2)->health);
+        printf("(%s: wall %d after a ground arrow, wall %d after a ground blast, "
+               "wall %d after a ground swirl) ", spared ? "spared" : "classic",
+               (int)lf_unit(wl)->health, (int)lf_unit(wl2)->health,
+               (int)lf_unit(wl3)->health);
         ASSERT_EQ_INT(spared ? 500 : 420, lf_unit(wl)->health);
         ASSERT_EQ_INT(460, lf_unit(wl2)->health);
+        ASSERT_EQ_INT(spared ? 460 : 420, lf_unit(wl3)->health);
         ASSERT_EQ_INT(1000, lf_unit(t)->health);
+        ASSERT_EQ_INT(1000, lf_unit(t3)->health);
         lf_end();
     }
 }
