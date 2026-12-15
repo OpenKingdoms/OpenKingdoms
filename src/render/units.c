@@ -2115,7 +2115,7 @@ static int spawn_projectile(int32_t x, int32_t y,
     if (source_weapon && source_weapon->units_only) p->blast_flags |= UNIT_BLAST_UNITS_ONLY;
     if (source_weapon && source_weapon->fire_starter) p->blast_flags |= UNIT_BLAST_FIRE_STARTER;
     if (source_weapon && source_weapon->paralyzer) p->blast_flags |= UNIT_BLAST_PARALYZER;
-    p->death_cause = source_weapon ? source_weapon->death_cause : 0;
+    p->death_cause = source_weapon ? source_weapon->death_cause : UNIT_DEATH_CAUSE_NONE;
     int meets = (p->path_flags & UNIT_PROJ_PATH_TESTED) != 0;
     /* Only a Guided weapon's file gives one (parse_fbi). */
     if (source_weapon) p->turn_rate = source_weapon->turn_rate;
@@ -13950,10 +13950,10 @@ static void apply_killed_by(Unit *t, int t_idx, int cause) {
 }
 
 int Units_DeathCauseOf(const char *damage_type) {
-    if (!damage_type) return UNIT_DEATH_CAUSE_DEFAULT;
+    if (!damage_type) return UNIT_DEATH_CAUSE_NONE;
     if (tak_stricmp(damage_type, "explosion") == 0) return UNIT_DEATH_CAUSE_EXPLOSION;
     if (tak_stricmp(damage_type, "fire") == 0) return UNIT_DEATH_CAUSE_FIRE;
-    return UNIT_DEATH_CAUSE_DEFAULT;
+    return UNIT_DEATH_CAUSE_WEAPON;
 }
 
 /* Turned to stone or ice the unit is gone at once: no Killed, no Dying,

@@ -4004,30 +4004,35 @@ static int oq_echo_killed(int def) {
 }
 
 /* The killing weapon's damagetype is the death type the scripts hear:
- * an explosion 3, fire 2, anything else the default, as in the original
- * (legacy:227088-227181). A frame killed so ends at once. */
+ * an explosion 3, fire 2, any other weapon 1, and a death with no weapon
+ * 0, as in the original (legacy:227088-227181). A frame killed so ends
+ * at once. */
 TEST(a_kill_tells_the_scripts_the_weapons_damage_type) {
     ASSERT_EQ_INT(UNIT_DEATH_CAUSE_EXPLOSION, Units_DeathCauseOf("explosion"));
     ASSERT_EQ_INT(UNIT_DEATH_CAUSE_EXPLOSION, Units_DeathCauseOf("Explosion"));
     ASSERT_EQ_INT(UNIT_DEATH_CAUSE_FIRE, Units_DeathCauseOf("fire"));
-    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_DEFAULT, Units_DeathCauseOf("paralyzer"));
-    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_DEFAULT, Units_DeathCauseOf("monster"));
-    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_DEFAULT, Units_DeathCauseOf(""));
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_WEAPON, Units_DeathCauseOf("paralyzer"));
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_WEAPON, Units_DeathCauseOf("monster"));
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_WEAPON, Units_DeathCauseOf(""));
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_NONE, Units_DeathCauseOf(NULL));
     ASSERT_NOT_NULL(oq_world());
     ASSERT_EQ_INT(0, oq_echo_killed(OQ_SOLDIER));
     int a = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX, OQ_CY);
     int b = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 40, OQ_CY);
     int c = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 80, OQ_CY);
     int d = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 120, OQ_CY);
-    ASSERT(a >= 0 && b >= 0 && c >= 0 && d >= 0);
+    int e = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 160, OQ_CY);
+    ASSERT(a >= 0 && b >= 0 && c >= 0 && d >= 0 && e >= 0);
     ((Unit *)oq_unit(d))->under_construction = 1;
     ASSERT_EQ_INT(a, Units_DebugKillHandleBy(a, "explosion"));
     ASSERT_EQ_INT(b, Units_DebugKillHandleBy(b, "fire"));
     ASSERT_EQ_INT(c, Units_DebugKillHandleBy(c, ""));
     ASSERT_EQ_INT(d, Units_DebugKillHandleBy(d, ""));
+    ASSERT_EQ_INT(e, Units_DebugKillHandle(e));
     ASSERT_EQ_INT(3, (int)oq_unit(a)->corpse_type);
     ASSERT_EQ_INT(2, (int)oq_unit(b)->corpse_type);
-    ASSERT_EQ_INT(0, (int)oq_unit(c)->corpse_type);
+    ASSERT_EQ_INT(1, (int)oq_unit(c)->corpse_type);
+    ASSERT_EQ_INT(0, (int)oq_unit(e)->corpse_type);
     oq_ticks(1);
     ASSERT_EQ_INT(UNIT_ALIVE_DEAD, oq_unit(d)->alive);
     oq_end();

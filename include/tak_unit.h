@@ -972,10 +972,12 @@ typedef struct UnitWeaponState {
 #define UNIT_ALIVE_DYING       2
 #define UNIT_ALIVE_TRANSPORTED 3
 
-/* The death type Killed and Dying hear. A fire kill leaves a burning
- * body and an explosion kill throws every piece and leaves none, as the
- * original shows (legacy:227088-227181). Anything else is the default. */
-#define UNIT_DEATH_CAUSE_DEFAULT   0
+/* The death type Killed and Dying hear: 0 with no weapon, 1 for a weapon
+ * of any other damagetype, 2 fire, which leaves a burning body, and 3
+ * explosion, which throws every piece, as the original shows
+ * (legacy:227088-227181). */
+#define UNIT_DEATH_CAUSE_NONE      0
+#define UNIT_DEATH_CAUSE_WEAPON    1
 #define UNIT_DEATH_CAUSE_FIRE      2
 #define UNIT_DEATH_CAUSE_EXPLOSION 3
 
@@ -2346,7 +2348,7 @@ int               Units_SelfDestructing(int handle);
  * Returns the handle, or -1 when there is no live finished unit there. */
 int               Units_SelfDestructNow(int handle);
 /* The death type a kill by a weapon of this damagetype passes to the
- * unit's Killed and Dying: UNIT_DEATH_CAUSE_*. */
+ * unit's Killed and Dying: UNIT_DEATH_CAUSE_*. NULL is no weapon. */
 int               Units_DeathCauseOf(const char *damage_type);
 /* The cloak order, on or off, for a unit that can cloak. Returns 1 when
  * it was taken. */

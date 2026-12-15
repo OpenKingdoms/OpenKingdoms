@@ -779,7 +779,11 @@ severity, see
 
 `Killed` takes a third argument, the death type, and `Dying` takes the
 same one. The killing weapon's `damagetype` picks it: `explosion` 3,
-`fire` 2, and anything else, or no weapon, 0 (legacy:227088-227181).
+`fire` 2, and 1 for any other weapon. A death with no weapon, such as
+a frame falling apart unfinished, passes 0 (legacy:227088-227181). A
+Guard Tower (VERAT) killed by arrows or a blow shows the three smoke
+clouds of its type 1 branch and no explosion. VERASY, VERAT and
+VERLIGHT are the only scripts that test 1.
 104 of the 190 shipped `Killed` scripts branch on it. An explosion kill
 throws every piece and leaves no body, and a fire kill leaves a burning
 one. The engine reads the type once from each weapon, and a shot
