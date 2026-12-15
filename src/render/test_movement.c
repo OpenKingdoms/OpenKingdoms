@@ -1975,6 +1975,18 @@ TEST(a_held_ship_keeps_its_hold_through_orders_given_again) {
     mv_end();
 }
 
+/* A ship put aboard leaves its hold behind (M-012). */
+TEST(a_ship_put_aboard_lets_go_of_its_hold) {
+    int s, m;
+    ASSERT(mv_channel_galley(&s, &m));
+    Unit *mu = (Unit *)mv_unit(m);
+    mu->hull_pin = 240;
+    ASSERT(Units_BoardAtOnce(m, s));
+    printf("(held %d aboard) ", mv_unit(m)->hull_pin);
+    ASSERT_EQ_INT(0, mv_unit(m)->hull_pin);
+    mv_end();
+}
+
 /* A ship walking back to its post after a fight of its own has no order,
  * and is held and goes through on its hold all the same (M-012). */
 TEST(a_ship_walking_back_to_its_post_keeps_its_hold) {
@@ -5013,6 +5025,7 @@ int main(int argc, char **argv) {
     RUN(a_fast_ship_goes_by_a_slow_one_ahead);
     RUN(a_ship_held_with_no_way_round_goes_through);
     RUN(a_held_ship_keeps_its_hold_through_orders_given_again);
+    RUN(a_ship_put_aboard_lets_go_of_its_hold);
     RUN(a_ship_walking_back_to_its_post_keeps_its_hold);
     RUN(a_held_ship_that_stops_lets_go_of_its_hold);
     RUN(a_ship_mending_another_does_not_swing_round);

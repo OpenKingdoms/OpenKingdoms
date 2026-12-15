@@ -878,6 +878,8 @@ static void unit_put_aboard(Unit *carrier, int carrier_idx,
     target->world_x = carrier->world_x;
     target->world_y = carrier->world_y;
     unit_clear_path(target);
+    /* No hull hold comes ashore with it (M-012). */
+    target->hull_pin = 0;
     carrier->cargo_count++;
     carrier->cargo_size_used += (int16_t)size;
     selection_forget(target_idx);
