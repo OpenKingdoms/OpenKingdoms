@@ -61,9 +61,9 @@ int TerrainGrid_LoadChunk(TerrainGrid *grid, int chunk_idx, TAK_Platform *plat);
 
 /* Per-frame terrain render. Visible blocks are computed from the
  * current camera + viewport, each produces one textured quad via
- * SDL_RenderCopy. On a 1080p window that's ~500 draw calls, well
- * within the GPU's budget. */
-void Terrain_Render(const struct GameWorld *world, TAK_Platform *plat);
+ * SDL_RenderCopy. Water tiles add a shimmer driven by clock_ms, the
+ * render clock, never the sim's. */
+void Terrain_Render(const struct GameWorld *world, TAK_Platform *plat, uint32_t clock_ms);
 
 /* Bilinear terrain-height sample in world pixels. Return value is a
  * screen/model-space height offset in pixels relative to nominal ground. */
