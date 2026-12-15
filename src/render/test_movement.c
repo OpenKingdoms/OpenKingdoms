@@ -3595,8 +3595,10 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
         gy = w->cmd_y;
         worst = 0;
         at = INT64_MAX;
+        int legs = w->leg_count;
         for (int t = 0; t < 6000 && seen < LONG + 6; t++) {
             MissionScript_Tick();
+            if (cut != 1 && w->leg_count != legs) mine = 0;
             for (int i = 0; cut != 1 && i < w->leg_count; i++) {
                 int found = w->legs[i].x == sx && w->legs[i].y == sy;
                 for (int k = 0; k < pn; k++)
@@ -3606,10 +3608,16 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
             Units_TickEngines();
             int64_t d2 = mv_dist2(w, gx, gy);
             if (d2 < at) at = d2;
-            if (cut == 1 && (w->cmd_x != gx || w->cmd_y != gy)) {
-                int i = next % (LONG + 1);
-                if (w->cmd_x != (i < LONG ? lx[i] : 800) ||
-                    w->cmd_y != (i < LONG ? ly[i] : 1504)) order = 0;
+            if (w->cmd_x != gx || w->cmd_y != gy) {
+                /* The list's route, or the player's points and then the place
+                 * the patrol was given from. */
+                int i = cut == 1 ? next % (LONG + 1) : (seen + 1) % (pn + 1);
+                int32_t ex = i < pn ? px[i] : sx, ey = i < pn ? py[i] : sy;
+                if (cut == 1) {
+                    ex = i < LONG ? lx[i] : 800;
+                    ey = i < LONG ? ly[i] : 1504;
+                }
+                if (w->cmd_x != ex || w->cmd_y != ey) order = 0;
                 if (at > worst) worst = at;
                 at = INT64_MAX;
                 gx = w->cmd_x;
@@ -3626,7 +3634,11 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
             ASSERT_EQ_INT(1, order);
             ASSERT(worst <= 12 * 12);
         } else {
+            printf("(the player's patrol: %d stops in order %d) ", seen, order);
+            ASSERT_EQ_INT(pn - 1, legs);
             ASSERT_EQ_INT(1, mine);
+            ASSERT_EQ_INT(1, order);
+            ASSERT(seen >= 2 * (pn + 1));
         }
         MissionScript_End();
         mv_end();
