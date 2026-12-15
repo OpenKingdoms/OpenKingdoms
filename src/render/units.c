@@ -5751,12 +5751,14 @@ int Units_OrderLeg(int handle, const UnitMoveLeg *leg, int queued) {
     return unit_take_leg(handle, leg);
 }
 
-int Units_SetPatrolLeg(int handle, int index, int32_t world_x, int32_t world_y) {
+int Units_SetPatrolLeg(int handle, int index, int32_t world_x, int32_t world_y,
+                       uint16_t tag) {
     Unit *u = order_unit(handle);
     if (!u || index < 0 || index >= u->leg_count ||
         u->legs[index].kind != UNIT_LEG_PATROL) return 0;
     u->legs[index].x = world_x;
     u->legs[index].y = world_y;
+    u->legs[index].heading = tag;
     return 1;
 }
 

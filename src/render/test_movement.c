@@ -3413,6 +3413,74 @@ TEST(a_mission_lists_patrol_is_one_route_round_its_start) {
         MissionScript_End();
         mv_end();
     }
+    /* Equal points in a long run stay apart, a point on the start among
+     * them. A run of equal stops in a row is one place to go. */
+    static const struct { const char *head, *unit, *tail; int reps; } rep[] = {
+        { "", "p 75 94", "p 100 94", 34 },
+        { "", "p 75 94, p 75 94, p 75 97", "", 12 },
+        { "", "p 75 94, p 75 97", "", 18 },
+        { "p 50 94", "p 75 94, p 75 97", "", 17 },
+    };
+    for (int c = 0; c < (int)(sizeof rep / sizeof rep[0]); c++) {
+        char text[512];
+        int tl = snprintf(text, sizeof text, "%s", rep[c].head);
+        for (int r = 0; r < rep[c].reps; r++)
+            tl += snprintf(text + tl, sizeof text - (size_t)tl, "%s%s",
+                           tl ? ", " : "", rep[c].unit);
+        if (rep[c].tail[0])
+            tl += snprintf(text + tl, sizeof text - (size_t)tl, ", %s", rep[c].tail);
+        int32_t rx[48], ry[48], ex[48], ey[48];
+        int rn = 0, en = 0;
+        for (const char *q = text; (q = strchr(q, 'p')) != NULL; q++) {
+            int a, b;
+            if (sscanf(q, "p %d %d", &a, &b) == 2) {
+                rx[rn] = a * 16;
+                ry[rn++] = b * 16;
+            }
+        }
+        rx[rn] = 800;
+        ry[rn++] = 1504;
+        for (int i = 0; i < rn; i++) {
+            int nx = (i + 1) % rn;
+            if (rx[i] != rx[nx] || ry[i] != ry[nx]) {
+                ex[en] = rx[i];
+                ey[en++] = ry[i];
+            }
+        }
+        ASSERT_NOT_NULL(mv_world());
+        ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+        h = Units_Spawn(MV_DEF_HORSE, 1, 0, 800, 1504);
+        ASSERT(h >= 0);
+        Units_DebugSetAggro(h, UNIT_AGGRO_PASSIVE);
+        ASSERT_EQ_INT(rn - 1, MissionOrders_Give(h, text));
+        MissionScript_Tick();
+        int32_t gx = mv_unit(h)->cmd_x, gy = mv_unit(h)->cmd_y;
+        int seen = 1, order = gx == ex[0] && gy == ey[0];
+        worst = 0;
+        at = INT64_MAX;
+        for (int t = 0; t < 12000 && seen <= 2 * en; t++) {
+            MissionScript_Tick();
+            Units_TickEngines();
+            const Unit *u = mv_unit(h);
+            int64_t d2 = mv_dist2(u, gx, gy);
+            if (d2 < at) at = d2;
+            if (u->cmd_x != gx || u->cmd_y != gy) {
+                if (at > worst) worst = at;
+                at = INT64_MAX;
+                gx = u->cmd_x;
+                gy = u->cmd_y;
+                if (gx != ex[seen % en] || gy != ey[seen % en]) order = 0;
+                seen++;
+            }
+        }
+        printf("(%d points with repeats: %d of %d stops, worst %.0f px off one) ",
+               rn - 1, seen, 2 * en + 1, sqrt((double)worst));
+        ASSERT(seen > 2 * en);
+        ASSERT_EQ_INT(1, order);
+        ASSERT(worst <= 12 * 12);
+        MissionScript_End();
+        mv_end();
+    }
 }
 
 /* A ship's patrol sails onto each open point with no long rest there, and

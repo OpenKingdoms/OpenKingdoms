@@ -450,9 +450,9 @@ static void ms_route_stop(const MsProgram *p, int from, int to, int i,
     *y = s->b * MS_CELL;
 }
 
-/* The unit holds a window of such a route. Once it goes on from a stop,
- * the queue's places get the stops after its new one, so the stop it put
- * last gives way to the next the route has. */
+/* The unit holds a window of such a route. Each queued point carries its
+ * stop's number in heading, so equal points stay apart, and once the unit
+ * goes on the queue gets the stops after the one it is making for. */
 static int ms_patrol_slide(MsProgram *p, int handle, const Unit *u) {
     int run = 0;
     while (run < u->leg_count && u->legs[run].kind == UNIT_LEG_PATROL) run++;
@@ -464,22 +464,20 @@ static int ms_patrol_slide(MsProgram *p, int handle, const Unit *u) {
     int from, to;
     ms_patrol_run(p, p->pc, &from, &to);
     int m = to - from + 2;
-    for (int k = 0; k < m; k++) {
-        int j = (p->watch + k) % m;
-        int32_t ax, ay, bx, by;
-        ms_route_stop(p, from, to, j, &ax, &ay);
-        ms_route_stop(p, from, to, (j + 1) % m, &bx, &by);
-        if (ax != u->patrol_x || ay != u->patrol_y ||
-            bx != u->cmd_x || by != u->cmd_y) continue;
-        if (k == 0) return 0;
-        p->watch = (int16_t)j;
-        for (int i = 0; i < run; i++) {
-            int32_t x, y;
-            ms_route_stop(p, from, to, (j + 2 + i) % m, &x, &y);
-            if (u->legs[i].x != x || u->legs[i].y != y)
-                Units_SetPatrolLeg(handle, i, x, y);
-        }
-        return 0;
+    int next = u->legs[0].heading;
+    int32_t x, y;
+    if (next >= m) return 0;
+    ms_route_stop(p, from, to, next, &x, &y);
+    /* A queue that is not the list's is left alone. */
+    if (x != u->legs[0].x || y != u->legs[0].y) return 0;
+    int j = (next + m - 2) % m;
+    if (j == p->watch) return 0;
+    p->watch = (int16_t)j;
+    for (int i = 0; i < run; i++) {
+        int k = (j + 2 + i) % m;
+        ms_route_stop(p, from, to, k, &x, &y);
+        if (u->legs[i].x != x || u->legs[i].y != y || u->legs[i].heading != k)
+            Units_SetPatrolLeg(handle, i, x, y, (uint16_t)k);
     }
     return 0;
 }
@@ -574,7 +572,7 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
         } else {
             /* pc is the run's first point, but for a save an older build left
              * part way round. */
-            int from, to;
+            int from, to, stop = 2;
             ms_patrol_run(p, p->pc, &from, &to);
             for (int k = p->pc == to ? from : p->pc + 1; k != p->pc;
                  k = k == to ? from : k + 1) {
@@ -584,6 +582,7 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
                 leg.kind = UNIT_LEG_PATROL;
                 leg.x = n->a * MS_CELL;
                 leg.y = n->b * MS_CELL;
+                leg.heading = (uint16_t)stop++;
                 if (!Units_OrderLeg(handle, &leg, 1) &&
                     u->cmd_kind == UNIT_CMD_PATROL &&
                     u->leg_count >= UNIT_MOVE_LEGS_MAX) {
