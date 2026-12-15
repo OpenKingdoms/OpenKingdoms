@@ -1480,12 +1480,13 @@ pull request, not here.
 
 - Change: with `battlefield.friends_spared` on, shown as Relaxed Friendly
   Fire, a unit of the shooter's own or an ally's takes nothing from a
-  shot with an areaofeffect under 17 that stops on it, however the shot
-  was aimed, a mind control, stone or ice roll included. The blast of a
-  shot aimed at a unit passes over them too. The blast of a shot fired at
-  a point on the ground spares only the firing unit under both rules, an
-  ally that stopped the shot included. A death weapon's blast spares
-  nobody. Off in Classic, on in the Enhanced preset.
+  shot with no areaofeffect that stops on it, however the shot was aimed,
+  a mind control, stone or ice roll included. A shot with any
+  areaofeffect follows the blast's rule, whether it deals a whole hit
+  under 17 or a blast: aimed at a unit, it spares them, and fired at a
+  point on the ground, it spares only the firing unit under both rules,
+  an ally that stopped it included. A death weapon's blast spares nobody.
+  Off in Classic, on in the Enhanced preset.
 - Why: the original damages what stops a shot, ally or not, and its
   blast spares only the firing unit, however the shot was aimed. Off,
   the engine plays that. On, archers do not wound an ally's front line
