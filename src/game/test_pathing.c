@@ -1933,6 +1933,27 @@ static void test_a_meeting_at_its_own_cell_walks_out_onto_it(void) {
     occ_world_free(&world);
 }
 
+/* A straight line that grazes a hull between the points where it enters
+ * a new tile is not clear (M-012). */
+static void test_a_line_grazing_a_hull_inside_a_tile_is_not_clear(void) {
+    TAK_PathCacheReset();
+    GameWorld world;
+    if (!strip_world(&world, 24, 16)) { EXPECT(0); return; }
+    strip_land(&world, 0, 0, 48, 32);
+    if (!strip_marks(&world)) { EXPECT(0); occ_world_free(&world); return; }
+    MoveClassDef mc;
+    strip_class(&mc, 1);
+    TAK_PathQuery q;
+    strip_query(&q, &mc, 1);
+    TAK_PathAvoid hull = { 208, 108, 208, 108, 10 };
+    EXPECT(TAK_PathLineClear(&world, 40, 100, 400, 100, &q));
+    q.avoid_n = 1;
+    q.avoid = &hull;
+    EXPECT(!TAK_PathLineClear(&world, 40, 100, 400, 100, &q));
+    strip_marks_free();
+    occ_world_free(&world);
+}
+
 /* A walk out never crosses water: the mover never relaxes it. The unit
  * stands a tile into the sea beside a spit, with the far shore straight
  * across the bay and the only dry way round by the field. */
@@ -2152,6 +2173,7 @@ int main(void) {
     test_a_unit_in_a_door_leaves_the_short_way();
     test_a_meeting_ends_on_the_open_cell_nearest_its_point();
     test_a_meeting_at_its_own_cell_walks_out_onto_it();
+    test_a_line_grazing_a_hull_inside_a_tile_is_not_clear();
     test_a_walk_out_never_crosses_water();
     test_a_body_too_wide_for_a_pockets_way_out_has_no_route();
     test_a_pocket_beside_a_sealed_goal_still_walks_out();

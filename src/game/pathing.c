@@ -2674,11 +2674,12 @@ static int live_line_ok(const PlanCtx *c, int32_t ax, int32_t ay,
     for (int64_t s = 0; s <= steps; s++) {
         int32_t x = steps ? ax + (int32_t)(dx * s / steps) : ax;
         int32_t y = steps ? ay + (int32_t)(dy * s / steps) : ay;
+        /* A hull is tried at every pixel, as it can lie inside a tile. */
+        if (c->avoid_n && avoid_hit(c, x, y)) return 0;
         int tx = Occ_TileOf(x - c->fx * 8), ty = Occ_TileOf(y - c->fz * 8);
         if (tx == lx && ty == ly) continue;
         lx = tx;
         ly = ty;
-        if (c->avoid_n && avoid_hit(c, x, y)) return 0;
         for (int r = 0; r < c->fz; r++)
             for (int k = 0; k < c->fx; k++)
                 if (Occ_QueryTilePlan(c->world, tx + k, ty + r,
