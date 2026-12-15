@@ -1368,8 +1368,13 @@ pull request, not here.
     at A and takes B up on the next tick, as it does on a Shift move,
     where the original's walkers keep going. B is not given again, so a
     move the player queued behind it stays, and the list's next move
-    goes behind that. Any other order after a move waits for the move to
-    end, at A or, where A cannot be reached, wherever it ends short of A.
+    goes behind that. Where the unit already stands within 8 pixels of B
+    when it takes B up, B ends on that tick and the list gives it again,
+    which drops a move the player queued behind it. That needs A's move
+    to end within 8 pixels of B, as where A cannot be reached. No shipped
+    list hands the unit back with `s` before two moves closer than 64
+    pixels. Any other order after a move waits for the move to end, at A
+    or, where A cannot be reached, wherever it ends short of A.
   - `w N D` ends early on an enemy unit its side sees within D, where
     the original also counts the buildings the seat sees.
   - `wa` ends when the watched unit's health drops, where the original
