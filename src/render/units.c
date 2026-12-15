@@ -14317,8 +14317,8 @@ static int unit_fp_buildings(const GameWorld *w, const Unit *u, int32_t x,
     return r;
 }
 
-/* How far from (ax, ay) to (x, y), `len` px, by 8 px to `upto`, the footprint
- * first meets the building at (x, y). -1 for none, -2 for another one first. */
+/* How far toward (x, y), by 8 px to `upto`, the footprint first meets the
+ * building there: -1 if not or a gap follows, -2 if another is met first. */
 static int32_t unit_way_built_px(const GameWorld *w, const Unit *u,
                                  int32_t ax, int32_t ay, int32_t x, int32_t y,
                                  int32_t len, int32_t upto) {

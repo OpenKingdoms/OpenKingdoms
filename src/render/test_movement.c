@@ -3754,8 +3754,8 @@ TEST(a_patrolling_walker_turns_back_at_a_building_on_its_point) {
     mv_end();
 }
 
-/* A building touching the one on a patrol point is not the point's: the leg
- * is given up short only where no other building is met before the point's. */
+/* A building beside the point's, or a tile off it, met in an earlier 8 px step
+ * comes first: the leg is not given up short before it reaches that one. */
 TEST(a_patrol_leg_past_a_building_before_the_one_on_its_point_is_searched) {
     static const int32_t at[3] = { 16, -16, -32 };   /* the point, off the far middle */
     for (int ship = 0; ship < 2; ship++) {
