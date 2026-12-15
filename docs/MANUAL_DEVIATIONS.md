@@ -1480,11 +1480,11 @@ pull request, not here.
 
 - Change: with `battlefield.friends_spared` on, a shot aimed at a unit
   harms only enemies. Its blast passes over the shooter's own and allied
-  units, and an ally that stops a shot from a weapon with an areaofeffect
-  under 17 takes nothing, a mind control, stone or ice roll included. A
-  blast from a shot fired at a point on the ground spares only the firing
-  unit, and a death weapon's spares nobody, under both rules. Off in
-  Classic, on in the Enhanced preset.
+  units, and an ally that stops such a shot from a weapon with an
+  areaofeffect under 17 takes nothing, a mind control, stone or ice roll
+  included. A shot fired at a point on the ground hurts an ally that stops
+  it, and its blast spares only the firing unit, under both rules. A death
+  weapon's blast spares nobody. Off in Classic, on in the Enhanced preset.
 - Why: the original damages what stops a shot, ally or not, and its
   blast spares only the firing unit, however the shot was aimed. Off,
   the engine plays that. On, archers do not wound an ally's front line
