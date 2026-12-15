@@ -582,8 +582,8 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
             }
             if (!took) return 1;
             p->started = 1;
-            /* A move after a move goes queued, so the unit keeps going
-             * through the point, as in the original (D-018). */
+            /* A move after a move goes queued, as Shift does, so a flyer
+             * keeps going through the point, as in the original (D-018). */
             ms_queue_move_behind(p, p->pc, handle);
             return 0;
         }

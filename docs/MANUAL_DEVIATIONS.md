@@ -1362,11 +1362,14 @@ pull request, not here.
     33 points a unit holds, one in hand and 32 queued, stays with the
     list, which moves the rest onto the queue as the unit goes round. No
     shipped list has more than 22.
-  - `m A, m B` gives B to the unit queued behind A and goes on once the
-    unit has taken it up, so the unit keeps going through A as the
-    original's does. B is not given again, so a move the player queued
-    behind it stays, and the list's next move goes behind that. Any
-    other order after a move waits for the unit to stop at A.
+  - `m A, m B` gives B to the unit queued behind A, as a Shift move is,
+    and goes on once the unit has taken it up. A flyer keeps going
+    through A as the original's does. A walker or a ship comes to rest
+    at A and takes B up on the next tick, as it does on a Shift move,
+    where the original's walkers keep going. B is not given again, so a
+    move the player queued behind it stays, and the list's next move
+    goes behind that. Any other order after a move waits for the unit to
+    stop at A.
   - `w N D` ends early on an enemy unit its side sees within D, where
     the original also counts the buildings the seat sees.
   - `wa` ends when the watched unit's health drops, where the original
