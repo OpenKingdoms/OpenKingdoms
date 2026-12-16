@@ -247,8 +247,10 @@
  * unit by the corners of its box, and true 3D sight can be turned on.
  * 108: the map.whole_area enhancement opens the map's border. 109: a
  * mission is won when the second seat's count reaches nought, and lost
- * when the player has no finished unit left to select, walls not counted. */
-#define TAK_ENGINE_BUILD_ID           109
+ * when the player has no finished unit left to select, walls not counted.
+ * 122: a scripted map's useonlyunits roster holds in a match that plays
+ * its script. */
+#define TAK_ENGINE_BUILD_ID           122
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u

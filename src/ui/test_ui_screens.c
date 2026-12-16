@@ -14931,6 +14931,11 @@ static int sm_count(int player, const char *name) {
     return c;
 }
 
+static int sm_barred(const char *name) {
+    const UnitDef *d = Units_GetDef(Units_FindDefByName(name));
+    return d ? d->mission_barred : -1;
+}
+
 /* King of the Hill in a match, built from START_GAME as a client builds
  * it: each seat starts with its start's units from the map's .crt and
  * no monarch, a rule sends a swordsman to its base every few seconds,
@@ -15001,6 +15006,10 @@ TEST(a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot) {
         ASSERT_EQ_INT(1, sm_count(p, "NPCFLAG"));
         ASSERT_EQ_INT(0, sm_count(p, "ARASWORD"));
     }
+    /* Its useonlyunits roster holds, and the monarch stays allowed. */
+    ASSERT_EQ_INT(1, sm_barred("ARAKNIGH"));
+    ASSERT_EQ_INT(0, sm_barred("ARASWORD"));
+    ASSERT_EQ_INT(0, sm_barred("ARAKING"));
     /* The second start's flag stands at ten times its hit points. */
     {
         int flag = Units_FindDefByName("NPCFLAG"), un = 0;
@@ -15079,6 +15088,7 @@ TEST(a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot) {
     ASSERT_EQ_INT(GAMESTATE_IN_GAME, pl_run_loading(&platform, 900));
     ASSERT_EQ_INT(660, (int)TAK_CmdQueue_Tick());
     ASSERT_EQ_INT(1, MapScenario_Active());
+    ASSERT_EQ_INT(1, sm_barred("ARAKNIGH"));
     ASSERT_EQ_INT(0, InGame_Init(&platform));
     sr_turns(c, 220, 1200, UINT32_MAX, 0, 2200);
     sr_run_to(c, &rebuilt, 1800);

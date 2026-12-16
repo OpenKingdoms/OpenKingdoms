@@ -360,6 +360,8 @@ static void loading_advance_step(TAK_Platform *platform) {
         TAK_Maps_FindFile(world->map_name, "ota", ota_path, sizeof(ota_path));
         int is_campaign_ota =
             (tak_strnicmp(ota_path, "missions/", 9) == 0);
+        /* A map whose .ota does not open keeps no earlier battle's roster. */
+        Mission_Free(&world->mission);
         TDFFile *tdf = TDF_Open(ota_path);
         if (!tdf || TDF_Load(tdf) != 0) {
             fprintf(stderr, "LS_PARSE_OTA: could not open/parse %s.ota\n",
@@ -382,11 +384,16 @@ static void loading_advance_step(TAK_Platform *platform) {
         /* The wind blows 100 to 2000 on a map that names none
          * (legacy:168998-169001). */
         int wind_min = 100, wind_max = 2000;
+        int has_scenario = 0;
+        char use_only[128] = "";
         if (TDF_PushSection(tdf, "GlobalHeader") == 0) {
             world->no_sea_level_trigger =
                 TDF_ReadInt(tdf, "nosealeveltrigger", 0) ? 1 : 0;
             wind_min = TDF_ReadInt(tdf, "minwindspeed", 100);
             wind_max = TDF_ReadInt(tdf, "maxwindspeed", 2000);
+            has_scenario = TDF_ReadInt(tdf, "hasscenario", 0) != 0;
+            snprintf(use_only, sizeof(use_only), "%s",
+                     TDF_ReadString(tdf, "useonlyunits", ""));
             TDF_PopSection(tdf);
         }
         Features_WindBegin(world, wind_min, wind_max);
@@ -415,7 +422,6 @@ static void loading_advance_step(TAK_Platform *platform) {
         if (!is_campaign_ota && !world->cfg.numbered_starts)
             assign_start_positions(world);
 
-        Mission_Free(&world->mission);
         if (is_campaign_ota && Mission_LoadOTA(ota_path, &world->mission) == 0) {
             /* LS_INIT_WORLD builds the fog from these options. */
             Mission_ApplyVisibility(&world->mission, &world->cfg);
@@ -425,6 +431,20 @@ static void loading_advance_step(TAK_Platform *platform) {
             fprintf(stderr,
                     "LS_PARSE_OTA: campaign mission placements parsed: %d\n",
                     world->mission.placement_count);
+        }
+        /* A scenario map's roster, in a match with Use Map Script on, read only
+         * from <stem>.tdf, the file the map's fingerprint and share carry. */
+        if (!is_campaign_ota && world->cfg.map_script && has_scenario && use_only[0]) {
+            char want[sizeof(world->map_name) + 5], tdf_path[256];
+            snprintf(want, sizeof(want), "%s.tdf", world->map_name);
+            if (tak_stricmp(use_only, want) != 0)
+                fprintf(stderr, "LS_PARSE_OTA: roster %s is not %s, skipped\n",
+                        use_only, want);
+            else if (TAK_Maps_FindFile(world->map_name, "tdf", tdf_path,
+                                       sizeof(tdf_path)) == 0 &&
+                     Mission_LoadMapRoster(tdf_path, &world->mission) == 0)
+                fprintf(stderr, "LS_PARSE_OTA: %s allows %d unit types\n",
+                        tdf_path, world->mission.roster_count);
         }
 
         fprintf(stderr, "LS_PARSE_OTA: %d start positions parsed\n",
