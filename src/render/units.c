@@ -432,6 +432,11 @@ static int  unit_spawn_facing(int def_idx, int player_id, int color_idx,
                               int32_t x, int32_t y, int facing);
 /* Set around one call that makes a build frame, so its Create sees one. */
 static int  g_spawn_frame;
+/* Set around one Units_Spawn, a capture's, a yard's ship's or a test's:
+ * the new unit takes the roll given and draws none. */
+static int  g_spawn_keep;
+static int  g_spawn_roll;
+static int  unit_place_roll(const UnitDef *d);
 static void unit_half_extent(const Unit *u, const UnitDef *d, int dflt,
                              int *hx, int *hz);
 
@@ -873,6 +878,8 @@ static void unit_put_aboard(Unit *carrier, int carrier_idx,
     target->world_x = carrier->world_x;
     target->world_y = carrier->world_y;
     unit_clear_path(target);
+    /* No hull hold comes ashore with it (M-012). */
+    target->hull_pin = 0;
     carrier->cargo_count++;
     carrier->cargo_size_used += (int16_t)size;
     selection_forget(target_idx);
@@ -900,6 +907,10 @@ int Units_BoardAtOnce(int rider, int carrier) {
     unit_put_aboard(c, carrier, r, rider);
     return 1;
 }
+
+/* Set in a transport's xfer_wait once its head pickup stood stuck out of
+ * reach: the two then plan with no bound, for as long as that pickup lasts. */
+#define XFER_LONG_WAY 0x80
 
 static int load_queue_find(const Unit *u, int h) {
     for (int i = 0; i < u->load_queue_len; i++)
@@ -2751,8 +2762,11 @@ int Units_Capture(int handle, int player_id) {
      * unit limit takes nothing (legacy:228975). The cells change hands
      * first or the new footprint would land on the old one. */
     occ_lift(handle);
+    g_spawn_keep = 1;
+    g_spawn_roll = old->build_roll;
     int made = unit_spawn_facing(def_idx, player_id,
                                  Units_PlayerColorIndex(player_id), x, y, facing);
+    g_spawn_keep = 0;
     if (made < 0) {
         occ_refresh(handle);
         occ_sync_mobile(handle);
@@ -5391,6 +5405,7 @@ static void order_air_fresh(Unit *u) {
  * formation and the heading it was to take or hold all go. */
 static void order_fresh(Unit *u) {
     if (!g_leg_taking) u->leg_count = 0;
+    u->xfer_wait = 0;   /* a pickup's count and mark end with its order */
     /* A new mission starts its level over (legacy:11091-11093). */
     u->blocked_shots &= 7u;
     u->post_set = UNIT_POST_NONE;
@@ -5749,6 +5764,17 @@ int Units_OrderLeg(int handle, const UnitMoveLeg *leg, int queued) {
     order_fresh(u);
     g_leg_taking = 0;
     return unit_take_leg(handle, leg);
+}
+
+int Units_SetPatrolLeg(int handle, int index, int32_t world_x, int32_t world_y,
+                       uint16_t tag) {
+    Unit *u = order_unit(handle);
+    if (!u || index < 0 || index >= u->leg_count ||
+        u->legs[index].kind != UNIT_LEG_PATROL) return 0;
+    u->legs[index].x = world_x;
+    u->legs[index].y = world_y;
+    u->legs[index].heading = tag;
+    return 1;
 }
 
 int Units_OrderMoveLeg(int handle, const UnitMoveLeg *leg, int queued) {
@@ -8148,6 +8174,8 @@ int Units_BeginBuildingForUnitFacing(int builder_handle,
      * buildings are placement construction at (world_x, world_y). */
     int factory_production =
         (bd->max_velocity > 0.0f && ud->max_velocity <= 0.0f);
+    const UnitDef *hd = NULL;
+    int roll = 0;
     if (factory_production) {
         /* On the build pad, not under the building: QueryBuildInfo
          * names the piece and the piece gives the spot
@@ -8177,10 +8205,14 @@ int Units_BeginBuildingForUnitFacing(int builder_handle,
         /* A ship is begun once the last one's hull is off the pad, and
          * the factory tries again shortly. The side's own idle ships in
          * the way are sent off meanwhile (M-012). */
-        const UnitDef *hd = def_hull(building_def_idx);
+        hd = def_hull(building_def_idx);
+        /* A hull turns with the roll, so the pad is tested in the pose the
+         * ship is begun in, and a held pad draws again next try. */
+        if (hd) roll = unit_place_roll(bd);
         int held = hd ? ship_hull_blocked(hd, -1, UNIT_HULL_MARGIN,
-                                          build_heading_for_def(bd), world_x,
-                                          world_y, 0, 0.0f, 0, 0) : 0;
+                                          build_heading_for_def(bd) +
+                                              (float)roll * (6.2831853f / 65536.0f),
+                                          world_x, world_y, 0, 0.0f, 0, 0) : 0;
         if (held) {
             /* Where it waits, for the ships that read it (ship_holds_up_yard). */
             if (u->cmd_kind == UNIT_CMD_NONE) {
@@ -8198,20 +8230,22 @@ int Units_BeginBuildingForUnitFacing(int builder_handle,
                                             facing)) {
         return -1;
     }
-    /* A product leaves the yard as a unit and never stands turned. */
+    /* A product leaves the yard as a unit and never stands turned. It
+     * still takes its placement roll, as a frame does. */
     facing = factory_production ? 0 : Units_DefFacing(building_def_idx, facing);
 
     g_spawn_frame = 1;
+    g_spawn_keep = hd != NULL;
+    g_spawn_roll = roll;
     int new_handle = unit_spawn_facing(building_def_idx,
                                        u->player_id,
                                        u->team_color_idx,
                                        world_x, world_y, facing);
+    g_spawn_keep = 0;
     g_spawn_frame = 0;
     if (new_handle < 0) return -1;
 
     Unit *bu = &g_units[new_handle];
-    bu->heading = factory_production ? build_heading_for_def(bd)
-                                     : Units_BuildHeadingFacing(building_def_idx, facing);
     bu->health = (bd->max_health > 0) ? 1 : 1;
     bu->under_construction = 1;
     bu->build_hp_accum = 0.0f;
@@ -8530,6 +8564,7 @@ static int ship_spot_spoken_for(const ShipYardWay *yw, const UnitDef *d, int sel
  * them in one tick was a 35 ms tick. Counted, so every machine agrees. */
 #define UNIT_PATH_TICK_WORK (3 * 8192)
 static int g_path_work_this_tick;
+static int g_path_tick_work = UNIT_PATH_TICK_WORK;   /* tests narrow it */
 static int occ_step_blocked(const GameWorld *w, const Unit *u, int handle,
                             int32_t x, int32_t y);
 
@@ -8562,7 +8597,7 @@ static int unit_body_bad_mc(const GameWorld *w, const Unit *u,
 /* Whether ship u has a route to (x, y) it can take the first steps of. */
 static int ship_route_starts(const GameWorld *w, const Unit *u, const UnitDef *d,
                              int32_t x, int32_t y) {
-    if (g_path_work_this_tick >= UNIT_PATH_TICK_WORK) return 0;
+    if (g_path_work_this_tick >= g_path_tick_work) return 0;
     int self = (int)(u - g_units);
     TAK_PathQuery q;
     memset(&q, 0, sizeof(q));
@@ -9589,12 +9624,8 @@ static int ascii_contains_ci(const char *s, const char *needle) {
 }
 
 static float build_heading_for_def(const UnitDef *d) {
-    /* All structures place facing SOUTH (toward the viewer), like the
-     * original. Under the corrected facing convention heading 0 =
-     * north, so south = π. The old lodestone-only π special case was
-     * compensating for the pre-mirror backwards convention.
-     * TODO(parity): honor the FBI `buildangle` field for defs that
-     * author a non-default placement orientation. */
+    /* Structures place facing south, heading pi, as in the original. A
+     * placement roll comes on top of it (unit_place_roll). */
     (void)d;
     return 3.14159265358979323846f;
 }
@@ -9852,6 +9883,7 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
      * footprintx/z are in 16-pixel TA tiles. */
     out->footprint_x = TDF_ReadInt(tdf, "footprintx", 0);
     out->footprint_z = TDF_ReadInt(tdf, "footprintz", 0);
+    out->build_angle = TDF_ReadInt(tdf, "buildangle", 0);
     out->max_slope   = TDF_ReadInt(tdf, "maxslope",   255);
     if (out->bad_slope <= 0) out->bad_slope = out->max_slope >> 1;
 
@@ -11769,6 +11801,15 @@ int Units_SpawnUncapped(int def_idx, int player_id, int team_color_idx,
     return h;
 }
 
+/* Every unit made turns within half of its buildangle either way, as in
+ * the original. The draw is even. 0 or no key draws nothing. */
+static int unit_place_roll(const UnitDef *d) {
+    if (!d || d->build_angle <= 0) return 0;
+    /* Under a full turn, so the roll fits its int16. */
+    const int32_t ba = d->build_angle > 65534 ? 65534 : d->build_angle;
+    return (int32_t)World_Rand((uint32_t)ba + 1u) - ba / 2;
+}
+
 int Units_Spawn(int def_idx, int player_id, int team_color_idx,
                 int32_t world_x, int32_t world_y) {
     if (def_idx < 0 || def_idx >= g_def_count) return -1;
@@ -11917,6 +11958,15 @@ int Units_Spawn(int def_idx, int player_id, int team_color_idx,
     if (g_spawn_facing) {
         u->facing = (uint8_t)g_spawn_facing;
         u->heading = Units_BuildHeadingFacing(def_idx, g_spawn_facing);
+    }
+    /* The roll is in place before Create, which reads it through
+     * ORIENTATION. A mover only starts turned by it and keeps none. */
+    {
+        const int roll = g_spawn_keep ? g_spawn_roll : unit_place_roll(def);
+        if (roll) {
+            if (!(def->max_velocity > 0.0f)) u->build_roll = (int16_t)roll;
+            u->heading += (float)roll * (6.2831853f / 65536.0f);
+        }
     }
 
     /* Stamp the footprint before the script runs: the legacy building
@@ -12090,6 +12140,15 @@ void Units_SetHeading(int handle, float heading) {
     if (handle < 0 || handle >= g_unit_count) return;
     if (!g_units[handle].alive) return;
     g_units[handle].heading = heading;
+}
+
+void Units_SetPlacementHeading(int handle, float heading) {
+    if (handle < 0 || handle >= g_unit_count) return;
+    Unit *u = &g_units[handle];
+    if (!u->alive) return;
+    /* What the unit stands off its spawn heading by is its roll, and
+     * exactly nought for a unit that took none. */
+    u->heading = heading + (u->heading - Units_BuildHeadingFacing(u->def_idx, u->facing));
 }
 
 void Units_SetHealthPercent(int handle, int pct) {
@@ -12618,13 +12677,12 @@ static int32_t cob_host_call_function(void *user, int fn_id,
         case 26: /* FINISHED_DYING */
             return (u->anim_state == UNIT_ANIM_DEAD) ? 1 : 0;
         case 27: /* ORIENTATION — heading in TA angle units */
-            /* A turned building reports the heading it would have
-             * unturned. Scripts counter-turn pieces by it (ARAKEEP's
-             * Create turns piece 18 by 32768 minus it), written for the
-             * one heading the original places at, and the whole model
-             * already turns with the facing. */
-            if (u->facing)
-                return (int32_t)(Units_BuildHeading(u->def_idx) * 65536.0f / 6.2831853f);
+            /* A turned or rolled building reports its unturned heading and
+             * its roll. A script's turn runs against Unit.heading, so the
+             * roll enters negated and ARAKEEP's pad stays below its body. */
+            if (u->facing || u->build_roll)
+                return (int32_t)(Units_BuildHeading(u->def_idx) * 65536.0f / 6.2831853f) -
+                       u->build_roll;
             return (int32_t)(u->heading * 65536.0f / 6.2831853f);
         case 28: { /* IN_WATER: a mover below the sea (legacy:185197-185206) */
             if (!def || !(def->max_velocity > 0.0f)) return 0;
@@ -13971,6 +14029,39 @@ static void ships_rebuild(void) {
 /* Rungs of the ladder, 8 s closing no ground, before a ship may go through
  * another by the cells alone (M-012). */
 #define SHIP_STALL_PASS 2
+/* A ship held this long on the hull of one that rests goes through it by
+ * the cells alone, the original's rule. The 4 s is the engine's own. */
+#define SHIP_PIN_PASS_TICKS 240
+/* Ground a held ship wins from where it was first held to be free. */
+#define SHIP_PIN_FREE_PX 16
+/* How far clear of every hull a ship going through must get to stop. */
+#define SHIP_PIN_CLEAR_PX 8.0f
+/* How near a slower ship is planned round, and how long a ship held on
+ * a hull it plans round presses on before it plans again (M-012). */
+#define SHIP_PASS_BY_PX 256
+#define SHIP_ROUND_TICKS 60
+
+/* Whether ship o rests: still, parked on its cells and not walking. */
+static int ship_rests(const Unit *o) {
+    return o->occ_parked && o->cur_speed_ppt <= 0.0f &&
+           o->anim_state != UNIT_ANIM_MOVING;
+}
+
+/* Whether held ship u may go through ship o: u has been held long
+ * enough and o rests. */
+static int ship_pin_passes(const Unit *u, const Unit *o) {
+    return u->hull_pin >= SHIP_PIN_PASS_TICKS && ship_rests(o);
+}
+
+/* Whether ship u's search goes round ship o: o rests, or is near and
+ * slower than u can sail. */
+static int ship_plans_round(const Unit *u, const UnitDef *def, const Unit *o) {
+    if (ship_rests(o)) return 1;
+    if (o->cur_speed_ppt >= def->max_velocity * 0.5f) return 0;
+    int64_t dx = (int64_t)o->world_x - u->world_x;
+    int64_t dy = (int64_t)o->world_y - u->world_y;
+    return dx * dx + dy * dy <= (int64_t)SHIP_PASS_BY_PX * SHIP_PASS_BY_PX;
+}
 
 /* Whether stalled ship u may go through ship o: o stands with no move order
  * and u holds up a yard or is on a hull, or o has stalled as long pressing
@@ -14032,12 +14123,75 @@ static int ship_hull_blocked(const UnitDef *d, int self, float margin,
         }
         /* A quarter px squared absorbs rounding between touching hulls. */
         if (dn2 + 0.25f >= ship_hull_d2(&hc, &ho)) continue;
+        if (self >= 0 && ship_pin_passes(&g_units[self], o)) continue;
         if (self >= 0 && g_units[self].stall_esc >= SHIP_STALL_PASS &&
             ship_gives_way(&g_units[self], d, self, o, od, &hc))
             continue;
         return j + 1;
     }
     return 0;
+}
+
+/* A held ship's clock runs until it wins SHIP_PIN_FREE_PX from where it
+ * was held, and once run out, until its hull is SHIP_PIN_CLEAR_PX clear
+ * of every other. */
+static void ship_pin_tick(Unit *u, const UnitDef *hd, int self) {
+    if (u->hull_pin < SHIP_PIN_PASS_TICKS) {
+        int64_t dx = (int64_t)u->world_x - u->hull_pin_x;
+        int64_t dy = (int64_t)u->world_y - u->hull_pin_y;
+        if (dx * dx + dy * dy > (int64_t)SHIP_PIN_FREE_PX * SHIP_PIN_FREE_PX)
+            u->hull_pin = 0;
+        else
+            u->hull_pin++;
+    } else if (!ship_hull_blocked(hd, self, SHIP_PIN_CLEAR_PX, u->heading,
+                                  u->world_x, u->world_y, 0, 0.0f, 0, 0)) {
+        u->hull_pin = 0;
+    }
+}
+
+static TAK_PathAvoid g_ship_avoid[TAK_PATH_AVOID_MAX];
+
+/* How far, squared, a route of n points ends from (gx, gy). */
+static int64_t unit_route_end_d2(const TAK_Path *p, int n, int32_t gx, int32_t gy) {
+    int64_t dx = (int64_t)p->x[n - 1] - gx, dy = (int64_t)p->y[n - 1] - gy;
+    return dx * dx + dy * dy;
+}
+
+/* The hulls ship u's search goes round, nearest first, all but its
+ * target's (M-012). Returns how many. */
+static int ship_avoid_fill(const Unit *u, const UnitDef *def,
+                           const UnitDef *hd) {
+    int64_t key[TAK_PATH_AVOID_MAX];
+    int n = 0, self = (int)(u - g_units);
+    for (int k = 0; k < g_ship_count; k++) {
+        int j = g_ships[k];
+        const Unit *o = &g_units[j];
+        if (j == self || j == u->target || o->alive != UNIT_ALIVE_ACTIVE ||
+            o->carried_by >= 0) continue;
+        const UnitDef *od = def_hull(o->def_idx);
+        if (!od || !ship_plans_round(u, def, o)) continue;
+        int64_t dx = (int64_t)o->world_x - u->world_x;
+        int64_t dy = (int64_t)o->world_y - u->world_y;
+        int64_t d2 = dx * dx + dy * dy;
+        int at = n;
+        while (at > 0 && key[at - 1] > d2) at--;
+        if (at >= TAK_PATH_AVOID_MAX) continue;
+        for (int i = n < TAK_PATH_AVOID_MAX ? n : TAK_PATH_AVOID_MAX - 1; i > at; i--) {
+            key[i] = key[i - 1];
+            g_ship_avoid[i] = g_ship_avoid[i - 1];
+        }
+        ShipHull h;
+        ship_hull_at(od, o->world_x, o->world_y, o->heading, &h);
+        key[at] = d2;
+        g_ship_avoid[at].ax = (int32_t)floorf(h.ax + 0.5f);
+        g_ship_avoid[at].ay = (int32_t)floorf(h.ay + 0.5f);
+        g_ship_avoid[at].bx = (int32_t)floorf(h.bx + 0.5f);
+        g_ship_avoid[at].by = (int32_t)floorf(h.by + 0.5f);
+        g_ship_avoid[at].r = od->hull_half_beam_px + hd->hull_half_beam_px +
+                             (int32_t)UNIT_HULL_MARGIN;
+        if (n < TAK_PATH_AVOID_MAX) n++;
+    }
+    return n;
 }
 
 /* Whether ship d at (x, y) keeps margin px off ship e at (ex, ey). */
@@ -14249,6 +14403,134 @@ static int unit_flow_group(const Unit *u, int32_t gx, int32_t gy) {
     return 0;
 }
 
+static int32_t unit_dist_px(int32_t ax, int32_t ay, int32_t bx, int32_t by);
+
+/* A patrol's leg to its own point, with no enemy taken up on the way. */
+static int unit_on_patrol_leg(const Unit *u) {
+    return u->cmd_kind == UNIT_CMD_PATROL && u->target < 0 &&
+           u->post_set != UNIT_POST_FIGHT;
+}
+
+/* A ship's leg to a built on point ends this far short of where its footprint
+ * meets it, looks so far ahead, and keeps under this share of its top speed. */
+#define UNIT_PATROL_SHORT_PX 72
+#define UNIT_PATROL_LOOK_PX  256
+#define UNIT_PATROL_BUILT_SHARE 0.3f
+/* A walker's ends up against the building, as in the original: one step of
+ * the look along its way, which is the walk's own reach of a point. */
+#define UNIT_PATROL_TOUCH_PX 8
+
+static int32_t unit_patrol_short_px(const Unit *u) {
+    return def_hull(u->def_idx) ? UNIT_PATROL_SHORT_PX : UNIT_PATROL_TOUCH_PX;
+}
+
+/* Whether a unit's footprint at (x, y) lies on something built. */
+static int unit_fp_on_built(const GameWorld *w, const Unit *u,
+                            int32_t x, int32_t y) {
+    if (!w->occ) return 0;
+    int fx, fz;
+    unit_occ_fp(u, &fx, &fz);
+    int tx0 = Occ_TileOf(x - fx * 8), ty0 = Occ_TileOf(y - fz * 8);
+    for (int row = 0; row < fz; row++)
+        for (int col = 0; col < fx; col++)
+            if (Occ_QueryTileStatic(w, tx0 + col, ty0 + row, u->player_id) == 1)
+                return 1;
+    return 0;
+}
+
+/* The buildings under the footprint at (x, y), against on[]: 1 for one of its
+ * first np, 2 for one of the rest, 4 for another, which `add` appends, up to 8. */
+static int unit_fp_buildings(const GameWorld *w, const Unit *u, int32_t x,
+                             int32_t y, uint16_t *on, int *n, int np, int add) {
+    int fx, fz, r = 0;
+    unit_occ_fp(u, &fx, &fz);
+    int tx0 = Occ_TileOf(x - fx * 8), ty0 = Occ_TileOf(y - fz * 8);
+    for (int row = 0; row < fz; row++)
+        for (int col = 0; col < fx; col++) {
+            int tx = tx0 + col, ty = ty0 + row;
+            if (Occ_QueryTileStatic(w, tx, ty, u->player_id) != 1) continue;
+            uint16_t b = w->occ[(size_t)ty * w->occ_w + tx].unit_plus1;
+            int k = 0;
+            while (k < *n && on[k] != b) k++;
+            if (k < np) r |= 1;
+            else if (k < *n) r |= 2;
+            else if (!add) r |= 4;
+            else if (*n < 8) on[(*n)++] = b;
+        }
+    return r;
+}
+
+/* How far toward (x, y), by 8 px to `upto`, the footprint first meets the
+ * building there: -1 if not or a gap follows, -2 if another is met first. */
+static int32_t unit_way_built_px(const GameWorld *w, const Unit *u,
+                                 int32_t ax, int32_t ay, int32_t x, int32_t y,
+                                 int32_t len, int32_t upto) {
+    if (len <= 0 || unit_fp_on_built(w, u, ax, ay)) return -1;
+    /* The point's building is the one on its tile, or with that tile free all
+     * under the footprint there. Others under it there may be met with it. */
+    uint16_t on[8];
+    int n = 0, ptx = Occ_TileOf(x), pty = Occ_TileOf(y);
+    if (Occ_QueryTileStatic(w, ptx, pty, u->player_id) == 1)
+        on[n++] = w->occ[(size_t)pty * w->occ_w + ptx].unit_plus1;
+    int np = n;
+    unit_fp_buildings(w, u, x, y, on, &n, np, 1);
+    if (np == 0) np = n;
+    int32_t at = -1;
+    for (int32_t d = 8; d < len && (at >= 0 || d <= upto); d += 8) {
+        int b = unit_fp_buildings(w, u, ax + (int32_t)((int64_t)(x - ax) * d / len),
+                                  ay + (int32_t)((int64_t)(y - ay) * d / len),
+                                  on, &n, np, 0);
+        if (at < 0 && b && (!(b & 1) || (b & 4))) return -2;
+        if (at >= 0 && !b) return -1;
+        if (at < 0 && b) at = d;
+    }
+    return at < 0 && upto >= len ? len : at;
+}
+
+/* Whether a walker's or ship's patrol leg from (ax, ay) to a built on (x, y)
+ * is given up short: begun clear of it, or built on and further than a look. */
+static int unit_patrol_leg_short(const GameWorld *w, const Unit *u,
+                                 int32_t ax, int32_t ay, int32_t x, int32_t y) {
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!w || !d || d->can_fly || !unit_on_patrol_leg(u) ||
+        !unit_fp_on_built(w, u, x, y))
+        return 0;
+    int32_t len = unit_dist_px(ax, ay, x, y);
+    if (unit_fp_on_built(w, u, ax, ay)) return len > UNIT_PATROL_LOOK_PX;
+    return len > 0 && unit_way_built_px(w, u, ax, ay, x, y, len,
+                                        unit_patrol_short_px(u) + 8) == -1;
+}
+
+/* Whether the leg to (gx, gy) is its patrol's own and such a one. */
+static int unit_patrol_gives_up_short(const GameWorld *w, const Unit *u,
+                                      int32_t gx, int32_t gy) {
+    return gx == u->cmd_x && gy == u->cmd_y &&
+           unit_patrol_leg_short(w, u, u->patrol_x, u->patrol_y, gx, gy);
+}
+
+/* How much further from the other a rider or its transport may plan
+ * than it stands: two path cells, room to step round what is in front. */
+#define UNIT_MEET_SLACK_PX 64
+
+/* Whether the bound is off: for a transport on its head pickup, and for
+ * the rider that pickup is, never for a rider further down the list. */
+static int load_long_way(const Unit *u) {
+    const Unit *c = u->cmd_kind == UNIT_CMD_BOARD ? &g_units[u->target] : u;
+    return (c->xfer_wait & XFER_LONG_WAY) &&
+           (c == u || c->target == (int)(u - g_units));
+}
+
+/* For such a leg, how far on from where the unit stands its footprint meets
+ * the building: the leg is over within unit_patrol_short_px. Else below 0. */
+static int32_t unit_patrol_shut_px(const GameWorld *w, const Unit *u,
+                                   int32_t gx, int32_t gy) {
+    if (!unit_patrol_gives_up_short(w, u, gx, gy)) return -1;
+    return unit_way_built_px(w, u, u->world_x, u->world_y, gx, gy,
+                             unit_dist_px(u->world_x, u->world_y, gx, gy),
+                             def_hull(u->def_idx) ? UNIT_PATROL_LOOK_PX
+                                                  : 2 * UNIT_PATROL_TOUCH_PX);
+}
+
 static void unit_replan_path(Unit *u, const UnitDef *def,
                              const GameWorld *w,
                              int32_t gx, int32_t gy) {
@@ -14266,12 +14548,66 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
     q.self_plus1 = (int)(u - g_units) + 1;
     unit_occ_fp(u, &q.footprint_x, &q.footprint_z);
     q.compress = 1;
+    /* A ship plans round the hulls of ships that stand, and of slower
+     * ones near it, where the cells alone would take it into them. */
+    const UnitDef *plan_hd = def_hull(u->def_idx);
+    if (plan_hd) {
+        q.avoid_n = ship_avoid_fill(u, def, plan_hd);
+        q.avoid = g_ship_avoid;
+    }
     /* Chasing a unit: its own parked cell must not end the route a
      * cell short, or a melee attacker stops out of reach for good. */
     q.goal_is_unit = u->target >= 0;
     /* A formation's point is its own: a member parked there now is on
      * its way to its own and does not move the goal. */
     if (u->cmd_kind == UNIT_CMD_MOVE && u->move_group) q.goal_is_unit = 1;
+    /* A patrol leg goes straight while clear to its point, or to where a built
+     * on one is given up, as in the original. A refused step searches. */
+    if (unit_on_patrol_leg(u) && gx == u->cmd_x && gy == u->cmd_y &&
+        !(u->route_flags & (UNIT_ROUTE_BLOCKED | UNIT_ROUTE_BLOCKED_HARD))) {
+        int32_t len = unit_dist_px(u->world_x, u->world_y, gx, gy);
+        int32_t lx = gx, ly = gy;
+        int32_t at = unit_patrol_gives_up_short(w, u, gx, gy)
+                   ? unit_way_built_px(w, u, u->world_x, u->world_y, gx, gy, len, len)
+                   : -1;
+        if (at >= 0) {
+            int32_t upto = at - unit_patrol_short_px(u) - 16;
+            if (upto < 0) upto = 0;
+            lx = u->world_x + (int32_t)((int64_t)(gx - u->world_x) * upto / len);
+            ly = u->world_y + (int32_t)((int64_t)(gy - u->world_y) * upto / len);
+        }
+        if (TAK_PathLineClear(w, u->world_x, u->world_y, lx, ly, &q)) {
+            u->path_pending = 0;
+            u->path_wait = 0;
+            u->path_goal_x = gx;
+            u->path_goal_y = gy;
+            u->path_len = 0;
+            u->path_index = 0;
+            u->path_failed = 0;
+            u->route_check_cd = 0;
+            unit_route_reset_segment(u);
+            return;
+        }
+    }
+    /* A rider and its transport close by the nearest way and stop where
+     * it ends, never by a way round that leads off from the other. A
+     * transport that cannot move never walks into the long way's retry,
+     * so its riders plan with no bound. */
+    int meet = 0;
+    if (u->target >= 0 && !load_long_way(u)) {
+        if (u->cmd_kind == UNIT_CMD_BOARD)
+            meet = Units_GetDef(g_units[u->target].def_idx)->max_velocity > 0.0f;
+        else if (u->cmd_kind == UNIT_CMD_LOAD)
+            meet = (def->cap_flags & UNIT_CAP_TRANSPORT) != 0;
+    }
+    if (meet) {
+        const Unit *o = &g_units[u->target];
+        q.meet_x = o->world_x;
+        q.meet_y = o->world_y;
+        q.meet_px = unit_dist_px(u->world_x, u->world_y, o->world_x,
+                                 o->world_y) + UNIT_MEET_SLACK_PX;
+    }
+    int again = 0;   /* a part kept, the rest asked for next tick */
     double plan_t0 = eng_now_ms();
     /* A group move reads its route off the group's shared field and
      * takes nothing from the search budget, so the whole group sets
@@ -14285,7 +14621,7 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
          * or holds — it must never beeline at the goal, or it walks
          * into the first cliff and grinds there. */
         if (g_path_budget_this_tick <= 0 ||
-            g_path_work_this_tick >= UNIT_PATH_TICK_WORK) {
+            g_path_work_this_tick >= g_path_tick_work) {
             u->path_pending = 1;
             if (u->path_wait < 255) u->path_wait++;
             return;
@@ -14294,8 +14630,38 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
         g_path_plan_calls += 1.0;
         n = TAK_PathPlanQuery(w, u->world_x, u->world_y, gx, gy, &q, &path);
         g_path_work_this_tick += TAK_PathLastWork();
+        /* With no way round the hulls, or the part a capped search found,
+         * take the way by the cells if it ends nearer, from the tick's
+         * budget like any search. With no budget left, a part is walked
+         * and asked for again next tick, and with no route the unit waits. */
+        int64_t short2 = n > 0 ? unit_route_end_d2(&path, n, gx, gy) : INT64_MAX;
+        int cells_too = q.avoid_n > 0 &&
+                        (n <= 0 || (TAK_PathLastCapped() && !q.meet_px));
+        if (cells_too && (g_path_budget_this_tick <= 0 ||
+                          g_path_work_this_tick >= g_path_tick_work)) {
+            cells_too = 0;
+            again = 1;
+            if (n <= 0) {
+                u->path_pending = 1;
+                u->path_replan_cd = 0;
+                if (u->path_wait < 255) u->path_wait++;
+                return;
+            }
+        }
+        if (cells_too) {
+            g_path_budget_this_tick--;
+            g_path_plan_calls += 1.0;
+            q.avoid_n = 0;
+            TAK_Path cells;
+            int nc = TAK_PathPlanQuery(w, u->world_x, u->world_y, gx, gy, &q, &cells);
+            g_path_work_this_tick += TAK_PathLastWork();
+            if (nc > 0 && unit_route_end_d2(&cells, nc, gx, gy) < short2) {
+                path = cells;
+                n = nc;
+            }
+        }
     }
-    u->path_pending = 0;
+    u->path_pending = (uint8_t)again;
     u->path_wait = 0;
     g_path_prof_ms += eng_now_ms() - plan_t0;
     u->path_goal_x = gx;
@@ -14480,6 +14846,9 @@ static NavAction unit_plan_tick(Unit *u, const UnitDef *def,
             u->path_replan_cd = (int16_t)(30 + (u->stable_id & 15));
             unit_replan_path(u, def, w, final_x, final_y);
         }
+    } else if (u->path_pending && u->path_len > 0) {
+        /* A part route walked while the tick had no budget for the rest. */
+        unit_replan_path(u, def, w, final_x, final_y);
     }
     /* ── The #60 watchdog ──────────────────────────────────────────
      * Route or no route, a live move order that has not closed any
@@ -14586,12 +14955,12 @@ static NavAction unit_plan_tick(Unit *u, const UnitDef *def,
 /* Where the order really ends. A goal on ground the planner had to
  * shift away from (a click on a building or a cliff) is served by the
  * route's last point, or the unit would press against the obstacle
- * for ever. */
+ * for ever. A route still to be asked for again ends nothing. */
 static void unit_effective_goal(const Unit *u, int32_t gx, int32_t gy,
                                 int32_t *ex, int32_t *ey) {
     *ex = gx;
     *ey = gy;
-    if (u->path_len == 0) return;
+    if (u->path_len == 0 || u->path_pending) return;
     int32_t lx = u->path_x[u->path_len - 1];
     int32_t ly = u->path_y[u->path_len - 1];
     int64_t dx = (int64_t)lx - gx;
@@ -14996,7 +15365,8 @@ static void unit_avoid_offset(const GameWorld *w, const Unit *u,
 }
 
 /* Walk one tick toward (gx, gy); returns 1 when arrived (within 8 px),
- * else 0. This is the legacy ground mover: the heading turns at
+ * 2 when it gave the walk up, else 0.
+ * This is the legacy ground mover: the heading turns at
  * turnrate toward a point ahead on the route, the unit moves along
  * its heading, and the speed steps up by acceleration or down by
  * brakerate depending on whether the turn and the stop fit in the
@@ -15380,7 +15750,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             unit_clear_path(u);
             drop_untouched_frame(frame);
         }
-        return 1;
+        return 2;
     }
     int32_t ex, ey;
     unit_effective_goal(u, gx, gy, &ex, &ey);
@@ -15400,6 +15770,17 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     float corner = def->can_fly ? flyer_corner(u, ex, ey, &corner_next) : -1.0f;
     float ring = corner >= 0.0f ? flyer_leg_reach(u, def, corner, corner_next) : 0.0f;
     if (ring > 0.0f && (float)gd2 <= ring * ring) return 1;
+    /* A leg to a patrol point that is built on ends short of what is built:
+     * a walker's up against it, a ship's further off, as in the original. */
+    int32_t shut = unit_patrol_shut_px(w, u, gx, gy);
+    int ship = def_hull(u->def_idx) != NULL;
+    if (shut >= 0 && shut <= unit_patrol_short_px(u)) return 1;
+    if (!ship) shut = -1;
+    /* Whether a ship is leaving such a point, the one its leg began at. */
+    int off_built = ship && shut < 0 && gx == u->cmd_x && gy == u->cmd_y &&
+                    unit_patrol_leg_short(w, u, gx, gy, u->patrol_x, u->patrol_y) &&
+                    unit_dist_px(u->world_x, u->world_y, u->patrol_x,
+                                 u->patrol_y) <= UNIT_PATROL_LOOK_PX;
     if (gd2 < ((formation || closing) ? 4 : 64)) {
         /* The route ended short of the point because someone stood on
          * it when it was planned. Ask again in half a second, walking at
@@ -15424,6 +15805,12 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     if (u->cmd_kind == UNIT_CMD_MOVE && u->move_group && u->move_paced) {
         float pace = Units_GroupPace(u->move_group);
         if (pace > 0.0f && pace * 0.5f < max_ppt) max_ppt = pace * 0.5f;
+    }
+
+    if (u->hull_pin) {
+        const UnitDef *pin_hd = def_hull(u->def_idx);
+        if (pin_hd) ship_pin_tick(u, pin_hd, self_h);
+        else u->hull_pin = 0;
     }
 
     WALK_MARK(0);
@@ -15549,6 +15936,24 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
                        brake_ppt, &fly_x, &fly_y);
             v = u->cur_speed_ppt;
             flew = 1;
+        } else if (shut >= 0 || (off_built && he > 65536 / 32)) {
+            /* By a built on patrol point a ship keeps under a share of its top
+             * speed until it faces its next point, as in the original. */
+            float slow = max_ppt * UNIT_PATROL_BUILT_SHARE;
+            float room = shut >= 0 ? (float)(shut - UNIT_PATROL_SHORT_PX - 16) : 0.0f;
+            float need = brake_pf > 0.0f
+                       ? (v_pf * v_pf - 4.0f * slow * slow) / (2.0f * brake_pf) : 0.0f;
+            int fits = 2.0f * turn_dist < d_aim && stop_dist < d_next;
+            if (v > slow && need >= room) {
+                v -= brake_ppt;
+                if (fits && v < slow) v = slow;
+            } else if (fits) {
+                float was_v = v;
+                v += accel_ppt;
+                if (was_v <= slow && v > slow && need + 16.0f >= room) v = slow;
+            } else {
+                v -= brake_ppt;
+            }
         } else if (2.0f * turn_dist < d_aim && stop_dist < d_next) {
             v += accel_ppt;
         } else {
@@ -15624,12 +16029,23 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
              * the original's attack does (legacy:11464-11496). */
             const UnitDef *hd = def_hull(u->def_idx);
             int settle = gd2 <= arrive * arrive && (hd || !closing);
+            int plan_round = 0;
             if (hd) {
                 /* A fleet packs behind its own ships that ended a move to
                  * this point. One still on its yard or on a hull goes on. */
                 int b = ship_hull_blocked(hd, self_h, UNIT_HULL_MARGIN,
                                           u->heading, rx, ry, 1, u->heading,
                                           u->world_x, u->world_y);
+                if (b > 0 && b - 1 != u->target) {
+                    int fresh = !u->hull_pin;
+                    if (fresh) {
+                        u->hull_pin = 1;
+                        u->hull_pin_x = u->world_x;
+                        u->hull_pin_y = u->world_y;
+                    }
+                    plan_round = (fresh || u->blocked_ticks == SHIP_ROUND_TICKS) &&
+                                 ship_plans_round(u, def, &g_units[b - 1]);
+                }
                 if (!settle && b > 0 && u->cmd_kind == UNIT_CMD_MOVE) {
                     const Unit *o = &g_units[b - 1];
                     settle = o->player_id == u->player_id &&
@@ -15647,8 +16063,13 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             /* A hard block searches again at once (legacy:191290,
              * legacy:191387), and the search goes around a parked unit:
              * pinned on one, plan again. Behind a unit on the move, wait. */
-            if (u->path_len > 0 && u->wp_stall >= UNIT_PARK_TICKS &&
-                occ_step_blocker_parked(w, u, self_h, rx, ry)) {
+            /* A patrol leg steered straight has no route to stall on. */
+            int pinned = u->path_len > 0
+                       ? u->wp_stall >= UNIT_PARK_TICKS
+                       : !u->path_failed && !u->path_pending && unit_on_patrol_leg(u);
+            if (plan_round) {
+                unit_drop_route(u);
+            } else if (pinned && occ_step_blocker_parked(w, u, self_h, rx, ry)) {
                 unit_drop_route(u);
             } else if (u->blocked_ticks >
                        UNIT_UNIT_BLOCK_TICKS + (int)(u->stable_id & 15)) {
@@ -17361,6 +17782,7 @@ static void patrol_next_leg(Unit *u) {
             u->legs[k - 1] = u->legs[k];
         back.x = u->patrol_x;
         back.y = u->patrol_y;
+        back.heading = 0;   /* a list's stop number went with the place */
         u->legs[run - 1] = back;
     }
     u->patrol_x = u->cmd_x;
@@ -18677,7 +19099,6 @@ static UnitAnimState unit_pickup_tick(Unit *u, int idx, const UnitDef *def,
     if (u->xfer_cargo != u->target) {
         u->xfer_cargo = -1;
         u->xfer_ticks = 0;
-        u->xfer_wait = 0;
     }
     int td = transport_reach(def);
     int64_t dx = (int64_t)t->world_x - u->world_x;
@@ -18686,6 +19107,7 @@ static UnitAnimState unit_pickup_tick(Unit *u, int idx, const UnitDef *def,
     if (dx * dx + dy * dy > (int64_t)td * td) {
         u->xfer_cargo = -1;
         u->xfer_ticks = 0;
+        if (rider_moving) u->xfer_wait &= XFER_LONG_WAY;
         if (def->max_velocity > 0.0f) {
             *goal_x = t->world_x;
             *goal_y = t->world_y;
@@ -18697,11 +19119,12 @@ static UnitAnimState unit_pickup_tick(Unit *u, int idx, const UnitDef *def,
         if (!rider_moving) load_queue_pop(u);
         return UNIT_ANIM_IDLE;
     }
+    if (u->xfer_cargo != u->target) u->xfer_wait &= XFER_LONG_WAY;
     u->xfer_cargo = u->target;              /* the rider stops (legacy:14410) */
     if (rider_moving) {
         /* Wait for it to stand, 10 frames at most (legacy:14449-14453). */
         u->xfer_ticks = 0;
-        if (++u->xfer_wait >= 20) load_queue_pop(u);
+        if ((++u->xfer_wait & 0x7f) >= 20) load_queue_pop(u);
         return UNIT_ANIM_IDLE;
     }
     if (u->xfer_ticks >= TRANSPORT_HOLD_TICKS) {
@@ -18714,17 +19137,37 @@ static UnitAnimState unit_pickup_tick(Unit *u, int idx, const UnitDef *def,
     return UNIT_ANIM_IDLE;
 }
 
-/* The approach to a rider ran out short of reach. With the rider not
- * coming either the pickup is dropped (legacy:14434-14446). */
-static void unit_pickup_arrived(Unit *u, const UnitDef *def) {
+/* The approach ran out short of reach and the rider is not coming: the
+ * pickup is dropped (legacy:14434-14446). Ours: the long way first, after 10
+ * frames standing or on a walk given up, which any move of the rider resets. */
+static void unit_pickup_arrived(Unit *u, const UnitDef *def, int gave_up) {
     if (u->target < 0 || u->target >= g_unit_count) return;
     const Unit *t = &g_units[u->target];
     int td = transport_reach(def);
     int64_t dx = (int64_t)t->world_x - u->world_x;
     int64_t dy = (int64_t)t->world_y - u->world_y;
     if (dx * dx + dy * dy <= (int64_t)td * td) return;
-    if (t->velocity != 0 || t->cur_speed_ppt > 0.0f) return;
+    if (!gave_up) {
+        if (t->velocity != 0 || t->cur_speed_ppt > 0.0f) return;
+        if ((++u->xfer_wait & 0x7f) < 20) return;
+    }
+    if (!(u->xfer_wait & XFER_LONG_WAY)) {
+        u->xfer_wait = XFER_LONG_WAY;
+        unit_clear_path(u);
+        unit_clear_path(&g_units[u->target]);
+        return;
+    }
     load_queue_pop(u);
+}
+
+/* Whether the walk to (gx, gy) is over: the unit stands where the route
+ * planned for it ends, and the point is within the mover's 48 px of it. */
+static int unit_walk_over(const Unit *u, int32_t gx, int32_t gy) {
+    if (u->path_len == 0 || unit_path_goal_changed(u, gx, gy)) return 0;
+    int32_t ex, ey;
+    unit_effective_goal(u, gx, gy, &ex, &ey);
+    int64_t dx = (int64_t)ex - u->world_x, dy = (int64_t)ey - u->world_y;
+    return dx * dx + dy * dy < 64;
 }
 
 /* The rider walks to within transportdistance less 16 and waits, until
@@ -18746,10 +19189,28 @@ static UnitAnimState unit_board_tick(Unit *u, int idx, const UnitDef *def,
     if (dx * dx + dy * dy <= (int64_t)reach * reach ||
         def->max_velocity <= 0.0f)
         return UNIT_ANIM_IDLE;
-    *goal_x = t->world_x;
-    *goal_y = t->world_y;
-    u->cmd_x = t->world_x;
-    u->cmd_y = t->world_y;
+    int32_t gx = t->world_x, gy = t->world_y;
+    if (!load_long_way(u)) {
+        /* The two close on each other, as in the original. Ours: a rider
+         * makes for the point half way, or for a transport that cannot move
+         * or has ended its approach to it, and waits where its way ends. */
+        const UnitDef *td = Units_GetDef(t->def_idx);
+        int coming = td->max_velocity > 0.0f &&
+            !(t->target == idx && unit_walk_over(t, t->cmd_x, t->cmd_y));
+        if (coming) {
+            gx = u->world_x + (int32_t)(dx / 2);
+            gy = u->world_y + (int32_t)(dy / 2);
+        }
+        if (unit_walk_over(u, gx, gy)) {
+            int64_t ox = (int64_t)u->path_goal_x - gx, oy = (int64_t)u->path_goal_y - gy;
+            if (coming || ox * ox + oy * oy <= 16 * 16) return UNIT_ANIM_IDLE;
+            unit_clear_path(u);
+        }
+    }
+    *goal_x = gx;
+    *goal_y = gy;
+    u->cmd_x = gx;
+    u->cmd_y = gy;
     return UNIT_ANIM_MOVING;
 }
 
@@ -18918,6 +19379,7 @@ static void Units_TickCombat(void) {
             u->paralyzed_ticks--;
             u->velocity = 0;
             u->cur_speed_ppt = 0.0f;
+            u->hull_pin = 0;
             enter_state(u, UNIT_ANIM_IDLE);
             update_move_rate(u, def, 0);
             bank_tick(u, i, def, 0.0f);
@@ -19526,6 +19988,8 @@ static void Units_TickCombat(void) {
 
         CMB_MARK(2);
         enter_state(u, desired);
+        /* A ship that stops walking is no longer held on a hull. */
+        if (u->hull_pin && u->anim_state != UNIT_ANIM_MOVING) u->hull_pin = 0;
 
         /* Per-state per-tick work. */
         switch (u->anim_state) {
@@ -19552,9 +20016,19 @@ static void Units_TickCombat(void) {
                     float corner_next;
                     int corner_on = !air_leg_on &&
                                     flyer_corner(u, u->cmd_x, u->cmd_y, &corner_next) >= 0.0f;
-                    if (!corner_on) {
+                    /* A walker or ship keeps its speed off a patrol point or
+                     * where it gave one up, as in the original. */
+                    int32_t way_shut = unit_patrol_shut_px(World_Get(), u,
+                                                           u->cmd_x, u->cmd_y);
+                    int way_on = !def->can_fly && unit_on_patrol_leg(u) &&
+                                 !(u->route_flags & UNIT_ROUTE_BLOCKED) &&
+                                 (unit_dist_px(u->world_x, u->world_y,
+                                               u->cmd_x, u->cmd_y) < 8 ||
+                                  (way_shut >= 0 &&
+                                   way_shut <= unit_patrol_short_px(u)));
+                    if (!corner_on && !way_on) {
                         u->velocity = 0; u->cur_speed_ppt = 0.0f;
-                    } else {
+                    } else if (corner_on) {
                         flyer_coast(u);
                         flyer_keep_height(u, def);
                     }
@@ -19591,7 +20065,7 @@ static void Units_TickCombat(void) {
                         unit_unload_arrived(u, def);
                     } else if (u->cmd_kind == UNIT_CMD_LOAD &&
                                (def->cap_flags & UNIT_CAP_TRANSPORT)) {
-                        unit_pickup_arrived(u, def);
+                        unit_pickup_arrived(u, def, arrived == 2);
                     } else if (u->post_set == UNIT_POST_FIGHT &&
                                u->target < 0 &&
                                (u->cmd_kind == UNIT_CMD_NONE ||
@@ -20507,8 +20981,13 @@ static void unit_leave_corpse(const Unit *u);
 
 int Units_DebugSpawnFacing(int def_idx, int player_id,
                            int32_t world_x, int32_t world_y, int facing) {
-    return unit_spawn_facing(def_idx, player_id, Units_PlayerColorIndex(player_id),
-                             world_x, world_y, facing);
+    /* Set down exactly as asked, with no roll, for a test to measure from. */
+    g_spawn_keep = 1;
+    g_spawn_roll = 0;
+    int h = unit_spawn_facing(def_idx, player_id, Units_PlayerColorIndex(player_id),
+                              world_x, world_y, facing);
+    g_spawn_keep = 0;
+    return h;
 }
 
 int Units_DebugLeaveCorpse(int handle) {
@@ -26665,6 +27144,10 @@ int Units_DebugRemove(int handle) {
 int Units_DebugQuadHolds(int handle, int32_t x, int32_t y) {
     if (handle < 0 || handle >= g_unit_count) return 0;
     return unit_quad_holds(&g_units[handle], x, y);
+}
+
+void Units_DebugSetPathTickWork(int work) {
+    g_path_tick_work = work > 0 ? work : UNIT_PATH_TICK_WORK;
 }
 
 int Units_DebugPlace(int handle, int32_t x, int32_t y) {

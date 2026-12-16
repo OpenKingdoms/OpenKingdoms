@@ -171,6 +171,8 @@ static uint32_t hash_unit(uint32_t h, const Unit *u) {
     /* Only a turned building adds to the hash, so a match without one
      * hashes as it did before facings. */
     if (u->facing) h = TAK_HashI32(h, 0x100 | u->facing);
+    /* Likewise only a rolled building. */
+    if (u->build_roll) h = TAK_HashI32(h, 0x10000 + u->build_roll);
     h = TAK_HashI32(h, u->cob_activation);
     h = TAK_HashI32(h, u->cob_build_stance);
     h = TAK_HashI32(h, u->cob_yard_open);
@@ -321,6 +323,12 @@ static uint32_t hash_unit(uint32_t h, const Unit *u) {
     h = TAK_HashI32(h, u->stall_order_y);
     h = TAK_HashI32(h, u->stall_ticks);
     h = TAK_HashI32(h, u->stall_esc);
+    /* Only a ship held on a hull, so a battle with none hashes as before. */
+    if (u->hull_pin) {
+        h = TAK_HashI32(h, 0x20000 + u->hull_pin);
+        h = TAK_HashI32(h, u->hull_pin_x);
+        h = TAK_HashI32(h, u->hull_pin_y);
+    }
 
     /* The live prefix only. The tail holds whatever the last longer
      * path left behind and no save writes it. */

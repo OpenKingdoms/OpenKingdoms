@@ -317,6 +317,8 @@ static PlanBuffers *plan_buffers_begin(int cells) {
 static int g_last_work;
 
 int TAK_PathLastWork(void) { return g_last_work; }
+static int g_last_capped;
+int TAK_PathLastCapped(void) { return g_last_capped; }
 
 void TAK_PathDebugGetCounters(TAK_PathDebugCounters *out) {
     if (!out) return;
@@ -1618,7 +1620,78 @@ typedef struct PlanCtx {
     const int32_t *field[PATH_FIELD_MARKS];
     int32_t field_goal[PATH_FIELD_MARKS];
     int field_n;
+    /* The query's hulls, each reach squared and cut back to leave the
+     * start, and a goal that is a unit, outside it. */
+    TAK_PathAvoid avoid[TAK_PATH_AVOID_MAX];
+    int64_t avoid_r2[TAK_PATH_AVOID_MAX];
+    int32_t avoid_box[TAK_PATH_AVOID_MAX][4];
+    int avoid_n;
 } PlanCtx;
+
+/* Squared px from (x, y) to the line of a hull. */
+static int64_t avoid_d2(const TAK_PathAvoid *a, int32_t x, int32_t y) {
+    int64_t vx = (int64_t)a->bx - a->ax, vy = (int64_t)a->by - a->ay;
+    int64_t wx = (int64_t)x - a->ax, wy = (int64_t)y - a->ay;
+    int64_t len2 = vx * vx + vy * vy, t = vx * wx + vy * wy;
+    if (len2 <= 0 || t <= 0) return wx * wx + wy * wy;
+    if (t >= len2) {
+        int64_t ex = (int64_t)x - a->bx, ey = (int64_t)y - a->by;
+        return ex * ex + ey * ey;
+    }
+    int64_t cr = wx * vy - wy * vx;
+    return cr * cr / len2;
+}
+
+/* Whether (x, y) is nearer than r2 squared to the line of a hull, with
+ * no division: inside the span, cross squared against r2 times length. */
+static int avoid_in(const TAK_PathAvoid *a, int64_t r2, int32_t x, int32_t y) {
+    int64_t vx = (int64_t)a->bx - a->ax, vy = (int64_t)a->by - a->ay;
+    int64_t wx = (int64_t)x - a->ax, wy = (int64_t)y - a->ay;
+    int64_t len2 = vx * vx + vy * vy, t = vx * wx + vy * wy;
+    if (len2 <= 0 || t <= 0) return wx * wx + wy * wy < r2;
+    if (t >= len2) {
+        int64_t ex = (int64_t)x - a->bx, ey = (int64_t)y - a->by;
+        return ex * ex + ey * ey < r2;
+    }
+    int64_t cr = wx * vy - wy * vx;
+    return cr * cr < r2 * len2;
+}
+
+static int avoid_hit(const PlanCtx *c, int32_t x, int32_t y) {
+    for (int i = 0; i < c->avoid_n; i++) {
+        const int32_t *b = c->avoid_box[i];
+        if (x <= b[0] || x >= b[2] || y <= b[1] || y >= b[3]) continue;
+        if (avoid_in(&c->avoid[i], c->avoid_r2[i], x, y)) return 1;
+    }
+    return 0;
+}
+
+/* Takes the query's hulls into the plan, none reaching the start or a
+ * goal that is a unit. */
+static void avoid_setup(PlanCtx *c, const TAK_PathQuery *q, int32_t sx,
+                        int32_t sy, int32_t gx, int32_t gy) {
+    c->avoid_n = 0;
+    int n = q->avoid ? q->avoid_n : 0;
+    if (n > TAK_PATH_AVOID_MAX) n = TAK_PATH_AVOID_MAX;
+    for (int i = 0; i < n; i++) {
+        const TAK_PathAvoid *a = &q->avoid[i];
+        int64_t r2 = (int64_t)a->r * a->r;
+        int64_t d2 = avoid_d2(a, sx, sy);
+        if (d2 < r2) r2 = d2;
+        if (q->goal_is_unit) {
+            d2 = avoid_d2(a, gx, gy);
+            if (d2 < r2) r2 = d2;
+        }
+        if (r2 <= 0) continue;
+        int32_t *b = c->avoid_box[c->avoid_n];
+        b[0] = (a->ax < a->bx ? a->ax : a->bx) - a->r;
+        b[1] = (a->ay < a->by ? a->ay : a->by) - a->r;
+        b[2] = (a->ax > a->bx ? a->ax : a->bx) + a->r;
+        b[3] = (a->ay > a->by ? a->ay : a->by) + a->r;
+        c->avoid[c->avoid_n] = *a;
+        c->avoid_r2[c->avoid_n++] = r2;
+    }
+}
 
 /* What walking a cell of ground no route may stand on costs. Ten is
  * one cell of open ground, so this is a hundred cells of detour: a
@@ -1668,6 +1741,10 @@ static int placement_legal(const PlanCtx *c, int tx0, int ty0, int live) {
             }
         }
     }
+    if (live && c->avoid_n &&
+        avoid_hit(c, tx0 * TAK_OCC_TILE_PX + c->fx * 8,
+                  ty0 * TAK_OCC_TILE_PX + c->fz * 8))
+        return 0;
     return 1;
 }
 
@@ -2205,6 +2282,13 @@ static int start_reaches_cell(const PlanCtx *c, int cx, int cy,
     return 0;
 }
 
+/* Squared px from a cell's centre to a point. */
+static int64_t cell_d2(int cx, int cy, int32_t x, int32_t y) {
+    int64_t dx = (int64_t)cell_to_world(cx) - x;
+    int64_t dy = (int64_t)cell_to_world(cy) - y;
+    return dx * dx + dy * dy;
+}
+
 /* Shift a goal off ground no route can end on. ignore_live skips the
  * live occupancy check, which is what a goal that IS a unit wants:
  * the target's own parked footprint must not push the route a cell
@@ -2238,6 +2322,43 @@ static int nearest_open(const PlanCtx *c, int *x, int *y, int ignore_live) {
         }
     }
     return 0;
+}
+
+/* A meeting's shift: the open cell nearest (px, py) in a straight line,
+ * lowest index on a tie. Every cell a search opens passes cell_ok, so a
+ * search that reaches this cell has none nearer to find. */
+static int nearest_open_to(const PlanCtx *c, int *x, int *y, int ignore_live,
+                           int32_t px, int32_t py) {
+    *x = clampi(*x, 0, c->cw - 1);
+    *y = clampi(*y, 0, c->ch - 1);
+    if (cell_ok_live(c, *x, *y, !ignore_live)) return 1;
+    int best_x = -1, best_y = -1;
+    int64_t best_d2 = INT64_MAX;
+    /* Found within 16 rings, as nearest_open, and sure of it by 24. */
+    for (int r = 1; r <= 24; r++) {
+        int64_t low = (int64_t)r * PATH_CELL_PX - PATH_CELL_PX / 2;
+        if (best_x < 0 ? r > 16 : low * low > best_d2) break;
+        for (int yy = *y - r; yy <= *y + r; yy++) {
+            for (int xx = *x - r; xx <= *x + r; xx++) {
+                if (xx != *x - r && xx != *x + r &&
+                    yy != *y - r && yy != *y + r) {
+                    continue;
+                }
+                if (!cell_ok(c, xx, yy)) continue;
+                int64_t d2 = cell_d2(xx, yy, px, py);
+                if (d2 < best_d2 || (d2 == best_d2 &&
+                    (yy < best_y || (yy == best_y && xx < best_x)))) {
+                    best_d2 = d2;
+                    best_x = xx;
+                    best_y = yy;
+                }
+            }
+        }
+    }
+    if (best_x < 0) return 0;
+    *x = best_x;
+    *y = best_y;
+    return 1;
 }
 
 static int heuristic(int ax, int ay, int bx, int by) {
@@ -2544,6 +2665,46 @@ static int plan_ctx_setup(PlanCtx *c, const struct GameWorld *world,
     return ci;
 }
 
+/* Is nothing the search goes round under a body walking a to b: nothing
+ * built, another's gate, or a parked unit? */
+static int live_line_ok(const PlanCtx *c, int32_t ax, int32_t ay,
+                        int32_t bx, int32_t by) {
+    int64_t dx = (int64_t)bx - ax, dy = (int64_t)by - ay;
+    int64_t adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    int64_t steps = adx > ady ? adx : ady;
+    int lx = INT_MIN, ly = INT_MIN;
+    for (int64_t s = 0; s <= steps; s++) {
+        int32_t x = steps ? ax + (int32_t)(dx * s / steps) : ax;
+        int32_t y = steps ? ay + (int32_t)(dy * s / steps) : ay;
+        /* A hull is tried at every pixel, as it can lie inside a tile. */
+        if (c->avoid_n && avoid_hit(c, x, y)) return 0;
+        int tx = Occ_TileOf(x - c->fx * 8), ty = Occ_TileOf(y - c->fz * 8);
+        if (tx == lx && ty == ly) continue;
+        lx = tx;
+        ly = ty;
+        for (int r = 0; r < c->fz; r++)
+            for (int k = 0; k < c->fx; k++)
+                if (Occ_QueryTilePlan(c->world, tx + k, ty + r,
+                                      c->player_id, c->self_plus1) == 1)
+                    return 0;
+    }
+    return 1;
+}
+
+int TAK_PathLineClear(const struct GameWorld *world,
+                      int32_t ax, int32_t ay, int32_t bx, int32_t by,
+                      const TAK_PathQuery *query) {
+    if (!world || !query || world->map_pixels_w <= 0 ||
+        world->map_pixels_h <= 0) return 0;
+    PlanCtx c;
+    plan_ctx_setup(&c, world, query);
+    /* Without the clearance cache the body test reads less, so search. */
+    if (c.cw <= 0 || c.ch <= 0 || !c.clear) return 0;
+    avoid_setup(&c, query, ax, ay, bx, by);
+    return body_line_ok(&c, ax, ay, bx, by) &&
+           step_line_ok(&c, ax, ay, bx, by) && live_line_ok(&c, ax, ay, bx, by);
+}
+
 /* plan_mask with the memo read in place. */
 static int plan_mask_fast(const PlanCtx *c, int x, int y) {
     if ((unsigned)x >= (unsigned)c->cw || (unsigned)y >= (unsigned)c->ch) return 0;
@@ -2649,6 +2810,7 @@ int TAK_PathPlanQuery(const struct GameWorld *world,
                       const TAK_PathQuery *query,
                       TAK_Path *out_path) {
     g_last_work = 0;
+    g_last_capped = 0;
     if (!world || !out_path || !query || world->map_pixels_w <= 0 ||
         world->map_pixels_h <= 0) {
         return 0;
@@ -2675,6 +2837,7 @@ static int plan_query(const struct GameWorld *world,
     int cells = c.cw * c.ch;
     if (c.cw <= 0 || c.ch <= 0 || cells <= 0) return 0;
     if (!g_plan_link[0].a0) plan_link_init();
+    avoid_setup(&c, query, start_x, start_y, goal_x, goal_y);
 
     int sx = clampi(world_to_cell(start_x), 0, c.cw - 1);
     int sy = clampi(world_to_cell(start_y), 0, c.ch - 1);
@@ -2703,7 +2866,15 @@ static int plan_query(const struct GameWorld *world,
         out_path->start_x = cell_to_world(sx);
         out_path->start_y = cell_to_world(sy);
     }
-    if (!nearest_open(&c, &gx, &gy, query->goal_is_unit ? 1 : 0)) return 0;
+    /* A meeting search ends at the cell it reaches nearest the goal in a
+     * straight line, so it runs on a goal with no ground near it too. */
+    int meet = query->meet_px > 0;
+    int64_t meet_r2 = (int64_t)query->meet_px * query->meet_px;
+    int64_t best_d2 = INT64_MAX;
+    int live = query->goal_is_unit ? 1 : 0;
+    int open_goal = meet ? nearest_open_to(&c, &gx, &gy, live, goal_x, goal_y)
+                         : nearest_open(&c, &gx, &gy, live);
+    if (!open_goal && !meet) return 0;
 
     PlanBuffers *b = plan_buffers_begin(cells);
     if (!b) return 0;
@@ -2760,6 +2931,11 @@ static int plan_query(const struct GameWorld *world,
         heap_push(heap, &heap_n, f, start);
         best = start;
         best_h = plan_h(&c, start, gx, gy);
+        /* A meeting moves only to a cell nearer than the unit stands. */
+        if (meet) {
+            int64_t dx = (int64_t)start_x - goal_x, dy = (int64_t)start_y - goal_y;
+            best_d2 = dx * dx + dy * dy;
+        }
     }
 
     static const int dirs[8][3] = {
@@ -2786,12 +2962,21 @@ static int plan_query(const struct GameWorld *world,
             capped = 1;
             break;
         }
-        if (cur == goal) { found = 1; break; }
         int cx = cur % c.cw;
         int cy = cur / c.cw;
+        /* Under a walk out the unit's own cell is a place the walk
+         * reaches, as any other, and not where it stands. */
+        if (meet && (cur != start || c.allow_pinch)) {
+            int64_t d2 = cell_d2(cx, cy, goal_x, goal_y);
+            if (d2 < best_d2 || (d2 == best_d2 && cur < best)) {
+                best_d2 = d2;
+                best = cur;
+            }
+        }
+        if (cur == goal) { found = 1; break; }
         /* f was set to g plus this cell's estimate, together with g. */
         int cur_h = f[cur] - g[cur];
-        if (cur_h < best_h) {
+        if (!meet && cur_h < best_h) {
             best_h = cur_h;
             best = cur;
         }
@@ -2812,6 +2997,9 @@ static int plan_query(const struct GameWorld *world,
             const PlanLink *lk = &g_plan_link[di];
             int ni = cur + lk->offset_y * c.cw + dirs[di][0];
             if (closed[ni]) continue;
+            if (meet && cell_d2(cx + dirs[di][0], cy + dirs[di][1],
+                                query->meet_x, query->meet_y) > meet_r2)
+                continue;
             if (lk->diag) {
                 int C = M[lk->side_c], D = M[lk->side_d];
                 if (!C || !D) continue;
@@ -2834,6 +3022,7 @@ static int plan_query(const struct GameWorld *world,
             /* Nearest the goal by this search, as a trapped start's. */
             best = -1;
             best_h = INT_MAX;
+            best_d2 = INT64_MAX;
             out_path->start_x = start_x;
             out_path->start_y = start_y;
             for (int i = 0; i < seeds; i++) {
@@ -2855,8 +3044,10 @@ static int plan_query(const struct GameWorld *world,
     if (walked) expanded += g_esc.settled;
     g_dbg_work += (uint64_t)expanded;
     g_last_work = expanded;
-    if (found || (capped && best >= 0 && best != start)) {
-        int end = found ? goal : best;
+    if (capped) g_last_capped = 1;
+    if (found || (capped && best >= 0 && best != start) ||
+        (meet && best >= 0)) {
+        int end = found && !meet ? goal : best;
         /* Back to where the search began: the start, or one of the
          * starts the walk out reached. */
         int root = end, chain_len = 0;
@@ -2876,7 +3067,12 @@ static int plan_query(const struct GameWorld *world,
             if (n0 < 0) return 0;
             sbit = s->bit;
         }
-        if (chain_len == 0 && n0 == 0) {
+        if (chain_len == 0 && n0 == 0 && meet) {
+            /* Nothing nearer: the one point is where the unit stands. */
+            out_path->x[0] = start_x;
+            out_path->y[0] = start_y;
+            out_path->count = 1;
+        } else if (chain_len == 0 && n0 == 0) {
             /* Already in the goal cell: one point, so a caller can
              * tell "here" from "no route". */
             path_put(out_path, &c, end);

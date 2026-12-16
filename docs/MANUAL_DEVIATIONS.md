@@ -845,6 +845,35 @@ pull request, not here.
 - Citation: The manual is silent. Behaviour note
   `docs/notes/2026-09-11-transport-load-unload.md`, "Unloading".
 
+## T-004: A rider and its transport meet by the nearest way
+
+- Change: A rider makes for the point half way between itself and its
+  transport, and for the transport itself once that has ended its
+  approach to it or cannot move. Neither the rider nor a transport that
+  sails or walks plans a way that leads more than 64 px further from the
+  other than it stands. A search that cannot reach its point ends on the
+  ground nearest it among the cells it opened, and the unit waits there.
+  When the transport's approach has run out and the rider has stood 10
+  frames out of reach, or the transport has given its walk up, which it
+  does only while the rider's place stays the same, the two plan with no
+  bound for the rest of that pickup, the rider for the transport. A
+  pickup whose approach ends out of reach is dropped only if that ends
+  the same way. One whose rider is in reach but does not stand within 10
+  frames is dropped then, as before. A rider further down the list stays
+  bound. A rider of a transport that cannot move plans with no bound.
+  The original's rider seeks the transport (legacy:10505-10580). A
+  flying transport is as before.
+- Why: In play the original's two close on each other by a direct way
+  and load at the edge of the radius. Our search took a rider whose only
+  way down to the transport's water led off from it the long way round,
+  and the transport followed it. The half way point and the 64 px are
+  ours, fitted to what was seen.
+- Citation: The manual is silent. Behaviour note
+  `docs/notes/2026-09-11-transport-load-unload.md`, "Loading".
+  `unit_board_tick` and `unit_replan_path` in `src/render/units.c`, the
+  meeting search in `src/game/pathing.c`, tested in
+  `src/render/test_movement.c`.
+
 ## R-002: One shadow pass, drawn before the units
 
 - Change: Every unit shadow of a frame, and every shot's, is drawn into
@@ -1062,12 +1091,23 @@ pull request, not here.
 - Change: a ship, a unit whose move class needs a minimum water depth,
   keeps its hull off other ships' hulls. The hull is a line from bow to
   stern with half the beam round it, read from the ship's 3DO. Its
-  cells, its water and the route planner are unchanged.
+  cells and its water are unchanged.
   - A step that brings two hulls within 2 px is refused unless it takes
     the ship no closer, a turn that swings a hull 3 px into another is
     held, and ships give way by their hulls. Two ships that close no
     ground for 8 s, one pressing on the other, go by the cells alone, as
-    in the original.
+    in the original. A ship held 4 s on the hull of a ship at rest,
+    still on its parked cells and not walking, does the same. The 4 s
+    is the engine's own choice.
+  - A ship's route search keeps it off the hulls of ships at rest, and
+    of ships within 256 px moving slower than it can sail, so a fast
+    ship sails round a slow one rather than trailing it. Held on such a
+    hull, it searches again at once and then every second. When that
+    search finds no way round the hulls, it takes the way the cells
+    leave. A group move's first route does not look at hulls, and a
+    search cut short or one to meet a unit can still end on one. The
+    4 s pass covers those. The hold carries over to a new order given
+    where the ship is held, and ends when the ship stops walking.
   - A ship stopped short of its point by another settles within two of
     its own lengths, or behind one of its own that ended a move there.
   - A yard begins a ship once the last hull is off the pad and sends
@@ -1355,9 +1395,21 @@ pull request, not here.
   order at a time, and a mission's `missions\<stem>.cob` runs on the
   unit script machine with a host of its own, as in the original. Where
   ours differs:
-  - A patrol list sends the unit's patrol order to each point in turn,
-    going on within 64 pixels or once it turns for the next. The
-    original queues the patrol orders on the unit.
+  - A run of patrol points goes on the unit as one queued patrol, as in
+    the original, and the list ends there. An order after the run is
+    never reached. What the original does with one is not known, and no
+    shipped list has one after two or more points. A run of more than the
+    33 points a unit holds, one in hand and 32 queued, stays with the
+    list, which moves the rest onto the queue as the unit goes round. No
+    shipped list has more than 22.
+  - `m A, m B` gives B to the unit queued behind A, as a Shift move is,
+    and goes on once the unit has taken it up. A flyer keeps going
+    through A as the original's does. A walker or a ship comes to rest
+    at A and takes B up on the next tick, as it does on a Shift move,
+    where the original's walkers keep going. B is not given again, so a
+    move the player queued behind it stays, and the list's next move
+    goes behind that. Any other order after a move waits for the move to
+    end, at A or, where A cannot be reached, wherever it ends short of A.
   - `w N D` ends early on an enemy unit its side sees within D, where
     the original also counts the buildings the seat sees.
   - `wa` ends when the watched unit's health drops, where the original
@@ -1450,12 +1502,14 @@ pull request, not here.
   and yardmap turn with it, and with them the site test, the blocked and
   water cells and a builder's approach. The order, the save, the state
   hash and the client's hello carry the facing. A new placement starts
-  unturned, a lodestone never turns, and the 2D view places unturned but
-  draws turned buildings, so a match can mix clients. A turned
-  building's scripts read its unturned orientation, and a factory never
-  swings its base toward its own pad.
+  unturned, a lodestone never takes a quarter turn, and the 2D view
+  places unturned but draws turned buildings, so a match can mix
+  clients. A turned building's scripts read its unturned orientation
+  and its placement roll, and a factory never swings its base toward
+  its own pad.
 - Why: a choice for the 3D view and the remaster. The original places
-  every building facing south.
+  every building facing south, turned only by the roll its `buildangle`
+  gives (docs/notes/economy.md, "Placing a building").
 - Citation: keys.tdf binds nothing to R, [ or ]. The original reads a
   footprint's centre back from its top left cell (legacy:184168,
   legacy:184216), which a turned footprint does with its sides swapped.
@@ -2141,5 +2195,22 @@ pull request, not here.
   folder with no choice. `Paths_PrefDir` in `src/core/paths.c` decides
   the folder, tested in `src/core/test_paths.c`, and the page's profile
   functions are tested in `scripts/test_shell_replays.js`.
+
+## D-064: A mission's building rolls in its body, not on its pad
+
+- Change: a building a mission file places takes its placement roll as
+  one made any other way does. Its body stands at the mission's angle
+  turned by the roll and its pad lies straight at that angle. The
+  original leaves the body square and turns the pad by the roll.
+- Why: the original's picture reads as a fault. A building a builder
+  puts up, a script creates or a code spawns has its body turned and
+  its pad straight, and only a mission's placement differs.
+- Citation: two grabs of a test mission in the original, from separate
+  launches. The pads of the six buildings placed at 180 lay turned by
+  six different amounts within half of `buildangle`, and the bodies
+  stood square. docs/notes/economy.md, "Placing a building".
+  `Units_SetPlacementHeading` in `src/render/units.c`, tested by
+  a_mission_building_rolls_like_any_other in
+  `src/render/test_build_facing.c`.
 
 *(More entries added as deviations land.)*
