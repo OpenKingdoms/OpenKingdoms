@@ -1650,10 +1650,8 @@ TEST(a_shipyard_builds_past_an_idle_ship_on_its_pad) {
     mv_end();
 }
 
-/* A yard tests its pad with the hull turned by the roll the ship is begun
- * with. A long ship rolled across the pad would lie on another side's ship
- * moored abeam, 6 px clear of a straight one, so the yard waits and draws
- * again. */
+/* A yard begins its ship turned as its pad test was, and waits while that
+ * pose lies on a Galley moored abeam, 6 px clear of a straight one. */
 TEST(a_shipyard_tests_its_pad_with_the_rolled_hull) {
     int waited = 0;
     for (uint32_t seed = 1; seed <= 4; seed++) {
@@ -1671,11 +1669,13 @@ TEST(a_shipyard_tests_its_pad_with_the_rolled_hull) {
         for (; t < 6000 && mv_unit(yard)->build_target < 0; t++) Units_TickEngines();
         int f = mv_unit(yard)->build_target;
         ASSERT(f >= 0 && f != moored);
+        double rolled = (mv_unit(f)->heading - 3.14159265f) * (65536.0f / 6.2831853f);
         printf("(seed %u: begun after %d ticks, rolled %.0f, overlap %.1f px) ", seed, t,
-               (double)((mv_unit(f)->heading - 3.14159265f) * (65536.0f / 6.2831853f)),
-               (double)Units_DebugHullOverlap(f, moored));
+               rolled, (double)Units_DebugHullOverlap(f, moored));
         ASSERT_EQ_INT(yx + 60, mv_unit(moored)->world_x);
         ASSERT(Units_DebugHullOverlap(f, moored) == 0.0f);
+        /* Each seed's accepted roll is off straight, so the frame must carry it. */
+        ASSERT(fabs(rolled) >= 1.0 && fabs(rolled) <= 16385.0);
         if (t > 0) waited = 1;
         mv_end();
     }
