@@ -852,15 +852,17 @@ pull request, not here.
   approach to it or cannot move. Neither the rider nor a transport that
   sails or walks plans a way that leads more than 64 px further from the
   other than it stands. A search that cannot reach its point ends on the
-  ground nearest it, and the unit waits there. When the transport's
-  approach has run out and the rider has stood 10 frames out of reach, or
-  the transport has given its walk up, which it does only while the
-  rider's place stays the same, the two plan with no bound for the rest
-  of that pickup, the rider for the transport. The pickup is dropped only
-  if that ends the same way. A rider further down the list stays bound. A
-  rider of a transport that cannot move plans with no bound. The
-  original's rider seeks the transport (legacy:10505-10580). A flying
-  transport is as before.
+  ground nearest it among the cells it opened, and the unit waits there.
+  When the transport's approach has run out and the rider has stood 10
+  frames out of reach, or the transport has given its walk up, which it
+  does only while the rider's place stays the same, the two plan with no
+  bound for the rest of that pickup, the rider for the transport. A
+  pickup whose approach ends out of reach is dropped only if that ends
+  the same way. One whose rider is in reach but does not stand within 10
+  frames is dropped then, as before. A rider further down the list stays
+  bound. A rider of a transport that cannot move plans with no bound.
+  The original's rider seeks the transport (legacy:10505-10580). A
+  flying transport is as before.
 - Why: In play the original's two close on each other by a direct way
   and load at the edge of the radius. Our search took a rider whose only
   way down to the transport's water led off from it the long way round,

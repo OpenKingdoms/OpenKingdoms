@@ -3733,9 +3733,8 @@ TEST(unload_into_deep_water_is_refused) {
 
 /* ── a rider and its transport meet ── */
 
-/* A mesa in the sea: a flat top whose west, north and south sides fall 50
- * a tile, which no class climbs, and whose east side is a ramp into the
- * water. The knight is a hover walker, 30 of slope dry and any depth. */
+/* A mesa in the sea, its west, north and south sides 50 a tile, its east a
+ * ramp into the water. The knight hovers: 30 of slope dry, any depth. */
 #define MV_MESA_X0   104    /* the top, in corner columns and rows */
 #define MV_MESA_X1   136
 #define MV_MESA_Y0   80
@@ -3797,9 +3796,8 @@ static int mv_meet(int rider_def, int32_t rx, int32_t ry, int d, int *grew) {
     return -1;
 }
 
-/* A hover walker on the mesa goes to the edge nearest its ship and is
- * taken from there, never setting out down the ramp away from the ship.
- * With a radius the edge is outside of, it then takes the long way round. */
+/* A hover walker on the mesa is taken from the edge nearest its ship, not
+ * down the ramp, and takes the long way when that edge is out of reach. */
 TEST(a_rider_cut_off_from_its_ship_never_walks_off_and_gets_aboard) {
     ASSERT_NOT_NULL(mv_mesa());
     int grew = 0;
@@ -3838,9 +3836,8 @@ TEST(a_rider_cut_off_from_its_ship_never_walks_off_and_gets_aboard) {
         ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)mv_unit(rider)->alive);
     }
     mv_end();
-    /* Behind a walker on a pillar of a wider top, which no ship comes in
-     * reach of and which it cannot leave, the rider's own steps never take
-     * it back off from the ship by more than the bound, wherever that goes. */
+    /* Second on the list, behind a walker stuck on a pillar no ship reaches,
+     * the rider's steps never take it back off the ship past the bound. */
     GameWorld *w = mv_mesa();
     ASSERT_NOT_NULL(w);
     int px = MV_MESA_X0 + 16, py = (MV_MESA_Y0 + MV_MESA_Y1) / 2;
@@ -3874,9 +3871,8 @@ TEST(a_rider_cut_off_from_its_ship_never_walks_off_and_gets_aboard) {
     mv_end();
 }
 
-/* A rider held where it stands, by a spike beside it and a crowd pressing
- * onto its spot, keeps its speed up as it pushes. The galley's walk given
- * up out of reach starts the long way, and the pickup ends either way. */
+/* A rider pinned by a spike and a crowd keeps its speed as it pushes. The
+ * galley gives its walk up, takes the long way, and the pickup ends. */
 TEST(a_rider_held_in_place_does_not_hold_its_transport) {
     GameWorld *w = mv_mesa();
     ASSERT_NOT_NULL(w);
