@@ -884,7 +884,7 @@ static void loading_advance_step(TAK_Platform *platform) {
                     if (handles) handles[i] = handle;
                     float heading = Mission_AngleToHeading(p->angle);
                     const UnitDef *d = Units_GetDef(def);
-                    Units_SetHeading(handle, heading);
+                    Units_SetPlacementHeading(handle, heading);
                     Units_SetHealthPercent(handle, p->health_percent);
                     /* A placed unit's own mana is its share of the
                      * whole, all of it unless the mission says less

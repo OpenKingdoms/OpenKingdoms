@@ -115,9 +115,54 @@ A def with a movement class takes its footprint from the class
 (legacy:163193-163195), so an orc snaps as 3 by 3 and a giant as 4 by 4,
 where the harpy keeps the 2 by 2 its own file gives. A placement valid
 flag says whether the snapped cell can be built on. There is one ghost
-and no preview of more. Every building is placed at the one fixed
-heading, facing south. The engine lets a building be placed turned, see
-D-022.
+and no preview of more. Every building is placed facing south, and the
+engine lets one be placed a quarter turn round, see D-022.
+
+A placed unit then turns by a random roll. Its file's `buildangle` is
+the width of the roll's window in 65536ths of a turn, and the turn lies
+within half of it either way: up to 22.5 degrees for the 8192 of
+ARACASTL, the Keep, and ARAKEEP, the Barracks, and up to 45 for the
+16384 of VERKEEP. A value of 0 or no key places the unit straight, as
+walls, gates and the four base sides' lodestones are. 35 unit files
+carry the key, 13 of them with 0. The roll is drawn for each unit as it
+is created, however that is: a builder's frame, a factory's product, a
+mission's placement, a unit a script creates and one a spawn code makes
+all turn. TARFIRE is the one mover with the key, at 4096. It
+stands turned by it in its yard and leaves turned as it was built. Nothing
+sets it straight. It turns onto its way out almost on the spot, as its
+2400 of `turnrate` lets it. Ships off the Sea Fortress and catapults off
+VERKEEP and off ARAKEEP have been seen to leave the
+same way, with the wider circle their turning needs, and a product given
+an order of its own answers at once. A product's first turn has no rule
+of its own: it is the steer of "Steering a ground unit" in
+[pathing.md](pathing.md).
+
+ARACASTL, ARAKEEP and TARFIRE have been seen to turn in play, and
+VERKEEP further than 8192 allows, as its 16384 does. TARFIRE was seen
+in the yard of TARDUNG, the Dungeon. In grabs of mission placements of
+ARAKEEP, ARACASTL, TARCASTL and VERKEEP the pad lay off the body by a
+roll within half of `buildangle`, different for each building and run.
+The engine draws evenly across the window, and the spread is unseen.
+The engine's product leaves the same way, steering from its rolled
+heading with no step of its own.
+
+The `Create` scripts of ARACASTL, ARAKEEP, TARCASTL, TARDUNG, TARHELL,
+VERASY, VERCASTL and VERKEEP turn their pad piece, `buildpad` or
+`buildrot`, by 32768 minus ORIENTATION. That undoes the roll, so a
+rolled building's pad lies where a straight one's would. A mission's
+building is the one exception in the original: two grabs of a test
+mission show its body square at the mission's angle and its pad turned
+by the roll, which reads as a fault. The engine does not copy it, see
+D-064: the mission's angle is where the building stands unrolled, the
+roll turns its body on top and its pad lies straight at that angle. The
+shipped missions place every building with a `buildangle`
+at 180, straight south, but for one VERMORT at 90. The engine keeps a building's
+roll for ORIENTATION, so a capture, which runs `Create` again, leaves
+the pad as it lay. A capture has not been seen. A raised unit keeps the
+turn it fell with, as seen in the original. No building with a
+`buildangle` can be raised: none of their corpses is `resurrectable` or
+`animatable`, and of all the shipped buildings only NPCFLAG's corpse
+is, whose file has no `buildangle`. So a wreck carries no roll.
 
 The site search (legacy:219074) judges each cell of the footprint. A
 cell fails when its lowest point lies more than `maxwaterdepth` under
