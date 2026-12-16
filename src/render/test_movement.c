@@ -1037,6 +1037,91 @@ TEST(a_move_order_ends_at_its_point) {
     ASSERT(worst <= 8 * 8);
 }
 
+/* A Standby_wander unit with no order walks from point to point inside its
+ * leash, the first at once and on a person's seat too, never out to sea or
+ * an island, round its home if armed. A fight or a Shift order owns it at once. */
+TEST(an_idle_wanderer_walks_about_on_its_own) {
+    GameWorld *w = mv_world();
+    ASSERT_NOT_NULL(w);
+    UnitDef *d = (UnitDef *)Units_GetDef(MV_DEF_WALKER);
+    UnitDef *k = (UnitDef *)Units_GetDef(MV_DEF_KNIGHT);
+    ASSERT(d && k);
+    d->idle_wander = k->idle_wander = 1;
+    d->leash_length = k->leash_length = 500;
+    k->num_weapons = 1;
+    k->weapons[0].damage = 10;
+    k->weapons[0].range = 40;
+    /* The west half is sea 30 deep, the shore at x 1536. */
+    w->water_height = MV_GROUND - 10;
+    for (int cy = 0; cy < w->tnt.height_h; cy++)
+        for (int cx = 0; cx < 96; cx++)
+            w->tnt.heightmap[(size_t)cy * w->tnt.height_w + cx] = MV_GROUND - 40;
+    /* In it an island it can stand on but not reach, x 320 to 1472. */
+    for (int cy = 4; cy < 188; cy++)
+        for (int cx = 20; cx < 92; cx++)
+            w->tnt.heightmap[(size_t)cy * w->tnt.height_w + cx] = MV_GROUND;
+    TAK_PathCacheReset();
+    int h = Units_Spawn(MV_DEF_WALKER, 3, 0, 1650, 1500);
+    int mine = Units_Spawn(MV_DEF_WALKER, 1, 0, 2700, 400);
+    int armed = Units_Spawn(MV_DEF_KNIGHT, 3, 0, 2500, 2500);
+    ASSERT(h >= 0 && mine >= 0 && armed >= 0);
+    int picks = 0;
+    int32_t px = 0, py = 0, westmost = 1 << 30;
+    int64_t farthest = 0, strayed = 0;
+    for (int t = 0; t < 9000; t++) {
+        int32_t ux = mv_unit(h)->world_x, uy = mv_unit(h)->world_y;
+        mv_run(1);
+        const Unit *u = mv_unit(h);
+        if (u->world_x < westmost) westmost = u->world_x;
+        int64_t s2 = mv_dist2(mv_unit(armed), 2500, 2500);
+        if (s2 > strayed) strayed = s2;
+        if (u->cmd_kind != UNIT_CMD_MOVE || (picks && u->cmd_x == px && u->cmd_y == py))
+            continue;
+        px = u->cmd_x;
+        py = u->cmd_y;
+        int64_t dx = px - ux, dy = py - uy;
+        if (dx * dx + dy * dy > farthest) farthest = dx * dx + dy * dy;
+        if (!picks) ASSERT(t < 2);
+        ASSERT(px >= 1536);
+        picks++;
+    }
+    printf("\n    %d points, farthest %d px, westmost %d, armed strayed %d px ", picks,
+           (int)sqrt((double)farthest), westmost, (int)sqrt((double)strayed));
+    ASSERT(picks >= 6);
+    ASSERT(farthest <= 500 * 500);
+    ASSERT(westmost >= 1520);
+    ASSERT(mv_dist2(mv_unit(mine), 2700, 400) > 16 * 16);
+    ASSERT(strayed <= 520 * 520 && strayed >= 200 * 200);
+    /* The armed one on its walk takes up an enemy in sight at once. */
+    const Unit *ku = mv_unit(armed);
+    for (int t = 0; t < 600 && (ku->cmd_kind != UNIT_CMD_MOVE || ku->cmd_x != ku->wander_x); t++)
+        mv_run(1);
+    ASSERT(ku->cmd_kind == UNIT_CMD_MOVE && ku->cmd_x == ku->wander_x);
+    int foe = Units_Spawn(MV_DEF_WALKER, 1, 0, ku->world_x + 60, ku->world_y);
+    ASSERT(foe >= 0);
+    mv_run(1);
+    ASSERT_EQ_INT(foe, ku->target);
+    /* A Shift order given on its walk goes straight, not behind it, and is
+     * carried out past the next wander time. */
+    const Unit *hu = mv_unit(h);
+    for (int t = 0; t < 600 && (hu->cmd_kind != UNIT_CMD_MOVE || hu->cmd_x != hu->wander_x); t++)
+        mv_run(1);
+    ASSERT(hu->cmd_kind == UNIT_CMD_MOVE && hu->cmd_x == hu->wander_x);
+    UnitMoveLeg leg;
+    memset(&leg, 0, sizeof leg);
+    leg.kind = UNIT_LEG_MOVE;
+    leg.x = hu->world_x < 2300 ? 3000 : 1600;
+    leg.y = hu->world_y < 1500 ? 2900 : 200;
+    int32_t ox = leg.x, oy = leg.y;
+    ASSERT_EQ_INT(1, Units_OrderMoveLeg(h, &leg, 1));
+    ASSERT_EQ_INT(ox, hu->cmd_x);
+    mv_run(500);
+    ASSERT_EQ_INT(UNIT_CMD_MOVE, mv_unit(h)->cmd_kind);
+    ASSERT_EQ_INT(ox, mv_unit(h)->cmd_x);
+    ASSERT_EQ_INT(oy, mv_unit(h)->cmd_y);
+    mv_end();
+}
+
 /* Where a unit is drawn: lifted by half the ground's height. */
 static int32_t mv_drawn_y(const Unit *u) {
     return u->world_y - (int32_t)((float)Terrain_SampleHeight(
@@ -4177,6 +4262,7 @@ int main(int argc, char **argv) {
     (void)argc; (void)argv;
     TEST_SUITE("Movement without game data");
     RUN(a_move_order_ends_at_its_point);
+    RUN(an_idle_wanderer_walks_about_on_its_own);
     RUN(a_click_sends_the_unit_to_the_ground_under_the_pointer);
     RUN(a_marquee_takes_the_units_it_is_drawn_over);
     RUN(a_walker_crosses_open_ground);

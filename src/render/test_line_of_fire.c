@@ -3472,7 +3472,8 @@ TEST(a_unit_is_born_with_its_standing_order) {
 static const char LF_FBI_HOLD[] =
     "[UNITINFO]\n{\n\tUnitName=FBIHOLD;\n\tstandingunitorder=1;\n}\n";
 static const char LF_FBI_ROVE[] =
-    "[UNITINFO]\n{\n\tUnitName=FBIROVE;\n\tstandingunitorder=2;\n}\n";
+    "[UNITINFO]\n{\n\tUnitName=FBIROVE;\n\tstandingunitorder=2;\n"
+    "\tdefaultmissiontype=Standby_wander;\n}\n";
 static const char LF_FBI_NONE[] =
     "[UNITINFO]\n{\n\tUnitName=FBINONE;\n}\n";
 static const char LF_FBI_STEADY[] =
@@ -3502,6 +3503,9 @@ TEST(the_unit_file_gives_the_standing_order) {
     int hold_roams = hold ? hold->roams : -1;
     int none_roams = none ? none->roams : -1;
     int steady_roams = steady ? steady->roams : -1;
+    /* Standby_wander walks about when idle, in any case. */
+    int rove_wanders = rove ? rove->idle_wander : -1;
+    int none_wanders = none ? none->idle_wander : -1;
     VFS_Shutdown();
     Units_FreeDefs();
     remove(LF_FBI_DIR "/a.hpi");
@@ -3514,6 +3518,8 @@ TEST(the_unit_file_gives_the_standing_order) {
     ASSERT_EQ_INT(0, hold_roams);
     ASSERT_EQ_INT(1, none_roams);
     ASSERT_EQ_INT(0, steady_roams);
+    ASSERT_EQ_INT(1, rove_wanders);
+    ASSERT_EQ_INT(0, none_wanders);
 }
 
 /* canattack on a unit with no weapon, a weapon with no canattack, and

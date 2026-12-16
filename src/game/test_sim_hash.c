@@ -460,6 +460,18 @@ static int test_every_subsystem_contributes(void) {
     POKE("post leash", g_units[0].post_leash = 500, g_units[0].post_leash = 0);
     POKE("post point", g_units[0].post_x = 40, g_units[0].post_x = 0);
     POKE("post point y", g_units[0].post_y = -9, g_units[0].post_y = 0);
+    POKE("wander count", g_units[0].wander_ticks = 40, g_units[0].wander_ticks = 0);
+    POKE("wander point x", g_units[0].wander_x = 300, g_units[0].wander_x = 0);
+    POKE("wander point y", g_units[0].wander_y = -3, g_units[0].wander_y = 0);
+    POKE("wander home x", g_units[0].wander_home_x = 70, g_units[0].wander_home_x = 0);
+    POKE("wander home y", g_units[0].wander_home_y = 71, g_units[0].wander_home_y = 0);
+    POKE("wander walking", g_units[0].wander_walking = 1, g_units[0].wander_walking = 0);
+    POKE("wander check count", g_units[0].wander_chk_t = 7, g_units[0].wander_chk_t = 0);
+    POKE("wander check turn", g_units[0].wander_chk_turn = 900, g_units[0].wander_chk_turn = 0);
+    POKE("wander leg x", g_units[0].wander_from_x = 72, g_units[0].wander_from_x = 0);
+    POKE("wander leg y", g_units[0].wander_from_y = 73, g_units[0].wander_from_y = 0);
+    POKE("wander check x", g_units[0].wander_chk_x = 74, g_units[0].wander_chk_x = 0);
+    POKE("wander check y", g_units[0].wander_chk_y = 75, g_units[0].wander_chk_y = 0);
     g_units[0].post_set = 0;
     POKE("self destruct count", g_units[0].selfd_ticks = 120,
          g_units[0].selfd_ticks = 0);

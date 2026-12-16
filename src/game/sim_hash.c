@@ -214,6 +214,26 @@ static uint32_t hash_unit(uint32_t h, const Unit *u) {
         h = TAK_HashU32(h, u->course);
     }
     if (u->air_floor) h = TAK_HashI32(h, 0xe00 | u->air_floor);
+    /* Only a unit that has wandered adds its count, point, home, leg and
+     * held-up check. */
+    if (u->wander_ticks || u->wander_x || u->wander_y ||
+        u->wander_home_x || u->wander_home_y || u->wander_walking ||
+        u->wander_chk_t || u->wander_chk_turn || u->wander_from_x ||
+        u->wander_from_y || u->wander_chk_x || u->wander_chk_y) {
+        h = TAK_HashI32(h, 0xf00);
+        h = TAK_HashI32(h, u->wander_ticks);
+        h = TAK_HashI32(h, u->wander_x);
+        h = TAK_HashI32(h, u->wander_y);
+        h = TAK_HashI32(h, u->wander_home_x);
+        h = TAK_HashI32(h, u->wander_home_y);
+        h = TAK_HashU32(h, (uint32_t)u->wander_walking |
+                               (uint32_t)u->wander_chk_t << 8 |
+                               (uint32_t)u->wander_chk_turn << 16);
+        h = TAK_HashI32(h, u->wander_from_x);
+        h = TAK_HashI32(h, u->wander_from_y);
+        h = TAK_HashI32(h, u->wander_chk_x);
+        h = TAK_HashI32(h, u->wander_chk_y);
+    }
     /* Only a unit counting down to its self destruct adds to the hash. */
     if (u->selfd_ticks) h = TAK_HashI32(h, 0x1000 | u->selfd_ticks);
     if (u->cloak_want || u->cloaked || u->cloak_wait)

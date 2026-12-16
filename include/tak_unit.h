@@ -798,6 +798,9 @@ typedef struct UnitDef {
      * default 2, roam, which has no leash (legacy:162930-162934,
      * legacy:13733-13737). */
     uint8_t  roams;
+    /* defaultmissiontype = Standby_wander: with no order the unit walks
+     * about on its own, see unit_wander_tick. */
+    uint8_t  idle_wander;
     /* The script releases the shot itself, by setting port 23 during
      * FireWeapon (legacy:223397-223400). Found by reading the script. */
     uint8_t  script_launches;
@@ -1260,6 +1263,19 @@ typedef struct Unit {
     uint8_t    post_set;
     uint16_t   post_leash;
     int32_t    post_x, post_y;
+    /* An idle wanderer's ticks to its next point, and the point it was
+     * last sent to, which tells its own walk from any other order. An
+     * armed one draws round its home, where it was first free, 0,0 unset. */
+    uint16_t   wander_ticks;
+    int32_t    wander_x, wander_y;
+    int32_t    wander_home_x, wander_home_y;
+    /* Whether it was on its way last tick, where its leg began (the way
+     * on, ahead), and where it stood and faced at its last held-up check. */
+    uint8_t    wander_walking;
+    uint8_t    wander_chk_t;
+    uint16_t   wander_chk_turn;
+    int32_t    wander_from_x, wander_from_y;
+    int32_t    wander_chk_x, wander_chk_y;
     /* A caster's own mana: a value and its cap (legacy unit+0xd8),
      * filled by manarechargerate per frame and spent per shot. */
     float      mana;
