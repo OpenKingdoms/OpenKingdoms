@@ -1927,6 +1927,7 @@ static void test_a_meeting_at_its_own_cell_walks_out_onto_it(void) {
     if (n > 0) {
         EXPECT(path.start_x == sx && path.start_y == sy);
         EXPECT(path.x[n - 1] / 32 == 10 && path.y[n - 1] / 32 == 12);
+        EXPECT(path.x[n - 1] != sx || path.y[n - 1] != sy);
         EXPECT(strip_route_walkable(&world, &mc, sx, sy, &path, 0));
     }
     strip_marks_free();
