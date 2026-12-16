@@ -71,7 +71,16 @@ typedef struct TAK_SoundChannel {
     int              snd_inited;  /* 1 if sound was initialized         */
     int              priority;    /* Higher = harder to evict            */
     uint32_t         timestamp;   /* Monotonic for age-based eviction   */
+    const TAK_SoundEffect *effect;  /* what it plays                     */
+    uint32_t         source;      /* the unit or shot it plays for, 0 none */
+    int              looping;     /* looping while its source asks again */
+    ma_uint64        asked_ms;    /* when its source last asked for it    */
 } TAK_SoundChannel;
+
+/* A copy asked for again loops until no request has come for this long,
+ * then plays its pass out. A chosen figure, three original frames at
+ * normal speed. */
+#define SOUND_ASKED_HOLD_MS 100
 
 /* ── Global state ────────────────────────────────────────────────── */
 
@@ -99,6 +108,7 @@ static void channel_cleanup(TAK_SoundChannel *ch) {
         ch->buf_inited = 0;
     }
     ch->active = 0;
+    ch->looping = 0;
 }
 
 /* ── Init / Shutdown ─────────────────────────────────────────────── */
@@ -205,6 +215,13 @@ void TAK_Sound_Update(void) {
         TAK_SoundChannel *ch = &g_snd.channels[i];
         if (!ch->active) continue;
 
+        /* A loop no longer asked for plays out its pass. */
+        if (ch->looping && ch->snd_inited &&
+            ma_engine_get_time_in_milliseconds(&g_snd.engine) - ch->asked_ms >
+                SOUND_ASKED_HOLD_MS) {
+            ma_sound_set_looping(&ch->sound, MA_FALSE);
+            ch->looping = 0;
+        }
         if (ch->snd_inited && !ma_sound_is_playing(&ch->sound)) {
             channel_cleanup(ch);
             g_snd.active_count--;
@@ -332,9 +349,47 @@ void TAK_Sound_Unload(TAK_SoundEffect *sfx) {
 
 /* ── Playback ────────────────────────────────────────────────────── */
 
+int TAK_Sound_SourcePlaying(int count, const int *playing,
+                            const uint32_t *sources, const void *const *effects,
+                            uint32_t source, const void *effect) {
+    if (!source || !effect) return -1;
+    for (int i = 0; i < count; i++)
+        if (playing[i] && sources[i] == source && effects[i] == effect) return i;
+    return -1;
+}
+
 int TAK_Sound_Play(TAK_SoundEffect *sfx, int volume, int pan, int priority) {
+    return TAK_Sound_PlayFrom(sfx, volume, pan, priority, 0);
+}
+
+int TAK_Sound_PlayFrom(TAK_SoundEffect *sfx, int volume, int pan, int priority,
+                       uint32_t source) {
     if (!g_snd.initialized || !g_snd.enabled || !sfx || !sfx->decoded_pcm)
         return 0;
+
+    if (source) {
+        int playing[TAK_MAX_CHANNELS];
+        uint32_t sources[TAK_MAX_CHANNELS];
+        const void *effects[TAK_MAX_CHANNELS];
+        for (int i = 0; i < TAK_MAX_CHANNELS; i++) {
+            const TAK_SoundChannel *c = &g_snd.channels[i];
+            playing[i] = c->active && c->snd_inited &&
+                         ma_sound_is_playing(&c->sound);
+            sources[i] = c->source;
+            effects[i] = c->effect;
+        }
+        int k = TAK_Sound_SourcePlaying(TAK_MAX_CHANNELS, playing, sources,
+                                        effects, source, sfx);
+        if (k >= 0) {
+            /* Asked again while it plays: it carries on, looping, so a
+             * stream of requests is heard as one sound with no cut. */
+            TAK_SoundChannel *c = &g_snd.channels[k];
+            if (!c->looping) ma_sound_set_looping(&c->sound, MA_TRUE);
+            c->looping = 1;
+            c->asked_ms = ma_engine_get_time_in_milliseconds(&g_snd.engine);
+            return 0;
+        }
+    }
 
     int slot = find_or_evict_channel(priority);
     if (slot < 0) return 0;
@@ -386,6 +441,8 @@ int TAK_Sound_Play(TAK_SoundEffect *sfx, int volume, int pan, int priority) {
     ch->active    = 1;
     ch->priority  = priority;
     ch->timestamp = g_snd.next_timestamp++;
+    ch->effect    = sfx;
+    ch->source    = source;
     g_snd.active_count++;
 
     return 1;

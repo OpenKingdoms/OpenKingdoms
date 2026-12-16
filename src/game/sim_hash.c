@@ -431,8 +431,13 @@ static uint32_t hash_projectiles(uint32_t h) {
         h = TAK_HashI32(h, p[i].mind_control);
         /* What the shot may pass through on its way. */
         h = TAK_HashI32(h, p[i].path_flags);
-        /* What its blast does to scenery. */
+        /* What its blast does. */
         if (p[i].blast_flags) h = TAK_HashI32(h, 0x200 | p[i].blast_flags);
+        /* An earthquake's spacing and length, kept in a wander field. */
+        if (p[i].blast_flags & (UNIT_BLAST_QUAKE | UNIT_BLAST_QUAKE_SHOT)) {
+            h = TAK_HashI32(h, p[i].wander_every);
+            h = TAK_HashI32(h, p[i].wander_left);
+        }
         /* How fast a guided shot turns onto its target. */
         if (p[i].turn_rate) {
             h = TAK_HashI32(h, 0x400);

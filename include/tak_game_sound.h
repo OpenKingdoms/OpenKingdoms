@@ -1,6 +1,8 @@
 #ifndef TAK_GAME_SOUND_H
 #define TAK_GAME_SOUND_H
 
+#include <stdint.h>
+
 /* Game-level sound dispatcher: turns gameplay events into wav plays.
  * Wavs load on first use through the VFS and stay cached. The legacy
  * game-side sound functions live at legacy:220920-221891. */
@@ -19,10 +21,10 @@ void GameSound_UnitVoice(const char *soundclass_name, const char *action);
 void GameSound_SetUnitVoicesOn(int on);
 int  GameSound_UnitVoicesOn(void);
 
-/* Impact by hit class ("sword", "arrow", "cannon", ...) and material
- * (the bodytype of the unit struck, NULL for ground). Priority 4
- * (legacy:245014). */
-void GameSound_WeaponHit(const char *hitclass, const char *material,
+/* Impact by hit class ("sword", "arrow", ...) and the bodytype struck,
+ * NULL for ground, priority 4 (legacy:245014). source is the unit or shot
+ * it is for, 0 for none, as in TAK_Sound_PlayFrom. */
+void GameSound_WeaponHit(uint32_t source, const char *hitclass, const char *material,
                           int world_x, int world_y,
                           int cam_x, int cam_y,
                           int viewport_w, int viewport_h);
@@ -39,8 +41,8 @@ int  GameSound_Play2D(const char *wav_name, int volume, int priority);
 
 /* Positional play of a bare wav name. Volume follows the viewport rule
  * in TAK_Sound_Spatialize, priority is the category the caller passes
- * (legacy:221131-221200). */
-void GameSound_PlayWorldWav(const char *wav_name, int priority,
+ * (legacy:221131-221200). source as for GameSound_WeaponHit. */
+void GameSound_PlayWorldWav(uint32_t source, const char *wav_name, int priority,
                             int world_x, int world_y,
                             int cam_x, int cam_y,
                             int viewport_w, int viewport_h);

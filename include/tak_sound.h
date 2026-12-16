@@ -102,6 +102,18 @@ void TAK_Sound_Unload(TAK_SoundEffect *sfx);
  *   → _AIL_quick_copy_4 + _AIL_quick_set_volume_12 + _AIL_quick_play_8 */
 int TAK_Sound_Play(TAK_SoundEffect *sfx, int volume, int pan, int priority);
 
+/* TAK_Sound_Play for one source, a unit or a shot, 0 for none. A source
+ * plays one copy of a sound at a time: asked again while it plays, that
+ * copy loops on, so a stream is heard unbroken, as in the original. */
+int TAK_Sound_PlayFrom(TAK_SoundEffect *sfx, int volume, int pan, int priority,
+                       uint32_t source);
+
+/* The channel playing effect for source, or -1. playing[i] == 0 marks a
+ * free or finished channel. Exposed for tests. */
+int TAK_Sound_SourcePlaying(int count, const int *playing,
+                            const uint32_t *sources, const void *const *effects,
+                            uint32_t source, const void *effect);
+
 /* Stop all currently playing sounds. */
 void TAK_Sound_StopAll(void);
 

@@ -912,16 +912,23 @@ pull request, not here.
   off again, where the original leaves it on, and the steps come from
   the shake's own generator rather than the C library's. A shot's shake
   is kept beside the projectile, out of the hash and the save, so a shot
-  in the air across a load lands without it.
+  in the air across a load lands without it, except an earthquake's. An earthquake's blast
+  shakes one original frame longer than its `shakeduration`, so the
+  shake is still running when the next blast comes.
 - Why: Our camera is in a save and is read between frames by the
   pointer, the minimap and the scroll, none of which should feel a
   shake, and its own generator keeps a shake from moving the
-  simulation's numbers.
+  simulation's numbers. In the original the Acolyte's shakes overlap and
+  grow stronger blast by blast, even with one Acolyte casting, because
+  each blast shakes before the last shake has run out and the
+  magnitudes stack. A shake of exactly `shakeduration` would end as the
+  next blast comes, so the extra frame is our fit to that overlap, see
+  "Flames, rings and storms" in 2026-09-04-rendering-visuals.md.
 - Citation: The manual does not describe the effect. The keys, the on
-  screen rule, the pile up and the shrinking box are the original's
-  (legacy:250066, legacy:244990-244999, legacy:120454-120470,
-  legacy:120568-120594). The Acolyte, the Dragon and the god of Aramon
-  author one.
+  screen rule, the pile up of two shakes adding and the shrinking box
+  are the original's (legacy:250066, legacy:244990-244999,
+  legacy:120454-120470, legacy:120568-120594). The Acolyte, the Gold
+  Dragon and the gods of Aramon and the Creon author one.
 
 ## R-009: Build sparkles drawn added, fading at the end
 

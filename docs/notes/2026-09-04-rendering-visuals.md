@@ -729,13 +729,54 @@ authored at the mage's feet. The engine starts a flame no lower than
 12 px over the ground, which lifts those two.
 
 A Remote Effect spell with `radiusart0` to `radiusart2` lays rings:
-`ringcount` rings, one every `ringdelay` seconds after `builduptime`,
-each made of `spritecount` copies of that ring's radiusart sprite
-spreading out to `areaofeffect` over `ringduration`. Earthen Wave,
-Earthquake, Ring and Wave of Fire, Tsunami, Water Blast, Wind Wave,
-Shockring, Death Aura and Area Mind Control are all this one mechanism
-with their own art: `ring_fx_red`, `ring_fx_white`, `ring_fx_blue`,
-`ring_fx_green`, `ring_fx_purple` and `TsunamiExplode`.
+`ringcount` rings, one every `ringdelay` seconds from where its shot
+lands, each made of `spritecount` copies of that ring's radiusart
+sprite spreading out to half the `areaofeffect`, the blast's reach,
+over `ringduration`. Earthen Wave, Earthquake, Ring and Wave of Fire,
+Tsunami, Water Blast, Wind Wave, Shockring, Death Aura and Area Mind
+Control are all this one mechanism with their own art: `ring_fx_red`,
+`ring_fx_white`, `ring_fx_blue`, `ring_fx_green`, `ring_fx_purple` and
+`TsunamiExplode`. Seen in the original for the ring spells, the rings
+start as the shot lands and spread to half the `areaofeffect`.
+
+A ring spell that names `shakeduration` is an earthquake: the
+Acolyte's, the Avatar of Anu's and the Gold Dragon's Earthquake, and
+the Ghost of Garacaius's Earthquakes. Its shot's landing lays the rings
+and does nothing else. A hidden copy of the shot stays there and goes
+off every `shakeduration` while `builduptime` and `decaytime` last.
+Each blast deals the weapon's damage, units then scenery, plays its
+`soundhit` and shakes the view by `shakemagnitude`. The Acolyte's (1 s
+apart, 3 s and 3 s) goes off five times, the god of Aramon's and the
+Ghost of Garacaius's (1 s, 1.5 s and 1.5 s) twice and the Gold Dragon's
+(2 s, 0.5 s and 3 s) once.
+
+- Seen in the original: the Acolyte's, the god of Aramon's and the Gold
+  Dragon's counts, the Acolyte's about a second apart, the rings first
+  and the blasts after, health dropping with each blast's sound on
+  units, buildings and features alike, and only the rings drawn. The
+  quake goes on after its caster dies, seen with Acolytes. The
+  Acolyte's shakes overlap and grow stronger blast by blast, even with
+  one Acolyte casting, because each blast shakes before the last shake
+  has run out and the magnitudes stack. The Ghost of Garacaius's is
+  silent.
+- From the data: no Earthquake names an `explosionclass` or a
+  `lightmap`, so nothing but the rings is drawn. The Ghost of
+  Garacaius's names `crestormhit4`, which no shipped wav has.
+- Fitted: the spacing rule is a reading of the keys that gives all
+  three seen counts. The Ghost of Garacaius's two blasts come from the
+  same reading, unseen. Each blast's shake runs one original frame past
+  the next blast, the engine's fit to the overlap, so the shakes stack
+  (R-007).
+
+With the shot pool full there is no copy and no blast. The shot in
+flight and the copy keep their spacing, length and shake in fields the
+save carries, so an earthquake goes on the same after a load. Its rings,
+a shake already running and the Acolyte's shot in flight are drawing and
+are lost across a load.
+
+A ring spell that names a `shotart` draws its shot with it. Only the
+Acolyte's Earthquake names one, `cannbsm`. Seen in the original, it
+skims the ground to its point.
 
 A Remote Effect spell with `subtype = hailstorm` rains its `weaponart`
 at `particlespersecond` for `duration` seconds over `areaofeffect`,

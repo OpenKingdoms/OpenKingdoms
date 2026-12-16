@@ -5,6 +5,7 @@ static struct {
     int      frames;        /* the length it was started with */
     int      left;
     uint32_t rng;
+    int32_t  dx, dy;        /* the step on show */
 } sh;
 
 /* The original draws from the C library's generator, 15 bits a draw.
@@ -17,6 +18,7 @@ static int shake_rand15(void) {
 
 void ViewShake_Reset(void) {
     sh.magnitude = sh.frames = sh.left = 0;
+    sh.dx = sh.dy = 0;
     sh.rng = 0x5eed1234u;
 }
 
@@ -27,30 +29,40 @@ static int g_no_shake;
 void ViewShake_SetNoShake(int on) { g_no_shake = on ? 1 : 0; }
 int  ViewShake_NoShake(void) { return g_no_shake; }
 
-void ViewShake_Start(int magnitude, int frames) {
+void ViewShake_Start(int magnitude, int ticks) {
     /* +NoShake starts no shake at all (legacy:120457). */
     if (g_no_shake) return;
-    if (magnitude <= 0 || frames <= 0) return;
+    if (magnitude <= 0 || ticks <= 0) return;
     if (sh.left <= 0) {
         sh.magnitude = magnitude;
-        sh.frames = frames;
+        sh.frames = ticks;
     } else {
-        sh.frames = (sh.frames + frames) / 2;
+        sh.frames = (sh.frames + ticks) / 2;
         sh.magnitude += magnitude;
     }
     sh.left = sh.frames;
 }
 
 void ViewShake_Step(int32_t *out_dx, int32_t *out_dy) {
-    int32_t dx = 0, dy = 0;
     if (sh.left > 0 && sh.frames > 0) {
         /* The box is the magnitude scaled by what is left, and the
-         * step is a draw across it centred on nought. */
-        int box = sh.magnitude * sh.left / sh.frames;
-        dx = (int32_t)((int64_t)shake_rand15() * box / 0x8000) - box / 2;
-        dy = (int32_t)((int64_t)shake_rand15() * box / 0x8000) - box / 2;
+         * step is a draw across it centred on nought, a new one each
+         * of the original's frames, two ticks. */
+        if (((sh.frames - sh.left) & 1) == 0) {
+            int box = sh.magnitude * sh.left / sh.frames;
+            sh.dx = (int32_t)((int64_t)shake_rand15() * box / 0x8000) - box / 2;
+            sh.dy = (int32_t)((int64_t)shake_rand15() * box / 0x8000) - box / 2;
+        }
         sh.left--;
+    } else {
+        sh.dx = sh.dy = 0;
     }
-    if (out_dx) *out_dx = dx;
-    if (out_dy) *out_dy = dy;
+    ViewShake_Offset(out_dx, out_dy);
+}
+
+void ViewShake_Offset(int32_t *out_dx, int32_t *out_dy) {
+    /* A spent shake shows nothing, even before the next tick clears it. */
+    int on = sh.left > 0;
+    if (out_dx) *out_dx = on ? sh.dx : 0;
+    if (out_dy) *out_dy = on ? sh.dy : 0;
 }

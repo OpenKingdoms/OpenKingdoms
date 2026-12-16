@@ -31,8 +31,11 @@
 #include "tak_ui.h"
 #include "tak_unit.h"
 #include "tak_fog.h"
+#include "tak_game_sound.h"
+#include "tak_memory.h"
 #include "tak_view.h"
 #include "tak_view3d.h"
+#include "tak_view_shake.h"
 #include "tak_model_store.h"
 #include "tak_tex_atlas.h"
 #include "tak_sim_hash.h"
@@ -1513,7 +1516,7 @@ TEST(a_flame_weapon_streams_particles_instead_of_a_ray) {
 }
 
 /* A ring spell lays ringcount rings of spritecount radiusart sprites
- * that travel outward, and its own shot goes unseen. */
+ * that travel outward where its shot lands, and its own shot goes unseen. */
 TEST(a_ring_spell_lays_its_rings_from_the_data) {
     TAK_Platform platform;
     GameWorld *world = NULL;
@@ -1534,7 +1537,13 @@ TEST(a_ring_spell_lays_its_rings_from_the_data) {
     const Projectile *ps = Units_GetProjectiles(&pn);
     for (int i = 0; i < pn; i++) if (ps[i].alive && ps[i].hidden) hidden++;
     ASSERT_EQ_INT(1, hidden);
-    InGame_DebugRunSimTicks(w->buildup_ticks + (w->ring_count - 1) * w->ring_delay_ticks + 2);
+    int shot = -1;
+    for (int i = 0; i < pn; i++)
+        if (ps[i].alive && ps[i].dest_x == cx && ps[i].dest_y == cy) shot = i;
+    ASSERT(shot >= 0);
+    for (int t = 0; t < 600 && Units_GetProjectiles(&pn)[shot].alive; t++)
+        InGame_DebugRunSimTicks(1);
+    InGame_DebugRunSimTicks((w->ring_count - 1) * w->ring_delay_ticks + 2);
     int total = 0;
     for (int k = 0; k < w->ring_count && k < 3; k++) {
         ASSERT(w->radius_sprite[k] >= 0);
@@ -1555,6 +1564,112 @@ TEST(a_ring_spell_lays_its_rings_from_the_data) {
     printf("(%d rings of %d, %d moving outward) ", w->ring_count, w->sprite_count, outward);
     ASSERT_EQ_INT(w->ring_count * w->sprite_count, total);
     ASSERT(outward >= w->sprite_count);
+    shutdown_all(&platform);
+}
+
+/* The Acolyte's Earthquake, the one ring spell that names a shotart. */
+static int is_drawn_quake(const UnitWeapon *w) {
+    return w->remote_kind == 1 && w->shake_duration > 0.0f &&
+           w->art_kind == UNIT_WEAPON_ART_SPRITE;
+}
+
+/* An earthquake's landing harms nothing. It goes off every shakeduration
+ * while builduptime and decaytime last, heard and harming each time, and
+ * goes on the same from a save, in flight or partway through. */
+TEST(an_earthquake_goes_off_every_shake_while_it_lasts) {
+    TAK_Platform platform;
+    GameWorld *world = NULL;
+    int rc = boot(&platform, &world);
+    if (rc == 1) return;
+    ASSERT_EQ_INT(0, rc);
+    int slot = 0;
+    int def = find_weapon(is_drawn_quake, &slot);
+    ASSERT(def >= 0);
+    const UnitWeapon *w = &Units_GetDef(def)->weapons[slot];
+    int32_t x = 0, y = 0;
+    int h = spawn_beside_monarch(def, &x, &y);
+    ASSERT(h >= 0);
+    printf("(%s) ", w->name);
+    /* The caster's own kind stands where it lands, filled up so that it
+     * outlasts every blast. */
+    int n = 0;
+    const Unit *units = Units_GetActive(&n);
+    int victim = Units_Spawn(def, units[0].player_id, units[0].team_color_idx, x + 120, y);
+    ASSERT(victim >= 0);
+    Unit *v = (Unit *)&Units_GetActive(&n)[victim];
+    v->health = 1000000;
+    const int32_t cx = v->world_x, cy = v->world_y;
+    GameSound_DebugRecord(1);
+    GameSound_DebugClear();
+    ASSERT_EQ_INT(1, Units_DebugFireGround(h, slot, cx, cy));
+    int pn = 0, shot = -1;
+    const Projectile *ps = Units_GetProjectiles(&pn);
+    for (int i = 0; i < pn; i++)
+        if (ps[i].alive && ps[i].dest_x == cx && ps[i].dest_y == cy) shot = i;
+    ASSERT(shot >= 0);
+    ASSERT_EQ_INT(0, ps[shot].hidden);
+    char err[256] = { 0 };
+    size_t snap_len[2] = { 0, 0 };
+    uint8_t *snap[2] = { Save_WriteMemory(&snap_len[0], err, sizeof err), NULL };
+    int before[2] = { 0, 0 };
+    ASSERT_NOT_NULL(snap[0]);
+    for (int t = 0; t < 600 && Units_GetProjectiles(&pn)[shot].alive; t++)
+        InGame_DebugRunSimTicks(1);
+    ASSERT_EQ_INT(1000000, v->health);
+    int en = 0, east = 0;
+    const ProjectileEffect *es = Units_GetProjectileEffects(&en);
+    for (int i = 0; i < en; i++)
+        if (es[i].alive && es[i].sprite_idx == w->radius_sprite[0] &&
+            es[i].vy_fp == 0 && es[i].vx_fp > 0 && es[i].delay_ticks == 0)
+            east = (int)((long long)es[i].vx_fp * es[i].life_ticks / 65536);
+    ASSERT(east >= (w->area_of_effect >> 1) - 1 && east <= (w->area_of_effect >> 1));
+    const int every = (int)(w->shake_duration * 60.0f + 0.5f);
+    const int lasts = w->buildup_ticks + w->decay_ticks;
+    const int want = (lasts - 1) / every;
+    int hurts = 0, apart = 0, last = -1, calm = 0;
+    int32_t hp = v->health;
+    for (int t = 1; t <= lasts + 2; t++) {
+        InGame_DebugRunSimTicks(1);
+        if (t >= every && t < want * every && !ViewShake_Active()) calm++;
+        if (t == every + every / 2) {
+            snap[1] = Save_WriteMemory(&snap_len[1], err, sizeof err);
+            before[1] = hurts;
+        }
+        const int hurt = v->health < hp;
+        hp = v->health;
+        if (!hurt) continue;
+        hurts++;
+        if (last < 0 ? t == every : t - last == every) apart++;
+        last = t;
+    }
+    GameSound_DebugRecord(0);
+    int heard = GameSound_DebugCountPrefix(w->hit_sound);
+    printf("(%d blasts %d ticks apart, %d heard) ", hurts, every, heard);
+    ASSERT(want >= 1);
+    ASSERT_EQ_INT(want, hurts);
+    ASSERT_EQ_INT(want, apart);
+    if (w->hit_sound[0]) ASSERT_EQ_INT(want, heard);
+    ASSERT_EQ_INT(0, calm);
+    ASSERT_EQ_INT(0, ViewShake_Active());
+    const uint32_t end_tick = Units_SimTick(), end_hash = TAK_SimHash();
+    for (int k = 0; k < 2; k++) {
+        ASSERT_NOT_NULL(snap[k]);
+        TAK_SaveGame *sg = Save_ReadMemory(snap[k], snap_len[k], err, sizeof err);
+        ASSERT_NOT_NULL(sg);
+        ASSERT_EQ_INT(0, Save_Apply(sg, err, sizeof err));
+        Save_ReadClose(sg);
+        tak_free(snap[k]);
+        int again = 0;
+        hp = Units_GetActive(&n)[victim].health;
+        while (Units_SimTick() < end_tick) {
+            InGame_DebugRunSimTicks(1);
+            again += Units_GetActive(&n)[victim].health < hp;
+            hp = Units_GetActive(&n)[victim].health;
+        }
+        printf("(from save %d: %d blasts) ", k, again);
+        ASSERT_EQ_INT(want - before[k], again);
+        ASSERT_EQ_INT((int)end_hash, (int)TAK_SimHash());
+    }
     shutdown_all(&platform);
 }
 
@@ -2954,6 +3069,7 @@ int main(int argc, char **argv) {
     RUN_NAMED(a_wading_archer_leaves_the_originals_wake);
     RUN_NAMED(a_flame_weapon_streams_particles_instead_of_a_ray);
     RUN_NAMED(a_ring_spell_lays_its_rings_from_the_data);
+    RUN_NAMED(an_earthquake_goes_off_every_shake_while_it_lasts);
     RUN_NAMED(a_storm_rains_its_drops_from_the_data);
     RUN_NAMED(the_build_preview_stands_in_the_scene);
     RUN_NAMED(only_the_3d_view_turns_an_armed_building);

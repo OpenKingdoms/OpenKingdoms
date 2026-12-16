@@ -424,7 +424,11 @@ Every unit whose model is within half the areaofeffect, but the unit
 that fired, takes its share by the falloff. Then the scenery within
 that reach takes the weapon's damage, unless the weapon is `unitsonly`
 (legacy:245236-245302). Where the map lets shots through the sea, a
-burst over the sea bed does nothing (legacy:244975-244984).
+burst over the sea bed does nothing (legacy:244975-244984). Seen in the
+original, an earthquake, a ring spell that names `shakeduration`, harms
+nothing, plays nothing and does not shake where its shot lands. Its
+blasts follow, see "Flames, rings and storms" in
+2026-09-04-rendering-visuals.md.
 
 ## Finding targets
 

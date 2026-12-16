@@ -12717,8 +12717,8 @@ TEST(the_sidebar_gauges_show_a_casters_reserve_and_the_pool) {
     ASSERT(g_pool < want + 0.02f && g_pool > want - 0.02f);
     Units_SelectSingle(-1);
 
-    /* The battle's draw steps a shake out a frame at a time, and moves
-     * only the drawn view: whatever the draw did, the camera is where it was. */
+    /* The battle steps a shake out a tick at a time, and it moves only
+     * the drawn view: whatever the draw did, the camera is where it was. */
     int32_t cam_x = world->cam_x, cam_y = world->cam_y;
     ViewShake_Start(3, 60);
     int shaking_frames = 0;

@@ -892,6 +892,8 @@ static void InGame_SimulationStep(GameWorld *world) {
         InGame_ReadCalledMission(world, world->skirmish_elapsed_ticks);
         InGame_OpenStatsAfterBanner(world, world->skirmish_elapsed_ticks);
     }
+    /* A shake runs on the battle's clock, not the display's. */
+    ViewShake_Step(NULL, NULL);
     /* What an end screen tells beyond the tallies. It reads the tick
      * as it ends and changes nothing. */
     BattleRecord_Tick(world);
@@ -2463,7 +2465,7 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
         OrderOverlay_SetHover(hover);
     }
     int32_t shake_x = 0, shake_y = 0;
-    ViewShake_Step(&shake_x, &shake_y);
+    ViewShake_Offset(&shake_x, &shake_y);
     world->cam_x += shake_x;
     world->cam_y += shake_y;
     /* Model textures play by the game clock, in the original's 30 Hz
