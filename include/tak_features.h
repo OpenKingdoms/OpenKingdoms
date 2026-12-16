@@ -323,6 +323,20 @@ void Features_TickDecompose(struct GameWorld *world);
 #define FEATURE_SINK_TICKS       120
 #define FEATURE_SINK_PER_TICK    0.0625f
 
+/* A body that falls below the sea joins the list on no cell of the map,
+ * `lift` px over the ground under it (legacy:227395-227456), marked with
+ * the stable id of the unit `from` that left it. It goes down
+ * 0xFFFFD334 of a world unit a frame, to the ground or until it has faded. */
+#define FEATURE_SEA_FADE_TICKS  402
+#define FEATURE_SEA_RATE_Q      11468   /* 1/131072 px a tick */
+int  Features_AddUnplaced(struct GameWorld *world, int global_idx,
+                          int cell_x, int cell_z,
+                          int32_t world_x, int32_t world_y,
+                          uint16_t heading, int color_idx, int facing,
+                          int32_t lift, uint32_t from);
+/* Whether instance `idx` is such a body. */
+int  Features_InstanceUnplaced(const struct GameWorld *world, int idx);
+
 /* Remaining decompose ticks for instance `idx`, or -1 when the
  * instance has no countdown. For tests. */
 int32_t Features_InstanceDecomposeTicks(const struct GameWorld *world,

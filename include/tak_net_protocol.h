@@ -247,8 +247,11 @@
  * unit by the corners of its box, and true 3D sight can be turned on.
  * 108: the map.whole_area enhancement opens the map's border. 109: a
  * mission is won when the second seat's count reaches nought, and lost
- * when the player has no finished unit left to select, walls not counted. */
-#define TAK_ENGINE_BUILD_ID           109
+ * when the player has no finished unit left to select, walls not counted.
+ * 118: a kill passes its weapon's death type to Killed and Dying, and a
+ * body that falls in the sea lies on no cell, sinks and can be swept.
+ * 119: a hit runs the victim's HitByWeapon. */
+#define TAK_ENGINE_BUILD_ID           119
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
