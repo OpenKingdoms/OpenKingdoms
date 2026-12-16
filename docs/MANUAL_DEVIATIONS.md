@@ -1355,9 +1355,26 @@ pull request, not here.
   order at a time, and a mission's `missions\<stem>.cob` runs on the
   unit script machine with a host of its own, as in the original. Where
   ours differs:
-  - A patrol list sends the unit's patrol order to each point in turn,
-    going on within 64 pixels or once it turns for the next. The
-    original queues the patrol orders on the unit.
+  - A run of patrol points goes on the unit as one queued patrol, as in
+    the original, and the list ends there. An order after the run is
+    never reached. What the original does with one is not known, and no
+    shipped list has one after two or more points. A run of more than the
+    33 points a unit holds, one in hand and 32 queued, stays with the
+    list, which moves the rest onto the queue as the unit goes round. No
+    shipped list has more than 22.
+  - `m A, m B` gives B to the unit queued behind A, as a Shift move is,
+    and goes on once the unit has taken it up. A flyer keeps going
+    through A as the original's does. A walker or a ship comes to rest
+    at A and takes B up on the next tick, as it does on a Shift move,
+    where the original's walkers keep going. B is not given again, so a
+    move the player queued behind it stays, and the list's next move
+    goes behind that. Where the unit already stands within 8 pixels of B
+    when it takes B up, B ends on that tick and the list gives it again,
+    which drops a move the player queued behind it. That needs A's move
+    to end within 8 pixels of B, as where A cannot be reached. No shipped
+    list hands the unit back with `s` before two moves closer than 64
+    pixels. Any other order after a move waits for the move to end, at A
+    or, where A cannot be reached, wherever it ends short of A.
   - `w N D` ends early on an enemy unit its side sees within D, where
     the original also counts the buildings the seat sees.
   - `wa` ends when the watched unit's health drops, where the original
@@ -1372,9 +1389,22 @@ pull request, not here.
   - `v` is read and dropped, as the speed it sets has no field. `s`
     gives the unit back to the computer player only once its list has
     ended. The original hands it over at the `s`.
-  - The player may select and order a unit its list holds, where the
-    original's player cannot. The loss leaves such a unit out until its
-    first `s` or its list's end, as the original's does.
+  - The player may select a unit its list holds before its first `s`,
+    where the original's player cannot, and order it on any step but an
+    `a`. On an `a` the unit takes no order, a stop among them, as the
+    original does on `a TYPE`. The lock extends to `a NAME` and `a X Z`,
+    which no shipped player list lets the player test. The loss leaves
+    such a unit out until its first `s` or its list's end, as the
+    original's does.
+  - `g NAME` guards the named unit. A player's order that would end any
+    guard ends it and the list. A Shift-queued one waits behind it, and a
+    front-of-queue one, a guard of another unit among them, goes ahead of
+    it. The computer player leaves the guard in place, as in the original.
+    Once the guarded unit is gone the list goes on to its next step, and
+    the unit goes back to its house's full control when the list ends, as
+    every list that ends does in the cases seen so far. A patrol later in
+    the list with no `s` before it still keeps the unit after the list
+    ends, as the original's patrol does.
   - The computer plays the second seat when its line calls it strategic,
     as every shipped chapter does. The original plays every seat a line
     names, a passive one on a fifth of the brain's share. A strategic

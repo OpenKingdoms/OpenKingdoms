@@ -41,7 +41,9 @@ typedef enum MissionCommandType {
     /* s: the player may select the unit again (legacy:228658). */
     MISSION_CMD_SELECTABLE,
     MISSION_CMD_SPEED,
-    MISSION_CMD_UNLOAD
+    MISSION_CMD_UNLOAD,
+    /* g NAME: guard the unit that carries that Ident. */
+    MISSION_CMD_GUARD
 } MissionCommandType;
 
 typedef struct MissionCommand {

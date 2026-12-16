@@ -341,6 +341,10 @@ int Mission_ParseInitialMission(const char *text,
             read_int_arg(&p, &cmd.b);
             read_int_arg(&p, &cmd.c);
             break;
+        case 'g':
+            cmd.type = MISSION_CMD_GUARD;
+            read_token(&p, cmd.text, sizeof(cmd.text));
+            break;
         case 'i':
             cmd.type = MISSION_CMD_BOARD;
             read_token(&p, cmd.text, sizeof(cmd.text));

@@ -13,6 +13,7 @@
 #include "tak_battle_config.h"
 #include "tak_economy.h"
 #include "tak_fog.h"
+#include "tak_mission_script.h"
 #include "tak_trig.h"
 #include "tak_unit.h"
 #include "tak_world.h"
@@ -31,17 +32,39 @@ static int exec_seat_valid(unsigned seat) {
     return seat >= 1u && seat <= (unsigned)TAK_MAX_PLAYERS;
 }
 
+/* The commands that give a unit an order, which a mission list on an
+ * attack refuses. */
+static int exec_gives_orders(const TAK_GameCommand *cmd) {
+    switch (cmd->type) {
+        case TAK_CMD_MOVE: case TAK_CMD_MOVE_FORMATION: case TAK_CMD_PATROL:
+        case TAK_CMD_ATTACK: case TAK_CMD_ATTACK_GROUND: case TAK_CMD_GUARD:
+        case TAK_CMD_REPAIR: case TAK_CMD_RECLAIM: case TAK_CMD_RECLAIM_FEATURE:
+        case TAK_CMD_RESURRECT_FEATURE: case TAK_CMD_CAPTURE: case TAK_CMD_LOAD:
+        case TAK_CMD_LOAD_UNITS: case TAK_CMD_UNLOAD: case TAK_CMD_STOP:
+        case TAK_CMD_SPECIAL_WEAPON: case TAK_CMD_BUILD:
+            return 1;
+        case TAK_CMD_RALLY:
+            /* Without Shift or Ctrl it only sets a factory's rally point. */
+            return (cmd->arg & (TAK_CMD_ARG_QUEUE | TAK_CMD_ARG_KEEP |
+                                TAK_CMD_ARG_FRONT)) != 0;
+        default:
+            return 0;
+    }
+}
+
 /* ── the one ownership check ──────────────────────────────────────
  *
  * Resolve the command's stable ids into slots and drop every unit the
- * stamped seat does not own. Nothing further down this file looks at
- * a seat again. */
+ * stamped seat does not own, and from an order every unit a mission
+ * list holds on an attack. Nothing further down this file looks at a
+ * seat again. */
 static int exec_owned_units(const TAK_GameCommand *cmd) {
     int n = 0;
     for (uint16_t i = 0; i < cmd->unit_count && n < TAK_COMMAND_MAX_UNITS; i++) {
         int h = Units_FindByStableId(cmd->unit_ids[i]);
         if (h < 0) continue;
         if (g_units_get_player(h) != (int)cmd->seat) continue;
+        if (exec_gives_orders(cmd) && MissionOrders_Locked(h)) continue;
         g_exec_slot[n] = i;
         g_exec_handles[n++] = h;
     }
@@ -496,13 +519,27 @@ static int exec_unit_command(const TAK_GameCommand *cmd, int count) {
                     ? exec_leg(g_exec_handles[i], UNIT_LEG_RECLAIM, cmd, target)
                     : Units_OrderReclaim(g_exec_handles[i], target);
             break;
-        case TAK_CMD_LOAD:
+        case TAK_CMD_LOAD: {
             /* One transport among the units picks the target up, and
              * arg bit 0 keeps its earlier pickups (legacy:181670-181671). */
             if (target < 0) break;
-            applied = Units_OrderLoadGroup(g_exec_handles, count, target,
-                                           cmd->arg & 1u);
+            int n = count;
+            /* The pickup orders the target too, so a locked one takes
+             * nothing. Units that can board and are not transports still
+             * walk to it, as on any load. */
+            if (MissionOrders_Locked(target)) {
+                n = 0;
+                for (int i = 0; i < count; i++) {
+                    const UnitDef *d = exec_def(g_exec_handles[i]);
+                    if (d && (d->cap_flags & UNIT_CAP_TRANSPORT)) continue;
+                    g_exec_handles[n++] = g_exec_handles[i];
+                }
+            }
+            if (n > 0)
+                applied = Units_OrderLoadGroup(g_exec_handles, n, target,
+                                               cmd->arg & 1u);
             break;
+        }
         case TAK_CMD_UNLOAD:
             for (int i = 0; i < count; i++)
                 applied += mode
