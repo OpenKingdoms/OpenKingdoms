@@ -249,8 +249,9 @@
  * mission is won when the second seat's count reaches nought, and lost
  * when the player has no finished unit left to select, walls not counted.
  * 118: a kill passes its weapon's death type to Killed and Dying, and a
- * body that falls in the sea lies on no cell, sinks and can be swept. */
-#define TAK_ENGINE_BUILD_ID           118
+ * body that falls in the sea lies on no cell, sinks and can be swept.
+ * 119: a hit runs the victim's HitByWeapon. */
+#define TAK_ENGINE_BUILD_ID           119
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u

@@ -4049,6 +4049,47 @@ TEST(a_kill_tells_the_scripts_the_weapons_damage_type) {
     oq_end();
 }
 
+/* A HitByWeapon that keeps its four arguments in statics 0 to 3. */
+static const uint32_t OQ_ECHO_HIT[] = {
+    0x10022000u, 0x10022000u, 0x10022000u, 0x10022000u,
+    0x10021002u, 0u, 0x10023004u, 0u,  0x10021002u, 1u, 0x10023004u, 1u,
+    0x10021002u, 2u, 0x10023004u, 2u,  0x10021002u, 3u, 0x10023004u, 3u,
+    0x10021001u, 0u, 0x10065000u
+};
+
+/* A hit runs the victim's HitByWeapon with the weapon's class, the turns
+ * that lean it away from the shot, and the damage dealt. A galley shelled
+ * from the east rolls west, as in the original. */
+TEST(a_hit_leans_its_unit_away_from_the_shot) {
+    ASSERT_NOT_NULL(oq_world());
+    static const char *const names[] = { "HitByWeapon" };
+    static const uint32_t offsets[] = { 0 };
+    ASSERT_EQ_INT(0, Units_DebugSetDefScript(OQ_SOLDIER, OQ_ECHO_HIT,
+                                             (int)(sizeof OQ_ECHO_HIT / 4), names, offsets, 1));
+    ((UnitDef *)Units_GetDef(OQ_SOLDIER))->cob_script->num_static_vars = 4;   /* test-only */
+    UnitWeapon *wp = &((UnitDef *)Units_GetDef(OQ_CANNON))->weapons[0];   /* test-only */
+    wp->damage = 40;
+    wp->death_cause = UNIT_DEATH_CAUSE_FIRE;
+    int foe = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX, OQ_CY);
+    int gun = Units_Spawn(OQ_CANNON, 1, 0, OQ_CX + 96, OQ_CY + 96);
+    ASSERT(gun >= 0 && foe >= 0);
+    ((Unit *)oq_unit(foe))->heading = 2.5f;   /* off every axis */
+    Units_DebugSetAggro(gun, UNIT_AGGRO_PASSIVE);
+    int hp = oq_unit(foe)->health;
+    ASSERT_EQ_INT(1, Units_DebugFireAt(gun, 0, foe));
+    for (int t = 0; t < 600 && oq_unit(foe)->health == hp; t++) oq_ticks(1);
+    oq_ticks(1);
+    const int32_t *a = oq_unit(foe)->cob->static_vars;
+    ASSERT_NOT_NULL(a);
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_FIRE, a[0]);
+    /* From the shot's step before, toward the gun in the model's frame:
+     * 440 (cos h - sin h) / sqrt 2 and 440 (cos h + sin h) / sqrt 2. */
+    ASSERT(a[1] >= -436 && a[1] <= -434);
+    ASSERT(a[2] >= -64 && a[2] <= -62);
+    ASSERT_EQ_INT(hp - oq_unit(foe)->health, a[3]);
+    oq_end();
+}
+
 /* A cell of sea 16 px under the water, its shore a long reach away. */
 static void oq_sea_pocket(GameWorld *w, int tx, int tz) {
     for (int z = tz; z <= tz + 1; z++)
@@ -4379,6 +4420,7 @@ int main(int argc, char **argv) {
     RUN(the_revive_cursor_shows_over_a_body_the_selection_can_raise);
     RUN(cob_entry_points_fire_once);
     RUN(a_kill_tells_the_scripts_the_weapons_damage_type);
+    RUN(a_hit_leans_its_unit_away_from_the_shot);
     RUN(an_area_sweep_clears_every_body_in_the_sea_on_a_cell);
     RUN(a_thrown_piece_falls_to_the_ground_and_its_blood_stains_it);
     TEST_REPORT();

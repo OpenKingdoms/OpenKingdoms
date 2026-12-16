@@ -975,11 +975,13 @@ typedef struct UnitWeaponState {
 /* The death type Killed and Dying hear: 0 with no weapon, 1 for a weapon
  * of any other damagetype, 2 fire, which leaves a burning body, and 3
  * explosion, which throws every piece, as the original shows
- * (legacy:227088-227181). */
+ * (legacy:227088-227181). HitByWeapon hears the same, and 4 for a
+ * paralyzer, which never kills. */
 #define UNIT_DEATH_CAUSE_NONE      0
 #define UNIT_DEATH_CAUSE_WEAPON    1
 #define UNIT_DEATH_CAUSE_FIRE      2
 #define UNIT_DEATH_CAUSE_EXPLOSION 3
+#define UNIT_DEATH_CAUSE_PARALYZER 4
 
 /* Whiteout death length. The original subtracts 0.03 from a fade that
  * starts at 1.0 once per 30 Hz tick and destroys the unit at zero
