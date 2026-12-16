@@ -2154,7 +2154,8 @@ pull request, not here.
   antialias when the page makes its canvas, so there it covers the
   whole canvas and a change takes effect when the page is next loaded.
   The browser's 3D view draws into a target without samples and gets
-  none. Other renderers ignore the box.
+  none. Other renderers ignore the box, and so does a window made without
+  samples because the driver refused them.
 - Why: multisampling is what the hardware gives. Which data sets the
   flag is not established, so every model is smoothed rather than a
   guessed few. The default suits the hardware renderers the engine is

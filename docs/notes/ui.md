@@ -147,7 +147,9 @@ on and 0 is the greyed art. `ShowDamage`, `Shadows` and `AntiAliasing`
 are wired. Each is kept by Ok under the original's registry name:
 `DisplayDamageBars`, `DrawShadows` and `AntiAlias`. Each applies at once,
 but for `AntiAlias` in a browser, which waits for the page to be loaded
-again. `AntiAlias` is on by default (D-065).
+again. Under the software renderer, or on a window made without samples
+because the driver refused them, `AntiAlias` is kept but smooths nothing.
+`AntiAlias` is on by default (D-065).
 
 ## A click on the ground
 
