@@ -79,9 +79,9 @@
  * stops at TAK_WRLD_BYTES never sees. */
 #define TAK_WRLD_WRITE_BYTES  (TAK_WRLD_BYTES + 4u + 2u + 11u * (TAK_MAX_PLAYERS + 1) + 39u + 72u)
 #define TAK_CAMR_BYTES          8u
-#define TAK_UNIT_RECORD_BYTES 1477u
+#define TAK_UNIT_RECORD_BYTES 1481u
 #define TAK_PROJ_RECORD_BYTES 281u
-#define TAK_FEAT_RECORD_BYTES  56u
+#define TAK_FEAT_RECORD_BYTES  66u
 #define TAK_ECON_BYTES        324u
 #define TAK_FOGV_HEADER_BYTES  16u
 #define TAK_OCCU_HEADER_BYTES   8u

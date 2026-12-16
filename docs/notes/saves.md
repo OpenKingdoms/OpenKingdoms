@@ -286,6 +286,12 @@ writer: within one section version, fields are append only and zero
 must be a safe default for every appended field. A field whose zero is
 not safe forces a version bump.
 
+Build 118 appended a body's unplaced mark, its ticks going down, its
+way left and the unit that left it to the `FEAT` record, and the body
+a feature order holds to the unit record, without a version bump. Zero
+is safe for a reader of 118 on. The limit runs one way: a build before
+118 reads an unplaced body as a placed feature.
+
 ### Compression
 
 Each section is deflated on its own, at level 1, which keeps most of
@@ -324,7 +330,7 @@ original.
 | `UPTH` | yes | The live prefix of each unit's route |
 | `UCOB` | yes | Pieces, statics and all sixteen script threads of each unit, each with its whole stack |
 | `PROJ` | yes | One record per projectile pool slot |
-| `FEAT` | yes | One record per feature, corpses among them |
+| `FEAT` | yes | One record per feature, corpses among them, and the bodies that lie unplaced in the sea |
 | `FOGV` | yes | Every player's fog layer |
 | `ECON` | yes | Each player's mana pool and its windows |
 | `AIST` | yes | The AI's generator, its per-player records and order matrices, then each seat's failed build sites |

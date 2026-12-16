@@ -442,7 +442,10 @@ _Static_assert(DEFS_HASH + 8u == TAK_DEFS_RECORD_BYTES,
 #define U_COURSE_SET    (U_AIM_HDG + 6u)
 #define U_COURSE        (U_COURSE_SET + 1u)
 #define U_AIR_FLOOR     (U_COURSE + 2u)
-#define U_END           (U_AIR_FLOOR + 1u)
+/* The body in the sea a feature order holds, by the unit that left it.
+ * An older record reads back 0, an order on a placed feature. */
+#define U_RECLAIM_SEA   (U_AIR_FLOOR + 1u)
+#define U_END           (U_RECLAIM_SEA + 4u)
 _Static_assert(U_END == TAK_UNIT_RECORD_BYTES, "UNIT layout and width disagree");
 
 /* Where leg i of a unit record starts: the first sixteen in their
@@ -456,6 +459,9 @@ static size_t unit_leg_off(int i) {
  * count is a high water mark the hash covers, so every slot up to that
  * mark gets a record and a dead one carries only its flag. */
 #define P_ALIVE           0u
+/* The death type a kill by the shot passes on, in a byte the alive word
+ * never used. An older record reads back the default. */
+#define P_DEATH_CAUSE     1u
 #define P_WORLD_X         4u
 #define P_WORLD_Y         8u
 #define P_SUB_X          12u
@@ -539,6 +545,7 @@ _Static_assert(P_END == TAK_PROJ_RECORD_BYTES, "PROJ layout and width disagree")
 #define F_DECOMPOSE  24u
 #define F_SINK       28u
 #define F_FACING     30u   /* version 2 on, 0 in a version 1 record */
+#define F_UNPLACED   31u   /* 0 in an older record */
 /* Version 3 on: blast damage, death and fire, all 0 in an older record. */
 #define F_DAMAGE     32u
 #define F_FX         34u
@@ -554,7 +561,11 @@ _Static_assert(P_END == TAK_PROJ_RECORD_BYTES, "PROJ layout and width disagree")
 #define F_FX_SERIAL  50u
 #define F_RUBBLE     54u
 #define F_SPARKS     55u   /* 0 in an older record */
-#define F_END        56u
+/* A body in the sea's ticks going down and what is left of its way. */
+#define F_SEA_AGE    56u
+#define F_SEA_LIFT   58u
+#define F_SEA_FROM   62u
+#define F_END        66u
 _Static_assert(F_END == TAK_FEAT_RECORD_BYTES, "FEAT layout and width disagree");
 
 /* FOGV. Fog is history and cannot be recomputed from the present, so
@@ -1301,6 +1312,7 @@ static void encode_unit(uint8_t *r, const Unit *u, const DefOrdinals *o) {
     tak_put_u8(r + U_COURSE_SET, 2);
     tak_put_u16(r + U_COURSE, u->course);
     tak_put_u8(r + U_AIR_FLOOR, u->air_floor);
+    tak_put_u32(r + U_RECLAIM_SEA, u->reclaim_sea);
     for (int s = 0; s < 3; s++)
         tak_put_u32(r + U_SLOT_ID + 4u * (unsigned)s, u->slot_id[s]);
     /* Bits 3-4 hold a held order's facing. */
@@ -1587,6 +1599,7 @@ static int decode_unit(Unit *u, const uint8_t *r, const TAK_SaveGame *sg,
               ? tak_get_u16(r + U_COURSE)
               : (uint16_t)(int32_t)(u->heading * (65536.0f / 6.2831853f));
     u->air_floor = tak_get_u8(r + U_AIR_FLOOR);
+    u->reclaim_sea = tak_get_u32(r + U_RECLAIM_SEA);
     for (int s = 0; s < 3; s++)
         u->slot_id[s] = tak_get_u32(r + U_SLOT_ID + 4u * (unsigned)s);
     uint8_t summons = tak_get_u8(r + U_BUILD_ENDLESS);
@@ -2088,6 +2101,7 @@ static int encode_projectiles(uint8_t *recs, const Projectile *pool, int count,
         tak_put_u8(r + P_MIND_CONTROL, p->mind_control);
         tak_put_u8(r + P_PATH_FLAGS, p->path_flags);
         tak_put_u8(r + P_BLAST_FLAGS, p->blast_flags);
+        tak_put_u8(r + P_DEATH_CAUSE, p->death_cause);
         tak_put_u8(r + P_WANDER, p->wander);
         tak_put_u8(r + P_WANDER_STEPS, p->wander_steps);
         tak_put_u16(r + P_WANDER_HOLD, p->wander_hold);
@@ -2171,6 +2185,7 @@ static void decode_projectile(Projectile *p, const uint8_t *r,
     p->mind_control = tak_get_u8(r + P_MIND_CONTROL);
     p->path_flags = tak_get_u8(r + P_PATH_FLAGS);
     p->blast_flags = tak_get_u8(r + P_BLAST_FLAGS);
+    p->death_cause = tak_get_u8(r + P_DEATH_CAUSE);
     p->wander = tak_get_u8(r + P_WANDER);
     p->wander_steps = tak_get_u8(r + P_WANDER_STEPS);
     p->wander_hold = tak_get_u16(r + P_WANDER_HOLD);
@@ -2257,6 +2272,10 @@ static void encode_feature(uint8_t *r, const struct MapFeature *f,
     tak_put_u8(r + F_RUBBLE, f->rubble);
     tak_put_u8(r + F_SPARKS, f->sparks);
     tak_put_u8(r + F_SWEPT, f->swept);
+    tak_put_u8(r + F_UNPLACED, f->unplaced);
+    tak_put_u16(r + F_SEA_AGE, f->sea_age);
+    tak_put_i32(r + F_SEA_LIFT, f->sea_lift);
+    tak_put_u32(r + F_SEA_FROM, f->sea_from);
 }
 
 static void decode_feature(struct MapFeature *f, const uint8_t *r,
@@ -2293,6 +2312,10 @@ static void decode_feature(struct MapFeature *f, const uint8_t *r,
     f->rubble = tak_get_u8(r + F_RUBBLE) & 1u;
     f->sparks = tak_get_u8(r + F_SPARKS);
     f->swept = tak_get_u8(r + F_SWEPT);
+    f->unplaced = tak_get_u8(r + F_UNPLACED) & 1u;
+    f->sea_age = tak_get_u16(r + F_SEA_AGE);
+    f->sea_lift = tak_get_i32(r + F_SEA_LIFT);
+    f->sea_from = tak_get_u32(r + F_SEA_FROM);
 }
 
 /* ── fog ──────────────────────────────────────────────────────────── */

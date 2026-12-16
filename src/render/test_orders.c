@@ -3988,6 +3988,280 @@ TEST(cob_entry_points_fire_once) {
     oq_end();
 }
 
+/* A Killed that writes the death type it heard back as its corpse type,
+ * so a test reads what the engine passed. */
+static const uint32_t OQ_ECHO_KILLED[] = {
+    0x10022000u, 0x10022000u, 0x10022000u,   /* three locals, the arguments */
+    0x10021002u, 2u, 0x10023002u, 1u,        /* corpse type = death type */
+    0x10021001u, 0u, 0x10065000u             /* return 0 */
+};
+
+static int oq_echo_killed(int def) {
+    static const char *const names[] = { "Killed" };
+    static const uint32_t offsets[] = { 0 };
+    return Units_DebugSetDefScript(def, OQ_ECHO_KILLED,
+                                   (int)(sizeof OQ_ECHO_KILLED / 4), names, offsets, 1);
+}
+
+/* The killing weapon's damagetype is the death type the scripts hear:
+ * an explosion 3, fire 2, any other weapon 1, and a death with no weapon
+ * 0, as in the original (legacy:227088-227181). A frame killed so ends
+ * at once. */
+TEST(a_kill_tells_the_scripts_the_weapons_damage_type) {
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_EXPLOSION, Units_DeathCauseOf("explosion"));
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_EXPLOSION, Units_DeathCauseOf("Explosion"));
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_FIRE, Units_DeathCauseOf("fire"));
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_WEAPON, Units_DeathCauseOf("paralyzer"));
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_WEAPON, Units_DeathCauseOf("monster"));
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_WEAPON, Units_DeathCauseOf(""));
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_NONE, Units_DeathCauseOf(NULL));
+    ASSERT_NOT_NULL(oq_world());
+    ASSERT_EQ_INT(0, oq_echo_killed(OQ_SOLDIER));
+    int a = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX, OQ_CY);
+    int b = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 40, OQ_CY);
+    int c = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 80, OQ_CY);
+    int d = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 120, OQ_CY);
+    int e = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 160, OQ_CY);
+    ASSERT(a >= 0 && b >= 0 && c >= 0 && d >= 0 && e >= 0);
+    ((Unit *)oq_unit(d))->under_construction = 1;
+    ASSERT_EQ_INT(a, Units_DebugKillHandleBy(a, "explosion"));
+    ASSERT_EQ_INT(b, Units_DebugKillHandleBy(b, "fire"));
+    ASSERT_EQ_INT(c, Units_DebugKillHandleBy(c, ""));
+    ASSERT_EQ_INT(d, Units_DebugKillHandleBy(d, ""));
+    ASSERT_EQ_INT(e, Units_DebugKillHandle(e));
+    ASSERT_EQ_INT(3, (int)oq_unit(a)->corpse_type);
+    ASSERT_EQ_INT(2, (int)oq_unit(b)->corpse_type);
+    ASSERT_EQ_INT(1, (int)oq_unit(c)->corpse_type);
+    ASSERT_EQ_INT(0, (int)oq_unit(e)->corpse_type);
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_ALIVE_DEAD, oq_unit(d)->alive);
+    /* A shot carries its weapon's type to the kill. */
+    UnitWeapon *wp = &((UnitDef *)Units_GetDef(OQ_CANNON))->weapons[0];   /* test-only */
+    wp->damage = 1000;
+    wp->death_cause = UNIT_DEATH_CAUSE_EXPLOSION;
+    int gun = Units_Spawn(OQ_CANNON, 1, 0, OQ_CX, OQ_CY + 200);
+    int foe = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX + 120, OQ_CY + 200);
+    ASSERT(gun >= 0 && foe >= 0);
+    Units_DebugSetAggro(gun, UNIT_AGGRO_PASSIVE);
+    ASSERT_EQ_INT(1, Units_DebugFireAt(gun, 0, foe));
+    for (int t = 0; t < 600 && oq_unit(foe)->alive == UNIT_ALIVE_ACTIVE; t++) oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_EXPLOSION, (int)oq_unit(foe)->corpse_type);
+    oq_end();
+}
+
+/* A cell of sea 16 px under the water, its shore a long reach away. */
+static void oq_sea_pocket(GameWorld *w, int tx, int tz) {
+    for (int z = tz; z <= tz + 1; z++)
+        for (int x = tx; x <= tx + 1; x++)
+            w->tnt.heightmap[z * w->tnt.height_w + x] = OQ_GROUND - 20;
+    w->water_height = OQ_GROUND - 4;
+}
+
+/* Bodies in the sea can share a cell, so each is known by the unit that
+ * left it. An order on one that fades under the work ends with it and
+ * leaves the next be, and a dragged sweep over two clears both. */
+TEST(an_area_sweep_clears_every_body_in_the_sea_on_a_cell) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
+    oq_sweep_defs(0);
+    const int tx = 60, tz = 60;
+    const int32_t cx = tx * 16 + 8, cy = tz * 16 + 8;
+    oq_sea_pocket(w, tx, tz);
+    const int before = w->feature_count;
+    int b = Units_Spawn(OQ_BUILDER, 1, 0, cx + 96, cy);
+    ASSERT(b >= 0);
+    FeatureDef *bd = (FeatureDef *)Features_GetByIndex(OQ_BODY);   /* test-only */
+    bd->energy = 400.0f;
+    int deep = Features_AddUnplaced(w, OQ_BODY, tx, tz, cx, cy, 0, 0, 0, 200, 9);
+    ASSERT_EQ_INT(before, deep);
+    w->features[deep].sea_age = FEATURE_SEA_FADE_TICKS - 30;
+    ASSERT_EQ_INT(1, Units_OrderReclaimFeature(b, cx, cy, -1));
+    int next = Features_AddUnplaced(w, OQ_BODY, tx, tz, cx, cy, 0, 0, 0, 200, 10);
+    w->features[next].sea_age = FEATURE_SEA_FADE_TICKS - 90;
+    oq_ticks(60);
+    ASSERT_EQ_INT(before + 1, w->feature_count);
+    ASSERT_EQ_INT(0, Features_InstanceSwept(w, before));
+    ASSERT_EQ_INT(UNIT_CMD_NONE, oq_unit(b)->cmd_kind);
+    oq_ticks(60);
+    ASSERT_EQ_INT(before, w->feature_count);
+    bd->energy = 0.0f;
+    ASSERT(Features_AddUnplaced(w, OQ_BODY, tx, tz, cx, cy, 0, 0, 0, 0, 11) >= 0);
+    ASSERT(Features_AddUnplaced(w, OQ_BODY, tx, tz, cx, cy, 0, 0, 0, 0, 12) >= 0);
+    ASSERT(oq_command(TAK_CMD_RECLAIM_FEATURE, b, cx, cy, -1, (2 << 8) | 2,
+                      TAK_CMD_ARG_AREA) > 0);
+    for (int t = 0; t < 3000 && w->feature_count > before; t++) oq_ticks(1);
+    ASSERT_EQ_INT(before, w->feature_count);
+    oq_end();
+}
+
+/* A body for a thrown piece: a torso with one face and a point with
+ * none. Allocated, so the def frees it as it frees a bake. */
+static int oq_gib_body(int def) {
+    UnitDef *d = (UnitDef *)Units_GetDef(def);   /* test-only */
+    UnitMesh *m = (UnitMesh *)tak_calloc(1, sizeof(UnitMesh));
+    if (!d || !m) return -1;
+    d->mesh_per_color[0] = m;
+    m->positions = (float *)tak_calloc(9, sizeof(float));
+    m->uvs = (float *)tak_calloc(6, sizeof(float));
+    m->colors = (uint32_t *)tak_calloc(3, sizeof(uint32_t));
+    m->indices = (uint16_t *)tak_calloc(3, sizeof(uint16_t));
+    m->vert_node_idx = (uint16_t *)tak_calloc(3, sizeof(uint16_t));
+    m->tri_seq = (uint32_t *)tak_calloc(1, sizeof(uint32_t));
+    if (!m->positions || !m->uvs || !m->colors || !m->indices ||
+        !m->vert_node_idx || !m->tri_seq) return -1;
+    m->indices[1] = 1;
+    m->indices[2] = 2;
+    m->vert_count = 3;
+    m->tri_count = 1;
+    m->node_count = 2;
+    m->nodes[0].parent = -1;
+    strncpy(m->nodes[0].name, "torso", sizeof(m->nodes[0].name) - 1);
+    m->nodes[1].parent = 0;
+    strncpy(m->nodes[1].name, "emit", sizeof(m->nodes[1].name) - 1);
+    return 0;
+}
+
+static int oq_stains(void) {
+    int n = 0, count = 0;
+    const UnitStain *s = Units_GetStains(&n, NULL);
+    for (int i = 0; i < n; i++)
+        if (s[i].argb) count++;
+    return count;
+}
+
+static int oq_specks(void) {
+    int n = 0, count = 0;
+    const UnitGibSpeck *g = Units_GetGibSpecks(&n);
+    for (int i = 0; i < n; i++)
+        if (g[i].alive) count++;
+    return count;
+}
+
+static int oq_red(uint32_t argb) {
+    return argb == 0xffa02300u || argb == 0xffaa2800u || argb == 0xffb41e05u;
+}
+
+/* A QueryBlood that names the second piece, for a unit whose file names
+ * no blood colour. */
+static uint32_t  g_oq_blood_code[] = { 0x10021001u, 1u, 0x10023002u, 0u, 0x10065000u };
+static uint32_t  g_oq_blood_offsets[1];
+static char      g_oq_query[] = "QueryBlood", g_oq_torso[] = "torso", g_oq_emit[] = "emit";
+static char     *g_oq_blood_names[1] = { g_oq_query };
+static char     *g_oq_blood_pieces[2] = { g_oq_torso, g_oq_emit };
+static CobScript g_oq_blood_script;
+
+static void oq_blood_script(int def) {
+    memset(&g_oq_blood_script, 0, sizeof g_oq_blood_script);
+    g_oq_blood_script.version = 6;
+    g_oq_blood_script.code = g_oq_blood_code;
+    g_oq_blood_script.num_code_words = 5;
+    g_oq_blood_script.script_names = g_oq_blood_names;
+    g_oq_blood_script.script_offsets = g_oq_blood_offsets;
+    g_oq_blood_script.num_scripts = 1;
+    g_oq_blood_script.num_pieces = 2;
+    g_oq_blood_script.piece_names = g_oq_blood_pieces;
+    ((UnitDef *)Units_GetDef(def))->cob_script = &g_oq_blood_script;   /* test-only */
+}
+
+/* An EXPLODE without bit 32 throws its piece, which falls under the
+ * shot's pull to the ground under it and goes there, from a flyer too.
+ * Its blood comes with it in the unit's colours, red for a unit whose
+ * script answers QueryBlood, and stains the ground. A piece kept to its
+ * picture, a point with no faces and a unit with no blood throw none. */
+TEST(a_thrown_piece_falls_to_the_ground_and_its_blood_stains_it) {
+    uint8_t rgb[3] = { 9, 9, 9 };
+    ASSERT_EQ_INT(1, Units_ParseBloodColor("160 35 0", rgb));
+    ASSERT(rgb[0] == 160 && rgb[1] == 35 && rgb[2] == 0);
+    ASSERT_EQ_INT(1, Units_ParseBloodColor("  50,130 , 999", rgb));
+    ASSERT(rgb[0] == 50 && rgb[1] == 130 && rgb[2] == 255);
+    ASSERT_EQ_INT(0, Units_ParseBloodColor("160 35", rgb));
+    ASSERT_EQ_INT(0, Units_ParseBloodColor(NULL, rgb));
+    ASSERT_NOT_NULL(oq_world());
+    static const uint8_t reds[3][3] = { { 160, 35, 0 }, { 170, 40, 0 }, { 180, 30, 5 } };
+    UnitDef *sd = (UnitDef *)Units_GetDef(OQ_SOLDIER);   /* test-only */
+    sd->has_blood = 1;
+    memcpy(sd->blood_rgb, reds, sizeof reds);
+    oq_blood_script(OQ_ARCHER);
+    ASSERT_EQ_INT(0, oq_gib_body(OQ_SOLDIER));
+    ASSERT_EQ_INT(0, oq_gib_body(OQ_ARCHER));
+    ASSERT_EQ_INT(0, oq_gib_body(OQ_BOW));
+    int v = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX, OQ_CY);
+    int red = Units_Spawn(OQ_ARCHER, 2, 1, OQ_CX + 200, OQ_CY);
+    int dry = Units_Spawn(OQ_BOW, 2, 1, OQ_CX - 200, OQ_CY);
+    ASSERT(v >= 0 && red >= 0 && dry >= 0);
+    ((Unit *)oq_unit(v))->flight_alt = 150.0f;   /* test-only */
+    Units_DebugExplode(v, 0, 32);
+    Units_DebugExplode(v, 1, 0);
+    ASSERT_EQ_INT(0, Units_DebugThrownPieces(NULL));
+    ASSERT_EQ_INT(0, oq_specks());
+    Units_DebugExplode(dry, 0, 0);
+    ASSERT_EQ_INT(1, Units_DebugThrownPieces(NULL));
+    ASSERT_EQ_INT(0, oq_specks());
+    oq_ticks(120);
+    ASSERT_EQ_INT(0, Units_DebugThrownPieces(NULL));
+    Units_DebugExplode(v, 0, 0);
+    int h = 0, last = 0, t = 0;
+    ASSERT_EQ_INT(1, Units_DebugThrownPieces(&h));
+    ASSERT(h >= OQ_GROUND + 150);
+    const int sp = oq_specks();
+    ASSERT(sp >= 10 && sp <= 14);
+    for (; t < 600 && Units_DebugThrownPieces(&h) == 1; t++) {
+        last = h;
+        oq_ticks(1);
+    }
+    /* A fall of 150 px takes 98 ticks with no throw up at all. */
+    ASSERT(t >= 98 && t < 200);
+    ASSERT(last >= OQ_GROUND && last < OQ_GROUND + 8);
+    oq_ticks(60);
+    ASSERT_EQ_INT(0, oq_specks());
+    ASSERT_EQ_INT(sp, oq_stains());
+    Units_DebugExplode(red, 0, 0);
+    oq_ticks(120);
+    ASSERT(oq_stains() >= sp + 10 && oq_stains() <= sp + 14);
+    int n = 0;
+    const UnitStain *s = Units_GetStains(&n, NULL);
+    for (int i = 0; i < n; i++) {
+        if (!s[i].argb) continue;
+        ASSERT_EQ_INT(OQ_GROUND, s[i].height);
+        ASSERT(oq_red(s[i].argb));
+    }
+    /* A death out of sight bleeds as well, and its stains show under the
+     * fog on ground seen before, as in the original. */
+    GameWorld *w = World_Get();
+    w->cfg.line_of_sight = 1;
+    ASSERT_EQ_INT(0, Fog_Init(w));
+    Fog_SetViewer(1);
+    const int32_t far_x = OQ_CX + 900;
+    int eye = Units_Spawn(OQ_BUILDER, 1, 0, far_x - 40, OQ_CY);
+    int hid = Units_Spawn(OQ_SOLDIER, 2, 1, far_x, OQ_CY);
+    ASSERT(eye >= 0 && hid >= 0);
+    Fog_Update(w, 1);
+    ((Unit *)oq_unit(eye))->world_x = OQ_CX - 800;   /* test-only */
+    Fog_Update(w, 1);
+    ASSERT(!Fog_ShowsAt(w, far_x, OQ_CY));
+    const int seen = oq_stains();
+    Units_DebugExplode(hid, 0, 0);
+    oq_ticks(120);
+    ASSERT(oq_stains() >= seen + 10 && oq_stains() <= seen + 14);
+    s = Units_GetStains(&n, NULL);
+    for (int i = 0; i < n; i++)
+        if (s[i].argb && s[i].world_x > far_x - 100) ASSERT(Units_StainShows(w, &s[i]));
+    Fog_Free(w);
+    w->cfg.line_of_sight = 0;
+    /* Each piece brings 10 to 14 specks, not one count every time. */
+    int least = 99, most = 0;
+    for (int k = 0; k < 40; k++) {
+        const int before = oq_specks();
+        Units_DebugExplode(red, 0, 0);
+        const int got = oq_specks() - before;
+        if (got < least) least = got;
+        if (got > most) most = got;
+    }
+    ASSERT(least >= 10 && most <= 14 && least < most);
+    ((UnitDef *)Units_GetDef(OQ_ARCHER))->cob_script = NULL;   /* test-only */
+    oq_end();
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     SDL_Init(0);
@@ -4104,5 +4378,8 @@ int main(int argc, char **argv) {
     RUN(the_sweep_clears_a_corpse_and_keeps_it_from_rotting);
     RUN(the_revive_cursor_shows_over_a_body_the_selection_can_raise);
     RUN(cob_entry_points_fire_once);
+    RUN(a_kill_tells_the_scripts_the_weapons_damage_type);
+    RUN(an_area_sweep_clears_every_body_in_the_sea_on_a_cell);
+    RUN(a_thrown_piece_falls_to_the_ground_and_its_blood_stains_it);
     TEST_REPORT();
 }

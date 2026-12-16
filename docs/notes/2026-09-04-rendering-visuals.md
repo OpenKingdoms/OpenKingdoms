@@ -777,6 +777,18 @@ packet, broadcast and executed locally. Death scripts branch on the
 severity, see
 [2026-09-09-cob-entry-points.md](2026-09-09-cob-entry-points.md).
 
+`Killed` takes a third argument, the death type, and `Dying` takes the
+same one. The killing weapon's `damagetype` picks it: `explosion` 3,
+`fire` 2, and 1 for any other weapon. A death with no weapon, such as
+a frame falling apart unfinished, passes 0 (legacy:227088-227181). A
+Guard Tower (VERAT) killed by arrows or a blow shows the three smoke
+clouds of its type 1 branch and no explosion. VERASY, VERAT and
+VERLIGHT are the only scripts that test 1.
+104 of the 190 shipped `Killed` scripts branch on it. An explosion kill
+throws every piece and leaves no body, and a fire kill leaves a burning
+one. The engine reads the type once from each weapon, and a shot
+carries it to where it lands, in a save and in the state hash.
+
 Next (legacy:227185-227263), when the severity is above 0 and the
 script has a `Dying` entry, `Dying` runs. Otherwise the unit is
 destroyed at once (legacy:227267). Destruction first adds a line of
@@ -790,9 +802,10 @@ at a time through each feature type's next stage. A corpse placed
 above sea level takes a burn animation from its feature type. One
 below sea level sinks instead, at 0xFFFFD334 in 16.16, about -0.175
 world units an original tick, unless its type carries flag bit
-0x1000000, whose FBI key is not established. The engine departs here,
-see D-004. Where a corpse is placed, and its rot, the sweep and
-raising, are in [features.md](features.md).
+0x1000000, whose FBI key is not established. The engine sinks it, see
+[features.md](features.md), which also has where a corpse is placed,
+and its rot, the sweep and raising. The 0x1000000 exception is not
+built.
 
 A corpse is drawn as a full 3D model through the unit renderer. The
 feature draw (legacy:211200-211226) copies the corpse's record into a
