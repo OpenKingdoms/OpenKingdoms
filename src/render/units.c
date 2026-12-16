@@ -901,6 +901,10 @@ int Units_BoardAtOnce(int rider, int carrier) {
     return 1;
 }
 
+/* Set in a transport's xfer_wait once its head pickup stood stuck out of
+ * reach: the two then plan with no bound, for as long as that pickup lasts. */
+#define XFER_LONG_WAY 0x80
+
 static int load_queue_find(const Unit *u, int h) {
     for (int i = 0; i < u->load_queue_len; i++)
         if (u->load_queue[i] == h) return i;
@@ -5391,6 +5395,7 @@ static void order_air_fresh(Unit *u) {
  * formation and the heading it was to take or hold all go. */
 static void order_fresh(Unit *u) {
     if (!g_leg_taking) u->leg_count = 0;
+    u->xfer_wait = 0;   /* a pickup's count and mark end with its order */
     /* A new mission starts its level over (legacy:11091-11093). */
     u->blocked_shots &= 7u;
     u->post_set = UNIT_POST_NONE;
@@ -14249,6 +14254,20 @@ static int unit_flow_group(const Unit *u, int32_t gx, int32_t gy) {
     return 0;
 }
 
+static int32_t unit_dist_px(int32_t ax, int32_t ay, int32_t bx, int32_t by);
+
+/* How much further from the other a rider or its transport may plan
+ * than it stands: two path cells, room to step round what is in front. */
+#define UNIT_MEET_SLACK_PX 64
+
+/* Whether the bound is off: for a transport on its head pickup, and for
+ * the rider that pickup is, never for a rider further down the list. */
+static int load_long_way(const Unit *u) {
+    const Unit *c = u->cmd_kind == UNIT_CMD_BOARD ? &g_units[u->target] : u;
+    return (c->xfer_wait & XFER_LONG_WAY) &&
+           (c == u || c->target == (int)(u - g_units));
+}
+
 static void unit_replan_path(Unit *u, const UnitDef *def,
                              const GameWorld *w,
                              int32_t gx, int32_t gy) {
@@ -14272,6 +14291,24 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
     /* A formation's point is its own: a member parked there now is on
      * its way to its own and does not move the goal. */
     if (u->cmd_kind == UNIT_CMD_MOVE && u->move_group) q.goal_is_unit = 1;
+    /* A rider and its transport close by the nearest way and stop where
+     * it ends, never by a way round that leads off from the other. A
+     * transport that cannot move never walks into the long way's retry,
+     * so its riders plan with no bound. */
+    int meet = 0;
+    if (u->target >= 0 && !load_long_way(u)) {
+        if (u->cmd_kind == UNIT_CMD_BOARD)
+            meet = Units_GetDef(g_units[u->target].def_idx)->max_velocity > 0.0f;
+        else if (u->cmd_kind == UNIT_CMD_LOAD)
+            meet = (def->cap_flags & UNIT_CAP_TRANSPORT) != 0;
+    }
+    if (meet) {
+        const Unit *o = &g_units[u->target];
+        q.meet_x = o->world_x;
+        q.meet_y = o->world_y;
+        q.meet_px = unit_dist_px(u->world_x, u->world_y, o->world_x,
+                                 o->world_y) + UNIT_MEET_SLACK_PX;
+    }
     double plan_t0 = eng_now_ms();
     /* A group move reads its route off the group's shared field and
      * takes nothing from the search budget, so the whole group sets
@@ -14996,7 +15033,8 @@ static void unit_avoid_offset(const GameWorld *w, const Unit *u,
 }
 
 /* Walk one tick toward (gx, gy); returns 1 when arrived (within 8 px),
- * else 0. This is the legacy ground mover: the heading turns at
+ * 2 when it gave the walk up, else 0.
+ * This is the legacy ground mover: the heading turns at
  * turnrate toward a point ahead on the route, the unit moves along
  * its heading, and the speed steps up by acceleration or down by
  * brakerate depending on whether the turn and the stop fit in the
@@ -15380,7 +15418,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             unit_clear_path(u);
             drop_untouched_frame(frame);
         }
-        return 1;
+        return 2;
     }
     int32_t ex, ey;
     unit_effective_goal(u, gx, gy, &ex, &ey);
@@ -18677,7 +18715,6 @@ static UnitAnimState unit_pickup_tick(Unit *u, int idx, const UnitDef *def,
     if (u->xfer_cargo != u->target) {
         u->xfer_cargo = -1;
         u->xfer_ticks = 0;
-        u->xfer_wait = 0;
     }
     int td = transport_reach(def);
     int64_t dx = (int64_t)t->world_x - u->world_x;
@@ -18686,6 +18723,7 @@ static UnitAnimState unit_pickup_tick(Unit *u, int idx, const UnitDef *def,
     if (dx * dx + dy * dy > (int64_t)td * td) {
         u->xfer_cargo = -1;
         u->xfer_ticks = 0;
+        if (rider_moving) u->xfer_wait &= XFER_LONG_WAY;
         if (def->max_velocity > 0.0f) {
             *goal_x = t->world_x;
             *goal_y = t->world_y;
@@ -18697,11 +18735,12 @@ static UnitAnimState unit_pickup_tick(Unit *u, int idx, const UnitDef *def,
         if (!rider_moving) load_queue_pop(u);
         return UNIT_ANIM_IDLE;
     }
+    if (u->xfer_cargo != u->target) u->xfer_wait &= XFER_LONG_WAY;
     u->xfer_cargo = u->target;              /* the rider stops (legacy:14410) */
     if (rider_moving) {
         /* Wait for it to stand, 10 frames at most (legacy:14449-14453). */
         u->xfer_ticks = 0;
-        if (++u->xfer_wait >= 20) load_queue_pop(u);
+        if ((++u->xfer_wait & 0x7f) >= 20) load_queue_pop(u);
         return UNIT_ANIM_IDLE;
     }
     if (u->xfer_ticks >= TRANSPORT_HOLD_TICKS) {
@@ -18714,17 +18753,37 @@ static UnitAnimState unit_pickup_tick(Unit *u, int idx, const UnitDef *def,
     return UNIT_ANIM_IDLE;
 }
 
-/* The approach to a rider ran out short of reach. With the rider not
- * coming either the pickup is dropped (legacy:14434-14446). */
-static void unit_pickup_arrived(Unit *u, const UnitDef *def) {
+/* The approach ran out short of reach and the rider is not coming: the
+ * pickup is dropped (legacy:14434-14446). Ours: the long way first, after 10
+ * frames standing or on a walk given up, which any move of the rider resets. */
+static void unit_pickup_arrived(Unit *u, const UnitDef *def, int gave_up) {
     if (u->target < 0 || u->target >= g_unit_count) return;
     const Unit *t = &g_units[u->target];
     int td = transport_reach(def);
     int64_t dx = (int64_t)t->world_x - u->world_x;
     int64_t dy = (int64_t)t->world_y - u->world_y;
     if (dx * dx + dy * dy <= (int64_t)td * td) return;
-    if (t->velocity != 0 || t->cur_speed_ppt > 0.0f) return;
+    if (!gave_up) {
+        if (t->velocity != 0 || t->cur_speed_ppt > 0.0f) return;
+        if ((++u->xfer_wait & 0x7f) < 20) return;
+    }
+    if (!(u->xfer_wait & XFER_LONG_WAY)) {
+        u->xfer_wait = XFER_LONG_WAY;
+        unit_clear_path(u);
+        unit_clear_path(&g_units[u->target]);
+        return;
+    }
     load_queue_pop(u);
+}
+
+/* Whether the walk to (gx, gy) is over: the unit stands where the route
+ * planned for it ends, and the point is within the mover's 48 px of it. */
+static int unit_walk_over(const Unit *u, int32_t gx, int32_t gy) {
+    if (u->path_len == 0 || unit_path_goal_changed(u, gx, gy)) return 0;
+    int32_t ex, ey;
+    unit_effective_goal(u, gx, gy, &ex, &ey);
+    int64_t dx = (int64_t)ex - u->world_x, dy = (int64_t)ey - u->world_y;
+    return dx * dx + dy * dy < 64;
 }
 
 /* The rider walks to within transportdistance less 16 and waits, until
@@ -18746,10 +18805,28 @@ static UnitAnimState unit_board_tick(Unit *u, int idx, const UnitDef *def,
     if (dx * dx + dy * dy <= (int64_t)reach * reach ||
         def->max_velocity <= 0.0f)
         return UNIT_ANIM_IDLE;
-    *goal_x = t->world_x;
-    *goal_y = t->world_y;
-    u->cmd_x = t->world_x;
-    u->cmd_y = t->world_y;
+    int32_t gx = t->world_x, gy = t->world_y;
+    if (!load_long_way(u)) {
+        /* The two close on each other, as in the original. Ours: a rider
+         * makes for the point half way, or for a transport that cannot move
+         * or has ended its approach to it, and waits where its way ends. */
+        const UnitDef *td = Units_GetDef(t->def_idx);
+        int coming = td->max_velocity > 0.0f &&
+            !(t->target == idx && unit_walk_over(t, t->cmd_x, t->cmd_y));
+        if (coming) {
+            gx = u->world_x + (int32_t)(dx / 2);
+            gy = u->world_y + (int32_t)(dy / 2);
+        }
+        if (unit_walk_over(u, gx, gy)) {
+            int64_t ox = (int64_t)u->path_goal_x - gx, oy = (int64_t)u->path_goal_y - gy;
+            if (coming || ox * ox + oy * oy <= 16 * 16) return UNIT_ANIM_IDLE;
+            unit_clear_path(u);
+        }
+    }
+    *goal_x = gx;
+    *goal_y = gy;
+    u->cmd_x = gx;
+    u->cmd_y = gy;
     return UNIT_ANIM_MOVING;
 }
 
@@ -19591,7 +19668,7 @@ static void Units_TickCombat(void) {
                         unit_unload_arrived(u, def);
                     } else if (u->cmd_kind == UNIT_CMD_LOAD &&
                                (def->cap_flags & UNIT_CAP_TRANSPORT)) {
-                        unit_pickup_arrived(u, def);
+                        unit_pickup_arrived(u, def, arrived == 2);
                     } else if (u->post_set == UNIT_POST_FIGHT &&
                                u->target < 0 &&
                                (u->cmd_kind == UNIT_CMD_NONE ||
