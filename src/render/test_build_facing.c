@@ -176,10 +176,11 @@ static GameWorld *bf_world(void) {
     ruins[2].footprint_x = 2;
     ruins[2].footprint_z = 2;
     ruins[2].sacred_site = 2.0f;
-    /* The dock's wreck. */
+    /* The dock's wreck. It blocks, so only being unplaced clears it. */
     strncpy(ruins[3].name, "TESTHULL", sizeof(ruins[3].name) - 1);
     ruins[3].footprint_x = 2;
     ruins[3].footprint_z = 2;
+    ruins[3].blocking = 1;
     if (Features_DebugSetDefs(ruins, 4) != 4) return NULL;
     if (Units_DebugSetDefs(defs, BF_DEF_COUNT) != BF_DEF_COUNT) return NULL;
     if (Units_DebugSetYardmap(BF_HALL, "ooo") != 0) return NULL;
