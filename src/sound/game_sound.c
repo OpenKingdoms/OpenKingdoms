@@ -118,7 +118,8 @@ static int play_flat(const char *name, int volume, int priority) {
     return sfx ? TAK_Sound_Play(sfx, volume, 0x40, priority) : 0;
 }
 
-static void play_at(const char *name, int priority,
+/* source is the unit or shot it is for, 0 for none. */
+static void play_at(uint32_t source, const char *name, int priority,
                     int world_x, int world_y,
                     int cam_x, int cam_y, int viewport_w, int viewport_h) {
     if (!name || !name[0]) return;
@@ -127,7 +128,7 @@ static void play_at(const char *name, int priority,
                          viewport_w, viewport_h, &volume, &pan);
     TAK_SoundEffect *sfx = get_or_load(name);
     record_event(name, volume, pan, priority, 1, world_x, world_y, sfx != NULL);
-    if (sfx) TAK_Sound_Play(sfx, volume, pan, priority);
+    if (sfx) TAK_Sound_PlayFrom(sfx, volume, pan, priority, source);
 }
 
 int GameSound_Init(void) {
@@ -184,14 +185,15 @@ void GameSound_PlayClass2D(const char *soundclass_name, const char *action,
     play_flat(sound_name, volume, priority);
 }
 
-void GameSound_WeaponHit(const char *hitclass, const char *material,
+void GameSound_WeaponHit(uint32_t source, const char *hitclass, const char *material,
                           int world_x, int world_y,
                           int cam_x, int cam_y,
                           int viewport_w, int viewport_h) {
     if (!hitclass) return;
     const char *wav_name = SoundClass_SelectHitSound(hitclass, material);
     if (!wav_name) return;
-    play_at(wav_name, 4, world_x, world_y, cam_x, cam_y, viewport_w, viewport_h);
+    play_at(source, wav_name, 4, world_x, world_y, cam_x, cam_y,
+            viewport_w, viewport_h);
 }
 
 void GameSound_PlayUI(const char *wav_name) {
@@ -221,11 +223,11 @@ int GameSound_Play2D(const char *wav_name, int volume, int priority) {
     return play_flat(wav_name, volume, priority);
 }
 
-void GameSound_PlayWorldWav(const char *wav_name, int priority,
+void GameSound_PlayWorldWav(uint32_t source, const char *wav_name, int priority,
                             int world_x, int world_y,
                             int cam_x, int cam_y,
                             int viewport_w, int viewport_h) {
-    play_at(wav_name, priority, world_x, world_y,
+    play_at(source, wav_name, priority, world_x, world_y,
             cam_x, cam_y, viewport_w, viewport_h);
 }
 

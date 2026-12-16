@@ -376,14 +376,16 @@ typedef struct Projectile {
     /* TAK_SHOT_* weapon flags (tak_shot_path.h) plus
      * UNIT_PROJ_PATH_TESTED on a shot that meets what it flies into. */
     uint8_t  path_flags;
-    /* UNIT_BLAST_*: what the shot's blast does to scenery. */
+    /* UNIT_BLAST_*: what the shot's blast does. */
     uint8_t  blast_flags;
     /* A Wandering shot (legacy:249059-249174), stepped once a frame:
      * its UNIT_WANDER_* phase, the picture and hold of the art it
      * shows, its 16.16 position and velocity, the velocity it set out
      * with, the two spreads its turns draw from and their stream, the
      * frames left of its run and to its next turn, and the frames
-     * between turns. wander is 0 for every other shot. */
+     * between turns. wander is 0 for every other shot. An earthquake
+     * keeps its spacing, length and shake in wander_every, wander_left
+     * and wander_turn with wander 0. */
     uint8_t  wander;
     uint8_t  wander_steps;
     uint16_t wander_hold;
@@ -412,6 +414,12 @@ typedef struct Projectile {
 #define UNIT_BLAST_FIRE_STARTER 0x02u
 /* The shot's weapon is a paralyzer: it holds what it hits. */
 #define UNIT_BLAST_PARALYZER    0x04u
+/* An earthquake where its shot landed, going off every shakeduration
+ * (quake_tick in units.c). */
+#define UNIT_BLAST_QUAKE        0x40u
+/* An earthquake's shot on its way: where it lands it lays its rings and
+ * leaves the copy above, harming nothing itself. */
+#define UNIT_BLAST_QUAKE_SHOT   0x80u
 
 /* A shot that runs the per cell test on its way (legacy:245377-245476).
  * Remote effect and wandering shots never do. */

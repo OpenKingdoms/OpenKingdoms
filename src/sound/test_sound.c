@@ -90,6 +90,20 @@ TEST(choose_victim_steals_strictly_lower_priority_only) {
     ASSERT_EQ_INT(-1, TAK_Sound_ChooseVictim(4, active, priority, serial, 0));
 }
 
+/* A source asking again for a wav it plays gets that copy. Another source
+ * or wav, an ended copy or no source at all starts a new one. */
+TEST(a_source_plays_one_copy_of_a_wav_at_a_time) {
+    static const char a = 'a', b = 'b';
+    int         playing[3] = { 1, 1, 0 };
+    uint32_t    sources[3] = { 7, 9, 5 };
+    const void *effects[3] = { &a, &a, &b };
+    ASSERT_EQ_INT(0, TAK_Sound_SourcePlaying(3, playing, sources, effects, 7, &a));
+    ASSERT_EQ_INT(1, TAK_Sound_SourcePlaying(3, playing, sources, effects, 9, &a));
+    ASSERT_EQ_INT(-1, TAK_Sound_SourcePlaying(3, playing, sources, effects, 7, &b));
+    ASSERT_EQ_INT(-1, TAK_Sound_SourcePlaying(3, playing, sources, effects, 5, &b));
+    ASSERT_EQ_INT(-1, TAK_Sound_SourcePlaying(3, playing, sources, effects, 0, &a));
+}
+
 /* The recorder keeps the resolved name, the spatial result and whether
  * the wav was found. Without a VFS nothing loads, which is the point:
  * the trigger is still observable. */
@@ -98,8 +112,8 @@ TEST(debug_recorder_keeps_events_in_order) {
     GameSound_DebugRecord(1);
     GameSound_DebugClear();
     GameSound_PlayUI("oktobuild");
-    GameSound_PlayWorldWav("CHITGRND.wav", 4, 100, 100, 0, 0, 640, 480);
-    GameSound_PlayWorldWav("CHITGRND.wav", 4, 5000, 100, 0, 0, 640, 480);
+    GameSound_PlayWorldWav(0, "CHITGRND.wav", 4, 100, 100, 0, 0, 640, 480);
+    GameSound_PlayWorldWav(0, "CHITGRND.wav", 4, 5000, 100, 0, 0, 640, 480);
     ASSERT_EQ_INT(3, GameSound_DebugCount());
     const GameSoundEvent *ev = GameSound_DebugEvent(0);
     ASSERT_NOT_NULL(ev);
@@ -476,6 +490,7 @@ int main(void) {
     RUN(the_fallen_cue_is_a_second_of_sound);
     RUN(spatialize_pan_runs_across_viewport_width);
     RUN(choose_victim_steals_strictly_lower_priority_only);
+    RUN(a_source_plays_one_copy_of_a_wav_at_a_time);
     RUN(debug_recorder_keeps_events_in_order);
     RUN(wav_cache_keeps_every_name);
     RUN(wav_cache_drops_what_it_cannot_keep);

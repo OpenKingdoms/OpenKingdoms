@@ -52,6 +52,19 @@ priority and, among equals, the oldest (legacy:308165-308203,
 legacy:308347-308360). When nothing can be stolen the sound is
 dropped, not queued.
 
+A source plays one copy of a sound at a time. Asked for the same wav
+again while its copy still plays, it starts nothing new: the copy loops
+on. Once no request has come for 100 ms it stops looping and plays its
+pass out. Heard in the original on the gods' and the witches' wandering
+shots, a sound asked for on every frame is one sound with no cut, not a
+pile of copies, and several tornadoes sound together, one copy each.
+The loop was picked by ear over a copy that plays out before the next
+starts and over one that starts over. The 100 ms is the engine's
+choice, not measured. A different wav from the same source plays
+alongside. In the engine a source is a shot, for its impact sounds, or
+a unit, for its scripts' sounds, its weapon's start sound, its death
+blast and a transport's load and unload. Flat plays have none.
+
 The master volume goes through the Windows `waveOut` volume, from the
 interface volume option scaled by 1024. At start the mixer plays
 `menubutton.wav` once to warm up (legacy:308075).
@@ -110,6 +123,15 @@ impact point at priority 4.
   legacy:163138 with default `default`). Bare ground has no material,
   so the first section of the class plays.
 - Without a class, `soundhit` plays directly.
+
+An earthquake, a ring spell that names `shakeduration`, plays nothing
+where its shot lands. Its impact sound plays with each of its blasts,
+which come every `shakeduration` after that (see "Flames, rings and
+storms" in 2026-09-04-rendering-visuals.md). Heard in the original, the Acolyte's
+plays `Explode6` five times, about a second apart. Each blast is a
+sound of its own with no source, so `Explode6`, 2.6 s long, overlaps
+the next. Any other ring spell plays its sound once, where its shot
+lands.
 
 The unit struck is whichever unit holds the cell the shot comes down
 in (legacy:245399-245435). Only another player's unit counts, a
