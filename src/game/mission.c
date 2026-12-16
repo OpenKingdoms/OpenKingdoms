@@ -638,6 +638,18 @@ static void load_roster(const char *ota_path, MissionData *out) {
     TDF_Close(tdf);
 }
 
+/* A map's roster file has a mission roster's layout. Its path already
+ * ends in .tdf, which load_roster keeps. */
+int Mission_LoadMapRoster(const char *tdf_path, MissionData *out) {
+    if (!tdf_path || !out) return -1;
+    if (out->roster) tak_free(out->roster);
+    out->roster = NULL;
+    out->roster_count = 0;
+    out->has_roster = 0;
+    load_roster(tdf_path, out);
+    return out->has_roster ? 0 : -1;
+}
+
 void Mission_ApplySeatColors(const MissionData *mission, BattleConfig *cfg) {
     if (!mission || !cfg) return;
     /* Player1 takes its logo whatever else its line says, the others
