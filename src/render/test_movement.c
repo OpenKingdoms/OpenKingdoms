@@ -1119,6 +1119,26 @@ TEST(an_idle_wanderer_walks_about_on_its_own) {
     ASSERT_EQ_INT(UNIT_CMD_MOVE, mv_unit(h)->cmd_kind);
     ASSERT_EQ_INT(ox, mv_unit(h)->cmd_x);
     ASSERT_EQ_INT(oy, mv_unit(h)->cmd_y);
+    /* A move given to its last drawn point is an order all the same, so a
+     * Shift order waits behind it. */
+    const Unit *mu = mv_unit(mine);
+    for (int t = 0; t < 600 && (mu->cmd_kind != UNIT_CMD_MOVE || mu->cmd_x != mu->wander_x); t++)
+        mv_run(1);
+    int32_t wx = mu->wander_x, wy = mu->wander_y;
+    ASSERT(mu->cmd_kind == UNIT_CMD_MOVE && mu->cmd_x == wx && mu->cmd_y == wy);
+    ASSERT_EQ_INT(1, Units_OrderMove(mine, wx, wy));
+    leg.x = 2000;
+    leg.y = 1500;
+    ASSERT_EQ_INT(1, Units_OrderMoveLeg(mine, &leg, 1));
+    ASSERT_EQ_INT(wx, mu->cmd_x);
+    ASSERT_EQ_INT(1, mu->leg_count);
+    /* Moved away by an order, the armed one wanders about its new spot. */
+    ASSERT_EQ_INT(1, Units_OrderMove(armed, 2400, 1400));
+    for (int t = 0; t < 1500 && (ku->cmd_kind != UNIT_CMD_MOVE || ku->cmd_x != ku->wander_x); t++)
+        mv_run(1);
+    ASSERT(ku->cmd_kind == UNIT_CMD_MOVE && ku->cmd_x == ku->wander_x);
+    int64_t hx = ku->wander_home_x - 2400, hy = ku->wander_home_y - 1400;
+    ASSERT(hx * hx + hy * hy <= 32 * 32);
     mv_end();
 }
 

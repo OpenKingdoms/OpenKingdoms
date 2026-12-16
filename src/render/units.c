@@ -499,11 +499,20 @@ static int unit_seat_is_human(int player_id) {
     return w->cfg.players[player_id - 1].kind == TAK_SLOT_HUMAN;
 }
 
-/* An idle wanderer's walk to a point it drew itself, which is no order. */
+/* An idle wanderer's walk to a point it drew itself, which is no order.
+ * A drawn point is never 0,0, which marks one an order has spent. */
 static int unit_on_wander(const Unit *u) {
     const UnitDef *d = Units_GetDef(u->def_idx);
     return d && d->idle_wander && u->cmd_kind == UNIT_CMD_MOVE && u->leg_count == 0 &&
+           (u->wander_x || u->wander_y) &&
            u->cmd_x == u->wander_x && u->cmd_y == u->wander_y;
+}
+
+/* An order from outside takes the unit over: its drawn point is spent, and
+ * its home is set again where it next stands idle, so it wanders about there. */
+static void unit_wander_end(Unit *u) {
+    u->wander_x = u->wander_y = 0;
+    u->wander_home_x = u->wander_home_y = 0;
 }
 
 /* A mission seat its PlayerN line makes, or NULL (seats 9 and 10 lie
@@ -5400,6 +5409,7 @@ static void order_air_fresh(Unit *u) {
  * formation and the heading it was to take or hold all go. */
 static void order_fresh(Unit *u) {
     if (!g_leg_taking) u->leg_count = 0;
+    unit_wander_end(u);
     /* A new mission starts its level over (legacy:11091-11093). */
     u->blocked_shots &= 7u;
     u->post_set = UNIT_POST_NONE;
@@ -6440,10 +6450,7 @@ void Units_CommandMoveSelected(int32_t world_x, int32_t world_y) {
     }
 }
 
-void Units_CommandMoveUnit(int handle, int32_t world_x, int32_t world_y) {
-    if (handle < 0 || handle >= g_unit_count) return;
-    Unit *u = &g_units[handle];
-    if (u->alive != 1) return;
+static void unit_command_move(Unit *u, int32_t world_x, int32_t world_y) {
     /* The computer sends the same move again and again: that is one. Sent
      * idle to the point it was last sent to, a flyer has had its try there. */
     const UnitDef *d = Units_GetDef(u->def_idx);
@@ -6462,6 +6469,14 @@ void Units_CommandMoveUnit(int handle, int32_t world_x, int32_t world_y) {
     unit_kick_walk(u);
 }
 
+void Units_CommandMoveUnit(int handle, int32_t world_x, int32_t world_y) {
+    if (handle < 0 || handle >= g_unit_count) return;
+    Unit *u = &g_units[handle];
+    if (u->alive != 1) return;
+    unit_wander_end(u);
+    unit_command_move(u, world_x, world_y);
+}
+
 /* Standing patrol order for one unit (mission-scripted patrols).
  * Anchor = current position, so the unit bounces anchor↔target. */
 void Units_CommandPatrolUnit(int handle, int32_t world_x, int32_t world_y) {
@@ -6469,6 +6484,7 @@ void Units_CommandPatrolUnit(int handle, int32_t world_x, int32_t world_y) {
     Unit *u = &g_units[handle];
     if (u->alive != 1) return;
     order_air_fresh(u);
+    unit_wander_end(u);
     u->cmd_kind = UNIT_CMD_PATROL;
     u->cmd_x = world_x;
     u->cmd_y = world_y;
@@ -6513,6 +6529,7 @@ static void command_attack_unit_ex(int handle, int target_handle, int respect_fo
     if (!unit_players_are_enemies(u->player_id, t->player_id)) return;
     if (respect_fog && !unit_can_see_target(u, t)) return;
     order_air_fresh(u);
+    unit_wander_end(u);
     u->cmd_kind = UNIT_CMD_ATTACK;
     u->attack_explicit = UNIT_ATTACK_ORDER;
     u->target = (int16_t)target_handle;
@@ -18816,7 +18833,7 @@ static uint16_t unit_wander_timer(void) {
 /* Sends the unit to a drawn point and says whether it found one. Ahead,
  * the drawn distance is turned off the leg just walked by four draws of
  * 45 degrees either way summed, so most go on and any way can come. */
-static int unit_wander_pick(Unit *u, int self, const UnitDef *d, int ahead) {
+static int unit_wander_pick(Unit *u, const UnitDef *d, int ahead) {
     const GameWorld *w = World_Get();
     int32_t r = d->leash_length;
     int armed = d->num_weapons > 0;
@@ -18839,8 +18856,6 @@ static int unit_wander_pick(Unit *u, int self, const UnitDef *d, int ahead) {
             float ca = tak_cosf(an), sa = tak_sinf(an);
             x = u->world_x + (int32_t)(((float)fx * ca - (float)fy * sa) / fl * dist);
             y = u->world_y + (int32_t)(((float)fx * sa + (float)fy * ca) / fl * dist);
-            int64_t hx = x - u->wander_home_x, hy = y - u->wander_home_y;
-            if (armed && hx * hx + hy * hy > (int64_t)r * r) continue;
         }
         /* The point is kept 16 px inside the map's edge, so a unit by
          * an edge keeps to it. */
@@ -18849,6 +18864,13 @@ static int unit_wander_pick(Unit *u, int self, const UnitDef *d, int ahead) {
             if (y < 16) y = 16;
             if (x > w->map_pixels_w - 16) x = w->map_pixels_w - 16;
             if (y > w->map_pixels_h - 16) y = w->map_pixels_h - 16;
+        }
+        /* Tested after the clamp, which can push a point out of the leash.
+         * Going on ahead, only an armed one keeps a leash. */
+        int64_t lx = x - (armed ? u->wander_home_x : cx);
+        int64_t ly = y - (armed ? u->wander_home_y : cy);
+        if ((armed || !ahead) && lx * lx + ly * ly > (int64_t)r * r) continue;
+        if (w) {
             /* Only ground its body can stand on and reach, or the sailors of
              * The Wedge walk into the sea. Buildings and features are not
              * looked at. */
@@ -18866,11 +18888,11 @@ static int unit_wander_pick(Unit *u, int self, const UnitDef *d, int ahead) {
         u->wander_chk_t = 0;
         u->wander_x = x;
         u->wander_y = y;
-        Units_CommandMoveUnit(self, x, y);
+        unit_command_move(u, x, y);
         return 1;
     }
     /* With nothing ahead it draws as when its time is up. */
-    return ahead ? unit_wander_pick(u, self, d, 0) : 0;
+    return ahead ? unit_wander_pick(u, d, 0) : 0;
 }
 
 static void unit_wander_tick(Unit *u, int self, const UnitDef *d) {
@@ -18904,7 +18926,7 @@ static void unit_wander_tick(Unit *u, int self, const UnitDef *d) {
         u->wander_chk_t = 0;
         if (stuck) {
             u->wander_ticks = unit_wander_timer();
-            u->wander_walking = (uint8_t)unit_wander_pick(u, self, d, 0);
+            u->wander_walking = (uint8_t)unit_wander_pick(u, d, 0);
             return;
         }
     }
@@ -18913,7 +18935,7 @@ static void unit_wander_tick(Unit *u, int self, const UnitDef *d) {
     int arrived = idle && u->wander_walking;
     u->wander_walking = (uint8_t)own;
     if (arrived && u->wander_ticks > 0 && World_Rand(2) == 0 &&
-        unit_wander_pick(u, self, d, 1)) {
+        unit_wander_pick(u, d, 1)) {
         u->wander_ticks = unit_wander_timer();
         u->wander_walking = 1;
         return;
@@ -18926,7 +18948,7 @@ static void unit_wander_tick(Unit *u, int self, const UnitDef *d) {
     /* Still walking when the time is up, it keeps its point two times
      * in three, so long walks chain as the original's Cows do. */
     if (own && World_Rand(3) != 0) return;
-    u->wander_walking = (uint8_t)unit_wander_pick(u, self, d, 0);
+    u->wander_walking = (uint8_t)unit_wander_pick(u, d, 0);
 }
 
 /* A builder on patrol with nothing to fight mends a damaged ally or
