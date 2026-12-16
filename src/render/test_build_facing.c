@@ -26,6 +26,7 @@
 #include "tak_net_protocol.h"
 #include "tak_occupancy.h"
 #include "tak_pathing.h"
+#include "tak_platform.h"
 #include "tak_sim_hash.h"
 #include "tak_terrain.h"
 #include "tak_tnt.h"
@@ -1270,6 +1271,97 @@ TEST(a_ship_hull_is_read_off_its_model) {
     ASSERT_EQ_INT(0, dock);
 }
 
+/* The surface's colour at (x, y), as 0xRRGGBB. */
+static uint32_t bf_pixel(SDL_Surface *surf, int x, int y) {
+    const uint32_t *row = (const uint32_t *)((const uint8_t *)surf->pixels +
+                                             (size_t)y * (size_t)surf->pitch);
+    return row[x] & 0x00ffffffu;
+}
+
+/* A short body lies under tall scenery it overlaps, one in front of it
+ * too, as in the original (docs/notes/2026-09-04-rendering-visuals.md). */
+TEST(tall_scenery_covers_a_short_body_it_overlaps) {
+    /* A flat body six px square. */
+    static const int32_t body_v[4][3] = {
+        { BF_PX(-3), 0, BF_PX(3) },  { BF_PX(3), 0, BF_PX(3) },
+        { BF_PX(3), 0, BF_PX(-3) },  { BF_PX(-3), 0, BF_PX(-3) } };
+    static const int32_t body_off[3] = { 0, 0, 0 };
+    static uint8_t bytes[256];
+    memset(bytes, 0, sizeof bytes);
+    size_t len = bf_3do_node(bytes, 0, "base", body_off, body_v, 4, 1, 4, 0xFFFFFFFFu, 0);
+    /* The ruin: one raw 32x32 frame of colour 1, its hotspot at its centre. */
+    static uint8_t gaf[84 + 32 * 32];
+    memset(gaf, 0, sizeof gaf);
+    const uint32_t gaf_head[4] = { 0x00010100u, 1, 0, 16 };
+    memcpy(gaf, gaf_head, sizeof gaf_head);
+    gaf[16] = 1;
+    strncpy((char *)gaf + 24, "testruin", 31);
+    const uint32_t frame_at = 64, pixels_at = 84;
+    memcpy(gaf + 56, &frame_at, 4);
+    gaf[60] = 1;
+    const uint16_t frame_head[4] = { 32, 32, 16, 16 };
+    memcpy(gaf + 64, frame_head, sizeof frame_head);
+    memcpy(gaf + 80, &pixels_at, 4);
+    memset(gaf + 84, 1, 32 * 32);
+    bf_mkdir(BF_HULL_ROOT);
+    bf_mkdir(BF_HULL_ROOT "/objects3d");
+    bf_mkdir(BF_HULL_ROOT "/data");
+    bf_mkdir(BF_HULL_ROOT "/data/anims");
+    ASSERT_EQ_INT(0, bf_write(BF_HULL_ROOT "/objects3d/testbody.3do", bytes, len));
+    ASSERT_EQ_INT(0, bf_write(BF_HULL_ROOT "/data/anims/testruin.gaf", gaf, sizeof gaf));
+    GameWorld *w = bf_world();
+    ASSERT_NOT_NULL(w);
+    ASSERT_EQ_INT(0, VFS_Init(BF_HULL_ROOT, BF_HULL_ROOT));
+    /* The body's colour 0 opaque red, the ruin's colour 1 opaque green. */
+    w->terrain_rgba[0] = 0xFF0000FFu;
+    w->features_rgba[1] = 0xFF00FF00u;
+    FeatureDef fd[2];
+    memset(fd, 0, sizeof fd);
+    strncpy(fd[0].name, "TESTRUIN", sizeof(fd[0].name) - 1);
+    strncpy(fd[0].filename, "testruin", sizeof(fd[0].filename) - 1);
+    strncpy(fd[0].seqname, "testruin", sizeof(fd[0].seqname) - 1);
+    fd[0].height = 40;
+    strncpy(fd[1].name, "TESTBODY", sizeof(fd[1].name) - 1);
+    strncpy(fd[1].object, "testbody", sizeof(fd[1].object) - 1);
+    for (int k = 0; k < 2; k++) fd[k].footprint_x = fd[k].footprint_z = 1;
+    ASSERT_EQ_INT(2, Features_DebugSetDefs(fd, 2));
+    /* The ruin in row 61 covers world y 968 to 1000, the body in row 62 at
+     * y 996. */
+    ASSERT(Features_AddInstance(w, 0, 60, 61, 968, 984, 0, -1) >= 0);
+    ASSERT(Features_AddInstance(w, 1, 60, 62, 968, 996, 0, 0) >= 0);
+    SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormat(0, 640, 480, 32,
+                                                       SDL_PIXELFORMAT_ARGB8888);
+    ASSERT_NOT_NULL(surf);
+    SDL_Renderer *r = SDL_CreateSoftwareRenderer(surf);
+    ASSERT_NOT_NULL(r);
+    TAK_Platform plat;
+    memset(&plat, 0, sizeof plat);
+    plat.renderer = r;
+    plat.renderer_gen = TAK_Platform_NewRendererGen();
+    w->cam_x = 968 - 320;
+    w->cam_y = 984 - 240;
+    Units_RenderFeatures(w, &plat);
+    Units_Render(w, &plat);
+    SDL_RenderFlush(r);
+    /* The ruin's top edge, beside the body, the ground lifting all alike. */
+    int top = 0;
+    while (top < 400 && !bf_pixel(surf, 330, top)) top++;
+    const uint32_t body = bf_pixel(surf, 320, top + 28);
+    printf("(top %d: body %06x) ", top, body);
+    SDL_DestroyRenderer(r);
+    SDL_FreeSurface(surf);
+    VFS_Shutdown();
+    bf_end();
+    remove(BF_HULL_ROOT "/objects3d/testbody.3do");
+    remove(BF_HULL_ROOT "/data/anims/testruin.gaf");
+    bf_rmdir(BF_HULL_ROOT "/objects3d");
+    bf_rmdir(BF_HULL_ROOT "/data/anims");
+    bf_rmdir(BF_HULL_ROOT "/data");
+    bf_rmdir(BF_HULL_ROOT);
+    ASSERT(top < 400);
+    ASSERT_EQ_INT(0x00ff00, (int)body);
+}
+
 /* ── a battle's kills on a mission's kill key, from the screen suite (#545) ── */
 
 /* A unit's record ending tells the mission's kill keys (legacy:227277-227286),
@@ -1349,6 +1441,7 @@ int main(int argc, char **argv) {
     RUN(a_raise_that_cannot_spawn_leaves_the_body);
     RUN(sound_ambient_feature_plays_on_timer);
     RUN(a_ship_hull_is_read_off_its_model);
+    RUN(tall_scenery_covers_a_short_body_it_overlaps);
     RUN(a_kill_key_counts_the_kills_of_a_battle);
     TEST_REPORT();
 }
