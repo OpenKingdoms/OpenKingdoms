@@ -24,10 +24,10 @@ int  ViewShake_NoShake(void);
 int  ViewShake_Active(void);
 /* One tick of the shake used up, stepped by the battle once a sim tick,
  * and the offset it leaves on show: a new one every second tick, the
- * original's frame. 0,0 when none is running. */
+ * original's frame. 0,0 when none is on show. */
 void ViewShake_Step(int32_t *out_dx, int32_t *out_dy);
-/* The offset the last tick left on show, for the draw, 0,0 from the tick
- * after the shake is spent. Uses nothing up. */
+/* The offset on show, for the draw. A spent shake's last step stays on
+ * show until one draw has read it, then the next tick clears it. */
 void ViewShake_Offset(int32_t *out_dx, int32_t *out_dy);
 
 #endif /* TAK_VIEW_SHAKE_H */
