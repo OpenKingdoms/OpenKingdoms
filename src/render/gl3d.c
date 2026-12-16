@@ -1194,11 +1194,18 @@ void GL3D_DrawSprites(const float *verts, int vert_count,
 /* ── The classic view's models ───────────────────────────────────────
  * Screen space triangles in SDL's window between its batches, depth tested.
  * A vertex is x y z, u v, r g b a, then the .shd row its face takes. */
+/* Under multisampling a partly covered pixel still reads its texel at
+ * the centre, past the face's atlas cell. GLSL ES 1.00 has no centroid. */
+#ifdef __EMSCRIPTEN__
+#define CLASSIC_UV "varying vec2 v_uv; "
+#else
+#define CLASSIC_UV "centroid varying vec2 v_uv; "
+#endif
 static const char *k_classic_vs =
     GLSL_VERSION GLSL_PRECISION
     "attribute vec3 a_pos; attribute vec2 a_uv; attribute vec4 a_col; attribute float a_node;\n"
     "uniform mat4 u_vp; uniform vec2 u_texscale;\n"
-    "varying vec2 v_uv; varying vec4 v_col; varying float v_row;\n"
+    CLASSIC_UV "varying vec4 v_col; varying float v_row;\n"
     "void main() {\n"
     "  gl_Position = u_vp * vec4(a_pos, 1.0);\n"
     "  v_uv = a_uv * u_texscale; v_col = a_col; v_row = a_node;\n"
@@ -1209,7 +1216,7 @@ static const char *k_classic_vs =
 static const char *k_classic_fs =
     GLSL_VERSION GLSL_PRECISION
     "uniform sampler2D u_tex; uniform float u_textured;\n"
-    "varying vec2 v_uv; varying vec4 v_col; varying float v_row;\n"
+    CLASSIC_UV "varying vec4 v_col; varying float v_row;\n"
     "void main() {\n"
     "  vec4 t = u_textured > 0.5 ? texture2D(u_tex, v_uv) : vec4(1.0);\n"
     "  if (t.a < 0.5 || v_col.a <= 0.0) discard;\n"
@@ -1221,7 +1228,7 @@ static const char *k_classic_fs =
 static const char *k_classic_shade_fs =
     GLSL_VERSION GLSL_PRECISION
     "uniform sampler2D u_tex; uniform sampler2D u_ramp;\n"
-    "varying vec2 v_uv; varying vec4 v_col; varying float v_row;\n"
+    CLASSIC_UV "varying vec4 v_col; varying float v_row;\n"
     "void main() {\n"
     "  vec4 t = texture2D(u_tex, v_uv);\n"
     "  if (t.a < 0.5 || v_col.a <= 0.0) discard;\n"
