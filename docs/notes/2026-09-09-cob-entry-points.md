@@ -149,13 +149,12 @@ under Death and corpses.
 
 `HitByWeapon` gets the class, two turns and the damage the hit dealt.
 The class is the death type the weapon's `damagetype` gives, with 4 for
-a paralyzer ([2026-11-17-death-cause.md](2026-11-17-death-cause.md)). Of
-the 31 shipped scripts, 26 rock the unit. Each turns its base about x by
-the first turn and about z by the second, times the damage over divisors
-of its own, swings back half as far at half the speed, and settles at a
-quarter of the speed. None rocks for class 4 or for 10 damage or less.
-Five turn their `QueryBlood` piece to face the hit, and the peasant
-raises its activation for 10 s.
+a paralyzer. Of the 31 shipped scripts, 26 rock the unit. Each turns its
+base about x by the first turn and about z by the second, times the
+damage over divisors of its own, swings back half as far at half the
+speed, and settles at a quarter of the speed. None rocks for class 4 or
+for 10 damage or less. Five turn their `QueryBlood` piece to face the
+hit, and the peasant raises its activation for 10 s.
 
 In the original, arrows, melee blows, beams, near misses and the fire
 breath of a drake (ZONDRAKE) and of the Black Dragon (TARDRAG) rock a
