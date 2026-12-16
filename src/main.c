@@ -955,6 +955,7 @@ int main(int argc, char *argv[]) {
     }
     cfg.scale_mode = g_scale_arg ? HUD_ScaleModeFromName(g_scale_arg) : start_scale;
     cfg.pixel_size = Settings_GetInt(TAK_SETTING_PIXEL_SIZE, 0);
+    cfg.antialias = Settings_GetInt(TAK_SETTING_ANTIALIAS, 1) != 0;
     if (!g_cli_size && cfg.scale_mode == HUD_SCALE_ORIGINAL) {
         int sw = Settings_GetInt(TAK_SETTING_SCREEN_W, 0);
         int sh = Settings_GetInt(TAK_SETTING_SCREEN_H, 0);

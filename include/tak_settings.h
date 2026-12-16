@@ -25,6 +25,10 @@
  * 0 a lit copy per .shd row. Read when the atlases load. */
 #define TAK_SETTING_GPU_SHADING "GpuShading"
 
+/* The Visual page's Anti Aliasing box, the original's own key: 1 (the
+ * default) multisamples the model pass (D-065). */
+#define TAK_SETTING_ANTIALIAS  "AntiAlias"
+
 /* Read the file. Missing file is not an error. Returns 0 on success. */
 int  Settings_Load(void);
 

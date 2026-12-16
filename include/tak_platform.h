@@ -36,6 +36,10 @@ typedef struct TAK_DisplayConfig {
     /* In a browser, Original holds window_w x window_h rather than the
      * page's size. The desktop window is that size anyway. */
     int hold_size;
+    /* In a browser, asks WebGL for a multisampled canvas, which only a
+     * new page can change. The desktop "opengl" window asks for samples
+     * whatever this says, and the draw switches them per frame. */
+    int antialias;
 } TAK_DisplayConfig;
 
 /* Sensible defaults — modern resolution, bilinear when not integer-fit. */
@@ -105,6 +109,9 @@ typedef struct TAK_Platform {
     /* On Windows the scale the process started under, which fixed its
      * DPI awareness for the run. -1 elsewhere. */
     int            started_scale;
+    /* In a browser, the antialias the canvas was made with, which holds
+     * for the page. -1 on the desktop, which switches at once. */
+    int            started_antialias;
 } TAK_Platform;
 
 /* A size the battle can run at under Original. pixel_size is the screen

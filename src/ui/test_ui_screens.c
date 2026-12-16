@@ -385,6 +385,7 @@ static int setup_platform(TAK_Platform *p) {
     p->offset_x = 0;
     p->offset_y = 0;
     p->has_focus = 1;
+    p->started_antialias = -1;
     p->canvas_tex = SDL_CreateTexture(p->renderer, SDL_PIXELFORMAT_RGBA32,
                                       SDL_TEXTUREACCESS_STREAMING,
                                       p->canvas_w, p->canvas_h);
@@ -3847,9 +3848,18 @@ TEST(options_music_level_is_kept_by_ok_and_undone_by_cancel) {
     ASSERT_EQ_INT(HUD_SCALE_FIT, platform.scale_mode);
     ASSERT_EQ_STR("fit", Settings_GetStr(TAK_SETTING_SCALE, ""));
     ASSERT_EQ_INT(1, Options_ClickWidget("incbutton"));
+    /* Anti Aliasing starts on (D-065). A click turns it off until Cancel.
+     * On a page made with it, the reload note outlasts a Resolution step. */
+    ASSERT_EQ_INT(1, Settings_GetInt(TAK_SETTING_ANTIALIAS, 1));
+    platform.started_antialias = 1;
+    ASSERT_EQ_INT(1, Options_ClickWidget("AntiAliasing"));
+    ASSERT_EQ_INT(0, Settings_GetInt(TAK_SETTING_ANTIALIAS, 1));
+    ASSERT_EQ_INT(1, Options_ClickWidget("decbutton"));
+    ASSERT_NOT_NULL(strstr(Options_DebugHelpNote(), "page"));
 
     ASSERT_EQ_INT(1, Options_ClickWidget("Cancel"));
     ASSERT_EQ_INT(HUD_SCALE_FIT, platform.scale_mode);
+    ASSERT_EQ_INT(1, Settings_GetInt(TAK_SETTING_ANTIALIAS, 1));
     Options_Shutdown();
 
     /* The mixer and the store are both global, and Ok wrote to the file,

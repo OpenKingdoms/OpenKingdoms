@@ -14,6 +14,7 @@
 
 #include "tak_options.h"
 #include "tak_settings.h"
+#include "tak_gl3d.h"
 #include "tak_unit.h"
 #include "tak_music.h"
 #include "tak_sound.h"
@@ -82,7 +83,7 @@ static struct {
      * in percent, as the dialog shows them. */
     int          snap_music_vol, snap_sound_vol, snap_music_on;
     int          snap_sound_on, snap_unit_voices;
-    int          snap_damage_bars, snap_shadows;
+    int          snap_damage_bars, snap_shadows, snap_antialias;
     Font        *tooltip_font;
     /* The Key Binds plate on the Interface page, and the dialog it
      * opens, which takes the frame while it is up (D-057). */
@@ -112,8 +113,9 @@ static struct {
     int          idx_res_dec, idx_res_inc;
     int          dragging_res;
     char         res_text[24];
-    /* Shown in the help strip when nothing is hovered, "" for none. */
-    const char  *res_note;
+    /* Shown in the Visual page's help strip when nothing is hovered:
+     * a change that waits for a restart or a new page (visual_note_update). */
+    const char  *visual_note;
     /* The scale as the dialog opened, for Cancel. */
     int          snap_scale_mode, snap_pixel_size, snap_win_w, snap_win_h;
     char         snap_scale_name[16];
@@ -181,6 +183,21 @@ static void sync_visual_checkboxes(void) {
                                 Settings_GetInt("DisplayDamageBars", 0) ? 4 : 3);
     GUIRuntime_SetFrameOverride(opts.sub_rt, "Shadows",
                                 Settings_GetInt("DrawShadows", 1) ? 4 : 3);
+    GUIRuntime_SetFrameOverride(opts.sub_rt, "AntiAliasing",
+                                Settings_GetInt(TAK_SETTING_ANTIALIAS, 1) ? 4 : 3);
+}
+
+/* A browser fixes antialias when the page makes the canvas, and Windows
+ * fixes a window's DPI awareness when it opens, so either change waits. */
+static void visual_note_update(void) {
+    const TAK_Platform *p = opts.platform;
+    opts.visual_note = NULL;
+    if (!p) return;
+    if (p->started_antialias >= 0 &&
+        (Settings_GetInt(TAK_SETTING_ANTIALIAS, 1) != 0) != p->started_antialias)
+        opts.visual_note = "Takes effect when the page\nis next loaded";
+    else if (p->started_scale >= 0 && p->scale_mode != p->started_scale)
+        opts.visual_note = "On a scaled Windows display this\ntakes full effect after a restart";
 }
 
 /* Music On reflects the mode the mixer is in; there is no getter for it,
@@ -297,6 +314,14 @@ static int handle_sub_click(const char *name) {
         sync_visual_checkboxes();
         return 1;
     }
+    if (tak_stricmp(name, "AntiAliasing") == 0) {
+        int on = !Settings_GetInt(TAK_SETTING_ANTIALIAS, 1);
+        Settings_SetInt(TAK_SETTING_ANTIALIAS, on);  /* kept by Ok */
+        GL3D_SetAntialias(on);
+        visual_note_update();
+        sync_visual_checkboxes();
+        return 1;
+    }
     return 0;
 }
 
@@ -356,6 +381,7 @@ static void settings_snapshot(void) {
     opts.snap_unit_voices = GameSound_UnitVoicesOn() ? 1 : 0;
     opts.snap_damage_bars = Settings_GetInt("DisplayDamageBars", 0) ? 1 : 0;
     opts.snap_shadows     = Settings_GetInt("DrawShadows", 1) ? 1 : 0;
+    opts.snap_antialias   = Settings_GetInt(TAK_SETTING_ANTIALIAS, 1) ? 1 : 0;
     snprintf(opts.snap_scale_name, sizeof(opts.snap_scale_name), "%s",
              Settings_GetStr(TAK_SETTING_SCALE, "original"));
     opts.snap_pixel_setting = Settings_GetInt(TAK_SETTING_PIXEL_SIZE, 0);
@@ -377,6 +403,7 @@ static void settings_revert(void) {
     GameSound_SetUnitVoicesOn(opts.snap_unit_voices);
     Units_SetHealthBarsOn(opts.snap_damage_bars);
     Units_SetShadowsOn(opts.snap_shadows);
+    GL3D_SetAntialias(opts.snap_antialias);
 
     Settings_SetInt("MusicVolume",       opts.snap_music_vol);
     Settings_SetInt("SoundVolume",       opts.snap_sound_vol);
@@ -385,6 +412,7 @@ static void settings_revert(void) {
     Settings_SetInt("UnitSounds",        opts.snap_unit_voices);
     Settings_SetInt("DisplayDamageBars", opts.snap_damage_bars);
     Settings_SetInt("DrawShadows",       opts.snap_shadows);
+    Settings_SetInt(TAK_SETTING_ANTIALIAS, opts.snap_antialias);
 
     Settings_SetStr(TAK_SETTING_SCALE,      opts.snap_scale_name);
     Settings_SetInt(TAK_SETTING_PIXEL_SIZE, opts.snap_pixel_setting);
@@ -532,12 +560,6 @@ static void res_sync_widgets(void) {
 static void res_apply(int stop) {
     TAK_Platform *p = opts.platform;
     if (!p) return;
-    /* Windows fixes a window's DPI awareness when it opens, so on a
-     * scaled display the other scale is only whole after a restart. */
-    int mode = stop <= 0 ? HUD_SCALE_FIT : HUD_SCALE_ORIGINAL;
-    opts.res_note = (p->started_scale >= 0 && mode != p->started_scale)
-        ? "On a scaled Windows display this\ntakes full effect after a restart"
-        : NULL;
     if (stop <= 0) {
         TAK_Platform_SetScaleMode(p, HUD_SCALE_FIT, p->pixel_size);
         Settings_SetStr(TAK_SETTING_SCALE, HUD_ScaleModeName(HUD_SCALE_FIT));
@@ -570,6 +592,7 @@ static void res_step(int step) {
     if (stop == opts.res_stop) return;
     opts.res_stop = stop;
     res_apply(stop);
+    visual_note_update();
     res_sync_widgets();
 }
 
@@ -696,6 +719,7 @@ static int load_tab(int tab) {
     sync_volume_widgets();
     opts.dragging_volume = 0;
     find_res_widgets(tab);
+    visual_note_update();
     sync_music_checkbox();
     sync_sound_checkboxes();
 
@@ -1039,6 +1063,7 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
             } else if (opts.dragging_res) {
                 opts.dragging_res = 0;
                 if (opts.res_stop != res_current_stop()) res_apply(opts.res_stop);
+                visual_note_update();
                 opts.res_stop = res_current_stop();
                 res_sync_widgets();
             }
@@ -1156,7 +1181,7 @@ int Options_Tick(TAK_Platform *platform, float frame_dt) {
         const GUIWidget *hw = GUIRuntime_HoveredWidget(opts.sub_rt);
         if (!hw || !hw->tooltip[0]) hw = GUIRuntime_HoveredWidget(opts.shell_rt);
         const char *help = (hw && hw->tooltip[0]) ? hw->tooltip
-                         : (opts.active_tab == TAB_VISUAL ? opts.res_note : NULL);
+                         : (opts.active_tab == TAB_VISUAL ? opts.visual_note : NULL);
         if (on_key_line) help = "Choose the keys of the battle";
         if (on_files_line) help = files_line_help();
         if (on_profile == 0) help = "Saves, settings and progress to one file,\nto keep or to carry to another browser";
@@ -1218,7 +1243,7 @@ const char *Options_DebugFilesLine(void) {
 }
 
 const char *Options_DebugHelpNote(void) {
-    return opts.res_note ? opts.res_note : "";
+    return opts.visual_note ? opts.visual_note : "";
 }
 
 int Options_DebugVolume(void) {

@@ -2142,4 +2142,30 @@ pull request, not here.
   the folder, tested in `src/core/test_paths.c`, and the page's profile
   functions are tested in `scripts/test_shell_replays.js`.
 
+## D-065: Anti Aliasing multisamples the model pass
+
+- Change: the Visual page's Anti Aliasing box works. It is kept under
+  the original's key, `AntiAlias`, and is on by default. The original's
+  box supersamples a body 2x only for a unit whose definition carries
+  flag 0x2000000, the same units that cast no shadow. Here every model
+  is smoothed. The desktop GL renderer asks for 4x samples, which the
+  classic view's model pass and the 3D view use, and SDL's own drawing
+  stays single sampled, so the box switches at once. A browser fixes
+  antialias when the page makes its canvas, so there it covers the
+  whole canvas and a change takes effect when the page is next loaded.
+  The browser's 3D view draws into a target without samples and gets
+  none. Other renderers ignore the box.
+- Why: multisampling is what the hardware gives. Which data sets the
+  flag is not established, so every model is smoothed rather than a
+  guessed few. The default suits the hardware renderers the engine is
+  built for.
+- Citation: legacy:197621 for the original's pass and legacy:197182 for
+  the flag it shares with shadows, described in
+  docs/notes/2026-09-04-rendering-visuals.md under "Shadows" and
+  "Supersampling, stone and shading". `GL3D_SetAntialias` in
+  `src/render/gl3d.c` and `TAK_Platform_Init` in
+  `src/platform/sdl2_platform.c`. Covered by
+  options_music_level_is_kept_by_ok_and_undone_by_cancel in
+  `src/ui/test_ui_screens.c`.
+
 *(More entries added as deviations land.)*
