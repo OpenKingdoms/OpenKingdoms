@@ -6,6 +6,7 @@ static struct {
     int      left;
     uint32_t rng;
     int32_t  dx, dy;        /* the step on show */
+    int      shown;         /* this tick made a step, so the draw shows it */
 } sh;
 
 /* The original draws from the C library's generator, 15 bits a draw.
@@ -19,6 +20,7 @@ static int shake_rand15(void) {
 void ViewShake_Reset(void) {
     sh.magnitude = sh.frames = sh.left = 0;
     sh.dx = sh.dy = 0;
+    sh.shown = 0;
     sh.rng = 0x5eed1234u;
 }
 
@@ -54,15 +56,16 @@ void ViewShake_Step(int32_t *out_dx, int32_t *out_dy) {
             sh.dy = (int32_t)((int64_t)shake_rand15() * box / 0x8000) - box / 2;
         }
         sh.left--;
+        sh.shown = 1;
     } else {
         sh.dx = sh.dy = 0;
+        sh.shown = 0;
     }
     ViewShake_Offset(out_dx, out_dy);
 }
 
 void ViewShake_Offset(int32_t *out_dx, int32_t *out_dy) {
-    /* A spent shake shows nothing, even before the next tick clears it. */
-    int on = sh.left > 0;
-    if (out_dx) *out_dx = on ? sh.dx : 0;
-    if (out_dy) *out_dy = on ? sh.dy : 0;
+    /* The tick that uses a shake's last step up still shows it. */
+    if (out_dx) *out_dx = sh.shown ? sh.dx : 0;
+    if (out_dy) *out_dy = sh.shown ? sh.dy : 0;
 }

@@ -26,8 +26,8 @@ int  ViewShake_Active(void);
  * and the offset it leaves on show: a new one every second tick, the
  * original's frame. 0,0 when none is running. */
 void ViewShake_Step(int32_t *out_dx, int32_t *out_dy);
-/* The offset on show, for the draw, 0,0 once the shake is spent. Uses
- * nothing up. */
+/* The offset the last tick left on show, for the draw, 0,0 from the tick
+ * after the shake is spent. Uses nothing up. */
 void ViewShake_Offset(int32_t *out_dx, int32_t *out_dy);
 
 #endif /* TAK_VIEW_SHAKE_H */

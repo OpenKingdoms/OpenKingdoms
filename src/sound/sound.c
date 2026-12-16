@@ -78,8 +78,7 @@ typedef struct TAK_SoundChannel {
 } TAK_SoundChannel;
 
 /* A copy asked for again loops until no request has come for this long,
- * then plays its pass out. A chosen figure, three original frames at
- * normal speed. */
+ * then plays out. A chosen figure, three original frames at normal speed. */
 #define SOUND_ASKED_HOLD_MS 100
 
 /* ── Global state ────────────────────────────────────────────────── */
@@ -349,6 +348,20 @@ void TAK_Sound_Unload(TAK_SoundEffect *sfx) {
 
 /* ── Playback ────────────────────────────────────────────────────── */
 
+/* A channel's volume (0-127, scaled by the master) and pan (0-127, 64 is
+ * centre), for a new play and for a copy its source asks for again. */
+static void channel_set_mix(TAK_SoundChannel *ch, int volume, int pan) {
+    /* The master cannot be the engine's own volume: music streams through
+     * the same engine and the Sound page must not reach it. */
+    float vol_f = ((float)volume / 127.0f)
+                * ((float)g_snd.master_volume / 127.0f);
+    float pan_f = ((float)pan - 64.0f) / 63.0f;
+    if (pan_f < -1.0f) pan_f = -1.0f;
+    if (pan_f >  1.0f) pan_f =  1.0f;
+    ma_sound_set_volume(&ch->sound, vol_f);
+    ma_sound_set_pan(&ch->sound, pan_f);
+}
+
 int TAK_Sound_SourcePlaying(int count, const int *playing,
                             const uint32_t *sources, const void *const *effects,
                             uint32_t source, const void *effect) {
@@ -384,6 +397,7 @@ int TAK_Sound_PlayFrom(TAK_SoundEffect *sfx, int volume, int pan, int priority,
             /* Asked again while it plays: it carries on, looping, so a
              * stream of requests is heard as one sound with no cut. */
             TAK_SoundChannel *c = &g_snd.channels[k];
+            channel_set_mix(c, volume, pan);
             if (!c->looping) ma_sound_set_looping(&c->sound, MA_TRUE);
             c->looping = 1;
             c->asked_ms = ma_engine_get_time_in_milliseconds(&g_snd.engine);
@@ -422,19 +436,7 @@ int TAK_Sound_PlayFrom(TAK_SoundEffect *sfx, int volume, int pan, int priority,
     }
     ch->snd_inited = 1;
 
-    /* Volume: 0-127 → 0.0-1.0, scaled by the master. The master cannot
-     * be the engine's own volume: music streams through the same engine
-     * and the Sound page must not reach it. */
-    float vol_f = ((float)volume / 127.0f)
-                * ((float)g_snd.master_volume / 127.0f);
-
-    /* Pan: 0-127 → -1.0..+1.0 (0=left, 64=center, 127=right) */
-    float pan_f = ((float)pan - 64.0f) / 63.0f;
-    if (pan_f < -1.0f) pan_f = -1.0f;
-    if (pan_f >  1.0f) pan_f =  1.0f;
-
-    ma_sound_set_volume(&ch->sound, vol_f);
-    ma_sound_set_pan(&ch->sound, pan_f);
+    channel_set_mix(ch, volume, pan);
     ma_sound_set_looping(&ch->sound, MA_FALSE);
     ma_sound_start(&ch->sound);
 

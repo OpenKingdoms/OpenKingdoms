@@ -2071,6 +2071,8 @@ static int spawn_projectile(int32_t x, int32_t y,
         p->blast_flags |= UNIT_BLAST_QUAKE_SHOT;
         p->wander_every = quake_every(source_weapon);
         p->wander_left = source_weapon->buildup_ticks + source_weapon->decay_ticks;
+        /* Held under the 16 bit tick count quake_tick measures it by. */
+        if (p->wander_left > 0xFFFF) p->wander_left = 0xFFFF;
         p->wander_turn = source_weapon->shake_magnitude;
     }
     int meets = (p->path_flags & UNIT_PROJ_PATH_TESTED) != 0;

@@ -90,9 +90,8 @@ TEST(choose_victim_steals_strictly_lower_priority_only) {
     ASSERT_EQ_INT(-1, TAK_Sound_ChooseVictim(4, active, priority, serial, 0));
 }
 
-/* A source plays one copy of a wav at a time: asked again while it
- * plays, the copy that plays answers. Another source, another wav, a
- * copy that has ended or no source at all starts one. */
+/* A source asking again for a wav it plays gets that copy. Another source
+ * or wav, an ended copy or no source at all starts a new one. */
 TEST(a_source_plays_one_copy_of_a_wav_at_a_time) {
     static const char a = 'a', b = 'b';
     int         playing[3] = { 1, 1, 0 };

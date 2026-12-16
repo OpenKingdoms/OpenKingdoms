@@ -41,6 +41,13 @@ static void test_a_shake_runs_down_inside_its_box(void) {
     EXPECT(!ViewShake_Active());
     ViewShake_Step(&dx, &dy);
     EXPECT(dx == 0 && dy == 0);
+    /* A one-tick shake shows for its tick, and is gone on the next. */
+    ViewShake_Start(40, 1);
+    ViewShake_Step(&dx, &dy);
+    ViewShake_Offset(&dx, &dy);
+    EXPECT(dx || dy);
+    ViewShake_Step(&dx, &dy);
+    EXPECT(dx == 0 && dy == 0);
 }
 
 /* A second shake on one that is running adds its magnitude and
