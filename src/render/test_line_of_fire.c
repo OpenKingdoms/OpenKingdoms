@@ -4712,8 +4712,10 @@ static int lf_patrol_run(int def, int hunt, int32_t *out_off, int32_t *out_back)
             if (dx * dx + dy * dy < back2) back2 = dx * dx + dy * dy;
         }
         int64_t bx = u->world_x - (LF_SX + 600), by = u->world_y - LF_ROW;
-        if (given_up && bx * bx + by * by <= 100) reached = 1;
-        if (ended) reached = given_up ? 1 : -4;
+        int there = bx * bx + by * by <= 100;
+        /* A hunt passes only once it has ended, and only at its point. */
+        if (!hunt && given_up && there) reached = 1;
+        if (ended) reached = !given_up ? -4 : there ? 1 : -5;
     }
     lf_end();
     *out_off = off;
