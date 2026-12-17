@@ -5778,6 +5778,12 @@ static int orders_put(UnitOrderView *out, int cap, int n, int kind,
     return n + 1;
 }
 
+/* A patrol with no way back: a mission's attack move, which ends at its
+ * point. */
+static int unit_hunts(const Unit *u) {
+    return u->cmd_kind == UNIT_CMD_PATROL && u->patrol_x == UNIT_PATROL_NO_WAY_BACK;
+}
+
 int Units_OrdersOf(int handle, UnitOrderView *out, int cap) {
     if (handle < 0 || handle >= g_unit_count) return -1;
     const Unit *u = &g_units[handle];
@@ -5878,7 +5884,7 @@ int Units_OrdersOf(int handle, UnitOrderView *out, int cap) {
             }
         }
     }
-    if (u->cmd_kind == UNIT_CMD_PATROL) {
+    if (u->cmd_kind == UNIT_CMD_PATROL && !unit_hunts(u)) {
         n = orders_put(out, cap, n, UNIT_LEG_PATROL, u->patrol_x, u->patrol_y, -1);
         if (out && n <= cap) out[n - 1].back = 1;
     }
@@ -5943,6 +5949,17 @@ int Units_OrderPatrol(int handle, int32_t world_x, int32_t world_y) {
     u->build_target = -1;
     unit_clear_path(u);
     unit_kick_walk(u);
+    return 1;
+}
+
+int Units_OrderHunt(int handle, int32_t world_x, int32_t world_y) {
+    Unit *u = order_unit(handle);
+    const UnitDef *d = u ? Units_GetDef(u->def_idx) : NULL;
+    if (!d || !(d->max_velocity > 0.0f) || unit_def_is_factory(d) ||
+        !Units_OrderPatrol(handle, world_x, world_y))
+        return 0;
+    u->patrol_x = UNIT_PATROL_NO_WAY_BACK;
+    u->patrol_y = UNIT_PATROL_NO_WAY_BACK;
     return 1;
 }
 
@@ -15172,7 +15189,7 @@ static float flyer_corner(const Unit *u, int32_t px, int32_t py, float *next) {
         qx = u->legs[0].x;
         qy = u->legs[0].y;
     } else if (u->cmd_kind == UNIT_CMD_PATROL && u->target < 0 &&
-               u->post_set != UNIT_POST_FIGHT) {
+               u->post_set != UNIT_POST_FIGHT && !unit_hunts(u)) {
         qx = u->patrol_x;
         qy = u->patrol_y;
         if (u->leg_count > 0 && u->legs[0].kind == UNIT_LEG_PATROL) {
@@ -19404,8 +19421,14 @@ static void Units_TickCombat(void) {
                    (u->cmd_kind == UNIT_CMD_NONE &&
                     u->post_set == UNIT_POST_FIGHT)) {
             /* After a fight of its own it walks back to its post first
-             * (legacy:181918-181945). */
-            int back = u->post_set == UNIT_POST_FIGHT;
+             * (legacy:181918-181945). A hunt goes on, as in the original. */
+            /* Its post holds the leash until it is a leash nearer its point. */
+            if (unit_hunts(u) && u->post_set == UNIT_POST_FIGHT &&
+                unit_dist_px(u->world_x, u->world_y, u->cmd_x, u->cmd_y) +
+                    (int32_t)u->post_leash <=
+                unit_dist_px(u->post_x, u->post_y, u->cmd_x, u->cmd_y))
+                u->post_set = UNIT_POST_NONE;
+            int back = u->post_set == UNIT_POST_FIGHT && !unit_hunts(u);
             desired = UNIT_ANIM_MOVING;
             goal_x = back ? u->post_x : u->cmd_x;
             goal_y = back ? u->post_y : u->cmd_y;
@@ -19592,6 +19615,14 @@ static void Units_TickCombat(void) {
                     } else if (u->cmd_kind == UNIT_CMD_LOAD &&
                                (def->cap_flags & UNIT_CAP_TRANSPORT)) {
                         unit_pickup_arrived(u, def);
+                    } else if (unit_hunts(u) && u->target < 0) {
+                        /* An attack move ends at its point as a move does. */
+                        u->cmd_kind = UNIT_CMD_NONE;
+                        u->post_set = UNIT_POST_NONE;
+                        u->patrol_x = u->world_x;
+                        u->patrol_y = u->world_y;
+                        u->air_band = 0;
+                        unit_clear_path(u);
                     } else if (u->post_set == UNIT_POST_FIGHT &&
                                u->target < 0 &&
                                (u->cmd_kind == UNIT_CMD_NONE ||

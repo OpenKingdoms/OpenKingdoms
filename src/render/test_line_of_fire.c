@@ -4684,13 +4684,14 @@ TEST(a_guard_attacks_what_hits_the_unit_it_guards) {
  * patroller follows it to its leash from where it left the route, walks
  * back there and goes on to the end of the route (legacy:10843-10851).
  * Returns 1 when it got there, with how far off the route it went and
- * how near it came back to where it left. */
-static int lf_patrol_run(int def, int32_t *out_off, int32_t *out_back) {
+ * how near it came back to where it left. With hunt it is given the
+ * mission's attack move to the end of the route instead. */
+static int lf_patrol_run(int def, int hunt, int32_t *out_off, int32_t *out_back) {
     if (!lf_world(0, 0)) return -1;
     int p = Units_Spawn(def, 1, 0, LF_SX, LF_ROW);
     int d = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW - 150);
     if (p < 0 || d < 0) return -1;
-    if (!Units_OrderPatrol(p, LF_SX + 600, LF_ROW)) return -1;
+    if (!(hunt ? Units_OrderHunt : Units_OrderPatrol)(p, LF_SX + 600, LF_ROW)) return -1;
     int i = 0;
     for (; i < 1200 && lf_unit(p)->target != d; i++) Units_TickEngines();
     if (lf_unit(p)->target != d) return -2;
@@ -4702,7 +4703,8 @@ static int lf_patrol_run(int def, int32_t *out_off, int32_t *out_back) {
     for (i = 0; i < 6000 && !reached; i++) {
         Units_TickEngines();
         const Unit *u = lf_unit(p);
-        if (u->cmd_kind != UNIT_CMD_PATROL) return -3;
+        int ended = hunt && u->cmd_kind == UNIT_CMD_NONE;
+        if (u->cmd_kind != UNIT_CMD_PATROL && !ended) return -3;
         if (LF_ROW - u->world_y > off) off = LF_ROW - u->world_y;
         if (u->target < 0) given_up = 1;
         if (given_up) {
@@ -4711,6 +4713,7 @@ static int lf_patrol_run(int def, int32_t *out_off, int32_t *out_back) {
         }
         int64_t bx = u->world_x - (LF_SX + 600), by = u->world_y - LF_ROW;
         if (given_up && bx * bx + by * by <= 100) reached = 1;
+        if (ended) reached = given_up ? 1 : -4;
     }
     lf_end();
     *out_off = off;
@@ -4720,17 +4723,23 @@ static int lf_patrol_run(int def, int32_t *out_off, int32_t *out_back) {
 
 TEST(a_patroller_breaks_off_at_its_leash_and_resumes_its_route) {
     int32_t off = 0, back2 = 0, hoff = 0, hback2 = 0;
-    int rover = lf_patrol_run(LF_ROVER, &off, &back2);
+    int rover = lf_patrol_run(LF_ROVER, 0, &off, &back2);
     /* Holding position or not, a patrol closes in (legacy:181900-181911). */
-    int holder = lf_patrol_run(LF_HOLDER, &hoff, &hback2);
-    printf("(rover %d off %d back %d, holder %d off %d back %d) ",
-           rover, off, back2, holder, hoff, hback2);
+    int holder = lf_patrol_run(LF_HOLDER, 0, &hoff, &hback2);
+    /* A mission's `ma` keeps the leash and goes on with no walk back. */
+    int32_t aoff = 0, aback2 = 0;
+    int hunt = lf_patrol_run(LF_ROVER, 1, &aoff, &aback2);
+    printf("(rover %d off %d back %d, holder %d off %d back %d, hunt %d off %d back %d) ",
+           rover, off, back2, holder, hoff, hback2, hunt, aoff, aback2);
     ASSERT_EQ_INT(1, rover);
     ASSERT(off >= 400 && off <= 700);
     ASSERT(back2 >= 0 && back2 <= 100);
     ASSERT_EQ_INT(1, holder);
     ASSERT(hoff >= 400 && hoff <= 700);
     ASSERT(hback2 >= 0 && hback2 <= 100);
+    ASSERT_EQ_INT(1, hunt);
+    ASSERT(aoff >= 400 && aoff <= 700);
+    ASSERT(aback2 > 100 * 100);
 }
 
 /* A builder on patrol mends a damaged building of its side it passes,
