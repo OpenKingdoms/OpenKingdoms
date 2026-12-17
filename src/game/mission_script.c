@@ -45,6 +45,7 @@ enum {
     MS_STEP_ATTACK_PLACE,   /* a, b squares */
     MS_STEP_BUILD,          /* ref unit type, a count, b, c squares */
     MS_STEP_BOARD,          /* ref ident */
+    MS_STEP_HUNT = 17,      /* `ma`: a, b squares. 16 is a guard step's */
     MS_STEP_SELF_DESTRUCT = 11, /* saves keep the numbers, 10 was an `o` step */
     MS_STEP_UNLOAD,         /* a, b squares */
     MS_STEP_SKIP,           /* speed, unknown */
@@ -240,6 +241,7 @@ static void ms_step_from(const MissionCommand *c, MsStep *s) {
         s->ref = ms_clamp16(ms_ident_index(c->text, 1));
         break;
     case MISSION_CMD_MOVE:   s->type = MS_STEP_MOVE; break;
+    case MISSION_CMD_ATTACK_MOVE: s->type = MS_STEP_HUNT; break;
     case MISSION_CMD_PATROL: s->type = MS_STEP_PATROL; break;
     case MISSION_CMD_UNLOAD: s->type = MS_STEP_UNLOAD; break;
     case MISSION_CMD_ATTACK:
@@ -280,6 +282,7 @@ static void ms_step_from(const MissionCommand *c, MsStep *s) {
 static int ms_cmd_holds(MissionCommandType t) {
     switch (t) {
     case MISSION_CMD_WAIT: case MISSION_CMD_WAIT_ANIMATION:
+    case MISSION_CMD_ATTACK_MOVE:
     case MISSION_CMD_MOVE: case MISSION_CMD_PATROL: case MISSION_CMD_ATTACK:
     case MISSION_CMD_BUILD: case MISSION_CMD_SELF_DESTRUCT:
     case MISSION_CMD_SELECTABLE: case MISSION_CMD_UNLOAD:
@@ -470,8 +473,12 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     }
 
     case MS_STEP_MOVE:
+    case MS_STEP_HUNT:
     case MS_STEP_UNLOAD:
     case MS_STEP_ATTACK_PLACE:
+        /* A hunt that stops to mend is idle a tick before it walks on. */
+        if (s->type == MS_STEP_HUNT && p->started && u->post_set == UNIT_POST_WORK)
+            return 0;
         if (!p->started) {
             int took;
             if (s->type == MS_STEP_UNLOAD) {
@@ -482,6 +489,10 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
                  * and one that takes it is kept (legacy:228367, legacy:228671). */
                 took = Units_OrderAttackGround(handle, s->a * MS_CELL, s->b * MS_CELL);
                 if (took) ms.held_id[handle] = u->stable_id;
+            } else if (s->type == MS_STEP_HUNT) {
+                /* Fights what it meets on its way, as in the original. Under
+                 * hold fire it fights nothing and still walks to its point. */
+                took = Units_OrderHunt(handle, s->a * MS_CELL, s->b * MS_CELL);
             } else {
                 took = Units_OrderMove(handle, s->a * MS_CELL, s->b * MS_CELL);
             }

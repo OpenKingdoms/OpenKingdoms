@@ -130,6 +130,7 @@ static int command_has_valid_refs(const MissionCommand *cmd,
     case MISSION_CMD_WAIT_ANIMATION:
         return !cmd->text[0] || unit_name_exists(idents, cmd->text);
     case MISSION_CMD_MOVE:
+    case MISSION_CMD_ATTACK_MOVE:
     case MISSION_CMD_PATROL:
     case MISSION_CMD_UNLOAD:
         return cmd->a >= 0 && cmd->b >= 0 &&

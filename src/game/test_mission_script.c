@@ -114,6 +114,17 @@ int Units_OrderMove(int handle, int32_t x, int32_t y) {
     return 1;
 }
 
+static int g_hunt_calls;
+static int32_t g_hunt_x, g_hunt_y;
+
+int Units_OrderHunt(int handle, int32_t x, int32_t y) {
+    g_hunt_calls++;
+    g_hunt_x = x;
+    g_hunt_y = y;
+    g_units[handle].cmd_kind = UNIT_CMD_PATROL;
+    return 1;
+}
+
 int Units_OrderPatrol(int handle, int32_t x, int32_t y) {
     g_patrol_calls++;
     if (g_units[handle].under_construction) return 0;
@@ -411,6 +422,37 @@ TEST(a_wait_ends_early_when_an_enemy_comes_near) {
     ticks(16);
     ASSERT_EQ_INT(1, g_move_calls);
     ASSERT_EQ_INT(guard, g_last_move_handle);
+    MissionScript_End();
+}
+
+/* `ma` is an attack move, seen in the original: it heads for its point, a
+ * run of them goes in sequence, and the unit is handed back at the end. */
+TEST(an_ma_order_is_an_attack_move_to_its_point) {
+    mock_reset();
+    int sword = mock_def("ARASWORD", 1.0f);
+    ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
+    int u = Units_Spawn(sword, 2, 1, 100, 100);
+    g_hunt_calls = 0;
+    MissionOrders_Give(u, "ma 63 46, ma 146 104,");
+    ticks(1);
+    ASSERT_EQ_INT(0, g_move_calls);
+    ASSERT_EQ_INT(1, g_hunt_calls);
+    ASSERT_EQ_INT(63 * 16, g_hunt_x);
+    ASSERT_EQ_INT(46 * 16, g_hunt_y);
+    /* Idle a tick after a repair on the way is not the end of the step. */
+    g_units[u].cmd_kind = UNIT_CMD_NONE;
+    g_units[u].post_set = UNIT_POST_WORK;
+    ticks(2);
+    ASSERT_EQ_INT(1, g_hunt_calls);
+    g_units[u].post_set = UNIT_POST_NONE;
+    ticks(2);
+    ASSERT_EQ_INT(2, g_hunt_calls);
+    ASSERT_EQ_INT(146 * 16, g_hunt_x);
+    ASSERT_EQ_INT(104 * 16, g_hunt_y);
+    mock_arrive(u);
+    ticks(2);
+    ASSERT_EQ_INT(0, MissionOrders_Running(u));
+    ASSERT_EQ_INT(0, MissionOrders_Holds(u));
     MissionScript_End();
 }
 
@@ -1020,5 +1062,6 @@ int main(int argc, char **argv) {
     RUN(a_unit_aboard_a_transport_is_still_in_the_mission);
     RUN(a_board_order_is_at_once_and_the_list_waits_to_be_set_down);
     RUN(unit_destroyed_reads_the_unit_it_speaks_of_through_a_save);
+    RUN(an_ma_order_is_an_attack_move_to_its_point);
     TEST_REPORT();
 }

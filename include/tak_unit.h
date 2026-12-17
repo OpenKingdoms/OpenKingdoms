@@ -990,6 +990,10 @@ typedef struct UnitMoveLeg {
  * own, so no leg holds one. */
 #define UNIT_LEG_LOAD         14
 
+/* Unit.patrol_x and patrol_y of a patrol with no way back, which is a
+ * mission's attack move. No point on a map is there. */
+#define UNIT_PATROL_NO_WAY_BACK INT32_MIN
+
 /* Unit.rally_set: where a factory's products go and how. */
 #define UNIT_RALLY_NONE   0
 #define UNIT_RALLY_MOVE   1
@@ -1069,7 +1073,7 @@ typedef struct Unit {
     int32_t    health;      /* current HP (Sprint 1 placeholder — Phase G refines) */
     int32_t    max_health;
     int32_t    cmd_x, cmd_y;/* command target world coords (when MOVE/ATTACK) */
-    int32_t    patrol_x, patrol_y; /* patrol return point */
+    int32_t    patrol_x, patrol_y; /* patrol return point, or UNIT_PATROL_NO_WAY_BACK */
     int16_t    target;      /* target unit slot index, or -1 if none */
     int16_t    cmd_kind;    /* UNIT_CMD_* */
     int16_t    attack_cooldown; /* ticks until next attack swing      */
@@ -2034,6 +2038,9 @@ float             Units_GroupPace(uint32_t group);
 float             Units_HeadingFromTurn(uint16_t turn);
 uint16_t          Units_TurnFromHeading(float heading);
 int               Units_OrderPatrol(int handle, int32_t world_x, int32_t world_y);
+/* A mission's attack move: a patrol to the point that fights what it meets
+ * and ends there. */
+int               Units_OrderHunt(int handle, int32_t world_x, int32_t world_y);
 int               Units_OrderAttackGround(int handle,
                                           int32_t world_x, int32_t world_y);
 int               Units_OrderGuard(int handle, int target_handle);
