@@ -508,11 +508,13 @@ static int unit_on_wander(const Unit *u) {
            u->cmd_x == u->wander_x && u->cmd_y == u->wander_y;
 }
 
-/* An order from outside takes the unit over: its drawn point is spent, and
- * its home is set again where it next stands idle, so it wanders about there. */
+/* An order from outside takes the unit over: its drawn point and timer are
+ * spent, and its home is set again where it next stands idle. */
 static void unit_wander_end(Unit *u) {
     u->wander_x = u->wander_y = 0;
     u->wander_home_x = u->wander_home_y = 0;
+    u->wander_ticks = 0;
+    u->wander_walking = 0;
 }
 
 /* A mission seat its PlayerN line makes, or NULL (seats 9 and 10 lie

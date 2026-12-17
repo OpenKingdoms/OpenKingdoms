@@ -1139,6 +1139,12 @@ TEST(an_idle_wanderer_walks_about_on_its_own) {
     ASSERT(ku->cmd_kind == UNIT_CMD_MOVE && ku->cmd_x == ku->wander_x);
     int64_t hx = ku->wander_home_x - 2400, hy = ku->wander_home_y - 1400;
     ASSERT(hx * hx + hy * hy <= 32 * 32);
+    /* Stopped on its walk, it does not stand out the old timer but draws
+     * its next point on the next tick. */
+    ASSERT_EQ_INT(1, Units_OrderStop(armed));
+    ASSERT_EQ_INT(0, ku->wander_ticks);
+    mv_run(1);
+    ASSERT(ku->cmd_kind == UNIT_CMD_MOVE && ku->cmd_x == ku->wander_x);
     mv_end();
 }
 
