@@ -22,11 +22,13 @@ HUDInfoPick HUD_PickInfo(int hover_unit, int hover_feature,
     return p;
 }
 
-int32_t HUD_PoolAverageStep(HUDPoolAverage *a, int32_t pool, int frames) {
-    if (!a->primed) {
+int32_t HUD_PoolAverageStep(HUDPoolAverage *a, int player, int32_t pool,
+                            int frames) {
+    if (!a->primed || a->player != player) {
         for (int k = 0; k < HUD_POOL_AVERAGE_FRAMES; k++) a->sample[k] = pool;
         a->pos = 0;
         a->primed = 1;
+        a->player = player;
     }
     if (frames > HUD_POOL_AVERAGE_FRAMES) frames = HUD_POOL_AVERAGE_FRAMES;
     for (int k = 0; k < frames; k++) {

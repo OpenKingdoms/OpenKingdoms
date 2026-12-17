@@ -28,10 +28,13 @@ typedef struct HUDPoolAverage {
     int32_t sample[HUD_POOL_AVERAGE_FRAMES];
     int     pos;
     int     primed;
+    int     player;   /* whose pool the history holds */
 } HUDPoolAverage;
 
-/* Takes `frames` samples of `pool` and returns the average. The first call
- * fills the history with the pool, so a battle opens on its own figure. */
-int32_t HUD_PoolAverageStep(HUDPoolAverage *a, int32_t pool, int frames);
+/* Takes `frames` samples of `player`'s `pool` and returns the average. The
+ * first call, and the first for another player, fills the history with the
+ * pool, so a battle or a watcher's Tab opens on that player's own figure. */
+int32_t HUD_PoolAverageStep(HUDPoolAverage *a, int player, int32_t pool,
+                            int frames);
 
 #endif /* TAK_HUD_INFO_H */

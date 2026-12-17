@@ -1302,8 +1302,9 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
             uint32_t now = Units_ViewFrame();
             int frames = now >= g_shown_frame ? (int)(now - g_shown_frame) : 0;
             g_shown_frame = now;
-            g_shown_pool = HUD_PoolAverageStep(&g_pool_average,
-                Economy_GetMana(&world->economy, Units_LocalPlayer()), frames);
+            int me = Units_LocalPlayer();
+            g_shown_pool = HUD_PoolAverageStep(&g_pool_average, me,
+                Economy_GetMana(&world->economy, me), frames);
         }
 
         /* HelpText shows the help of the widget under the cursor
