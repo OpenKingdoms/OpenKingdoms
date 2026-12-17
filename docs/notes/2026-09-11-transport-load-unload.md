@@ -242,8 +242,8 @@ break, then the current value over the maximum, the current clamped to
 the maximum (legacy:152100-152110, format `%s\n%d/%d`). The current
 value is the crystal ball's smoothed one, an average over the last 29
 frames (legacy:8795). The label sits above the crystal ball at 526,
-397, 104 by 34 pixels, so the two lines fit. The engine departs here
-and shows the pool without the smoothing.
+397, 104 by 34 pixels, so the two lines fit. The engine averages the
+same 29 frames for the label and the ball.
 
 While the pointer rests on a build picture the label shows the help
 string the same routine sets on that button: the unit's name, a line

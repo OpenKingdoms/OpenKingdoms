@@ -655,6 +655,7 @@ target_include_directories(test_click_map PRIVATE
 add_executable(test_hud_layout
     ui/test_hud_layout.c
     ui/hud_layout.c
+    ui/hud_info.c
 )
 
 target_include_directories(test_hud_layout PRIVATE

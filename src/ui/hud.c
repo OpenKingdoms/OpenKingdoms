@@ -270,6 +270,9 @@ static int      g_idx_unit_text  = -1;   /* the selection panel's name */
 static float    g_gauge_health   = 1.0f;
 static float    g_gauge_mana     = 1.0f;
 static float    g_gauge_pool     = 1.0f;
+static int32_t  g_shown_pool     = 0;
+static uint32_t g_shown_frame    = 0;
+static HUDPoolAverage g_pool_average;
 static SDL_Rect g_rect_mana_bar;
 static SDL_Rect g_rect_unit_text;
 static SDL_Rect g_rect_mana_text;     /* heuristic: mana box area */
@@ -743,6 +746,11 @@ static void hud_cache_dialog_rects(void) {
 
 const char *HUD_DialogPath(void) {
     return g_dialog_path;
+}
+
+void HUD_ResetReadouts(void) {
+    memset(&g_pool_average, 0, sizeof(g_pool_average));
+    g_shown_frame = Units_ViewFrame();
 }
 
 void HUD_Init(TAK_Platform *plat, GameWorld *world) {
@@ -1288,6 +1296,16 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
             GUIRuntime_SetWidgetTextAt(g_rt, g_target_kills, tbuf);
         }
 
+        if (world) {
+            /* By the game frame clock, so every display rate agrees and a
+             * pause holds the figure. */
+            uint32_t now = Units_ViewFrame();
+            int frames = now >= g_shown_frame ? (int)(now - g_shown_frame) : 0;
+            g_shown_frame = now;
+            g_shown_pool = HUD_PoolAverageStep(&g_pool_average,
+                Economy_GetMana(&world->economy, Units_LocalPlayer()), frames);
+        }
+
         /* HelpText shows the help of the widget under the cursor
          * (legacy:148835-148893): a build button's name and price, else
          * "Carrying N" for a loaded transport (legacy:152081-152089),
@@ -1304,7 +1322,7 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
                 snprintf(help, sizeof(help), "%s %d", g_msg_carrying, cargo);
             } else if (world) {
                 int me = Units_LocalPlayer();
-                int32_t pool     = Economy_GetMana(&world->economy, me);
+                int32_t pool     = g_shown_pool;
                 int32_t pool_max = Economy_GetMaxMana(&world->economy, me);
                 if (pool > pool_max) pool = pool_max;
                 snprintf(help, sizeof(help), "%s\n%d/%d",
@@ -1335,11 +1353,11 @@ void HUD_Draw(TAK_Platform *plat, const GameWorld *world) {
         float hp_frac = info.hp, mana_frac = info.mana;
         g_gauge_health = hp_frac;
         g_gauge_mana   = mana_frac;
-        /* The crystal ball is the player's pool: its frame is the pool
-         * fraction scaled to the sheet's last frame (legacy:152158). */
+        /* The crystal ball is the player's averaged pool: its frame is the
+         * pool fraction scaled to the sheet's last frame (legacy:152158). */
         if (g_rt && world) {
             int me = Units_LocalPlayer();
-            int32_t pool = Economy_GetMana(&world->economy, me);
+            int32_t pool = g_shown_pool;
             int32_t pool_max = Economy_GetMaxMana(&world->economy, me);
             float pf = (pool_max > 0) ? (float)pool / (float)pool_max : 0.0f;
             if (pf < 0.0f) pf = 0.0f;

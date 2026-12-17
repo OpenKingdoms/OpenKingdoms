@@ -15,6 +15,9 @@
  * world->viewport_w/h to exclude HUD-occluded pixels so camera
  * bounds + spawn-at-center math reflect the visible game area. */
 void HUD_Init(TAK_Platform *plat, GameWorld *world);
+/* The pool's average starts afresh with a battle. HUD_Init runs every
+ * frame, so it must not do this. */
+void HUD_ResetReadouts(void);
 
 /* Render the HUD on top of the game viewport. Call after
  * Terrain_Render / Units_Render and before Minimap_Draw (so the

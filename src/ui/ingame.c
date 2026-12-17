@@ -990,6 +990,7 @@ int InGame_Init(TAK_Platform *platform) {
      * a frame later leaves the previous game's sidebar standing, so a
      * Creon player reads Aramon's. */
     HUD_Init(platform, world);
+    HUD_ResetReadouts();
 
     /* Non-fatal: if minimap fails to init (no overview image on this
      * map, or GPU upload fails), the screen still runs. */

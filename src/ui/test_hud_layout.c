@@ -13,6 +13,7 @@
 
 #include "test_framework.h"
 #include "tak_hud_layout.h"
+#include "tak_hud_info.h"
 
 #include <stdio.h>
 
@@ -127,6 +128,16 @@ TEST(an_existing_options_file_keeps_the_old_scale) {
     ASSERT_EQ_INT(HUD_SCALE_FIT, HUD_ScaleModeForSettings("fit", 0));
 }
 
+/* The pool averaged over 29 frames: a battle opens on its own figure,
+ * and a pool emptied at once drops a 29th a frame. */
+TEST(the_crystal_ball_shows_the_averaged_pool) {
+    HUDPoolAverage a = { { 0 }, 0, 0 };
+    ASSERT_EQ_INT(2900, HUD_PoolAverageStep(&a, 2900, 1));
+    ASSERT_EQ_INT(2800, HUD_PoolAverageStep(&a, 0, 1));
+    ASSERT_EQ_INT(1400, HUD_PoolAverageStep(&a, 0, 14));
+    ASSERT_EQ_INT(0, HUD_PoolAverageStep(&a, 0, 100));
+}
+
 int main(void) {
     TEST_SUITE("HUD layout");
     RUN(at_640x480_the_dialog_stays_where_it_is_authored);
@@ -136,5 +147,6 @@ int main(void) {
     RUN(original_draws_at_the_window_size_from_640x480_up);
     RUN(the_scale_setting_reads_both_ways);
     RUN(an_existing_options_file_keeps_the_old_scale);
+    RUN(the_crystal_ball_shows_the_averaged_pool);
     TEST_REPORT();
 }
