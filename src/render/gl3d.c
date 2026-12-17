@@ -26,6 +26,12 @@
 #ifndef APIENTRY
 #define APIENTRY
 #endif
+#ifndef GL_MULTISAMPLE
+#define GL_MULTISAMPLE 0x809D
+#endif
+#ifndef GL_SAMPLE_BUFFERS
+#define GL_SAMPLE_BUFFERS 0x80A8
+#endif
 
 /* ── The entry points ─────────────────────────────────────────────── */
 
@@ -159,7 +165,7 @@ static struct {
         GLint blend_src_rgb, blend_dst_rgb, blend_src_a, blend_dst_a;
         GLint blend_eq_rgb, blend_eq_a, cull_mode, front_face, depth_func;
         GLboolean blend, scissor_on, depth_test, cull, depth_mask, color_mask[4];
-        GLboolean tex2d_on, va_vertex, va_color, va_texcoord;
+        GLboolean tex2d_on, va_vertex, va_color, va_texcoord, multisample;
         GLint attrib_on[8];
         GLfloat clear_color[4], color[4];
     } saved;
@@ -172,7 +178,18 @@ static struct {
     int depth_bits;        /* the window's, read on the first session */
     int no_depth_write;    /* GL3D_SetDepthWrite(0) is in force */
     int no_color_write;    /* GL3D_SetColorWrite(0) is in force */
+    int sample_buffers;    /* the window has samples (desktop) */
 } g;
+
+#ifndef __EMSCRIPTEN__
+/* Outside g: a player's choice outlives a restart of the helper. */
+static int s_antialias = 1;
+
+void GL3D_SetAntialias(int on) { s_antialias = on != 0; }
+#else
+/* WebGL fixes antialias when the page makes the canvas. */
+void GL3D_SetAntialias(int on) { (void)on; }
+#endif
 
 int GL3D_LayoutFloats(GL3D_Layout layout) {
     switch (layout) {
@@ -519,6 +536,11 @@ int GL3D_Init(SDL_Window *window, SDL_Renderer *renderer) {
     GLF(GetIntegerv)(GL_MAX_VERTEX_UNIFORM_COMPONENTS, &vec4s);
     vec4s /= 4;
 #endif
+#ifndef __EMSCRIPTEN__
+    GLint sample_buffers = 0;
+    GLF(GetIntegerv)(GL_SAMPLE_BUFFERS, &sample_buffers);
+    g.sample_buffers = sample_buffers > 0;
+#endif
     (void)GLF(GetError)();
     int nodes = (vec4s - 16) / 3;
     if (nodes > 64) nodes = 64;
@@ -605,12 +627,21 @@ static void save_state(void) {
     g.saved.va_vertex   = GLF(IsEnabled)(GL_VERTEX_ARRAY);
     g.saved.va_color    = GLF(IsEnabled)(GL_COLOR_ARRAY);
     g.saved.va_texcoord = GLF(IsEnabled)(GL_TEXTURE_COORD_ARRAY);
+    g.saved.multisample = (GLboolean)(g.sample_buffers && GLF(IsEnabled)(GL_MULTISAMPLE));
 #endif
     (void)GLF(GetError)();
 }
 
 static void set_enabled(GLenum cap, GLboolean on) {
     if (on) GLF(Enable)(cap); else GLF(Disable)(cap);
+}
+
+/* WebGL fixes this in the context (sdl2_platform.c). The desktop window
+ * has samples SDL draws without, so a session turns them on for itself. */
+static void multisample_begin(void) {
+#ifndef __EMSCRIPTEN__
+    if (g.sample_buffers) set_enabled(GL_MULTISAMPLE, (GLboolean)s_antialias);
+#endif
 }
 
 static void restore_state(void) {
@@ -660,6 +691,7 @@ static void restore_state(void) {
         (g.saved.va_color ? gl.EnableClientState : gl.DisableClientState)(GL_COLOR_ARRAY);
         (g.saved.va_texcoord ? gl.EnableClientState : gl.DisableClientState)(GL_TEXTURE_COORD_ARRAY);
     }
+    if (g.sample_buffers) set_enabled(GL_MULTISAMPLE, g.saved.multisample);
 #endif
     (void)GLF(GetError)();
 }
@@ -750,6 +782,7 @@ void GL3D_BeginFrame(SDL_Renderer *renderer, int win_w, int win_h,
     GLF(ClearColor)(sky[0], sky[1], sky[2], 1.0f);
     GLF(Clear)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     GLF(Enable)(GL_DEPTH_TEST);
+    multisample_begin();
     GLF(DepthFunc)(GL_LEQUAL);
     GLF(Disable)(GL_BLEND);
     GLF(Disable)(GL_CULL_FACE);
@@ -1161,11 +1194,18 @@ void GL3D_DrawSprites(const float *verts, int vert_count,
 /* ── The classic view's models ───────────────────────────────────────
  * Screen space triangles in SDL's window between its batches, depth tested.
  * A vertex is x y z, u v, r g b a, then the .shd row its face takes. */
+/* Under multisampling a partly covered pixel still reads its texel at
+ * the centre, past the face's atlas cell. GLSL ES 1.00 has no centroid. */
+#ifdef __EMSCRIPTEN__
+#define CLASSIC_UV "varying vec2 v_uv; "
+#else
+#define CLASSIC_UV "centroid varying vec2 v_uv; "
+#endif
 static const char *k_classic_vs =
     GLSL_VERSION GLSL_PRECISION
     "attribute vec3 a_pos; attribute vec2 a_uv; attribute vec4 a_col; attribute float a_node;\n"
     "uniform mat4 u_vp; uniform vec2 u_texscale;\n"
-    "varying vec2 v_uv; varying vec4 v_col; varying float v_row;\n"
+    CLASSIC_UV "varying vec4 v_col; varying float v_row;\n"
     "void main() {\n"
     "  gl_Position = u_vp * vec4(a_pos, 1.0);\n"
     "  v_uv = a_uv * u_texscale; v_col = a_col; v_row = a_node;\n"
@@ -1176,7 +1216,7 @@ static const char *k_classic_vs =
 static const char *k_classic_fs =
     GLSL_VERSION GLSL_PRECISION
     "uniform sampler2D u_tex; uniform float u_textured;\n"
-    "varying vec2 v_uv; varying vec4 v_col; varying float v_row;\n"
+    CLASSIC_UV "varying vec4 v_col; varying float v_row;\n"
     "void main() {\n"
     "  vec4 t = u_textured > 0.5 ? texture2D(u_tex, v_uv) : vec4(1.0);\n"
     "  if (t.a < 0.5 || v_col.a <= 0.0) discard;\n"
@@ -1188,7 +1228,7 @@ static const char *k_classic_fs =
 static const char *k_classic_shade_fs =
     GLSL_VERSION GLSL_PRECISION
     "uniform sampler2D u_tex; uniform sampler2D u_ramp;\n"
-    "varying vec2 v_uv; varying vec4 v_col; varying float v_row;\n"
+    CLASSIC_UV "varying vec4 v_col; varying float v_row;\n"
     "void main() {\n"
     "  vec4 t = texture2D(u_tex, v_uv);\n"
     "  if (t.a < 0.5 || v_col.a <= 0.0) discard;\n"
@@ -1305,6 +1345,7 @@ int GL3D_ClassicBegin(SDL_Renderer *renderer, int clear_depth) {
     m[15] = 1.0f;
     GLF(Enable)(GL_DEPTH_TEST);
     GLF(Disable)(GL_CULL_FACE);
+    multisample_begin();
     g.classic_prog = 0;
     GLF(BindBuffer)(GL_ARRAY_BUFFER, g.stream_vbo);
     GLF(BindBuffer)(GL_ELEMENT_ARRAY_BUFFER, g.stream_ibo);

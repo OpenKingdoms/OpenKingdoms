@@ -17,6 +17,11 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/html5.h>
+#else
+#include <SDL_opengl.h>
+#ifndef APIENTRY
+#define APIENTRY
+#endif
 #endif
 
 TAK_DisplayConfig TAK_DisplayConfig_Default(void) {
@@ -46,6 +51,7 @@ TAK_DisplayConfig TAK_DisplayConfig_Default(void) {
     c.scale_mode      = HUD_SCALE_ORIGINAL;
     c.pixel_size      = 0;
     c.hold_size       = 0;
+    c.antialias       = 1;
     return c;
 }
 
@@ -249,22 +255,43 @@ int TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg) {
      * needs a depth buffer on the window. SDL would recreate the window
      * for the driver anyway, so ask for it up front. */
     const char *driver = cfg->use_sw_renderer ? NULL : cfg->renderer_name;
+    int multisample = 0;
     if (driver && strncmp(driver, "opengl", 6) == 0) {
         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
         win_flags |= SDL_WINDOW_OPENGL;
+        /* GLES2 has no GL_MULTISAMPLE switch, so only desktop GL asks. */
+        multisample = strcmp(driver, "opengl") == 0;
     }
 #ifdef __EMSCRIPTEN__
     /* The browser's renderer is WebGL whatever it is called, and the
      * 3D view depth tests, so the context is asked for a depth buffer
      * here where no driver name reaches the branch above. */
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    /* WebGL fixes antialias when it makes the context. */
+    multisample = cfg->antialias != 0;
 #endif
+    if (multisample) {
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
+    }
 
     plat->window = SDL_CreateWindow("Total Annihilation: Kingdoms",
                                      SDL_WINDOWPOS_CENTERED,
                                      SDL_WINDOWPOS_CENTERED,
                                      cfg->window_w, cfg->window_h,
                                      win_flags);
+    if (!plat->window && multisample) {
+        /* No multisampled GL here: keep GL and the 3D view without it. */
+        fprintf(stderr, "No multisampled window (%s), going without\n", SDL_GetError());
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+        multisample = 0;
+        plat->window = SDL_CreateWindow("Total Annihilation: Kingdoms",
+                                         SDL_WINDOWPOS_CENTERED,
+                                         SDL_WINDOWPOS_CENTERED,
+                                         cfg->window_w, cfg->window_h,
+                                         win_flags);
+    }
     if (!plat->window && (win_flags & SDL_WINDOW_OPENGL)) {
         /* No GL here. The game still runs, without the 3D view. */
         fprintf(stderr, "No OpenGL window (%s), starting without the 3D view\n",
@@ -304,6 +331,15 @@ int TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg) {
         SDL_SetHint(SDL_HINT_RENDER_BATCHING, "1");
     }
     plat->renderer = SDL_CreateRenderer(plat->window, -1, rend_flags);
+    if (!plat->renderer && driver && multisample) {
+        /* SDL on macOS picks the samples with the context, not the window. */
+        fprintf(stderr, "No multisampled %s renderer (%s), going without\n",
+                driver, SDL_GetError());
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+        multisample = 0;
+        plat->renderer = SDL_CreateRenderer(plat->window, -1, rend_flags);
+    }
     if (!plat->renderer && driver) {
         /* No such driver here: let SDL choose, without the 3D view. */
         fprintf(stderr, "Renderer %s unavailable (%s), falling back\n",
@@ -327,12 +363,30 @@ int TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg) {
         return -1;
     }
     plat->renderer_gen = TAK_Platform_NewRendererGen();
+#ifdef __EMSCRIPTEN__
+    plat->started_antialias = multisample;
+#else
+    plat->started_antialias = -1;
+#endif
 
     /* Log the backend we ended up with so it's visible in runs. */
     SDL_RendererInfo info;
     if (SDL_GetRendererInfo(plat->renderer, &info) == 0) {
         fprintf(stderr, "Renderer: %s (flags=0x%08x)\n",
                 info.name ? info.name : "?", info.flags);
+#ifndef __EMSCRIPTEN__
+        /* SDL's own drawing stays single sampled. The model pass turns
+         * the samples on for itself (gl3d.c). */
+        int samples = 0;
+        if (multisample && info.name && strcmp(info.name, "opengl") == 0 &&
+            SDL_GL_GetAttribute(SDL_GL_MULTISAMPLESAMPLES, &samples) == 0 &&
+            samples > 0) {
+            void (APIENTRY *disable)(GLenum) =
+                (void (APIENTRY *)(GLenum))SDL_GL_GetProcAddress("glDisable");
+            if (disable) disable(GL_MULTISAMPLE);
+            fprintf(stderr, "Multisampling: %d samples\n", samples);
+        }
+#endif
     }
 
     plat->canvas_tex = SDL_CreateTexture(plat->renderer,

@@ -138,6 +138,19 @@ and select game, `PlayerList` and `MapInfo` in two other lists, and the
 widget authored later draws over one authored earlier, and a click on
 an arrow belongs to the arrow. An arrow held down repeats.
 
+## The Visual page's boxes
+
+`visualoptions.gui` authors six checkboxes: `ShowBlood`, `ShowDamage`,
+`Shading`, `AntiAliasing`, `Shadows` and `HardwareCursor`. Each takes
+frames 0 to 4 of `CheckBox` in `scrollbars.gaf`: frame 3 is off, 4 is
+on and 0 is the greyed art. `ShowDamage`, `Shadows` and `AntiAliasing`
+are wired. Each is kept by Ok under the original's registry name:
+`DisplayDamageBars`, `DrawShadows` and `AntiAlias`. Each applies at once,
+but for `AntiAlias` in a browser, which waits for the page to be loaded
+again. Under the software renderer, or on a window made without samples
+because the driver refused them, `AntiAlias` is kept but smooths nothing.
+`AntiAlias` is on by default (D-065).
+
 ## A click on the ground
 
 The terrain draws lifted by half its height (legacy:197689), and units

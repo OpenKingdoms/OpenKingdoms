@@ -252,6 +252,8 @@ underwater remap.
 and definition flag 0x2000000. It applies to the body pass only.
 Coordinates are doubled, the raster is prefilled with palette index 9,
 and the result is decimated 2 to 1 on the way out (legacy:197057).
+The engine keeps the box under the original's key, `AntiAlias`, and
+multisamples the model pass instead (D-065).
 
 Stone and freeze (legacy:197875-197886) force every primitive onto the
 side's `stonegaf` or `frozengaf` texture, read with the side data at

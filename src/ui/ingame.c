@@ -9,6 +9,7 @@
 #include "tak_ingame.h"
 #include "tak_savegame.h"
 #include "tak_settings.h"
+#include "tak_gl3d.h"
 #include "tak_gameloop.h"
 #include "tak_game_speed.h"
 #include "tak_ingame_debug.h"
@@ -944,6 +945,8 @@ int InGame_Init(TAK_Platform *platform) {
     Units_SetHealthBarsOn(Settings_GetInt("DisplayDamageBars", 0));
     /* Visual Options: Shadows (legacy:197182), on unless turned off. */
     Units_SetShadowsOn(Settings_GetInt("DrawShadows", 1));
+    /* Visual Options: Anti Aliasing, on unless turned off (D-065). */
+    GL3D_SetAntialias(Settings_GetInt(TAK_SETTING_ANTIALIAS, 1));
     View_ClassicSetMist(Settings_GetInt(TAK_SETTING_FOG_MIST, 1));
     ConsoleCmd_ApplySettings();
 
