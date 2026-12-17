@@ -1348,10 +1348,11 @@ TEST(tall_scenery_covers_a_short_body_it_overlaps) {
     while (top < 400 && !bf_pixel(surf, 330, top)) top++;
     const uint32_t body = bf_pixel(surf, 320, top + 28);
     printf("(top %d: body %06x) ", top, body);
-    SDL_DestroyRenderer(r);
-    SDL_FreeSurface(surf);
+    /* The world goes first: its teardown frees textures made on r. */
     VFS_Shutdown();
     bf_end();
+    SDL_DestroyRenderer(r);
+    SDL_FreeSurface(surf);
     remove(BF_HULL_ROOT "/objects3d/testbody.3do");
     remove(BF_HULL_ROOT "/data/anims/testruin.gaf");
     bf_rmdir(BF_HULL_ROOT "/objects3d");
