@@ -312,6 +312,37 @@ or to build for a platform we do not ship. To play, take a
 [release](https://github.com/OpenKingdoms/OpenKingdoms/releases/latest) or
 the [browser](https://openkingdoms.net/).
 
+### Experimental WebGPU build
+
+The normal build uses OpenGL or WebGL. For a separate desktop build, install
+a Dawn CMake package that exports `dawn::webgpu_dawn` alongside SDL2. On macOS
+the renderer uses Metal. The D3D12 path for Windows and Vulkan paths for
+Linux (X11 and Wayland) still need hardware testing.
+
+```bash
+cmake -S . -B build-wgpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DTAK_WEBGPU_GAME=ON -DCMAKE_PREFIX_PATH="/path/to/Dawn"
+cmake --build build-wgpu --target tak-re
+python3 scripts/play_renderer.py --gpu build-wgpu/src/tak-re --gl build/src/tak-re -- --game-dir "/path/to/game" --view3d
+```
+
+The optional launcher tries WebGPU, then retries with the normal executable
+if WebGPU cannot start. Use `--backend webgpu` before the separator to disable
+fallback when testing. The title bar shows the active renderer. V switches
+between Classic and 3D in either build.
+
+For the browser, use Emscripten with the matching Emdawnwebgpu port.
+
+```bash
+emcmake cmake -S . -B build-webgpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DTAK_WASM_BUNDLE_DATA=OFF -DTAK_WEBGPU_GAME=ON
+cmake --build build-webgpu --target tak-re
+```
+
+Set `-DTAK_EMDAWN_PORT=/path/to/emdawnwebgpu.port.py` to use a local port.
+For automatic fallback, serve the generated HTML, JS and WASM files under
+`/webgpu/` and the normal browser build under `/webgl/` on the same localhost
+or HTTPS origin. Open `/webgpu/tak-re.html?paired=1` and select the game files
+locally. Keep the game archives outside the served directory.
+
 ### Windows
 
 Requires [Visual Studio 2022 or later](https://visualstudio.microsoft.com/) (Desktop

@@ -28,7 +28,12 @@ void View_ClassicSetSimClock(int on) { g_sim_clock = on ? 1 : 0; }
 static int classic_mist(const TAK_Platform *plat) {
     SDL_RendererInfo info;
     if (!g_mist_on || SDL_GetRendererInfo(plat->renderer, &info) != 0) return 0;
+#ifdef TAK_WEBGPU_GAME
+    /* The WebGPU host composites a software SDL canvas even on hardware. */
+    return 1;
+#else
     return (info.flags & SDL_RENDERER_SOFTWARE) == 0;
+#endif
 }
 
 static void classic_fog(const GameWorld *world, TAK_Platform *plat) {

@@ -22,6 +22,7 @@ int  View3D_IsReady(void);
 
 /* What the last 3D frame drew, for tests. */
 typedef struct View3DDrawCounts {
+    int completed;       /* the view reached the end of its render pass */
     int units, features, projectiles, effects, beams, ghosts;
     int ghost_grounds;   /* build previews whose ground pieces drew apart */
     int features_at_work;   /* sprite features drawn dying or burning */

@@ -7,6 +7,9 @@
  * into the window with aspect-preserving letterbox.
  */
 
+#ifdef TAK_WEBGPU_GAME
+#include "host.h"
+#endif
 #include "tak_platform.h"
 #include "tak_click_map.h"
 #include "tak_hud_layout.h"
@@ -245,6 +248,11 @@ int TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg) {
 
     Uint32 win_flags = SDL_WINDOW_RESIZABLE;
     if (cfg->fullscreen) win_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+#ifdef TAK_WEBGPU_GAME
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+    win_flags |= SDL_WINDOW_METAL;
+#endif
+#else
     /* The GL render driver shares its context with the 3D view, which
      * needs a depth buffer on the window. SDL would recreate the window
      * for the driver anyway, so ask for it up front. */
@@ -258,13 +266,23 @@ int TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg) {
      * 3D view depth tests, so the context is asked for a depth buffer
      * here where no driver name reaches the branch above. */
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    /* SDL recreates a non-GL window as ES 2. Request ES 3 on the
+     * original window so the game and Classic share one WebGL 2 canvas. */
+    if (!cfg->use_sw_renderer) {
+        win_flags |= SDL_WINDOW_OPENGL;
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    }
 #endif
 
+#endif
     plat->window = SDL_CreateWindow("Total Annihilation: Kingdoms",
                                      SDL_WINDOWPOS_CENTERED,
                                      SDL_WINDOWPOS_CENTERED,
                                      cfg->window_w, cfg->window_h,
                                      win_flags);
+#ifndef TAK_WEBGPU_GAME
     if (!plat->window && (win_flags & SDL_WINDOW_OPENGL)) {
         /* No GL here. The game still runs, without the 3D view. */
         fprintf(stderr, "No OpenGL window (%s), starting without the 3D view\n",
@@ -277,15 +295,23 @@ int TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg) {
                                          cfg->window_w, cfg->window_h,
                                          win_flags);
     }
+#endif
     if (!plat->window) {
         fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
+#ifdef TAK_WEBGPU_GAME
+        return TAK_GPU_UNAVAILABLE;
+#else
         return -1;
+#endif
     }
 #ifdef __EMSCRIPTEN__
     web_watch_modifiers();
 #endif
 
+#ifdef TAK_WEBGPU_GAME
+    plat->renderer = WgHost_Init(plat->window, cfg->vsync);
+#else
     Uint32 rend_flags = cfg->use_sw_renderer
         ? SDL_RENDERER_SOFTWARE
         : SDL_RENDERER_ACCELERATED;
@@ -304,6 +330,14 @@ int TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg) {
         SDL_SetHint(SDL_HINT_RENDER_BATCHING, "1");
     }
     plat->renderer = SDL_CreateRenderer(plat->window, -1, rend_flags);
+#ifdef __EMSCRIPTEN__
+    /* Emscripten does not retry WebGL 1 when WebGL 2 is unavailable. */
+    if (!plat->renderer && (win_flags & SDL_WINDOW_OPENGL)) {
+        fprintf(stderr, "WebGL 2 unavailable (%s), trying WebGL 1\n", SDL_GetError());
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+        plat->renderer = SDL_CreateRenderer(plat->window, -1, rend_flags);
+    }
+#endif
     if (!plat->renderer && driver) {
         /* No such driver here: let SDL choose, without the 3D view. */
         fprintf(stderr, "Renderer %s unavailable (%s), falling back\n",
@@ -320,11 +354,16 @@ int TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg) {
         plat->renderer = SDL_CreateRenderer(plat->window, -1,
                                              SDL_RENDERER_SOFTWARE);
     }
+#endif
     if (!plat->renderer) {
         fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
         SDL_DestroyWindow(plat->window);
         SDL_Quit();
+#ifdef TAK_WEBGPU_GAME
+        return TAK_GPU_UNAVAILABLE;
+#else
         return -1;
+#endif
     }
     plat->renderer_gen = TAK_Platform_NewRendererGen();
 
@@ -341,7 +380,11 @@ int TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg) {
                                           cfg->canvas_w, cfg->canvas_h);
     if (!plat->canvas_tex) {
         fprintf(stderr, "SDL_CreateTexture(canvas) failed: %s\n", SDL_GetError());
+#ifdef TAK_WEBGPU_GAME
+        WgHost_Shutdown();
+#else
         SDL_DestroyRenderer(plat->renderer);
+#endif
         SDL_DestroyWindow(plat->window);
         SDL_Quit();
         return -1;
@@ -398,6 +441,9 @@ int TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg) {
 void TAK_Platform_FrameBegin(TAK_Platform *plat) {
     if (!plat || !plat->renderer) return;
 
+#ifdef TAK_WEBGPU_GAME
+    WgHost_Resize(plat->window_w, plat->window_h);
+#endif
     SDL_SetRenderDrawColor(plat->renderer, 0, 0, 0, 255);
     SDL_RenderClear(plat->renderer);
 }
@@ -405,7 +451,11 @@ void TAK_Platform_FrameBegin(TAK_Platform *plat) {
 void TAK_Platform_Shutdown(TAK_Platform *plat) {
     if (!plat) return;
     if (plat->canvas_tex) SDL_DestroyTexture(plat->canvas_tex);
+#ifdef TAK_WEBGPU_GAME
+    WgHost_Shutdown();
+#else
     if (plat->renderer)   SDL_DestroyRenderer(plat->renderer);
+#endif
     if (plat->window)     SDL_DestroyWindow(plat->window);
     memset(plat, 0, sizeof(*plat));
     SDL_Quit();
@@ -568,7 +618,10 @@ void TAK_Platform_UpdateCanvas(TAK_Platform *plat, SDL_Surface *canvas) {
         apply_canvas_filter(plat);
     }
     SDL_LockSurface(canvas);
-    SDL_UpdateTexture(plat->canvas_tex, NULL, canvas->pixels, canvas->pitch);
+#ifdef TAK_WEBGPU_GAME
+    if (!WgHost_SetCanvas(canvas))
+#endif
+        SDL_UpdateTexture(plat->canvas_tex, NULL, canvas->pixels, canvas->pitch);
     SDL_UnlockSurface(canvas);
 }
 
@@ -743,7 +796,11 @@ int TAK_Platform_SetWindowSize(TAK_Platform *plat, int w, int h) {
 
 void TAK_Platform_Present(TAK_Platform *plat) {
     if (!plat || !plat->renderer) return;
+#ifdef TAK_WEBGPU_GAME
+    if (!WgHost_HasCanvas() && plat->canvas_tex) {
+#else
     if (plat->canvas_tex) {
+#endif
         /* The UI canvas (640×480 native, hosting menu + HUD) is
          * stretched to fill the entire window so the in-game HUD
          * scales with the window. Letterboxing was causing the HUD
@@ -752,7 +809,11 @@ void TAK_Platform_Present(TAK_Platform *plat) {
          * Linear filtering keeps the upscale readable. */
         SDL_RenderCopy(plat->renderer, plat->canvas_tex, NULL, NULL);
     }
+#ifdef TAK_WEBGPU_GAME
+    WgHost_Present();
+#else
     SDL_RenderPresent(plat->renderer);
+#endif
 }
 
 int TAK_Platform_MouseThisFrame(const TAK_Platform *plat, int *out_cx, int *out_cy) {

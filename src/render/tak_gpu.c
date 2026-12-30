@@ -1,3 +1,6 @@
+#ifdef TAK_WEBGPU_GAME
+#include "host.h"
+#endif
 #include "tak_gpu.h"
 #include "tak_platform.h"
 #include "tak_memory.h"
@@ -39,6 +42,9 @@ void GPU_FreeTexture(TAK_Platform *plat, GPU_Texture *tex) {
     if (!tex || !tex->tex) return;
     if (!plat) return;
 
+#ifdef TAK_WEBGPU_GAME
+    WgHost_Forget(tex->tex);
+#endif
     SDL_DestroyTexture(tex->tex);
     tak_free(tex);
 }

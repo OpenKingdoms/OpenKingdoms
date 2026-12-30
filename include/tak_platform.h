@@ -116,7 +116,8 @@ typedef struct TAK_Resolution {
 } TAK_Resolution;
 
 /* Initialise the platform from a display config. Creates the window +
- * renderer + canvas texture. Returns 0 on success, -1 on failure. */
+ * renderer + canvas texture. Returns 0 on success, negative on failure. */
+#define TAK_GPU_UNAVAILABLE (-2)
 int  TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg);
 
 /* The next renderer generation, never zero. Whoever calls

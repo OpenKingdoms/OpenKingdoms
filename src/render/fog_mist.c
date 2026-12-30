@@ -9,7 +9,7 @@
 #include <SDL.h>
 #include <string.h>
 
-#define MIST_TEX    512
+#define MIST_TEX    FOG_MIST_SIZE
 #define MIST_CHUNK  16383     /* quads a draw, under 16-bit indices */
 #define MIST_PAD    1         /* the blur's reach in cells */
 /* A side without a set of its own: ground goes MIST_DENSITY of the way to
@@ -116,6 +116,11 @@ static void mist_fill(uint32_t *px, float shade, float billow) {
     Uint8 plain = (Uint8)(shade * 255.0f + 0.5f);
     SDL_Color c0 = { plain, plain, plain, 255 };
     memcpy(&px[0], &c0, 4);
+}
+
+void FogMist_FillTile(uint32_t *rgba, const char *side) {
+    const MistSet *set = mist_set_of(side);
+    mist_fill(rgba, set->shade, set->billow);
 }
 
 /* One texture a renderer, straight alpha, the strength in the vertex colour. */
@@ -261,6 +266,102 @@ static float mist_cloud_share(uint32_t clock_ms) {
     return MIST_SWELL_LOW + (MIST_SWELL_HIGH - MIST_SWELL_LOW) * s;
 }
 
+void FogMist_Frame(FogMistFrame *out, uint32_t ms, const char *side, const uint8_t rgb[3]) {
+    const MistSet *set = mist_set_of(side);
+    float clear = 1.0f - set->density;
+    float share = mist_cloud_share(ms);
+    out->shade = set->shade;
+    out->density = set->density;
+    for (int i = 0; i < 3; i++) out->veil[i] = rgb ? rgb[i] / 255.f : 1.f;
+    out->veil[3] = 1.f - SDL_powf(clear, 1.f - share);
+    for (int i = 0; i < 2; i++) {
+        const int tc = i ? MIST2_TEXEL_C : MIST_TEXEL_C;
+        float *cloud = out->layer[i];
+        cloud[0] = (mist_drift(k_drift[i][0], tc, ms) + (i ? MIST2_OFFSET_U : 0)) / MIST_TEX;
+        cloud[1] = (mist_drift(k_drift[i][1], tc, ms) + (i ? MIST2_OFFSET_V : 0)) / MIST_TEX;
+        cloud[2] = 100.f / (tc * MIST_TEX);
+        cloud[3] = 1.f - SDL_powf(clear, share * (i ? MIST2_SHARE : 1.f - MIST2_SHARE));
+    }
+}
+
+#ifdef TAK_WEBGPU_GAME
+/* Classic in the WebGPU host draws into an SDL software canvas. SDL's
+ * software textured triangles quantize this grid into hard rectangles.
+ * Combine the same three layers at quarter resolution, then filter once. */
+static SDL_Texture *canvas_mist;
+static int canvas_w, canvas_h;
+static uint32_t canvas_gen;
+static const MistSet *canvas_set;
+static uint32_t tile[MIST_TEX * MIST_TEX];
+
+static float cloud_luma(const float layer[4], float x, float y) {
+    float u = (layer[0] + x * layer[2]) * MIST_TEX;
+    float v = (layer[1] + y * layer[2]) * MIST_TEX;
+    int ix = (int)u & (MIST_TEX - 1);
+    int iy = (int)v & (MIST_TEX - 1);
+    return (tile[iy * MIST_TEX + ix] & 255) / 255.f;
+}
+
+static int canvas_draw(TAK_Platform *plat, const FogMistFrame *frame,
+                       int x0, int y0, int gw, int gh, int cam_x, int top) {
+    const int step = 4, cell = TAK_FOG_CELL_PX, side = cell / step;
+    int w = (gw - 1) * side, h = (gh - 1) * side;
+    if (canvas_gen != plat->renderer_gen) canvas_mist = NULL;
+    if (canvas_mist && (canvas_w != w || canvas_h != h)) {
+        SDL_DestroyTexture(canvas_mist);
+        canvas_mist = NULL;
+    }
+    if (!canvas_mist) {
+        canvas_mist = SDL_CreateTexture(plat->renderer, SDL_PIXELFORMAT_RGBA32,
+                                        SDL_TEXTUREACCESS_STREAMING, w, h);
+        if (!canvas_mist) return 0;
+        SDL_SetTextureScaleMode(canvas_mist, SDL_ScaleModeLinear);
+        SDL_SetTextureBlendMode(canvas_mist, SDL_BLENDMODE_BLEND);
+        canvas_w = w;
+        canvas_h = h;
+        canvas_gen = plat->renderer_gen;
+    }
+    if (canvas_set != mist_set_of(g_side)) {
+        canvas_set = mist_set_of(g_side);
+        mist_fill(tile, canvas_set->shade, canvas_set->billow);
+    }
+    int pitch;
+    void *pixels;
+    if (SDL_LockTexture(canvas_mist, NULL, &pixels, &pitch) != 0) return 0;
+    for (int y = 0; y < h; ++y) {
+        SDL_Color *row = (SDL_Color *)((Uint8 *)pixels + pitch * y);
+        float wy = y0 + y * step + step * 0.5f;
+        float fy = ((y % side) + 0.5f) / side;
+        for (int x = 0; x < w; ++x) {
+            int i = (y / side) * gw + x / side;
+            const uint16_t *a = g_w + i, *b = a + gw;
+            const uint8_t *black = g_black + i;
+            if (!(a[0] | a[1] | b[0] | b[1]) ||
+                (black[0] & black[1] & black[gw] & black[gw + 1])) {
+                row[x] = (SDL_Color){0,0,0,0};
+                continue;
+            }
+            float fx = ((x % side) + 0.5f) / side;
+            float wx = x0 + x * step + step * 0.5f;
+            float k = ((1-fy) * (a[0] + fx*(a[1]-a[0])) +
+                       fy * (b[0] + fx*(b[1]-b[0]))) / 256.f;
+            float alpha = frame->veil[3] * k, value = frame->shade * alpha;
+            for (int j = 0; j < 2; j++) {
+                float opacity = frame->layer[j][3] * k;
+                value += opacity * (cloud_luma(frame->layer[j], wx, wy) - value);
+                alpha += opacity * (1 - alpha);
+            }
+            float lum = alpha > 0 ? 255.f * mist_unit(value / alpha) : 0;
+            row[x] = (SDL_Color){ (Uint8)(lum * frame->veil[0]), (Uint8)(lum * frame->veil[1]),
+                                  (Uint8)(lum * frame->veil[2]), (Uint8)(255.f * alpha) };
+        }
+    }
+    SDL_UnlockTexture(canvas_mist);
+    SDL_Rect dst = {x0 - cam_x, y0 - top, w * step, h * step};
+    return SDL_RenderCopy(plat->renderer, canvas_mist, NULL, &dst) == 0;
+}
+#endif
+
 void FogMist_Render(const GameWorld *world, TAK_Platform *plat, uint32_t clock_ms,
                     const char *side, const uint8_t rgb[3]) {
     if (!world || !plat || !plat->renderer || !rgb) return;
@@ -283,8 +384,7 @@ void FogMist_Render(const GameWorld *world, TAK_Platform *plat, uint32_t clock_m
     /* Corners run c0..c1+1, and the blur reads MIST_PAD more each way. */
     const int gw = c1x - c0x + 2, gh = c1y - c0y + 2;
     const int fw = gw + 2 * MIST_PAD, fh = gh + 2 * MIST_PAD;
-    GPU_Texture *tex = mist_texture(plat);
-    if (!tex || !mist_grid(fw * fh) || !mist_buffers()) {
+    if (!mist_grid(fw * fh)) {
         Fog_RenderOverlay(world, plat);   /* never leave fogged ground clear */
         return;
     }
@@ -316,24 +416,33 @@ void FogMist_Render(const GameWorld *world, TAK_Platform *plat, uint32_t clock_m
         }
     }
 
+    FogMistFrame frame;
+    FogMist_Frame(&frame, clock_ms, side, rgb);
+#ifdef TAK_WEBGPU_GAME
+    if (canvas_draw(plat, &frame, c0x * cell + half, c0y * cell + half, gw, gh,
+                    world->cam_x, top)) {
+        Fog_RenderShroud(world, plat);
+        return;
+    }
+#endif
+    GPU_Texture *tex = mist_texture(plat);
+    if (!tex || !mist_buffers()) {
+        Fog_RenderOverlay(world, plat);
+        return;
+    }
     MistDraw d = { plat, tex, 0 };
     SDL_Color tint = { rgb[0], rgb[1], rgb[2], 0 };
     /* Veil and clouds let 1 - density through between them, so the mean
      * holds while the clouds' share swells. */
-    const float clear = 1.0f - mist_set_of(g_side)->density;
-    const float share = mist_cloud_share(clock_ms), second = MIST2_SHARE;
-    const float alpha[3] = { (1.0f - SDL_powf(clear, 1.0f - share)) * 255.0f / 256.0f,
-                             (1.0f - SDL_powf(clear, share * (1.0f - second))) * 255.0f / 256.0f,
-                             (1.0f - SDL_powf(clear, share * second)) * 255.0f / 256.0f };
+    const float alpha[3] = { frame.veil[3] * 255.f / 256.f,
+                             frame.layer[0][3] * 255.f / 256.f,
+                             frame.layer[1][3] * 255.f / 256.f };
     for (int L = 0; L < 3; L++) {
         /* The veil reads texel 0 alone: no step across, set on its centre. */
         const int tc = L == 2 ? MIST2_TEXEL_C : MIST_TEXEL_C;
-        const int *dr = k_drift[L == 2];
-        const float ou = L == 2 ? (float)MIST2_OFFSET_U : 0.0f;
-        const float ov = L == 2 ? (float)MIST2_OFFSET_V : 0.0f;
         const float texel = L ? (float)tc / 100.0f : 1e9f, P = (float)MIST_TEX;
-        const float du = L ? mist_drift(dr[0], tc, clock_ms) + ou : 0.5f;
-        const float dv = L ? mist_drift(dr[1], tc, clock_ms) + ov : 0.5f;
+        const float du = L ? frame.layer[L - 1][0] * P : 0.5f;
+        const float dv = L ? frame.layer[L - 1][1] * P : 0.5f;
         const int run_max = L ? MIST_TEX * tc / (100 * cell) : gw;   /* a tile wide */
         const float k = alpha[L];
         for (int y = 0; y + 1 < gh; y++) {
@@ -366,6 +475,10 @@ void FogMist_Render(const GameWorld *world, TAK_Platform *plat, uint32_t clock_m
 }
 
 void FogMist_Shutdown(TAK_Platform *plat) {
+#ifdef TAK_WEBGPU_GAME
+    if (canvas_mist && plat && canvas_gen == plat->renderer_gen) SDL_DestroyTexture(canvas_mist);
+    canvas_mist = NULL;
+#endif
     if (g_tex) {
         if (plat && g_tex_gen == plat->renderer_gen) GPU_FreeTexture(plat, g_tex);
         else GPU_AbandonTexture(g_tex);

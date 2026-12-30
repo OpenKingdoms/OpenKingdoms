@@ -11,6 +11,7 @@
  */
 
 #include "tak_view3d.h"
+#include "tak_settings.h"
 #include "tak_gl3d.h"
 #include "tak_model_store.h"
 #include "tak_obj3d.h"
@@ -22,6 +23,8 @@
 #include "tak_keybinds.h"
 #include "tak_features.h"
 #include "tak_fog.h"
+#include "tak_fog_mist.h"
+#include "tak_sides.h"
 #include "tak_hpi.h"
 #include "tak_jpg.h"
 #include "tak_memory.h"
@@ -98,7 +101,8 @@ static struct {
     int cols, rows;
 
     /* Fog lookup. */
-    GL3D_Texture *fog_tex;
+    GL3D_Texture *fog_tex, *mist_tile;
+    const TakSideInfo *mist_side;
     uint8_t *fog_bytes;
     int fog_w, fog_h;
     int fog_age;
@@ -203,6 +207,8 @@ static void free_terrain(void) {
     tak_free(v.col_end);
     v.col_top = v.col_end = NULL;
     v.cols = v.rows = 0;
+    if (v.mist_tile) { GL3D_FreeTexture(v.mist_tile); v.mist_tile = NULL; }
+    v.mist_side = NULL;
     if (v.fog_tex) { GL3D_FreeTexture(v.fog_tex); v.fog_tex = NULL; }
     if (v.fog_bytes) { tak_free(v.fog_bytes); v.fog_bytes = NULL; }
     v.fog_w = v.fog_h = 0;
@@ -413,6 +419,31 @@ static int build_terrain(const GameWorld *world) {
     fprintf(stderr, "View3D: terrain %d blocks, %d meshes, %d runs, %d chunk textures\n",
             n, v.mesh_count, v.seg_count, v.chunk_count);
     return 0;
+}
+
+/* Only the UV offsets and blend weights animate. Upload once per side. */
+static void set_mist(const GameWorld *world) {
+    if (!v.fog_tex || !world->cfg.line_of_sight || !Settings_GetInt(TAK_SETTING_FOG_MIST, 1)) {
+        GL3D_SetMist(NULL, NULL);
+        return;
+    }
+    int seat = Fog_Viewer() >= 1 ? Fog_Viewer() : Units_LocalPlayer();
+    const TakSideInfo *side = Sides_Get(Units_PlayerSide(seat));
+    if (side != v.mist_side || !v.mist_tile) {
+        if (v.mist_tile) GL3D_FreeTexture(v.mist_tile);
+        v.mist_tile = NULL;
+        v.mist_side = side;
+        uint32_t *tile = tak_malloc(FOG_MIST_SIZE * FOG_MIST_SIZE * sizeof(*tile));
+        if (tile) {
+            FogMist_FillTile(tile, side ? side->name : NULL);
+            v.mist_tile = GL3D_UploadTextureRGBA(tile, FOG_MIST_SIZE, FOG_MIST_SIZE, 0, 1);
+            tak_free(tile);
+        }
+    }
+    FogMistFrame frame;
+    FogMist_Frame(&frame, (uint32_t)((uint64_t)Units_SimTick() * 1000u / 60u),
+                  side ? side->name : NULL, side ? side->fog_rgb : NULL);
+    GL3D_SetMist(v.mist_tile, &frame);
 }
 
 static void refresh_fog(const GameWorld *world) {
@@ -794,53 +825,35 @@ static void draw_mass(const GpuModel *m, const Unit *u, const UnitDef *def, floa
     GL3D_SetTint(NULL, 0.0f);
 }
 
-/* The ground pieces go down right after the terrain, tested against it
- * but writing no depth, so the rings, the features and the units that
- * stand on them all draw over them. */
-static void draw_ground_pieces(const GameWorld *world, const float planes[6][4]) {
-    int count = 0;
-    const Unit *units = Units_GetActive(&count);
-    GL3D_SetDepthWrite(0);
-    for (int i = 0; i < count; i++) {
-        const Unit *u = &units[i];
-        if (u->alive != UNIT_ALIVE_ACTIVE && u->alive != UNIT_ALIVE_DYING) continue;
-        const int body = Units_NanoframeBodyShown(u);
-        const int mass = Units_IntangibleMassAlpha(u);
-        if (!body && mass == 0) continue;
-        if (!Units_IsVisibleToLocalPlayer(u)) continue;
-        const UnitDef *def = Units_GetDef(u->def_idx);
-        const GpuModel *m = def ? ModelStore_Get(def->objectname, u->team_color_idx) : NULL;
-        if (!View3D_GroundPiecesOf(def, m)) continue;
-        float h = (float)Terrain_SampleHeight(world, u->world_x, u->world_y);
-        float lift = unit_ground_lift(world, i, u, m, h);
-        float c[3] = { (float)u->world_x, h + lift, (float)u->world_y };
-        if (!Camera3D_SphereInFrustum(planes, c, m->radius_px)) continue;
-        float alpha = 1.0f;
-        if (u->magic_death)
-            alpha = (float)u->magic_death_fade / (float)UNIT_MAGIC_DEATH_TICKS;
-        alpha *= (float)Units_DrawnAlpha(u) / 255.0f;
-        if (body)
-            draw_model_part(m, u->cob ? u->cob->pieces : NULL, u->cob ? u->cob->piece_count : 0, 0,
-                            (float)u->world_x, h, (float)u->world_y, u->heading, u->pitch, Units_DrawRoll(u),
-                            alpha, V3_PART_GROUND, lift);
-        if (mass > 0)
-            draw_mass(m, u, def, h, mass, V3_PART_GROUND, lift);
-    }
-    GL3D_SetDepthWrite(1);
-}
+/* One entry per visible unit. The references last until the end of this
+ * frame. Each pass keeps the original unit order, including ghosts. */
+typedef struct SceneUnit {
+    const Unit *unit;
+    const UnitDef *def;
+    const GpuModel *model;
+    float ground, lift, height, alpha;
+    int body, mass, part;
+} SceneUnit;
 
-/* `see_through` picks the pass: the solid units, or the ghosts, which go
- * last so whatever stands behind them shows through. */
-static void draw_units(const GameWorld *world, const float planes[6][4], int see_through) {
-    int count = 0;
+typedef struct UnitPass {
+    uint16_t index[TAK_MAX_UNITS];
+    int count;
+} UnitPass;
+
+typedef struct UnitScene {
+    SceneUnit visible[TAK_MAX_UNITS];
+    UnitPass pads, solid, ghosts;
+} UnitScene;
+
+static UnitScene scene;
+
+static void prepare_units(const GameWorld *world, const float planes[6][4]) {
+    int count = 0, visible = 0;
     const Unit *units = Units_GetActive(&count);
+    scene.pads.count = scene.solid.count = scene.ghosts.count = 0;
     for (int i = 0; i < count; i++) {
         const Unit *u = &units[i];
         if (u->alive != UNIT_ALIVE_ACTIVE && u->alive != UNIT_ALIVE_DYING) continue;
-        const int drawn_alpha = Units_DrawnAlpha(u);
-        if ((drawn_alpha < 255) != see_through) continue;
-        /* A frame's body shows past half built, its mass while it is
-         * being built (legacy:197474-197489). */
         const int body = Units_NanoframeBodyShown(u);
         const int mass = Units_IntangibleMassAlpha(u);
         if (!body && mass == 0) continue;
@@ -849,23 +862,66 @@ static void draw_units(const GameWorld *world, const float planes[6][4], int see
         if (!def) continue;
         const GpuModel *m = ModelStore_Get(def->objectname, u->team_color_idx);
         if (!m) continue;
-        float h = (float)Terrain_SampleHeight(world, u->world_x, u->world_y) + Units_DrawnAlt(world, u);
-        float c[3] = { (float)u->world_x, h + m->height_px * 0.5f, (float)u->world_y };
-        if (!Camera3D_SphereInFrustum(planes, c, m->radius_px)) continue;
+
+        /* A lifted pad and the structure above it can cross the frustum
+         * independently. The pad uses terrain height without flight altitude. */
+        float ground = (float)Terrain_SampleHeight(world, u->world_x, u->world_y);
+        int split = View3D_GroundPiecesOf(def, m);
+        float lift = split ? unit_ground_lift(world, i, u, m, ground) : 0.0f;
+        float c[3] = { (float)u->world_x, ground + lift, (float)u->world_y };
+        int pad = split && Camera3D_SphereInFrustum(planes, c, m->radius_px);
+        float height = ground + Units_DrawnAlt(world, u);
+        c[1] = height + m->height_px * 0.5f;
+        int standing = Camera3D_SphereInFrustum(planes, c, m->radius_px);
+        if (!pad && !standing) continue;
+
+        int drawn_alpha = Units_DrawnAlpha(u);
         float alpha = (float)drawn_alpha / 255.0f;
-        if (u->magic_death) {
+        if (u->magic_death)
             alpha *= (float)u->magic_death_fade / (float)UNIT_MAGIC_DEATH_TICKS;
+        SceneUnit *item = &scene.visible[visible];
+        item->unit = u;
+        item->def = def;
+        item->model = m;
+        item->ground = ground;
+        item->lift = lift;
+        item->height = height;
+        item->alpha = alpha;
+        item->body = body;
+        item->mass = mass;
+        item->part = split ? V3_PART_STANDING : V3_PART_ALL;
+        if (pad) scene.pads.index[scene.pads.count++] = (uint16_t)visible;
+        if (standing) {
+            UnitPass *pass = drawn_alpha < 255 ? &scene.ghosts : &scene.solid;
+            pass->index[pass->count++] = (uint16_t)visible;
         }
-        const int part = View3D_GroundPiecesOf(def, m) ? V3_PART_STANDING : V3_PART_ALL;
-        /* With no body the mass still blends over its front surface only. */
-        if (!body) GL3D_SetColorWrite(0);
-        draw_model_part(m, u->cob ? u->cob->pieces : NULL, u->cob ? u->cob->piece_count : 0, 0,
-                        (float)u->world_x, h, (float)u->world_y,
-                        u->heading, u->pitch, Units_DrawRoll(u), body ? alpha : 1.0f, part, 0.0f);
-        GL3D_SetColorWrite(1);
-        if (mass > 0) draw_mass(m, u, def, h, mass, part, 0.0f);
-        s_counts.units++;
+        visible++;
     }
+}
+
+static void draw_unit_pass(const UnitPass *pass, int pads) {
+    if (pads) GL3D_SetDepthWrite(0);
+    for (int i = 0; i < pass->count; i++) {
+        const SceneUnit *item = &scene.visible[pass->index[i]];
+        const Unit *u = item->unit;
+        float h = pads ? item->ground : item->height;
+        float lift = pads ? item->lift : 0.0f;
+        int part = pads ? V3_PART_GROUND : item->part;
+        /* A nanoframe with only mass still needs its front surface depth. */
+        if (item->body || !pads) {
+            if (!item->body) GL3D_SetColorWrite(0);
+            draw_model_part(item->model, u->cob ? u->cob->pieces : NULL,
+                            u->cob ? u->cob->piece_count : 0, 0,
+                            (float)u->world_x, h, (float)u->world_y,
+                            u->heading, u->pitch, Units_DrawRoll(u),
+                            item->body ? item->alpha : 1.0f, part, lift);
+            if (!item->body) GL3D_SetColorWrite(1);
+        }
+        if (item->mass > 0)
+            draw_mass(item->model, u, item->def, h, item->mass, part, lift);
+    }
+    if (pads) GL3D_SetDepthWrite(1);
+    else s_counts.units += pass->count;
 }
 
 static SpriteTex *sprite_for(const GameWorld *world, const FeatureDef *fd) {
@@ -1175,6 +1231,70 @@ static float surface_height(const GameWorld *world, float x, float z) {
     float g = (float)Terrain_SampleHeight(world, (int32_t)x, (int32_t)z);
     float sea = (float)world->water_height;
     return world->water_height > 0 && sea > g ? sea : g;
+}
+
+/* A soft footprint in one stream for the visible opaque units. The
+ * edges follow slopes. Do not project a hidden or ghost unit onto the map. */
+static void draw_contacts(const GameWorld *world) {
+    static const float rim[8][2] = {
+        {1,0}, {.707f,.707f}, {0,1}, {-.707f,.707f},
+        {-1,0}, {-.707f,-.707f}, {0,-1}, {.707f,-.707f}
+    };
+    enum { BATCH = 2048 };
+    if (!Units_GetShadowsOn() || !scene.solid.count) return;
+    int cap = scene.solid.count < BATCH ? scene.solid.count : BATCH;
+    if (ensure_stream(cap * 9, cap * 24) != 0) return;
+    int nv = 0, ni = 0;
+    for (int i = 0; i < scene.solid.count; ++i) {
+        const SceneUnit *s = &scene.visible[scene.solid.index[i]];
+        if (!s->body || s->mass || s->def->no_shadow || s->unit->magic_death) continue;
+        float x = s->unit->world_x, z = s->unit->world_y;
+        float y = surface_height(world, x, z);
+        float radius = fmaxf(6.f, fminf(80.f, s->model->foot_radius_px * 1.18f));
+        float opacity = 0.52f / (1.f + fmaxf(0, s->height - y) / 65.f);
+        put_vert(v.stream_v + nv * 9, x, y + 1.f, z, 0, 0, .045f,.036f,.055f,opacity);
+        for (int j = 0; j < 8; ++j) {
+            float px = x + radius * rim[j][0], pz = z + radius * rim[j][1];
+            float py = surface_height(world, px, pz);
+            put_vert(v.stream_v + (nv+1+j)*9, px, py + 1.f, pz, 0, 0, .045f,.036f,.055f,0);
+            v.stream_i[ni++] = (uint16_t)nv;
+            v.stream_i[ni++] = (uint16_t)(nv+1+j);
+            v.stream_i[ni++] = (uint16_t)(nv+1+((j+1)&7));
+        }
+        nv += 9;
+        if (nv == cap * 9) {
+            GL3D_DrawSprites(v.stream_v, nv, v.stream_i, ni, NULL, 0, 1);
+            nv = ni = 0;
+        }
+    }
+    if (nv) GL3D_DrawSprites(v.stream_v, nv, v.stream_i, ni, NULL, 0, 1);
+}
+
+/* Draw at HUD resolution, under the same clip as the world. Project the
+ * standing model's top, including its altitude, through this frame's VP. */
+static void draw_damage_bars(const GameWorld *world, SDL_Renderer *renderer, const float m[16]) {
+    if (!Units_GetHealthBarsOn()) return;
+    const SDL_Rect r = v.viewport;
+    for (int i = 0; i < scene.solid.count; ++i) {
+        const SceneUnit *s = &scene.visible[scene.solid.index[i]];
+        const Unit *u = s->unit;
+        if (u->alive != UNIT_ALIVE_ACTIVE || u->health < 1 || u->max_health < 1 ||
+            (u->player_id != Units_LocalPlayer() && !world->cfg.power_codes)) continue;
+        float x = u->world_x, y = s->height + s->model->height_px, z = u->world_y;
+        float w = m[3]*x + m[7]*y + m[11]*z + m[15];
+        if (w <= 0) continue;
+        float sx = (m[0]*x + m[4]*y + m[8]*z + m[12]) / w;
+        float sy = (m[1]*x + m[5]*y + m[9]*z + m[13]) / w;
+        if (fabsf(sx) > 1.f || fabsf(sy) > 1.f) continue;
+        SDL_Rect bar = {r.x + (int)((sx + 1)*r.w*.5f) - 16,
+                        r.y + (int)((1 - sy)*r.h*.5f) - 7, 32, 5};
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderFillRect(renderer, &bar);
+        int fill = (int)((int64_t)u->health * 30 / u->max_health);
+        bar.x++; bar.y++; bar.h = 3; bar.w = fill > 30 ? 30 : fill;
+        SDL_SetRenderDrawColor(renderer, fill < 20 ? 255 : 0, fill >= 10 ? 255 : 0, 0, 255);
+        SDL_RenderFillRect(renderer, &bar);
+    }
 }
 
 /* Your own selected cloaked units show how near an enemy may come, a
@@ -1718,8 +1838,8 @@ static int v3_built_for(const GameWorld *world) {
 
 static void v3_render(const GameWorld *world, TAK_Platform *plat,
                       const SDL_Rect *viewport) {
-    if (!v.ready || !world || !world->loaded || !plat) return;
     memset(&s_counts, 0, sizeof(s_counts));
+    if (!v.ready || !world || !world->loaded || !plat) return;
     double t0 = (double)SDL_GetPerformanceCounter();
     if (!v3_built_for(world)) {
         free_terrain();
@@ -1744,12 +1864,17 @@ static void v3_render(const GameWorld *world, TAK_Platform *plat,
     Camera3D_Eye(&v.cam, eye);
     Camera3D_FrustumPlanes(vp, planes);
     refresh_fog(world);
+    set_mist(world);
 
     const float sky[3] = { 0.55f, 0.68f, 0.86f };
+    GL3D_SetVisualOptions(Settings_GetInt(TAK_SETTING_SHADING, 1),
+                          Settings_GetInt(TAK_SETTING_AA, 0),
+                          Settings_GetInt(TAK_SETTING_VOLUME, 1));
     GL3D_BeginFrame(plat->renderer, plat->window_w, plat->window_h, &v.viewport, sky);
     GL3D_SetCamera(vp, eye, v.light);
     GL3D_SetFog(v.fog_tex, v.map_w, v.map_h);
-    GL3D_SetTime((float)SDL_GetTicks() / 1000.0f);
+    /* Freeze wind and emission with the battle, including paused replays. */
+    GL3D_SetTime((float)Units_SimTick() / 60.0f);
     for (int i = 0; i < v.seg_count; i++) {
         const TerrainSeg *s = &v.segs[i];
         if (s->mesh >= v.mesh_count || !v.meshes[s->mesh]) continue;
@@ -1758,19 +1883,25 @@ static void v3_render(const GameWorld *world, TAK_Platform *plat,
         GL3D_DrawTerrain(v.meshes[s->mesh], tex, s->first_index, s->index_count);
     }
     draw_map_edge(world);
-    draw_ground_pieces(world, planes);
+    prepare_units(world, planes);
+    draw_unit_pass(&scene.pads, 1);
     draw_features(world, planes);
+    draw_contacts(world);
     draw_selection_rings(world);
     draw_cloak_rings(world);
-    draw_units(world, planes, 0);
+    GL3D_BeginModelPass();
+    draw_unit_pass(&scene.solid, 0);
+    GL3D_EndModelPass();
     draw_build_ghost(world);
     draw_effects(world, planes);
     draw_wakes(world, planes);
     draw_beams(world);
     draw_water(world);
     draw_jam_haze(world, planes);
-    draw_units(world, planes, 1);
+    draw_unit_pass(&scene.ghosts, 0);
     GL3D_EndFrame();
+    draw_damage_bars(world, plat->renderer, vp);
+    s_counts.completed = 1;
 
     double freq = (double)SDL_GetPerformanceFrequency();
     double now = (double)SDL_GetPerformanceCounter();

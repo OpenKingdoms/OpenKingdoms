@@ -132,6 +132,11 @@ function judge(name, lines) {
   const done = fields(lines.find(l => / done /.test(l)) || '');
   const full = ticksOverride <= 0 || ticksOverride >= LENGTH[probeName(name)];
   if (!windows.length) { check('window lines', false, 0, '>= 1'); return rows; }
+  if (name.trim().split(/\s+/).includes('--view3d')) {
+    const views = num(done, 'views');
+    const drawn = num(done, 'views3d');
+    check('3D battle frames', views > 0 && drawn === views, drawn, views + ' (all)');
+  }
   const frames = num(done, 'frames');
   check('frame p95 ms', num(done, 'p95') <= LIMIT.p95, done.p95, '<= ' + LIMIT.p95);
   check('frame p99 ms', num(done, 'p99') <= LIMIT.p99, done.p99, '<= ' + LIMIT.p99);

@@ -226,10 +226,10 @@ void Cursor_Shutdown(void) {
     s_initialized = 0;
 }
 
-void Cursor_SetType(CursorType type) {
-    if (!s_initialized) return;
-    if (type < 0 || type >= CURSOR_COUNT) return;
-    if (s_cursors[type].frame_count == 0) return;
+int Cursor_TrySetType(CursorType type) {
+    if (!s_initialized) return 0;
+    if (type < 0 || type >= CURSOR_COUNT) return 0;
+    if (s_cursors[type].frame_count == 0) return 0;
 
     if (type != s_active_type) {
         s_active_type  = type;
@@ -237,7 +237,10 @@ void Cursor_SetType(CursorType type) {
         s_anim_timer   = CURSOR_ANIM_RATE;
         SDL_SetCursor(s_cursors[type].frames[0]);
     }
+    return 1;
 }
+
+void Cursor_SetType(CursorType type) { (void)Cursor_TrySetType(type); }
 
 CursorType Cursor_GetType(void) {
     return s_active_type;
