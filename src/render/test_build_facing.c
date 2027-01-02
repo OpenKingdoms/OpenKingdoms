@@ -1347,7 +1347,6 @@ TEST(tall_scenery_covers_a_short_body_it_overlaps) {
     int top = 0;
     while (top < 400 && !bf_pixel(surf, 330, top)) top++;
     const uint32_t body = bf_pixel(surf, 320, top + 28);
-    printf("(top %d: body %06x) ", top, body);
     /* The world goes first: its teardown frees textures made on r. */
     VFS_Shutdown();
     bf_end();
