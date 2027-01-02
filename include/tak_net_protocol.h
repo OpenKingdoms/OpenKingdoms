@@ -278,8 +278,10 @@
  * through it by the cells.
  * 121: a mission list's `ma X Z` is an attack move to the square.
  * 122: an earthquake's landing harms nothing and it goes off every
- * shakeduration after. */
-#define TAK_ENGINE_BUILD_ID           122
+ * shakeduration after.
+ * 123: a scripted map's useonlyunits roster holds in a match that plays
+ * its script. */
+#define TAK_ENGINE_BUILD_ID           123
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
