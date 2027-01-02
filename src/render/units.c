@@ -3104,22 +3104,22 @@ static void quake_begins(int from) {
 static void projectile_impact_fx(const Projectile *p, const Unit *victim) {
     if (g_shot_tally.on && p->shooter == g_shot_tally.shooter)
         g_shot_tally.landed = 1;
-    projectile_note_blast(p, victim);
     const int slot = slot_of_projectile(p);
     const UnitDef *sd = slot >= 0 && slot < TAK_MAX_PROJECTILES
                       ? Units_GetDef(g_proj_def[slot]) : NULL;
     const int ws = sd ? g_proj_wslot[slot] : -1;
     const UnitWeapon *wp = ws >= 0 && ws < sd->num_weapons ? &sd->weapons[ws] : NULL;
     /* A ring spell lays its rings where it lands. An earthquake's landing
-     * is otherwise still: its blasts follow (quake_begins). */
+     * is otherwise still, its blasts follow (legacy:248408). */
     if (wp && wp->remote_kind == 1)
         spell_rings_at(wp, p->world_x, p->world_y);
     if (quake_landing(p)) {
-        quake_begins(slot);
-    } else {
-        play_projectile_hit_sound(p, victim);
-        projectile_impact_shake(p);
+        if (slot >= 0 && slot < TAK_MAX_PROJECTILES) quake_begins(slot);
+        return;
     }
+    projectile_note_blast(p, victim);
+    play_projectile_hit_sound(p, victim);
+    projectile_impact_shake(p);
     /* On open water it bursts with the weapon's waterexplosionclass, or
      * with nothing when that names none (legacy:244984-245012). */
     int expl = p->explosion_idx;
@@ -4438,13 +4438,12 @@ static void flame_front_step(Projectile *p, int idx) {
     if (ended) flame_stop_at(idx, p->world_x, p->world_y, p->height);
 }
 
-/* An earthquake's blasts (tak_quake.h). Its shake runs a frame past the
- * next blast, so the magnitudes stack as the original's overlapping
- * shakes do (R-007). */
+/* An earthquake's blasts (tak_quake.h), each shaking as long as the
+ * spacing, so the next piles onto it (ViewShake_Start). */
 static void quake_tick(Projectile *p) {
     const int step = Quake_Step(p, g_sim_tick);
     if (step == QUAKE_DONE) p->alive = 0;
-    else if (step == QUAKE_BLAST) ground_burst(p, p->wander_turn, p->wander_every + 2);
+    else if (step == QUAKE_BLAST) ground_burst(p, p->wander_turn, p->wander_every);
 }
 
 /* Per-tick: advance projectiles, hit-test against target, apply damage. */

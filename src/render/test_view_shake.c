@@ -69,6 +69,16 @@ static void test_shakes_pile_up_the_way_the_original_piles_them(void) {
     int frames = 0;
     while (ViewShake_Active() && frames < 1000) { ViewShake_Step(&dx, &dy); frames++; }
     EXPECT(frames == 60);
+    /* Run out but not yet stepped past, it still piles up (legacy:120573-120591). */
+    ViewShake_Start(10, 20);
+    frames = 0;
+    while (ViewShake_Active() && frames < 1000) { ViewShake_Step(&dx, &dy); frames++; }
+    EXPECT(frames == 40);
+    ViewShake_Step(&dx, &dy);
+    ViewShake_Start(10, 20);
+    frames = 0;
+    while (ViewShake_Active() && frames < 1000) { ViewShake_Step(&dx, &dy); frames++; }
+    EXPECT(frames == 20);
 }
 
 /* The same shake is the same steps, and it draws from no generator but

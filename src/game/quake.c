@@ -22,7 +22,8 @@ void Quake_Arm(Projectile *p, const UnitWeapon *wp) {
     if (!p || every <= 0) return;
     p->blast_flags |= UNIT_BLAST_QUAKE_SHOT;
     p->wander_every = every;
-    const int32_t lasts = wp->buildup_ticks + wp->decay_ticks;
+    /* Whole frames of each, as the period. */
+    const int32_t lasts = (wp->buildup_ticks & ~1) + (wp->decay_ticks & ~1);
     /* Held under the 16 bit tick count it is measured by. */
     p->wander_left = lasts > 0xFFFF ? 0xFFFF : lasts;
     p->wander_turn = wp->shake_magnitude;

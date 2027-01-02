@@ -765,9 +765,9 @@ Ghost of Garacaius's (1 s, 1.5 s and 1.5 s) twice and the Gold Dragon's
 - From the data: no Earthquake names an `explosionclass` or a
   `lightmap`, so nothing but the rings is drawn. The Ghost of
   Garacaius's names `crestormhit4`, which no shipped wav has.
-- Fitted: each blast's shake runs one original frame past the next
-  blast, the engine's fit to the overlap, so the shakes stack (R-007).
-  The rule lives in src/game/quake.c.
+- Each blast shakes for the spacing, and the next piles onto it, since
+  the original clears a shake only on the step after it ran out
+  (legacy:120573-120591). The rule lives in src/game/quake.c.
 
 With the shot pool full there is no copy and no blast. The shot in
 flight and the copy keep their spacing, length and shake in fields the

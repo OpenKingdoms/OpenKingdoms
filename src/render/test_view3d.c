@@ -1458,7 +1458,10 @@ static int is_diesel(const UnitWeapon *w) {
 static int is_bluefire(const UnitWeapon *w) {
     return w->los_kind == 2 && tak_stricmp(w->subtype, "bluefire") == 0;
 }
-static int is_rings(const UnitWeapon *w) { return w->remote_kind == 1; }
+/* A ring spell whose own shot goes unseen, one that names no shotart. */
+static int is_rings(const UnitWeapon *w) {
+    return w->remote_kind == 1 && w->art_kind != UNIT_WEAPON_ART_SPRITE;
+}
 static int is_rain(const UnitWeapon *w)  { return w->remote_kind == 2; }
 
 /* Spawns a def beside the monarch for the local player. */
@@ -1628,11 +1631,15 @@ TEST(an_earthquake_goes_off_every_shake_while_it_lasts) {
     const int want = (lasts - 1) / every;
     /* The Acolyte's: 1 s apart over 3 s and 3 s. */
     ASSERT_EQ_INT(5, want);
-    int hurts = 0, apart = 0, last = -1, calm = 0;
+    int hurts = 0, apart = 0, last = -1, calm = 0, was_on = 1;
     int32_t hp = v->health;
     for (int t = 1; t <= lasts + 2; t++) {
         InGame_DebugRunSimTicks(1);
-        if (t >= every && t < want * every && !ViewShake_Active()) calm++;
+        /* A shake runs out on the tick before the next blast piles onto it,
+         * so two ticks running without one is calm. */
+        const int on = ViewShake_Active();
+        if (t > every && t < want * every && !on && !was_on) calm++;
+        was_on = on;
         if (t == every + every / 2) {
             snap[1] = Save_WriteMemory(&snap_len[1], err, sizeof err);
             before[1] = hurts;
