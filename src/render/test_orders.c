@@ -4036,6 +4036,20 @@ TEST(a_mission_list_holds_its_attack_and_lets_a_guard_go) {
     ASSERT_EQ_INT(UNIT_CMD_MOVE, oq_unit(skiff)->cmd_kind);
     ASSERT_EQ_INT(0, MissionOrders_Running(skiff));
 
+    /* An attack on a named unit is a plain attack in the original: it takes
+     * the player's order, which ends the list. */
+    int gun = Units_Spawn(OQ_BOW, 1, 0, OQ_CX, OQ_CY + 96);
+    ASSERT(gun >= 0);
+    MissionOrders_NameUnit("FOEONE", foe);
+    ASSERT_EQ_INT(2, MissionOrders_Give(gun, "s, a FOEONE"));
+    MissionScript_Tick();
+    ASSERT_EQ_INT(foe, oq_unit(gun)->target);
+    ASSERT_EQ_INT(0, MissionOrders_Locked(gun));
+    ASSERT_EQ_INT(1, oq_command(TAK_CMD_MOVE, gun, OQ_CX, OQ_CY + 300, -1, -1, 0));
+    MissionScript_Tick();
+    ASSERT_EQ_INT(UNIT_CMD_MOVE, oq_unit(gun)->cmd_kind);
+    ASSERT_EQ_INT(0, MissionOrders_Running(gun));
+
     /* With none of the type left the list is done and the ship is the
      * player's. */
     oq_kill(foe);

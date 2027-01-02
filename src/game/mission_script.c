@@ -626,6 +626,14 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
         int t = ms_ident_unit(s->ref);
         if (t < 0) return 1;
         if (p->started && ms_on_list_attack(u, -1, t)) return 0;
+        /* A plain attack in the original: a player's order replaces the list's
+         * queue, so it ends the list. A fight the unit took up itself does not. */
+        if (p->started && !ms_idle(u) &&
+            !(u->cmd_kind == UNIT_CMD_ATTACK && u->attack_explicit != UNIT_ATTACK_ORDER)) {
+            ms_let_go(handle);
+            ms_program_free(p);
+            return 0;
+        }
         if (!Units_OrderAttackHeld(handle, t)) return 1;
         p->started = 1;
         return 0;
