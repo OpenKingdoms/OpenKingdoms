@@ -1478,29 +1478,19 @@ pull request, not here.
 
 ## D-024: Relaxed Friendly Fire, an enhancement
 
-- Change: with `battlefield.friends_spared` on, shown as Relaxed Friendly
-  Fire, a unit of the shooter's own or an ally's takes nothing from a
-  shot with no areaofeffect that stops on it, however the shot was aimed,
-  a mind control, stone or ice roll included. A shot with any
-  areaofeffect follows the blast's rule, whether it deals a whole hit
-  under 17 or a blast: aimed at a unit, it spares them, and fired at a
-  point on the ground, it spares only the firing unit under both rules,
-  an ally that stopped it included. A death weapon's blast spares nobody.
-  Off in Classic, on in the Enhanced preset.
-- Why: the original damages what stops a shot, ally or not, and its
-  blast spares only the firing unit, however the shot was aimed. Off,
-  the engine plays that. On, archers do not wound an ally's front line
-  and a mage's blast aimed at a foe does not burn its own swordsmen. A
-  shot is stopped by a unit, building or wall of any player but the
-  shooter's under both rules.
+- Change: with `battlefield.friends_spared` on, a shot aimed at a unit
+  spares the shooter's own and allied units in its blast, and a friend
+  that stops a shot with no areaofeffect takes nothing however it was
+  aimed. A shot at the ground still hurts friends in its blast. Off in
+  Classic, on in Enhanced.
+- Why: the original's blast spares only the firing unit however the shot
+  was aimed, and what stops a shot takes it, ally or not. On, archers do
+  not wound an ally's front line and a mage's blast at a foe does not
+  burn its own swordsmen.
 - Citation: the cell test's owner check (legacy:245419), the struck
   unit's hit (legacy:245029-245031), the area pass (legacy:245150), the
-  mind control hit (legacy:247769), the stone and ice hits
-  (legacy:247865-247896, legacy:247964-247996).
-  docs/notes/2026-09-04-combat-mechanics.md. `friends_spared_on` in
-  `src/render/units.c` is the only reader of the flag. The cases in
-  `src/render/test_line_of_fire.c` that turn it on, and the sim probe's
-  pinned pass with it on. The manual is silent.
+  mind control, stone and ice hits (legacy:247769, legacy:247865-247896,
+  legacy:247964-247996). The manual is silent.
 
 ## D-025: A unit lets go of a target its shots cannot reach
 

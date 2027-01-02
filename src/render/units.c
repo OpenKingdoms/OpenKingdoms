@@ -2696,8 +2696,8 @@ static void play_projectile_hit_sound(const Projectile *p, const Unit *victim) {
 }
 
 /* Alarm cues for the local player (legacy:15223-15234). A commander
- * of the viewer hit by a unit, its own side's too, raises AlarmMon, at most
- * once in fifteen seconds, on screen or off (legacy:221328-221340). Any other
+ * of the viewer hit by a unit raises AlarmMon, at most once in fifteen
+ * seconds, on screen or off (legacy:221328-221340). Any other
  * unit raises the underattack_sound of its own side's sidedata while it
  * is off screen, at most once in that side's underattack_delay seconds
  * (legacy:221298-221325). Both timers run on the clock, as the
@@ -2706,11 +2706,19 @@ static uint64_t g_alarm_next_ms;
 static uint64_t g_alarm_mon_next_ms;
 
 static int unit_on_screen(const GameWorld *w, const Unit *u);
-static void unit_alarm_on_damage(const Unit *victim, int shooter_handle);
+static void unit_alarm_on_damage(const Unit *victim, int shooter_handle, int typed);
 
-static void unit_alarm_on_damage_impl(const Unit *victim, int shooter_handle) {
+/* A damagetype of fire, explosion or paralyzer, which the original files
+ * apart from a plain hit (legacy:250385-250404). */
+static int weapon_damage_typed(const UnitWeapon *wp);
+static int shot_damage_typed(const Projectile *p);
+
+static void unit_alarm_on_damage_impl(const Unit *victim, int shooter_handle, int typed) {
     if (!victim || (int)victim->player_id != Units_LocalPlayer()) return;
     if (shooter_handle < 0 || shooter_handle >= g_unit_count) return;
+    /* The unit's own side's hit sounds nothing unless it is a plain one
+     * (legacy:15223-15226). */
+    if (typed && g_units[shooter_handle].player_id == victim->player_id) return;
     const UnitDef *d = Units_GetDef(victim->def_idx);
     const uint64_t now = SDL_GetTicks64();
     if (d && d->commander) {
@@ -2964,7 +2972,7 @@ static void apply_projectile_area_damage(const Projectile *p) {
             continue;
         }
         unit_take_hit(victim, p->shooter, (int)p->player_id, damage);
-        unit_alarm_on_damage(victim, p->shooter);
+        unit_alarm_on_damage(victim, p->shooter, shot_damage_typed(p));
         if (victim->health <= 0) {
             credit_kill(p->shooter, (int)p->player_id, victim);
             apply_killed(victim, ui);
@@ -3182,7 +3190,7 @@ static void projectile_detonate_at(Projectile *p, int idx) {
         Unit *v = &g_units[struck];
         unit_take_hit(v, p->shooter, (int)p->player_id,
                       projectile_base_damage_for_unit(p, v));
-        unit_alarm_on_damage(v, p->shooter);
+        unit_alarm_on_damage(v, p->shooter, shot_damage_typed(p));
         if (v->health <= 0) {
             credit_kill(p->shooter, (int)p->player_id, v);
             apply_killed(v, struck);
@@ -3518,7 +3526,7 @@ static void shot_strike_unit(Projectile *p, int idx, int vi) {
     }
     unit_take_hit(v, p->shooter, (int)p->player_id,
                   projectile_base_damage_for_unit(p, v));
-    unit_alarm_on_damage(v, p->shooter);
+    unit_alarm_on_damage(v, p->shooter, shot_damage_typed(p));
     if (v->health <= 0) {
         credit_kill(p->shooter, (int)p->player_id, v);
         apply_killed(v, vi);
@@ -4586,7 +4594,7 @@ static void tick_projectiles(void) {
                     }
                     unit_take_hit(t, p->shooter, (int)p->player_id,
                                   projectile_base_damage_for_unit(p, t));
-                    unit_alarm_on_damage(t, p->shooter);
+                    unit_alarm_on_damage(t, p->shooter, shot_damage_typed(p));
                     if (t->health <= 0) {
                         credit_kill(p->shooter, (int)p->player_id, t);
                         apply_killed(t, p->target);
@@ -4679,8 +4687,25 @@ int   Units_GetShadowsOn(void)           { return g_shadows_on; }
 static int g_selection[UNITS_SELECTION_MAX];
 static int g_selection_count = 0;
 
-static void unit_alarm_on_damage(const Unit *victim, int shooter_handle) {
-    unit_alarm_on_damage_impl(victim, shooter_handle);
+static void unit_alarm_on_damage(const Unit *victim, int shooter_handle, int typed) {
+    unit_alarm_on_damage_impl(victim, shooter_handle, typed);
+}
+
+static int stricmp_bounded(const char *a, const char *b);
+
+static int weapon_damage_typed(const UnitWeapon *wp) {
+    return wp && (stricmp_bounded(wp->damage_type, "fire") == 0 ||
+                  stricmp_bounded(wp->damage_type, "explosion") == 0 ||
+                  stricmp_bounded(wp->damage_type, "paralyzer") == 0);
+}
+
+static const UnitWeapon *shot_weapon(int idx);
+
+/* A shot's damagetype, by its weapon. A shot from a save is plain. */
+static int shot_damage_typed(const Projectile *p) {
+    const int slot = slot_of_projectile(p);
+    return (p->blast_flags & UNIT_BLAST_PARALYZER) ||
+           (slot >= 0 && slot < g_projectile_count && weapon_damage_typed(shot_weapon(slot)));
 }
 
 /* A unit's mission: the key the original shows it by, from
@@ -12450,7 +12475,7 @@ static void unit_paralyze(Unit *victim, int shooter, int shooter_player,
     int32_t frames = unit_scaled_damage(shooter, victim, damage);
     if (frames > 0)
         shot_tally_harm(shooter, victim->player_id == shooter_player, frames);
-    unit_alarm_on_damage(victim, shooter);
+    unit_alarm_on_damage(victim, shooter, 1);
     unit_on_damaged(victim, shooter);
     const UnitDef *vd = Units_GetDef(victim->def_idx);
     if (frames <= 0 || (vd && vd->immune_to_paralyzer)) return;
@@ -16121,7 +16146,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             return;
         }
         unit_take_hit(t, shooter_idx, (int)g_units[shooter_idx].player_id, damage);
-        unit_alarm_on_damage(t, shooter_idx);
+        unit_alarm_on_damage(t, shooter_idx, weapon_damage_typed(wp));
         if (t->health <= 0) {
             credit_kill(shooter_idx, (int)g_units[shooter_idx].player_id, t);
             apply_killed(t, target_handle);
@@ -16190,7 +16215,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
                 return;
             }
             unit_take_hit(v, shooter_idx, (int)g_units[shooter_idx].player_id, dmg);
-            unit_alarm_on_damage(v, shooter_idx);
+            unit_alarm_on_damage(v, shooter_idx, weapon_damage_typed(wp));
             if (v->health <= 0) {
                 credit_kill(shooter_idx, (int)g_units[shooter_idx].player_id, v);
                 apply_killed(v, vi);
@@ -16268,7 +16293,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
         } else {
             unit_take_hit(t, shooter_idx, (int)g_units[shooter_idx].player_id,
                           projectile_base_damage_for_unit(b, t));
-            unit_alarm_on_damage(t, shooter_idx);
+            unit_alarm_on_damage(t, shooter_idx, weapon_damage_typed(wp));
             if (t->health <= 0) {
                 credit_kill(shooter_idx, (int)g_units[shooter_idx].player_id, t);
                 apply_killed(t, target_handle);
