@@ -27,6 +27,7 @@
 #include "tak_gibs.h"
 #include "tak_hit_lean.h"
 #include "tak_rules.h"
+#include "tak_quake.h"
 #include "tak_unit.h"
 #include "tak_sides.h"
 #include "tak_sim_rand.h"
@@ -97,8 +98,9 @@ static Projectile g_projectiles[TAK_MAX_PROJECTILES];
  * not in it: see projectile_impact_shake(). */
 static int16_t g_proj_shake_mag[TAK_MAX_PROJECTILES];
 static float   g_proj_shake_sec[TAK_MAX_PROJECTILES];
-/* The unit def and weapon slot each shot left, for the blast hook. Beside
- * the store like the shake, so neither saved nor hashed. */
+/* The unit def and weapon slot each shot left, for the blast hook and
+ * drawing only. Beside the store like the shake, so neither saved nor
+ * hashed: an earthquake keeps what it goes by in the shot itself. */
 static int16_t g_proj_def[TAK_MAX_PROJECTILES];
 static int8_t  g_proj_wslot[TAK_MAX_PROJECTILES];
 /* How far a turning flyer's course may lead its facing toward its point:
@@ -1639,6 +1641,8 @@ static void bolts_tick(void) {
 }
 static void spell_effects_at(const UnitWeapon *wp, int shot, int32_t x, int32_t y,
                              uint32_t seed);
+static void spell_rings_at(const UnitWeapon *wp, int32_t x, int32_t y);
+static int proj_clone(int from);
 
 /* One picture of an explosion class where it stands, played once by its
  * sheet's holds. */
@@ -2098,6 +2102,7 @@ static int spawn_projectile(int32_t x, int32_t y,
     if (source_weapon && source_weapon->fire_starter) p->blast_flags |= UNIT_BLAST_FIRE_STARTER;
     if (source_weapon && source_weapon->paralyzer) p->blast_flags |= UNIT_BLAST_PARALYZER;
     p->death_cause = source_weapon ? source_weapon->death_cause : UNIT_DEATH_CAUSE_NONE;
+    Quake_Arm(p, source_weapon);
     int meets = (p->path_flags & UNIT_PROJ_PATH_TESTED) != 0;
     /* Only a Guided weapon's file gives one (parse_fbi). */
     if (source_weapon) p->turn_rate = source_weapon->turn_rate;
@@ -3000,10 +3005,16 @@ static int blast_unit_distance(const Unit *v, int32_t x, int32_t y, float h) {
     return (int)unit_isqrt64(sum);
 }
 
+/* An earthquake's shot landing, which lays the rings and harms nothing:
+ * the blasts that follow do, as in the original. */
+static int quake_landing(const Projectile *p) {
+    return (p->blast_flags & UNIT_BLAST_QUAKE_SHOT) != 0;
+}
+
 /* The units in a blast: every one whose box is within half the
  * areaofeffect takes its falloff share (legacy:245089-245233). */
 static void apply_projectile_area_damage(const Projectile *p) {
-    if (!p) return;
+    if (!p || quake_landing(p)) return;
     int aoe = p->area_of_effect;
     if ((aoe >> 1) <= 0) return;
     /* A capture adds a unit. The splash reaches only those here now. */
@@ -3048,6 +3059,7 @@ static void apply_projectile_area_damage(const Projectile *p) {
  * unitsonly or the shot struck a unit with an areaofeffect under 17
  * (legacy:245029-245036, 245240-245302). */
 static void blast_scenery(const Projectile *p, int struck) {
+    if (quake_landing(p)) return;
     const GameWorld *bw = World_Get();
     /* The sweeping spells reach scenery under the remastered rules (D-036). */
     if ((p->blast_flags & UNIT_BLAST_UNITS_ONLY) &&
@@ -3082,15 +3094,19 @@ static int64_t point_segment_dist2_i32(int32_t px, int32_t py,
  * projectile rather than in it, because it is what the player sees and
  * has no place in a save or the hash. A shot in the air across a load
  * lands without its shake. */
-static void blast_shake_at(int32_t x, int32_t y, int mag, float sec) {
-    if (mag <= 0 || sec <= 0.0f) return;
+static void blast_shake_ticks(int32_t x, int32_t y, int mag, int ticks) {
+    if (mag <= 0 || ticks <= 0) return;
     const GameWorld *w = World_Get();
     if (w) {
         int on_screen = x >= w->cam_x && x < w->cam_x + w->viewport_w &&
                         y >= w->cam_y && y < w->cam_y + w->viewport_h;
         if (!on_screen) mag /= 2;
     }
-    ViewShake_Start(mag, (int)(sec * 60.0f));
+    ViewShake_Start(mag, ticks);
+}
+
+static void blast_shake_at(int32_t x, int32_t y, int mag, float sec) {
+    blast_shake_ticks(x, y, mag, (int)(sec * 60.0f));
 }
 
 static void projectile_impact_shake(const Projectile *p) {
@@ -3162,12 +3178,36 @@ static void projectile_note_blast(const Projectile *p, const Unit *victim) {
 
 void Units_SetBlastHook(UnitsBlastHook hook) { g_blast_hook = hook; }
 
+/* An earthquake's shot has landed: a copy stays there unseen and goes
+ * off every shakeduration from this tick on (quake_tick). With the pool
+ * full there is none. */
+static void quake_begins(int from) {
+    const int s = proj_clone(from);
+    if (s < 0) return;
+    Quake_Land(&g_projectiles[s], g_sim_tick);
+    g_proj_shake_mag[from] = g_proj_shake_mag[s] = 0;
+    g_proj_shake_sec[from] = g_proj_shake_sec[s] = 0.0f;
+}
+
 /* Impact: play the hit sound for the unit struck (NULL for ground)
  * and the weapon's explosionclass sprite where legacy spawns it
  * (legacy:245025). */
 static void projectile_impact_fx(const Projectile *p, const Unit *victim) {
     if (g_shot_tally.on && p->shooter == g_shot_tally.shooter)
         g_shot_tally.landed = 1;
+    const int slot = slot_of_projectile(p);
+    const UnitDef *sd = slot >= 0 && slot < TAK_MAX_PROJECTILES
+                      ? Units_GetDef(g_proj_def[slot]) : NULL;
+    const int ws = sd ? g_proj_wslot[slot] : -1;
+    const UnitWeapon *wp = ws >= 0 && ws < sd->num_weapons ? &sd->weapons[ws] : NULL;
+    /* A ring spell lays its rings where it lands. An earthquake's landing
+     * is otherwise still, its blasts follow (legacy:248408). */
+    if (wp && wp->remote_kind == 1)
+        spell_rings_at(wp, p->world_x, p->world_y);
+    if (quake_landing(p)) {
+        if (slot >= 0 && slot < TAK_MAX_PROJECTILES) quake_begins(slot);
+        return;
+    }
     projectile_note_blast(p, victim);
     play_projectile_hit_sound(p, victim);
     projectile_impact_shake(p);
@@ -3175,11 +3215,6 @@ static void projectile_impact_fx(const Projectile *p, const Unit *victim) {
      * with nothing when that names none (legacy:244984-245012). */
     int expl = p->explosion_idx;
     const GameWorld *iw = World_Get();
-    const int slot = slot_of_projectile(p);
-    const UnitDef *sd = slot >= 0 && slot < TAK_MAX_PROJECTILES
-                      ? Units_GetDef(g_proj_def[slot]) : NULL;
-    const int ws = sd ? g_proj_wslot[slot] : -1;
-    const UnitWeapon *wp = ws >= 0 && ws < sd->num_weapons ? &sd->weapons[ws] : NULL;
     if (!victim && impact_in_water(iw, p->world_x, p->world_y))
         expl = wp ? wp->water_explosion_idx : -1;
     /* A storm's bursts are its drops', none without a drop. */
@@ -3237,7 +3272,7 @@ static void projectile_detonate_at(Projectile *p, int idx) {
         }
     }
     projectile_impact_fx(p, struck >= 0 ? &g_units[struck] : NULL);
-    if (p->area_of_effect >= BLAST_DIRECT_BELOW || struck < 0) {
+    if (p->area_of_effect >= BLAST_DIRECT_BELOW || struck < 0 || quake_landing(p)) {
         apply_projectile_area_damage(p);
     } else if (direct_hit_spares(p, &g_units[struck])) {
         /* A friend there takes nothing from no areaofeffect (D-024). */
@@ -4222,12 +4257,11 @@ static void wander_run(Projectile *p) {
     wander_turn(p);
 }
 
-/* On every frame of its run the shot bursts where it is, with no unit
- * struck and no explosion art: its hit sound, the splash and the
- * scenery, and the blast hook hears it (legacy:249158, the blast at
- * legacy:244963-245050). Where the map lets shots through the sea it
- * does nothing over the sea bed (legacy:244975-244984). */
-static void wander_burst(Projectile *p) {
+/* A burst where the shot is, with no unit struck and no explosion art:
+ * its hit sound, the shake, the splash and the scenery, and the blast hook
+ * hears it (the blast at legacy:244963-245050). Where the map lets shots
+ * through the sea it does nothing over the sea bed (legacy:244975-244984). */
+static void ground_burst(Projectile *p, int shake_mag, int shake_ticks) {
     GameWorld *gw = World_Get();
     int bed = 0;
     if (gw && gw->no_sea_level_trigger &&
@@ -4236,11 +4270,16 @@ static void wander_burst(Projectile *p) {
         return;
     projectile_note_blast(p, NULL);
     play_projectile_hit_sound(p, NULL);
-    int slot = slot_of_projectile(p);
-    blast_shake_at(p->world_x, p->world_y, g_proj_shake_mag[slot],
-                   g_proj_shake_sec[slot]);
+    blast_shake_ticks(p->world_x, p->world_y, shake_mag, shake_ticks);
     apply_projectile_area_damage(p);
     blast_scenery(p, -1);
+}
+
+/* On every frame of its run a wandering shot bursts where it is
+ * (legacy:249158). */
+static void wander_burst(Projectile *p) {
+    int slot = slot_of_projectile(p);
+    ground_burst(p, g_proj_shake_mag[slot], (int)(g_proj_shake_sec[slot] * 60.0f));
 }
 
 /* One of the original's frames of a wandering shot
@@ -4498,6 +4537,14 @@ static void flame_front_step(Projectile *p, int idx) {
     if (ended) flame_stop_at(idx, p->world_x, p->world_y, p->height);
 }
 
+/* An earthquake's blasts (tak_quake.h), each shaking as long as the
+ * spacing, so the next piles onto it (ViewShake_Start). */
+static void quake_tick(Projectile *p) {
+    const int step = Quake_Step(p, g_sim_tick);
+    if (step == QUAKE_DONE) p->alive = 0;
+    else if (step == QUAKE_BLAST) ground_burst(p, p->wander_turn, p->wander_every);
+}
+
 /* Per-tick: advance projectiles, hit-test against target, apply damage. */
 static void tick_projectiles(void) {
     bolts_tick();
@@ -4548,6 +4595,10 @@ static void tick_projectiles(void) {
         Projectile *p = &g_projectiles[i];
         if (!p->alive) continue;
         shot_tally_begin(p->shooter);
+        if (p->blast_flags & UNIT_BLAST_QUAKE) {
+            quake_tick(p);
+            continue;
+        }
         /* A wandering shot keeps the original's frames and its own end. */
         if (p->wander) {
             if ((g_sim_tick & 1u) == 0) wander_frame(p);
@@ -4641,7 +4692,7 @@ static void tick_projectiles(void) {
                                                       p->world_x, p->world_y);
                 if (d2 <= (int64_t)24*24) {
                     projectile_impact_fx(p, t);
-                    if (p->area_of_effect >= BLAST_DIRECT_BELOW) {
+                    if (p->area_of_effect >= BLAST_DIRECT_BELOW || quake_landing(p)) {
                         apply_projectile_area_damage(p);
                         blast_scenery(p, p->target);
                         p->alive = 0;
@@ -10285,6 +10336,13 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
                 if (w->radius_art[k][0])
                     w->radius_sprite[k] = (int16_t)proj_sprite_index(w->radius_art[k], w->radius_art[k]);
             }
+            /* A picture for the shot itself. Only the Acolyte's
+             * Earthquake names one, and no ring spell a weaponart. */
+            const char *shot_art = TDF_ReadString(tdf, "shotart", "");
+            if (shot_art[0] && w->art_kind == UNIT_WEAPON_ART_NONE) {
+                w->art_kind = UNIT_WEAPON_ART_SPRITE;
+                lowercase_into(w->art_name, sizeof(w->art_name), shot_art);
+            }
             w->ring_count          = TDF_ReadInt(tdf, "ringcount", 1);
             w->ring_delay_ticks    = (int32_t)(TDF_ReadFloat(tdf, "ringdelay", 0.45f) * 60.0f);
             w->ring_duration_ticks = (int32_t)(TDF_ReadFloat(tdf, "ringduration", 1.2f) * 60.0f);
@@ -11888,6 +11946,9 @@ Projectile *Units_LoadProjectiles(int count) {
 
 void Units_LoadFinish(void) {
     GameWorld *w = World_Get();
+    /* Whether a shot is seen is not saved: an earthquake stays unseen. */
+    for (int i = 0; i < g_projectile_count; i++)
+        if (g_projectiles[i].blast_flags & UNIT_BLAST_QUAKE) g_projectiles[i].hidden = 1;
     ugrid_rebuild();
     if (w) {
         /* The occupancy layer itself comes out of the file. Restamping
@@ -16960,34 +17021,42 @@ static void rain_puffs(const ProjectileEffect *drop, int32_t rise, int32_t vx, i
     }
 }
 
-/* A spell's picture where it lands: its radiusart rings, or a rain of its
- * weaponart over the blast's reach (D-054). The sim's shot flies unseen. */
+/* A ring spell's rings, from the moment its shot lands, out to the
+ * blast's reach, half the areaofeffect, as in the original. */
+static void spell_rings_at(const UnitWeapon *wp, int32_t x, int32_t y) {
+    const GameWorld *w = World_Get();
+    int32_t ground = w ? Terrain_SampleHeight(w, x, y) : 0;
+    int dur = wp->ring_duration_ticks > 0 ? wp->ring_duration_ticks : 1;
+    float step = (float)(wp->area_of_effect >> 1) / (float)dur;
+    for (int k = 0; k < wp->ring_count; k++) {
+        int sprite = wp->radius_sprite[k < 3 ? k : 2];
+        if (sprite < 0) sprite = wp->radius_sprite[0];
+        for (int i = 0; i < wp->sprite_count; i++) {
+            float a = 6.2831853f * (float)i / (float)wp->sprite_count;
+            ProjectileEffect *e = spawn_unit_fx_moving(sprite, x, y, ground, 0);
+            if (!e) return;
+            e->vx_fp = (int32_t)(tak_cosf(a) * step * 65536.0f);
+            e->vy_fp = (int32_t)(tak_sinf(a) * step * 65536.0f);
+            e->delay_ticks = (uint16_t)(k * wp->ring_delay_ticks);
+            e->life_ticks = (uint16_t)dur;
+            e->ticks_per_frame = 2;
+            e->loops = 1;
+        }
+    }
+}
+
+/* A storm's rain of its weaponart over the blast's reach (D-054). A ring
+ * spell's rings come where it lands (spell_rings_at). The shot flies unseen,
+ * unless it names a shotart, as the Acolyte's skims the ground. */
 static void spell_effects_at(const UnitWeapon *wp, int shot, int32_t x, int32_t y,
                              uint32_t seed) {
     if (!wp || !wp->remote_kind) return;
-    if (shot >= 0 && shot < g_projectile_count) g_projectiles[shot].hidden = 1;
+    if (shot >= 0 && shot < g_projectile_count &&
+        (wp->remote_kind == 2 || wp->art_kind != UNIT_WEAPON_ART_SPRITE))
+        g_projectiles[shot].hidden = 1;
+    if (wp->remote_kind == 1) return;
     const GameWorld *w = World_Get();
     int32_t ground = w ? Terrain_SampleHeight(w, x, y) : 0;
-    if (wp->remote_kind == 1) {
-        int dur = wp->ring_duration_ticks > 0 ? wp->ring_duration_ticks : 1;
-        for (int k = 0; k < wp->ring_count; k++) {
-            int sprite = wp->radius_sprite[k < 3 ? k : 2];
-            if (sprite < 0) sprite = wp->radius_sprite[0];
-            for (int i = 0; i < wp->sprite_count; i++) {
-                float a = 6.2831853f * (float)i / (float)wp->sprite_count;
-                ProjectileEffect *e = spawn_unit_fx_moving(sprite, x, y, ground, 0);
-                if (!e) return;
-                float step = (float)wp->area_of_effect / (float)dur;
-                e->vx_fp = (int32_t)(tak_cosf(a) * step * 65536.0f);
-                e->vy_fp = (int32_t)(tak_sinf(a) * step * 65536.0f);
-                e->delay_ticks = (uint16_t)(wp->buildup_ticks + k * wp->ring_delay_ticks);
-                e->life_ticks = (uint16_t)dur;
-                e->ticks_per_frame = 2;
-                e->loops = 1;
-            }
-        }
-        return;
-    }
     storm_blast_shots(wp, shot, x, y);
     if (wp->rain_sprite < 0) return;
     const int n = rain_drop_count(wp);

@@ -127,6 +127,7 @@ set(TAK_GAME_SOURCES
     game/features.c
     game/hit_lean.c
     game/wander.c
+    game/quake.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c
@@ -548,6 +549,7 @@ set(TAK_SCREEN_TEST_SOURCES
     game/features.c
     game/hit_lean.c
     game/wander.c
+    game/quake.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c
@@ -864,6 +866,7 @@ add_executable(test_unit_stall
     game/features.c
     game/hit_lean.c
     game/wander.c
+    game/quake.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c

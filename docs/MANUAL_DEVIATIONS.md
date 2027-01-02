@@ -924,16 +924,17 @@ pull request, not here.
   off again, where the original leaves it on, and the steps come from
   the shake's own generator rather than the C library's. A shot's shake
   is kept beside the projectile, out of the hash and the save, so a shot
-  in the air across a load lands without it.
+  in the air across a load lands without it, except an earthquake's.
 - Why: Our camera is in a save and is read between frames by the
   pointer, the minimap and the scroll, none of which should feel a
   shake, and its own generator keeps a shake from moving the
   simulation's numbers.
 - Citation: The manual does not describe the effect. The keys, the on
-  screen rule, the pile up and the shrinking box are the original's
+  screen rule, the pile up of two shakes adding, also onto one that ran
+  out on the step before, and the shrinking box are the original's
   (legacy:250066, legacy:244990-244999, legacy:120454-120470,
-  legacy:120568-120594). The Acolyte, the Dragon and the god of Aramon
-  author one.
+  legacy:120568-120594). The Acolyte, the Gold
+  Dragon and the gods of Aramon and the Creon author one.
 
 ## R-009: Build sparkles drawn added, fading at the end
 
