@@ -44,7 +44,7 @@ enum {
     MS_STEP_ATTACK_IDENT,   /* ref ident */
     MS_STEP_ATTACK_PLACE,   /* a, b squares */
     MS_STEP_BUILD,          /* ref unit type, a count, b, c squares */
-    MS_STEP_BOARD,          /* ref ident, kept for older saves */
+    MS_STEP_BOARD,          /* ref ident */
     MS_STEP_SELF_DESTRUCT = 11, /* saves keep the numbers, 10 was an `o` step */
     MS_STEP_UNLOAD,         /* a, b squares */
     MS_STEP_SKIP,           /* speed, unknown */
