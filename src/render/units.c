@@ -25,6 +25,7 @@
 
 #include "SDL.h"
 #include "tak_gibs.h"
+#include "tak_hit_lean.h"
 #include "tak_rules.h"
 #include "tak_unit.h"
 #include "tak_sides.h"
@@ -126,6 +127,11 @@ static int        g_projectile_count = 0;
  * Not a wall clock and not local view state: it advances once per
  * simulation tick and identically on every client. */
 static uint32_t g_sim_tick;
+/* Where each shot stood when it met its target this tick, its place at
+ * the hit in the original (legacy:245401-245410), before the engine moves
+ * it onto the body. Set and read within the tick: neither saved nor hashed. */
+static int32_t  g_proj_met[TAK_MAX_PROJECTILES][2];
+static uint32_t g_proj_met_tick[TAK_MAX_PROJECTILES];
 
 static const float TAK_PIXELS_PER_UNIT = 16.0f;
 
@@ -138,7 +144,9 @@ static const float TAK_PIXELS_PER_UNIT = 16.0f;
 static int16_t g_ugrid_head[UGRID_W * UGRID_W];
 static int16_t g_ugrid_next[TAK_MAX_UNITS];
 static int32_t unit_scaled_damage(int shooter, const Unit *victim, int32_t damage);
-static void unit_take_hit(Unit *victim, int shooter, int shooter_player, int32_t damage);
+static void unit_take_hit(Unit *victim, int shooter, int shooter_player, int32_t damage,
+                          int cls, int32_t from_x, int32_t from_y);
+static void shot_take_hit(Unit *victim, const Projectile *p, int32_t damage);
 static void unit_paralyze(Unit *victim, int shooter, int shooter_player, int32_t damage);
 
 /* Units that came to stand on the map since the grid was built, a
@@ -1953,6 +1961,7 @@ static uint8_t weapon_path_flags(const UnitWeapon *w) {
 
 /* Which of its def's weapons a shot left, for the blast hook. */
 static void proj_note_source(int slot, const Unit *shooter, const UnitWeapon *wp) {
+    g_proj_met_tick[slot] = 0;
     const UnitDef *d = shooter ? Units_GetDef(shooter->def_idx) : NULL;
     g_proj_def[slot] = (int16_t)(d ? shooter->def_idx : -1);
     g_proj_wslot[slot] = -1;
@@ -2980,7 +2989,7 @@ static void apply_projectile_area_damage(const Projectile *p) {
             unit_paralyze(victim, p->shooter, (int)p->player_id, damage);
             continue;
         }
-        unit_take_hit(victim, p->shooter, (int)p->player_id, damage);
+        shot_take_hit(victim, p, damage);
         unit_alarm_on_damage(victim, p->shooter, shot_damage_typed(p));
         if (victim->health <= 0) {
             credit_kill(p->shooter, (int)p->player_id, victim);
@@ -3197,8 +3206,7 @@ static void projectile_detonate_at(Projectile *p, int idx) {
                       projectile_base_damage_for_unit(p, v));
     } else {
         Unit *v = &g_units[struck];
-        unit_take_hit(v, p->shooter, (int)p->player_id,
-                      projectile_base_damage_for_unit(p, v));
+        shot_take_hit(v, p, projectile_base_damage_for_unit(p, v));
         unit_alarm_on_damage(v, p->shooter, shot_damage_typed(p));
         if (v->health <= 0) {
             credit_kill(p->shooter, (int)p->player_id, v);
@@ -3534,8 +3542,7 @@ static void shot_strike_unit(Projectile *p, int idx, int vi) {
                       projectile_base_damage_for_unit(p, v));
         return;
     }
-    unit_take_hit(v, p->shooter, (int)p->player_id,
-                  projectile_base_damage_for_unit(p, v));
+    shot_take_hit(v, p, projectile_base_damage_for_unit(p, v));
     unit_alarm_on_damage(v, p->shooter, shot_damage_typed(p));
     if (v->health <= 0) {
         credit_kill(p->shooter, (int)p->player_id, v);
@@ -3658,6 +3665,12 @@ static int shot_walk(const Projectile *p, int32_t x0, int32_t y0, float h0,
             float dh = ph < (float)t_lo ? (float)t_lo - ph
                      : ph > (float)t_hi ? ph - (float)t_hi : 0.0f;
             if (d2 <= (int64_t)24 * 24 && (float)d2 + dh * dh <= 24.0f * 24.0f) {
+                const int ms = slot_of_projectile(p);
+                if (ms >= 0 && ms < TAK_MAX_PROJECTILES) {
+                    g_proj_met[ms][0] = sx;
+                    g_proj_met[ms][1] = sy;
+                    g_proj_met_tick[ms] = g_sim_tick + 1u;
+                }
                 int32_t px = ax + (int32_t)floorf(ex * f + 0.5f);
                 int32_t py = ay + (int32_t)floorf(ey * f + 0.5f);
                 /* The cells on the way there, at most 8 px apart. */
@@ -4604,8 +4617,7 @@ static void tick_projectiles(void) {
                         p->alive = 0;
                         continue;
                     }
-                    unit_take_hit(t, p->shooter, (int)p->player_id,
-                                  projectile_base_damage_for_unit(p, t));
+                    shot_take_hit(t, p, projectile_base_damage_for_unit(p, t));
                     unit_alarm_on_damage(t, p->shooter, shot_damage_typed(p));
                     if (t->health <= 0) {
                         credit_kill(p->shooter, (int)p->player_id, t);
@@ -12453,9 +12465,21 @@ static int32_t unit_scaled_damage(int shooter, const Unit *victim, int32_t damag
     return hit;
 }
 
-/* A hit lands on `victim`. The battle record notes what it had left to
- * lose, which is all a hit can take off. */
-static void unit_take_hit(Unit *victim, int shooter, int shooter_player, int32_t damage) {
+/* HitByWeapon for a hit that leaves the unit standing (tak_hit_lean.h). */
+static void unit_hit_by_weapon(Unit *v, int cls, int32_t from_x, int32_t from_y,
+                               int32_t amount) {
+    if (!v->cob || v->alive != UNIT_ALIVE_ACTIVE || v->health <= 0 || !HitLean_Runs(cls))
+        return;
+    int32_t args[4] = { cls, 0, 0, amount };
+    HitLean_Turns(v->world_x, v->world_y, v->heading, from_x, from_y, &args[1]);
+    (void)unit_start_script(v, "HitByWeapon", args, 4);
+}
+
+/* A hit of class `cls` (UNIT_DEATH_CAUSE_*) from (from_x, from_y) lands
+ * on `victim`, or of no weapon when `cls` is below 0. The battle record
+ * notes what it had left to lose, which is all a hit can take off. */
+static void unit_take_hit(Unit *victim, int shooter, int shooter_player, int32_t damage,
+                          int cls, int32_t from_x, int32_t from_y) {
     int32_t hit = unit_scaled_damage(shooter, victim, damage);
     if (hit > 0)
         shot_tally_harm(shooter, victim->player_id == shooter_player, hit);
@@ -12463,6 +12487,22 @@ static void unit_take_hit(Unit *victim, int shooter, int shooter_player, int32_t
         BattleRecord_Hit(shooter_player, victim->player_id,
                          hit < victim->health ? hit : victim->health);
     victim->health -= hit;
+    if (cls >= 0) unit_hit_by_weapon(victim, cls, from_x, from_y, hit);
+}
+
+/* Where a shot's blow comes from: the shot's place as it hit, for the one
+ * it strikes and each its blast reaches (legacy:245338-245341). */
+static void shot_blow_from(const Projectile *p, int32_t *x, int32_t *y) {
+    const int s = slot_of_projectile(p);
+    const int met = s >= 0 && s < TAK_MAX_PROJECTILES && g_proj_met_tick[s] == g_sim_tick + 1u;
+    *x = met ? g_proj_met[s][0] : p->world_x;
+    *y = met ? g_proj_met[s][1] : p->world_y;
+}
+
+static void shot_take_hit(Unit *victim, const Projectile *p, int32_t damage) {
+    int32_t fx, fy;
+    shot_blow_from(p, &fx, &fy);
+    unit_take_hit(victim, p->shooter, (int)p->player_id, damage, p->death_cause, fx, fy);
 }
 
 /* The longest a paralyzer holds a unit, 1800 of the original's frames
@@ -16276,7 +16316,10 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
                           damage);
             return;
         }
-        unit_take_hit(t, shooter_idx, (int)g_units[shooter_idx].player_id, damage);
+        /* A blow lands at once here, so the striker stands in for the
+         * shot the original flies (ours). */
+        unit_take_hit(t, shooter_idx, (int)g_units[shooter_idx].player_id, damage,
+                      wp->death_cause, u->world_x, u->world_y);
         unit_alarm_on_damage(t, shooter_idx, weapon_damage_typed(wp));
         if (t->health <= 0) {
             credit_kill(shooter_idx, (int)g_units[shooter_idx].player_id, t);
@@ -16345,7 +16388,8 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
                               (int)g_units[shooter_idx].player_id, dmg);
                 return;
             }
-            unit_take_hit(v, shooter_idx, (int)g_units[shooter_idx].player_id, dmg);
+            unit_take_hit(v, shooter_idx, (int)g_units[shooter_idx].player_id, dmg,
+                          wp->death_cause, u->world_x, u->world_y);
             unit_alarm_on_damage(v, shooter_idx, weapon_damage_typed(wp));
             if (v->health <= 0) {
                 credit_kill(shooter_idx, (int)g_units[shooter_idx].player_id, v);
@@ -16422,8 +16466,10 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             unit_paralyze(t, shooter_idx, (int)g_units[shooter_idx].player_id,
                           projectile_base_damage_for_unit(b, t));
         } else {
+            int32_t fx, fy;
+            shot_blow_from(b, &fx, &fy);
             unit_take_hit(t, shooter_idx, (int)g_units[shooter_idx].player_id,
-                          projectile_base_damage_for_unit(b, t));
+                          projectile_base_damage_for_unit(b, t), wp->death_cause, fx, fy);
             unit_alarm_on_damage(t, shooter_idx, weapon_damage_typed(wp));
             if (t->health <= 0) {
                 credit_kill(shooter_idx, (int)g_units[shooter_idx].player_id, t);
@@ -26972,7 +27018,7 @@ void Units_ScorchAt(int32_t x, int32_t y, int reach, int damage) {
         Unit *v = &g_units[ui];
         if (v->alive != UNIT_ALIVE_ACTIVE || v->carried_by >= 0) continue;
         if (blast_unit_distance(v, x, y, h) >= reach) continue;
-        unit_take_hit(v, -1, 0, damage);
+        unit_take_hit(v, -1, 0, damage, -1, 0, 0);
         if (v->health <= 0) apply_killed(v, ui);
     }
 }
