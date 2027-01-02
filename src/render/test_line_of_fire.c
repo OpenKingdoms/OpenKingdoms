@@ -5626,6 +5626,55 @@ TEST(a_caster_pays_for_a_spell_as_it_leaves) {
     ASSERT(l10 > 4.99f && l10 < 5.01f);
 }
 
+/* A storm blasts its aim point 20 of the original's ticks after each
+ * drop, one every 30/particlespersecond whole ticks: Fire Storm's 5 a
+ * second over 3 s is 16 blasts 12 ticks apart, 8 a second over 2 s is 21
+ * 6 apart (legacy:248570-248578, legacy:248618-248651). A unit beyond
+ * the aim point's reach takes none, whatever drop falls near it. */
+TEST(a_storm_blasts_its_aim_point_after_each_drop) {
+    const int rate[2] = { 5, 8 }, ticks[2] = { 180, 120 };
+    const int want[2] = { 16, 21 }, apart[2] = { 12, 6 };
+    for (int k = 0; k < 2; k++) {
+        ASSERT_NOT_NULL(lf_world(0, 0));
+        UnitWeapon *wp = &lf_def(LF_SPELL)->weapons[0];
+        wp->remote_kind = 2;
+        wp->velocity_pps = 1500;
+        wp->damage = 300;
+        wp->area_of_effect = 200;
+        wp->edge_effectiveness = 1.0f;
+        wp->buildup_ticks = 6;
+        wp->rain_per_second = rate[k];
+        wp->rain_ticks = ticks[k];
+        lf_def(LF_TARGET)->max_health = 9000;
+        int c = lf_spawn(LF_SPELL, 1, LF_SX, LF_ROW);
+        int t = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW);
+        int far = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW + 150);
+        ASSERT(c >= 0 && t >= 0 && far >= 0);
+        lf_ticks(2);
+        ASSERT_EQ_INT(1, Units_DebugFireGround(c, 0, LF_SX + 300, LF_ROW));
+        int hp = lf_unit(t)->health, far_hp = lf_unit(far)->health;
+        int hits = 0, first = -1, last = -1, even = 1;
+        for (int i = 1; i <= 400; i++) {
+            Units_TickEngines();
+            int now = lf_unit(t)->health;
+            if (now == hp) continue;
+            if (hp - now != 300 || (last >= 0 && i - last != apart[k])) even = 0;
+            if (first < 0) first = i;
+            last = i;
+            hits++;
+            hp = now;
+        }
+        int far_now = lf_unit(far)->health;
+        lf_end();
+        printf("(%d blasts, ticks %d to %d) ", hits, first, last);
+        ASSERT_EQ_INT(want[k], hits);
+        ASSERT(even);
+        /* The original's 20 ticks and the tick it is seen, no buildup. */
+        ASSERT_EQ_INT(40 + 1, first);
+        ASSERT_EQ_INT(far_hp, far_now);
+    }
+}
+
 /* A blow the target steps out of before it lands strikes nothing, and
  * the swordsman swings again when it catches up rather than landing a
  * held blow on contact (legacy:246456-246468). */
@@ -6775,6 +6824,7 @@ int main(int argc, char **argv) {
     RUN(an_idle_swordsman_looks_as_far_as_its_weapon_reaches);
     RUN(a_drawn_arrow_is_lost_when_its_target_dies);
     RUN(a_caster_pays_for_a_spell_as_it_leaves);
+    RUN(a_storm_blasts_its_aim_point_after_each_drop);
     RUN(a_blow_the_target_steps_out_of_is_spent);
     RUN(a_wall_is_never_picked_but_falls_when_ordered);
     RUN(swordsman_strikes_an_enemy_standing_beside_it);
