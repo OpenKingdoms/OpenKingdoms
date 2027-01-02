@@ -248,8 +248,8 @@
  * 108: the map.whole_area enhancement opens the map's border. 109: a
  * mission is won when the second seat's count reaches nought, and lost
  * when the player has no finished unit left to select, walls not counted.
- * 121: a Standby_wander unit with no order walks about on its own. */
-#define TAK_ENGINE_BUILD_ID           121
+ * 115: a Standby_wander unit with no order walks about on its own. */
+#define TAK_ENGINE_BUILD_ID           115
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
