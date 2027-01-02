@@ -33,6 +33,7 @@
 #include "tak_fog.h"
 #include "tak_game_sound.h"
 #include "tak_memory.h"
+#include "tak_quake.h"
 #include "tak_view.h"
 #include "tak_view3d.h"
 #include "tak_view_shake.h"
@@ -1567,10 +1568,9 @@ TEST(a_ring_spell_lays_its_rings_from_the_data) {
     shutdown_all(&platform);
 }
 
-/* The Acolyte's Earthquake, the one ring spell that names a shotart. */
+/* The Acolyte's Earthquake, the one that names a shotart. */
 static int is_drawn_quake(const UnitWeapon *w) {
-    return w->remote_kind == 1 && w->shake_duration > 0.0f &&
-           w->art_kind == UNIT_WEAPON_ART_SPRITE;
+    return Quake_Period(w) > 0 && w->art_kind == UNIT_WEAPON_ART_SPRITE;
 }
 
 /* An earthquake's landing harms nothing. It goes off every shakeduration
@@ -1623,9 +1623,11 @@ TEST(an_earthquake_goes_off_every_shake_while_it_lasts) {
             es[i].vy_fp == 0 && es[i].vx_fp > 0 && es[i].delay_ticks == 0)
             east = (int)((long long)es[i].vx_fp * es[i].life_ticks / 65536);
     ASSERT(east >= (w->area_of_effect >> 1) - 1 && east <= (w->area_of_effect >> 1));
-    const int every = (int)(w->shake_duration * 60.0f + 0.5f);
+    const int every = Quake_Period(w);
     const int lasts = w->buildup_ticks + w->decay_ticks;
     const int want = (lasts - 1) / every;
+    /* The Acolyte's: 1 s apart over 3 s and 3 s. */
+    ASSERT_EQ_INT(5, want);
     int hurts = 0, apart = 0, last = -1, calm = 0;
     int32_t hp = v->health;
     for (int t = 1; t <= lasts + 2; t++) {

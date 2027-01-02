@@ -739,11 +739,14 @@ Control are all this one mechanism with their own art: `ring_fx_red`,
 `TsunamiExplode`. Seen in the original for the ring spells, the rings
 start as the shot lands and spread to half the `areaofeffect`.
 
-A ring spell that names `shakeduration` is an earthquake: the
+A Remote Effect of subtype `earthquake` is an earthquake
+(legacy:249847-249856): the
 Acolyte's, the Avatar of Anu's and the Gold Dragon's Earthquake, and
 the Ghost of Garacaius's Earthquakes. Its shot's landing lays the rings
 and does nothing else. A hidden copy of the shot stays there and goes
-off every `shakeduration` while `builduptime` and `decaytime` last.
+off every `shakeduration` while `builduptime` and `decaytime` last,
+each counted in whole original frames (legacy:248404-248418,
+legacy:248492-248503).
 Each blast deals the weapon's damage, units then scenery, plays its
 `soundhit` and shakes the view by `shakemagnitude`. The Acolyte's (1 s
 apart, 3 s and 3 s) goes off five times, the god of Aramon's and the
@@ -762,11 +765,9 @@ Ghost of Garacaius's (1 s, 1.5 s and 1.5 s) twice and the Gold Dragon's
 - From the data: no Earthquake names an `explosionclass` or a
   `lightmap`, so nothing but the rings is drawn. The Ghost of
   Garacaius's names `crestormhit4`, which no shipped wav has.
-- Fitted: the spacing rule is a reading of the keys that gives all
-  three seen counts. The Ghost of Garacaius's two blasts come from the
-  same reading, unseen. Each blast's shake runs one original frame past
-  the next blast, the engine's fit to the overlap, so the shakes stack
-  (R-007).
+- Fitted: each blast's shake runs one original frame past the next
+  blast, the engine's fit to the overlap, so the shakes stack (R-007).
+  The rule lives in src/game/quake.c.
 
 With the shot pool full there is no copy and no blast. The shot in
 flight and the copy keep their spacing, length and shake in fields the

@@ -122,6 +122,7 @@ set(TAK_GAME_SOURCES
     game/shot_path.c
     game/fog.c
     game/features.c
+    game/quake.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c
@@ -540,6 +541,7 @@ set(TAK_SCREEN_TEST_SOURCES
     game/shot_path.c
     game/fog.c
     game/features.c
+    game/quake.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c
@@ -851,6 +853,7 @@ add_executable(test_unit_stall
     game/shot_path.c
     game/fog.c
     game/features.c
+    game/quake.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c

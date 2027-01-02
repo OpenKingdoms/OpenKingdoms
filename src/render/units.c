@@ -25,6 +25,7 @@
 
 #include "SDL.h"
 #include "tak_rules.h"
+#include "tak_quake.h"
 #include "tak_unit.h"
 #include "tak_sides.h"
 #include "tak_sim_rand.h"
@@ -94,22 +95,6 @@ static Projectile g_projectiles[TAK_MAX_PROJECTILES];
  * not in it: see projectile_impact_shake(). */
 static int16_t g_proj_shake_mag[TAK_MAX_PROJECTILES];
 static float   g_proj_shake_sec[TAK_MAX_PROJECTILES];
-/* Each shot's sound source, so it plays one copy of a wav at a time
- * (TAK_Sound_PlayFrom). A unit's is its stable id with the top bit set.
- * Heard only: neither saved nor hashed. */
-#define SOUND_FROM_UNIT 0x80000000u
-static uint32_t g_proj_sound_src[TAK_MAX_PROJECTILES];
-static uint32_t g_shot_sound_serial;
-
-static uint32_t next_shot_sound_source(void) {
-    g_shot_sound_serial = (g_shot_sound_serial + 1u) & ~SOUND_FROM_UNIT;
-    if (!g_shot_sound_serial) g_shot_sound_serial = 1u;
-    return g_shot_sound_serial;
-}
-
-static uint32_t unit_sound_source(const Unit *u) {
-    return u ? SOUND_FROM_UNIT | (u->stable_id & ~SOUND_FROM_UNIT) : 0u;
-}
 /* The unit def and weapon slot each shot left, for the blast hook and
  * drawing only. Beside the store like the shake, so neither saved nor
  * hashed: an earthquake keeps what it goes by in the shot itself. */
@@ -867,13 +852,11 @@ int Units_CanCarry(int carrier, int rider) {
 
 /* The load and unload sounds: priority 4, heard only where the player
  * can see (legacy:14461, :14559). */
-static void play_transport_sound(const Unit *carrier, const char *wav,
-                                 int32_t x, int32_t y) {
+static void play_transport_sound(const char *wav, int32_t x, int32_t y) {
     const GameWorld *world = World_Get();
     if (!world) return;
     if (world->cfg.line_of_sight && !Fog_ShowsGround(world, x, y)) return;
-    GameSound_PlayWorldWav(unit_sound_source(carrier), wav, 4, x, y,
-                           world->cam_x, world->cam_y,
+    GameSound_PlayWorldWav(wav, 4, x, y, world->cam_x, world->cam_y,
                            world->viewport_w, world->viewport_h);
 }
 
@@ -1608,7 +1591,6 @@ static void spell_effects_at(const UnitWeapon *wp, int shot, int32_t x, int32_t 
                              uint32_t seed);
 static void spell_rings_at(const UnitWeapon *wp, int32_t x, int32_t y);
 static int proj_clone(int from);
-static int quake_every(const UnitWeapon *wp);
 
 /* One picture of an explosion class where it stands, played once by its
  * sheet's holds. */
@@ -1969,7 +1951,6 @@ static uint8_t weapon_path_flags(const UnitWeapon *w) {
 
 /* Which of its def's weapons a shot left, for the blast hook. */
 static void proj_note_source(int slot, const Unit *shooter, const UnitWeapon *wp) {
-    g_proj_sound_src[slot] = next_shot_sound_source();
     const UnitDef *d = shooter ? Units_GetDef(shooter->def_idx) : NULL;
     g_proj_def[slot] = (int16_t)(d ? shooter->def_idx : -1);
     g_proj_wslot[slot] = -1;
@@ -2065,16 +2046,7 @@ static int spawn_projectile(int32_t x, int32_t y,
     if (source_weapon && source_weapon->units_only) p->blast_flags |= UNIT_BLAST_UNITS_ONLY;
     if (source_weapon && source_weapon->fire_starter) p->blast_flags |= UNIT_BLAST_FIRE_STARTER;
     if (source_weapon && source_weapon->paralyzer) p->blast_flags |= UNIT_BLAST_PARALYZER;
-    /* An earthquake carries its spacing, length and shake in saved fields
-     * a shot that does not wander leaves unused (quake_tick). */
-    if (quake_every(source_weapon)) {
-        p->blast_flags |= UNIT_BLAST_QUAKE_SHOT;
-        p->wander_every = quake_every(source_weapon);
-        p->wander_left = source_weapon->buildup_ticks + source_weapon->decay_ticks;
-        /* Held under the 16 bit tick count quake_tick measures it by. */
-        if (p->wander_left > 0xFFFF) p->wander_left = 0xFFFF;
-        p->wander_turn = source_weapon->shake_magnitude;
-    }
+    Quake_Arm(p, source_weapon);
     int meets = (p->path_flags & UNIT_PROJ_PATH_TESTED) != 0;
     /* Only a Guided weapon's file gives one (parse_fbi). */
     if (source_weapon) p->turn_rate = source_weapon->turn_rate;
@@ -2701,16 +2673,15 @@ static int impact_in_water(const GameWorld *world, int32_t x, int32_t y) {
 /* Impact audio (legacy:245000-245014): soundhitclass picks a variant
  * by the material of the unit struck (its bodytype), or the first
  * material block for bare ground. A weapon without a class plays its
- * soundhit wav. Priority 4 either way. source as in GameSound_WeaponHit. */
-static void play_projectile_hit_sound(const Projectile *p, const Unit *victim,
-                                      uint32_t source) {
+ * soundhit wav. Priority 4 either way. */
+static void play_projectile_hit_sound(const Projectile *p, const Unit *victim) {
     const GameWorld *world = World_Get();
     if (!world || !p) return;
     if (!sound_pos_audible(world, p->world_x, p->world_y, (int32_t)floorf(p->height)))
         return;
     if (!victim && impact_in_water(world, p->world_x, p->world_y)) {
         if (p->water_sound[0]) {
-            GameSound_PlayWorldWav(source, p->water_sound, 4, p->world_x, p->world_y,
+            GameSound_PlayWorldWav(p->water_sound, 4, p->world_x, p->world_y,
                                    world->cam_x, world->cam_y,
                                    world->viewport_w, world->viewport_h);
         }
@@ -2718,12 +2689,12 @@ static void play_projectile_hit_sound(const Projectile *p, const Unit *victim,
     }
     if (p->hit_sound_class[0]) {
         const UnitDef *vd = victim ? Units_GetDef(victim->def_idx) : NULL;
-        GameSound_WeaponHit(source, p->hit_sound_class, vd ? vd->bodytype : NULL,
+        GameSound_WeaponHit(p->hit_sound_class, vd ? vd->bodytype : NULL,
                             p->world_x, p->world_y,
                             world->cam_x, world->cam_y,
                             world->viewport_w, world->viewport_h);
     } else if (p->hit_sound[0]) {
-        GameSound_PlayWorldWav(source, p->hit_sound, 4, p->world_x, p->world_y,
+        GameSound_PlayWorldWav(p->hit_sound, 4, p->world_x, p->world_y,
                                world->cam_x, world->cam_y,
                                world->viewport_w, world->viewport_h);
     }
@@ -2944,13 +2915,6 @@ static int blast_unit_distance(const Unit *v, int32_t x, int32_t y, float h) {
     return (int)unit_isqrt64(sum);
 }
 
-/* An earthquake is a ring spell that names a shake: its blasts come
- * this many ticks apart, 0 for any other weapon. */
-static int quake_every(const UnitWeapon *wp) {
-    return wp && wp->remote_kind == 1 && !wp->is_wandering && wp->shake_duration > 0.0f
-         ? (int)(wp->shake_duration * 60.0f + 0.5f) : 0;
-}
-
 /* An earthquake's shot landing, which lays the rings and harms nothing:
  * the blasts that follow do, as in the original. */
 static int quake_landing(const Projectile *p) {
@@ -3129,14 +3093,7 @@ void Units_SetBlastHook(UnitsBlastHook hook) { g_blast_hook = hook; }
 static void quake_begins(int from) {
     const int s = proj_clone(from);
     if (s < 0) return;
-    Projectile *q = &g_projectiles[s];
-    q->blast_flags = (uint8_t)((q->blast_flags & ~UNIT_BLAST_QUAKE_SHOT) | UNIT_BLAST_QUAKE);
-    q->hidden = 1;
-    q->speed_ppt = 0.0f;
-    q->vel_up_ppt = 0.0f;
-    q->gravity_ppt2 = 0.0f;
-    q->target = -1;
-    q->age_ticks = (uint16_t)g_sim_tick;   /* the tick it landed */
+    Quake_Land(&g_projectiles[s], g_sim_tick);
     g_proj_shake_mag[from] = g_proj_shake_mag[s] = 0;
     g_proj_shake_sec[from] = g_proj_shake_sec[s] = 0.0f;
 }
@@ -3160,7 +3117,7 @@ static void projectile_impact_fx(const Projectile *p, const Unit *victim) {
     if (quake_landing(p)) {
         quake_begins(slot);
     } else {
-        play_projectile_hit_sound(p, victim, g_proj_sound_src[slot]);
+        play_projectile_hit_sound(p, victim);
         projectile_impact_shake(p);
     }
     /* On open water it bursts with the weapon's waterexplosionclass, or
@@ -3295,7 +3252,7 @@ static void unit_death_blast(Unit *u, int handle) {
     if (wp->fire_starter) b.blast_flags |= UNIT_BLAST_FIRE_STARTER;
     if (wp->paralyzer) b.blast_flags |= UNIT_BLAST_PARALYZER;
     note_blast(&b, NULL, u->def_idx, UNITS_BLAST_SLOT_DEATH, handle);
-    play_projectile_hit_sound(&b, NULL, unit_sound_source(u));
+    play_projectile_hit_sound(&b, NULL);
     blast_shake_at(b.world_x, b.world_y, wp->shake_magnitude, wp->shake_duration);
     spawn_impact_effect(b.explosion_idx, b.world_x, b.world_y, (int32_t)b.height);
     spawn_lightmap_glow(wp->lightmap, b.world_x, b.world_y,
@@ -4201,12 +4158,11 @@ static void wander_run(Projectile *p) {
     wander_turn(p);
 }
 
-/* On every frame of its run the shot bursts where it is, with no unit
- * struck and no explosion art: its hit sound, the splash and the
- * scenery, and the blast hook hears it (legacy:249158, the blast at
- * legacy:244963-245050). Where the map lets shots through the sea it
- * does nothing over the sea bed (legacy:244975-244984). */
-static void wander_burst(Projectile *p) {
+/* A burst where the shot is, with no unit struck and no explosion art:
+ * its hit sound, the shake, the splash and the scenery, and the blast hook
+ * hears it (the blast at legacy:244963-245050). Where the map lets shots
+ * through the sea it does nothing over the sea bed (legacy:244975-244984). */
+static void ground_burst(Projectile *p, int shake_mag, int shake_ticks) {
     GameWorld *gw = World_Get();
     int bed = 0;
     if (gw && gw->no_sea_level_trigger &&
@@ -4214,12 +4170,17 @@ static void wander_burst(Projectile *p) {
         bed < gw->water_height)
         return;
     projectile_note_blast(p, NULL);
-    int slot = slot_of_projectile(p);
-    play_projectile_hit_sound(p, NULL, g_proj_sound_src[slot]);
-    blast_shake_at(p->world_x, p->world_y, g_proj_shake_mag[slot],
-                   g_proj_shake_sec[slot]);
+    play_projectile_hit_sound(p, NULL);
+    blast_shake_ticks(p->world_x, p->world_y, shake_mag, shake_ticks);
     apply_projectile_area_damage(p);
     blast_scenery(p, -1);
+}
+
+/* On every frame of its run a wandering shot bursts where it is
+ * (legacy:249158). */
+static void wander_burst(Projectile *p) {
+    int slot = slot_of_projectile(p);
+    ground_burst(p, g_proj_shake_mag[slot], (int)(g_proj_shake_sec[slot] * 60.0f));
 }
 
 /* One of the original's frames of a wandering shot
@@ -4477,22 +4438,13 @@ static void flame_front_step(Projectile *p, int idx) {
     if (ended) flame_stop_at(idx, p->world_x, p->world_y, p->height);
 }
 
-/* An earthquake goes off every shakeduration while builduptime and decaytime
- * last, each blast heard whole. Its shake runs a frame past the next blast, so
- * the magnitudes stack as the original's overlapping shakes do. */
+/* An earthquake's blasts (tak_quake.h). Its shake runs a frame past the
+ * next blast, so the magnitudes stack as the original's overlapping
+ * shakes do (R-007). */
 static void quake_tick(Projectile *p) {
-    const int every = p->wander_every;
-    const int t = (uint16_t)(g_sim_tick - p->age_ticks);
-    if (every <= 0 || t >= p->wander_left) {
-        p->alive = 0;
-        return;
-    }
-    if (t == 0 || t % every) return;
-    projectile_note_blast(p, NULL);
-    play_projectile_hit_sound(p, NULL, 0);
-    blast_shake_ticks(p->world_x, p->world_y, p->wander_turn, every + 2);
-    apply_projectile_area_damage(p);
-    blast_scenery(p, -1);
+    const int step = Quake_Step(p, g_sim_tick);
+    if (step == QUAKE_DONE) p->alive = 0;
+    else if (step == QUAKE_BLAST) ground_burst(p, p->wander_turn, p->wander_every + 2);
 }
 
 /* Per-tick: advance projectiles, hit-test against target, apply damage. */
@@ -11822,7 +11774,6 @@ Projectile *Units_LoadProjectiles(int count) {
     memset(g_flame_stop, 0, sizeof(g_flame_stop));
     memset(g_proj_sid, 0, sizeof(g_proj_sid));
     memset(g_proj_piece, 0xff, sizeof(g_proj_piece));
-    for (int i = 0; i < count; i++) g_proj_sound_src[i] = next_shot_sound_source();
     g_bolt_count = 0;
     g_projectile_count = count;
     return g_projectiles;
@@ -12401,8 +12352,7 @@ static int32_t cob_host_play_sound(void *user, const char *sound_name,
         GameSound_PlayUI(sound_name);
         return 1;
     }
-    GameSound_PlayWorldWav(unit_sound_source(u), sound_name, category,
-                           u->world_x, u->world_y,
+    GameSound_PlayWorldWav(sound_name, category, u->world_x, u->world_y,
                            world ? world->cam_x : 0,
                            world ? world->cam_y : 0,
                            world ? world->viewport_w : 0,
@@ -16026,8 +15976,7 @@ static void play_weapon_start_sound(const Unit *u, const UnitWeapon *wp) {
     const GameWorld *sw = World_Get();
     if (!sound_pos_audible(sw, u->world_x, u->world_y,
                            (int32_t)floorf(unit_base_height(sw, u)))) return;
-    GameSound_PlayWorldWav(unit_sound_source(u), wp->start_sound, 4,
-                           u->world_x, u->world_y,
+    GameSound_PlayWorldWav(wp->start_sound, 4, u->world_x, u->world_y,
                            sw ? sw->cam_x : 0, sw ? sw->cam_y : 0,
                            sw ? sw->viewport_w : 0,
                            sw ? sw->viewport_h : 0);
@@ -16491,8 +16440,8 @@ static void rain_puffs(const ProjectileEffect *drop, int32_t rise, int32_t vx, i
     }
 }
 
-/* A copy of shot `from` in a free slot, with its weapon and shake but a
- * sound source of its own. -1 when the pool is full. */
+/* A copy of shot `from` in a free slot, with its weapon and shake. -1
+ * when the pool is full. */
 static int proj_clone(int from) {
     int slot = -1;
     for (int i = 0; i < g_projectile_count; i++)
@@ -16508,7 +16457,6 @@ static int proj_clone(int from) {
     g_proj_piece[slot] = g_proj_piece[from];
     g_proj_shake_mag[slot] = g_proj_shake_mag[from];
     g_proj_shake_sec[slot] = g_proj_shake_sec[from];
-    g_proj_sound_src[slot] = next_shot_sound_source();
     return slot;
 }
 
@@ -18468,7 +18416,7 @@ static void transport_xfer_fx(const Unit *carrier, int32_t x, int32_t y,
         fx_sheet(swirl, 1);
     }
     g_transport_sounds[unload ? 1 : 0]++;
-    play_transport_sound(carrier, unload ? "UNLOAD" : "LOAD", x, y);
+    play_transport_sound(unload ? "UNLOAD" : "LOAD", x, y);
     spawn_unit_fx(spin, x, y, unit_fx_height(w, x, y, 0.0f));
     spawn_unit_fx(swirl, carrier->world_x, carrier->world_y,
                   unit_fx_height(w, carrier->world_x, carrier->world_y,
