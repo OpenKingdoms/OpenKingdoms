@@ -9,7 +9,9 @@
  * is the longest: "HighWater.<31 characters>.<the book's file name>". */
 #define SETTINGS_MAX_KEYS 128
 #define SETTINGS_KEY_MAX  80
-#define SETTINGS_TEXT_MAX 64
+/* Room for the longest Custom enhancement spec, which battle_setup.c
+ * formats into 128 bytes. */
+#define SETTINGS_TEXT_MAX 128
 
 /* A setting is a number or a piece of text. The file is key=value
  * lines either way, and a reader that wants the other kind gets its

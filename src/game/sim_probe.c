@@ -43,9 +43,12 @@
 #define SIM_PROBE_SIGHT_HASH 0x4f17b8a0u
 #define SIM_PROBE_SIGHT_3D_HASH 0xff2c4121u
 /* The flat battle with four walkers sent into the rows and columns the
- * original closes, which the whole map opens (D-062). Taken with the
- * lodestone upgrade in the AI's hash. */
-#define SIM_PROBE_WHOLE_MAP_HASH 0xf76ef25du
+ * whole map opens (D-062). Retaken when a blast began to hurt friends:
+ * at tick 1083 an archer's wounds a walker of its own side. */
+#define SIM_PROBE_WHOLE_MAP_HASH 0x745604edu
+/* Those walkers again with the border closed and friends spared (D-024),
+ * so that walker is left whole. */
+#define SIM_PROBE_FRIENDS_SPARED_HASH 0x189a7ea9u
 
 #define PB_TILES   192      /* 16 px tiles per side, so a 3072 px map */
 #define PB_GROUND  64       /* flat height, clear of the water line */
@@ -282,5 +285,7 @@ int main(int argc, char **argv) {
                        SIM_PROBE_SIGHT_3D_HASH, print_only);
     failed |= pb_check(" (whole map)", 0, 1u << TAK_ENH_WHOLE_MAP, 1,
                        SIM_PROBE_WHOLE_MAP_HASH, print_only);
+    failed |= pb_check(" (friends spared)", 0, 1u << TAK_ENH_FRIENDS_SPARED, 1,
+                       SIM_PROBE_FRIENDS_SPARED_HASH, print_only);
     return failed;
 }

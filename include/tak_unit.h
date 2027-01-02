@@ -1,6 +1,7 @@
 #ifndef TAK_UNIT_H
 #define TAK_UNIT_H
 
+#include "tak_wander.h"
 #include "tak_types.h"
 #include "tak_platform.h"
 #include "tak_cob.h"      /* for CobScript */
@@ -169,6 +170,9 @@ typedef struct UnitWeapon {
      * frames instead of wounding it (legacy:250385-250398,
      * legacy:233857-233878). */
     uint8_t paralyzer;
+    /* The death type a kill by this weapon passes to Killed and Dying,
+     * UNIT_DEATH_CAUSE_*, from its damagetype. */
+    uint8_t death_cause;
     /* lightmap: small, medium or large, UNIT_GLOW_*. Drawing only. */
     uint8_t lightmap;
     /* nimbus: its cast plays the side's nimbus sheet round the caster
@@ -340,8 +344,9 @@ typedef struct Projectile {
     uint8_t  alive;
     uint8_t  player_id;
     uint8_t  visual_kind;         /* UNIT_PROJECTILE_VIS_* */
-    uint8_t  friendly_fire;       /* ground shot: damage ALL teams */
+    uint8_t  friendly_fire;       /* fired at the ground or by no unit */
     uint8_t  mind_control;        /* copied from the firing weapon */
+    uint8_t  death_cause;         /* copied from the firing weapon */
     int32_t  dest_x, dest_y;      /* detonation point when target < 0 */
     char     hit_sound_class[24]; /* copied from the firing weapon */
     char     hit_sound[24];
@@ -548,6 +553,9 @@ typedef struct UnitDef {
     char     damage_category[32];              /* damagecategory lookup key */
     char     soundclass[32];                   /* voice class, unit_default when absent (legacy:162820) */
     char     bodytype[16];                     /* hit sound material, "default" when absent (legacy:163138) */
+    /* bloodcolor1..3 of the unit file as RGB. Only a unit whose script
+     * answers QueryBlood bleeds. */
+    uint8_t  blood_rgb[3][3];
     float    mogrium_bounty;                   /* mana granted to the killer (def+0x222) */
     int      unitnumber;
     float    buildtime;
@@ -798,6 +806,9 @@ typedef struct UnitDef {
      * default 2, roam, which has no leash (legacy:162930-162934,
      * legacy:13733-13737). */
     uint8_t  roams;
+    /* defaultmissiontype = Standby_wander: with no order the unit walks
+     * about on its own (tak_wander.h). */
+    uint8_t  idle_wander;
     /* The script releases the shot itself, by setting port 23 during
      * FireWeapon (legacy:223397-223400). Found by reading the script. */
     uint8_t  script_launches;
@@ -935,6 +946,14 @@ typedef struct UnitWeaponState {
 #define UNIT_ALIVE_ACTIVE      1
 #define UNIT_ALIVE_DYING       2
 #define UNIT_ALIVE_TRANSPORTED 3
+
+/* The death type Killed and Dying hear: the killing weapon's damagetype,
+ * 1 unless it is fire 2 or explosion 3 (legacy:250385-250402), carried by
+ * each hit (legacy:245342, 233764). 0 is a death with no weapon. */
+#define UNIT_DEATH_CAUSE_NONE      0
+#define UNIT_DEATH_CAUSE_WEAPON    1
+#define UNIT_DEATH_CAUSE_FIRE      2
+#define UNIT_DEATH_CAUSE_EXPLOSION 3
 
 /* Whiteout death length. The original subtracts 0.03 from a fade that
  * starts at 1.0 once per 30 Hz tick and destroys the unit at zero
@@ -1260,6 +1279,8 @@ typedef struct Unit {
     uint8_t    post_set;
     uint16_t   post_leash;
     int32_t    post_x, post_y;
+    /* A Standby_wander unit's wander while it has no order (tak_wander.h). */
+    UnitWander wander;
     /* A caster's own mana: a value and its cap (legacy unit+0xd8),
      * filled by manarechargerate per frame and spent per shot. */
     float      mana;
@@ -1703,6 +1724,11 @@ void              Units_DebugBumpVelocity(int32_t delta);
  * Units_TickEngines. */
 int               Units_DebugKillFirst(void);
 int               Units_DebugKillHandle(int handle);
+/* Run a script's EXPLODE of model piece `piece` with type word `how`
+ * for the unit. For tests. */
+void              Units_DebugExplode(int handle, int piece, int32_t how);
+/* Test hook: the same death by a blow of a weapon of this damagetype. */
+int               Units_DebugKillHandleBy(int handle, const char *damage_type);
 /* Test hook: take a unit out at once, as elimination does, script or
  * no script. */
 int               Units_DebugRemove(int handle);
@@ -2284,6 +2310,9 @@ int               Units_SelfDestructing(int handle);
 /* The self destruct goes off now, as a mission's `d` order has it.
  * Returns the handle, or -1 when there is no live finished unit there. */
 int               Units_SelfDestructNow(int handle);
+/* The death type a kill by a weapon of this damagetype passes to the
+ * unit's Killed and Dying: UNIT_DEATH_CAUSE_*. NULL is no weapon. */
+int               Units_DeathCauseOf(const char *damage_type);
 /* The cloak order, on or off, for a unit that can cloak. Returns 1 when
  * it was taken. */
 int               Units_OrderCloak(int handle, int on);

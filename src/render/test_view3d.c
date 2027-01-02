@@ -1558,8 +1558,9 @@ TEST(a_ring_spell_lays_its_rings_from_the_data) {
     shutdown_all(&platform);
 }
 
-/* A storm queues particlespersecond drops a second for its duration,
- * each to burst with the weapon's explosionclass where it lands. */
+/* A storm queues a drop every 30/particlespersecond of the original's
+ * ticks through its duration, each to burst with its explosionclass, and
+ * a hidden shot for each blast, all at the aim point. */
 TEST(a_storm_rains_its_drops_from_the_data) {
     TAK_Platform platform;
     GameWorld *world = NULL;
@@ -1581,7 +1582,13 @@ TEST(a_storm_rains_its_drops_from_the_data) {
     int delayed = 0;
     int drops = count_effects(w->rain_sprite, &delayed);
     printf("(%d drops, %d still to fall) ", drops, delayed);
-    ASSERT_EQ_INT(w->rain_per_second * w->rain_ticks / 60, drops);
+    int beat = w->rain_per_second > 0 && w->rain_per_second <= 30 ? 30 / w->rain_per_second : 1;
+    ASSERT_EQ_INT((w->rain_ticks / 2) / beat + 1, drops);
+    int pn = 0, shots = 0;
+    const Projectile *ps = Units_GetProjectiles(&pn);
+    for (int i = 0; i < pn; i++)
+        shots += ps[i].alive && ps[i].hidden && ps[i].dest_x == x + 200 && ps[i].dest_y == y;
+    ASSERT_EQ_INT(drops, shots);
     int en = 0, bursting = 0;
     const ProjectileEffect *es = Units_GetProjectileEffects(&en);
     for (int i = 0; i < en; i++) {
