@@ -148,36 +148,24 @@ under Death and corpses.
 ### Hits
 
 `HitByWeapon` gets the class, two turns and the damage the hit dealt.
-The class is the death type the weapon's `damagetype` gives, with 4 for
-a paralyzer. Of the 31 shipped scripts, 26 rock the unit. Each turns its
-base about x by the first turn and about z by the second, times the
-damage over divisors of its own, swings back half as far at half the
-speed, and settles at a quarter of the speed. None rocks for class 4 or
-for 10 damage or less. Five turn their `QueryBlood` piece to face the
-hit, and the peasant raises its activation for 10 s.
+The class is the death type the weapon's `damagetype` gives, 1 to 3. It
+runs for a hit that leaves the unit standing, never for the killing hit
+and never for a paralyzer, whose hit only holds the unit
+(legacy:233771-233826). Of the 31 shipped scripts, 26 rock the unit.
+Each turns its base about x by the first turn and about z by the second,
+times the damage over divisors of its own, swings back half as far at
+half the speed, and settles at a quarter of the speed. None rocks for 10
+damage or less. Five turn their `QueryBlood` piece to face the hit. A
+second hit mid rock restarts it.
 
-In the original, arrows, melee blows, beams, near misses and the fire
-breath of a drake (ZONDRAKE) and of the Black Dragon (TARDRAG) rock a
-ship. A beam rocks it as a cannon shell does, and a dragon's breath
-pushes from the direction of its impact. A death blast rocks what it
-reaches as any blast does. A paralyzer does not move its target at all.
-Siege engines and rolling towers rock too. Frames under construction
-that can rock do, a floating ballista's frame for one, and a sea
-fortress frame does not. The scripts decide this. A second hit mid rock
-restarts it. Every rock leans away from the hit.
-
-The engine hands the way toward the blow, turned into the model's frame,
-440 for a whole one. A shot's blow comes from its step before, since it
-lands on the victim's own spot. A flame's front is a shot here. A death
-blast's comes from its own spot, and a melee blow's from the striking
-unit. The scripts' turns then lean the unit away. Both the size and the
-sign are fitted to grabs of the original. A Man of War's cannon (1332)
-hitting a held War Galley abeam rolls it about 14.5 degrees, its mast
-tip 24 px out and 11 back, over 2.2 s. A hit on the bow pitches the mast
-tip 3 px away from the gun. Across hits of the same damage the
-original's rock ranged from 15 to 24 px. Small differences in the angle
-of the hit seem to change the size of the rock, which is possibly the
-cause. A paralyzer's hit passes no push.
+The turns are 400 times the cosine and the sine of the way from the
+unit to the shot where it hit, less the unit's heading, cut to 256 steps
+and taken through the original's fixed sine (legacy:245338-245341,
+legacy:233823-233826). A blast hands each unit it reaches the way to the
+shot the same way, so a death blast's comes from the dying unit. A blow
+lands at once in the engine, so the striker stands in for the blow's
+shot, and a beam hands its strike point. The engine's rules live in
+src/game/hit_lean.c.
 
 ## Piece axes
 

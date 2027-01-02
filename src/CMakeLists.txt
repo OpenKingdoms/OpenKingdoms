@@ -124,6 +124,7 @@ set(TAK_GAME_SOURCES
     game/shot_path.c
     game/fog.c
     game/features.c
+    game/hit_lean.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c
@@ -542,6 +543,7 @@ set(TAK_SCREEN_TEST_SOURCES
     game/shot_path.c
     game/fog.c
     game/features.c
+    game/hit_lean.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c
@@ -855,6 +857,7 @@ add_executable(test_unit_stall
     game/shot_path.c
     game/fog.c
     game/features.c
+    game/hit_lean.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c
@@ -1099,6 +1102,7 @@ set(TAK_OWN_TRIG_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/game/world.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/economy.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/features.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/game/hit_lean.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/fog.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/ai.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/mission.c

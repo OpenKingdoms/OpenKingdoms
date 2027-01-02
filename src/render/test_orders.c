@@ -3990,30 +3990,38 @@ TEST(cob_entry_points_fire_once) {
 }
 
 /* A Killed that writes the death type it heard back as its corpse type,
- * so a test reads what the engine passed. */
-static const uint32_t OQ_ECHO_KILLED[] = {
-    0x10022000u, 0x10022000u, 0x10022000u,   /* three locals, the arguments */
-    0x10021002u, 2u, 0x10023002u, 1u,        /* corpse type = death type */
-    0x10021001u, 0u, 0x10065000u             /* return 0 */
+ * and a HitByWeapon that keeps its four arguments in statics 0 to 3. */
+static const uint32_t OQ_ECHO_SCRIPTS[] = {
+    0x10022000u, 0x10022000u, 0x10022000u,
+    0x10021002u, 2u, 0x10023002u, 1u,
+    0x10021001u, 0u, 0x10065000u,
+    0x10022000u, 0x10022000u, 0x10022000u, 0x10022000u,
+    0x10021002u, 0u, 0x10023004u, 0u,  0x10021002u, 1u, 0x10023004u, 1u,
+    0x10021002u, 2u, 0x10023004u, 2u,  0x10021002u, 3u, 0x10023004u, 3u,
+    0x10021001u, 0u, 0x10065000u
 };
 
-static int oq_echo_killed(int def) {
-    static const char *const names[] = { "Killed" };
-    static const uint32_t offsets[] = { 0 };
-    return Units_DebugSetDefScript(def, OQ_ECHO_KILLED,
-                                   (int)(sizeof OQ_ECHO_KILLED / 4), names, offsets, 1);
+static int oq_echo_scripts(int def) {
+    static const char *const names[] = { "Killed", "HitByWeapon" };
+    static const uint32_t offsets[] = { 0, 10 };
+    int rc = Units_DebugSetDefScript(def, OQ_ECHO_SCRIPTS,
+                                     (int)(sizeof OQ_ECHO_SCRIPTS / 4), names, offsets, 2);
+    if (rc == 0) ((UnitDef *)Units_GetDef(def))->cob_script->num_static_vars = 4;   /* test-only */
+    return rc;
 }
 
 /* The killing weapon's damagetype is the death type the scripts hear:
  * an explosion 3, fire 2, any other weapon 1 (legacy:250385-250402,
  * legacy:227142), and a death with no weapon 0. A frame killed so ends
- * at once. */
+ * at once. A hit that leaves the unit standing runs HitByWeapon with the
+ * class, 400 toward the shot in the unit's frame in 256 steps, and the
+ * damage (legacy:233822-233826, legacy:245338-245341). */
 TEST(a_kill_tells_the_scripts_the_weapons_damage_type) {
     ASSERT_EQ_INT(UNIT_DEATH_CAUSE_EXPLOSION, Units_DeathCauseOf("Explosion"));
     ASSERT_EQ_INT(UNIT_DEATH_CAUSE_WEAPON, Units_DeathCauseOf("monster"));
     ASSERT_EQ_INT(UNIT_DEATH_CAUSE_NONE, Units_DeathCauseOf(NULL));
     ASSERT_NOT_NULL(oq_world());
-    ASSERT_EQ_INT(0, oq_echo_killed(OQ_SOLDIER));
+    ASSERT_EQ_INT(0, oq_echo_scripts(OQ_SOLDIER));
     int a = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX, OQ_CY);
     int b = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 40, OQ_CY);
     int c = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX + 80, OQ_CY);
@@ -4032,43 +4040,12 @@ TEST(a_kill_tells_the_scripts_the_weapons_damage_type) {
     ASSERT_EQ_INT(0, (int)oq_unit(e)->corpse_type);
     oq_ticks(1);
     ASSERT_EQ_INT(UNIT_ALIVE_DEAD, oq_unit(d)->alive);
-    /* A shot carries its weapon's type to the kill. */
-    UnitWeapon *wp = &((UnitDef *)Units_GetDef(OQ_CANNON))->weapons[0];   /* test-only */
-    wp->damage = 1000;
-    wp->death_cause = UNIT_DEATH_CAUSE_EXPLOSION;
-    int gun = Units_Spawn(OQ_CANNON, 1, 0, OQ_CX, OQ_CY + 200);
-    int foe = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX + 120, OQ_CY + 200);
-    ASSERT(gun >= 0 && foe >= 0);
-    Units_DebugSetAggro(gun, UNIT_AGGRO_PASSIVE);
-    ASSERT_EQ_INT(1, Units_DebugFireAt(gun, 0, foe));
-    for (int t = 0; t < 600 && oq_unit(foe)->alive == UNIT_ALIVE_ACTIVE; t++) oq_ticks(1);
-    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_EXPLOSION, (int)oq_unit(foe)->corpse_type);
-    oq_end();
-}
-
-/* A HitByWeapon that keeps its four arguments in statics 0 to 3. */
-static const uint32_t OQ_ECHO_HIT[] = {
-    0x10022000u, 0x10022000u, 0x10022000u, 0x10022000u,
-    0x10021002u, 0u, 0x10023004u, 0u,  0x10021002u, 1u, 0x10023004u, 1u,
-    0x10021002u, 2u, 0x10023004u, 2u,  0x10021002u, 3u, 0x10023004u, 3u,
-    0x10021001u, 0u, 0x10065000u
-};
-
-/* A hit runs the victim's HitByWeapon with the weapon's class, the turns
- * that lean it away from the shot, and the damage dealt. A galley shelled
- * from the east rolls west, as in the original. */
-TEST(a_hit_leans_its_unit_away_from_the_shot) {
-    ASSERT_NOT_NULL(oq_world());
-    static const char *const names[] = { "HitByWeapon" };
-    static const uint32_t offsets[] = { 0 };
-    ASSERT_EQ_INT(0, Units_DebugSetDefScript(OQ_SOLDIER, OQ_ECHO_HIT,
-                                             (int)(sizeof OQ_ECHO_HIT / 4), names, offsets, 1));
-    ((UnitDef *)Units_GetDef(OQ_SOLDIER))->cob_script->num_static_vars = 4;   /* test-only */
+    /* A fire shot from the south east that leaves its target standing. */
     UnitWeapon *wp = &((UnitDef *)Units_GetDef(OQ_CANNON))->weapons[0];   /* test-only */
     wp->damage = 40;
     wp->death_cause = UNIT_DEATH_CAUSE_FIRE;
-    int foe = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX, OQ_CY);
-    int gun = Units_Spawn(OQ_CANNON, 1, 0, OQ_CX + 96, OQ_CY + 96);
+    int foe = Units_Spawn(OQ_SOLDIER, 2, 1, OQ_CX, OQ_CY + 300);
+    int gun = Units_Spawn(OQ_CANNON, 1, 0, OQ_CX + 96, OQ_CY + 396);
     ASSERT(gun >= 0 && foe >= 0);
     ((Unit *)oq_unit(foe))->heading = 2.5f;   /* off every axis */
     Units_DebugSetAggro(gun, UNIT_AGGRO_PASSIVE);
@@ -4076,14 +4053,20 @@ TEST(a_hit_leans_its_unit_away_from_the_shot) {
     ASSERT_EQ_INT(1, Units_DebugFireAt(gun, 0, foe));
     for (int t = 0; t < 600 && oq_unit(foe)->health == hp; t++) oq_ticks(1);
     oq_ticks(1);
-    const int32_t *a = oq_unit(foe)->cob->static_vars;
-    ASSERT_NOT_NULL(a);
-    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_FIRE, a[0]);
-    /* From the shot's step before, toward the gun in the model's frame:
-     * 440 (cos h - sin h) / sqrt 2 and 440 (cos h + sin h) / sqrt 2. */
-    ASSERT(a[1] >= -436 && a[1] <= -434);
-    ASSERT(a[2] >= -64 && a[2] <= -62);
-    ASSERT_EQ_INT(hp - oq_unit(foe)->health, a[3]);
+    const int32_t *s = oq_unit(foe)->cob->static_vars;
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_FIRE, s[0]);
+    /* The way to the shot less the heading is step 133 of 256, give or
+     * take the spot on the body the shot struck. */
+    ASSERT(s[1] >= -398 && s[1] <= -396);
+    ASSERT(s[2] >= -59 && s[2] <= -39);
+    ASSERT_EQ_INT(hp - oq_unit(foe)->health, s[3]);
+    /* A shot carries its weapon's type to the kill. */
+    wp->damage = 1000;
+    wp->death_cause = UNIT_DEATH_CAUSE_EXPLOSION;
+    ASSERT_EQ_INT(1, Units_DebugFireAt(gun, 0, foe));
+    for (int t = 0; t < 600 && oq_unit(foe)->alive == UNIT_ALIVE_ACTIVE; t++) oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_EXPLOSION, (int)oq_unit(foe)->corpse_type);
     oq_end();
 }
 
@@ -4333,7 +4316,6 @@ int main(int argc, char **argv) {
     RUN(the_revive_cursor_shows_over_a_body_the_selection_can_raise);
     RUN(cob_entry_points_fire_once);
     RUN(a_kill_tells_the_scripts_the_weapons_damage_type);
-    RUN(a_hit_leans_its_unit_away_from_the_shot);
     RUN(a_thrown_piece_falls_to_the_ground_and_its_blood_stains_it);
     TEST_REPORT();
 }
