@@ -1582,7 +1582,8 @@ TEST(a_storm_rains_its_drops_from_the_data) {
     int delayed = 0;
     int drops = count_effects(w->rain_sprite, &delayed);
     printf("(%d drops, %d still to fall) ", drops, delayed);
-    ASSERT_EQ_INT((w->rain_ticks / 2) / (30 / w->rain_per_second) + 1, drops);
+    int beat = w->rain_per_second > 0 && w->rain_per_second <= 30 ? 30 / w->rain_per_second : 1;
+    ASSERT_EQ_INT((w->rain_ticks / 2) / beat + 1, drops);
     int pn = 0, shots = 0;
     const Projectile *ps = Units_GetProjectiles(&pn);
     for (int i = 0; i < pn; i++)
