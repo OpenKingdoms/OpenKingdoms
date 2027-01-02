@@ -6614,7 +6614,7 @@ TEST(render_probe_models) {
     int lode   = Units_Spawn(lode_def, 1, 0, cx - 150, cy + 40);
     int king   = Units_Spawn(king_def, 1, 0, cx - 40,  cy + 40);
     int king_n = Units_Spawn(king_def, 1, 0, cx + 60,  cy + 40);
-    /* Unrolled, so the layering below is measured whatever the seed. */
+    /* Unrolled: the layering check below is the keep's at facing 0. */
     int keep   = Units_DebugSpawnFacing(keep_def, 1, cx - 190, cy + 420, 0);
     int castle = Units_Spawn(cast_def, 1, 0, cx + 20,  cy + 420);
     ASSERT(lode >= 0);
