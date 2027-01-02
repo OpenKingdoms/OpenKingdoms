@@ -545,7 +545,7 @@ meteor, and earthen wave spells, plus mana costs, nimbus effects, etc.)
 | footprintz | int | Building depth in map cells |
 | maxslope | int | Max terrain slope for placement |
 | maxwaterdepth | int | Max water depth for placement |
-| buildangle | int | Angular orientation when built (in angular units) |
+| buildangle | int | Width of the random turn a placed unit takes, 65536 per turn, half each way |
 | builddistance | int | Range at which builder can construct |
 | workertime | int | Build speed multiplier |
 | yardmap | string | Grid of cell types: `.`=open, `o`=blocked, `c`=exit path |
@@ -599,8 +599,8 @@ meteor, and earthen wave spells, plus mana costs, nimbus effects, etc.)
 | unitsonly | bool | Only damages units, not terrain |
 | spinheading | int | Projectile spin rate (heading axis) |
 | spinpitch | int | Projectile spin rate (pitch axis) |
-| builduptime | float | Charge-up time before firing |
-| decaytime | float | Visual decay time after impact |
+| builduptime | float | Charge-up time before firing. With decaytime, how long an earthquake lasts |
+| decaytime | float | Visual decay time after impact. With builduptime, how long an earthquake lasts |
 | radiusart0/1/2 | string | Ring effect art names |
 | ringcount | int | Number of expanding rings |
 | ringdelay | float | Delay between ring spawns |

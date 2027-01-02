@@ -799,3 +799,6 @@ int GL3D_ClassicShadeInit(SDL_Renderer *renderer) { return -1; }
 GL3D_Texture *GL3D_UploadClassicIndex(const uint8_t *la, int w, int h) { return NULL; }
 GL3D_Texture *GL3D_UploadClassicRamp(const uint32_t *rgba) { return NULL; }
 int GL3D_ClassicDepthBits(void) { return -1; }
+/* No multisampling in this backend yet, so the Visual page's box does nothing. */
+void GL3D_SetAntialias(int on) { (void)on; }
+int GL3D_WindowSamplesOff(void) { return 0; }

@@ -1,6 +1,7 @@
 #ifndef TAK_UNIT_H
 #define TAK_UNIT_H
 
+#include "tak_wander.h"
 #include "tak_types.h"
 #include "tak_platform.h"
 #include "tak_cob.h"      /* for CobScript */
@@ -169,6 +170,9 @@ typedef struct UnitWeapon {
      * frames instead of wounding it (legacy:250385-250398,
      * legacy:233857-233878). */
     uint8_t paralyzer;
+    /* The death type a kill by this weapon passes to Killed and Dying,
+     * UNIT_DEATH_CAUSE_*, from its damagetype. */
+    uint8_t death_cause;
     /* lightmap: small, medium or large, UNIT_GLOW_*. Drawing only. */
     uint8_t lightmap;
     /* nimbus: its cast plays the side's nimbus sheet round the caster
@@ -340,8 +344,9 @@ typedef struct Projectile {
     uint8_t  alive;
     uint8_t  player_id;
     uint8_t  visual_kind;         /* UNIT_PROJECTILE_VIS_* */
-    uint8_t  friendly_fire;       /* ground shot: damage ALL teams */
+    uint8_t  friendly_fire;       /* fired at the ground or by no unit */
     uint8_t  mind_control;        /* copied from the firing weapon */
+    uint8_t  death_cause;         /* copied from the firing weapon */
     int32_t  dest_x, dest_y;      /* detonation point when target < 0 */
     char     hit_sound_class[24]; /* copied from the firing weapon */
     char     hit_sound[24];
@@ -376,14 +381,16 @@ typedef struct Projectile {
     /* TAK_SHOT_* weapon flags (tak_shot_path.h) plus
      * UNIT_PROJ_PATH_TESTED on a shot that meets what it flies into. */
     uint8_t  path_flags;
-    /* UNIT_BLAST_*: what the shot's blast does to scenery. */
+    /* UNIT_BLAST_*: what the shot's blast does. */
     uint8_t  blast_flags;
     /* A Wandering shot (legacy:249059-249174), stepped once a frame:
      * its UNIT_WANDER_* phase, the picture and hold of the art it
      * shows, its 16.16 position and velocity, the velocity it set out
      * with, the two spreads its turns draw from and their stream, the
      * frames left of its run and to its next turn, and the frames
-     * between turns. wander is 0 for every other shot. */
+     * between turns. wander is 0 for every other shot. An earthquake
+     * keeps its spacing, length and shake in wander_every, wander_left
+     * and wander_turn with wander 0. */
     uint8_t  wander;
     uint8_t  wander_steps;
     uint16_t wander_hold;
@@ -412,6 +419,12 @@ typedef struct Projectile {
 #define UNIT_BLAST_FIRE_STARTER 0x02u
 /* The shot's weapon is a paralyzer: it holds what it hits. */
 #define UNIT_BLAST_PARALYZER    0x04u
+/* An earthquake where its shot landed, going off every shakeduration
+ * (quake_tick in units.c). */
+#define UNIT_BLAST_QUAKE        0x40u
+/* An earthquake's shot on its way: where it lands it lays its rings and
+ * leaves the copy above, harming nothing itself. */
+#define UNIT_BLAST_QUAKE_SHOT   0x80u
 
 /* A shot that runs the per cell test on its way (legacy:245377-245476).
  * Remote effect and wandering shots never do. */
@@ -548,6 +561,9 @@ typedef struct UnitDef {
     char     damage_category[32];              /* damagecategory lookup key */
     char     soundclass[32];                   /* voice class, unit_default when absent (legacy:162820) */
     char     bodytype[16];                     /* hit sound material, "default" when absent (legacy:163138) */
+    /* bloodcolor1..3 of the unit file as RGB. Only a unit whose script
+     * answers QueryBlood bleeds. */
+    uint8_t  blood_rgb[3][3];
     float    mogrium_bounty;                   /* mana granted to the killer (def+0x222) */
     int      unitnumber;
     float    buildtime;
@@ -707,6 +723,9 @@ typedef struct UnitDef {
     int      footprint_x;
     int      footprint_z;
     int      max_slope;
+    /* FBI buildangle: the width of the random turn a placed unit takes,
+     * in 65536ths of a turn. 0 or absent places it straight. */
+    int      build_angle;
 
     /* Occupancy inputs. `bmcode` is the FBI build-menu code
      * (legacy:162925): 0 means a building, and only buildings get a
@@ -798,6 +817,9 @@ typedef struct UnitDef {
      * default 2, roam, which has no leash (legacy:162930-162934,
      * legacy:13733-13737). */
     uint8_t  roams;
+    /* defaultmissiontype = Standby_wander: with no order the unit walks
+     * about on its own (tak_wander.h). */
+    uint8_t  idle_wander;
     /* The script releases the shot itself, by setting port 23 during
      * FireWeapon (legacy:223397-223400). Found by reading the script. */
     uint8_t  script_launches;
@@ -936,6 +958,14 @@ typedef struct UnitWeaponState {
 #define UNIT_ALIVE_DYING       2
 #define UNIT_ALIVE_TRANSPORTED 3
 
+/* The death type Killed and Dying hear: the killing weapon's damagetype,
+ * 1 unless it is fire 2 or explosion 3 (legacy:250385-250402), carried by
+ * each hit (legacy:245342, 233764). 0 is a death with no weapon. */
+#define UNIT_DEATH_CAUSE_NONE      0
+#define UNIT_DEATH_CAUSE_WEAPON    1
+#define UNIT_DEATH_CAUSE_FIRE      2
+#define UNIT_DEATH_CAUSE_EXPLOSION 3
+
 /* Whiteout death length. The original subtracts 0.03 from a fade that
  * starts at 1.0 once per 30 Hz tick and destroys the unit at zero
  * (legacy:236366-236372), which is 34 ticks. Our simulation runs at
@@ -989,6 +1019,10 @@ typedef struct UnitMoveLeg {
 /* A pickup, as Units_OrdersOf reports one. Pickups keep a queue of their
  * own, so no leg holds one. */
 #define UNIT_LEG_LOAD         14
+
+/* Unit.patrol_x and patrol_y of a patrol with no way back, which is a
+ * mission's attack move. No point on a map is there. */
+#define UNIT_PATROL_NO_WAY_BACK INT32_MIN
 
 /* Unit.rally_set: where a factory's products go and how. */
 #define UNIT_RALLY_NONE   0
@@ -1069,7 +1103,7 @@ typedef struct Unit {
     int32_t    health;      /* current HP (Sprint 1 placeholder — Phase G refines) */
     int32_t    max_health;
     int32_t    cmd_x, cmd_y;/* command target world coords (when MOVE/ATTACK) */
-    int32_t    patrol_x, patrol_y; /* patrol return point */
+    int32_t    patrol_x, patrol_y; /* patrol return point, or UNIT_PATROL_NO_WAY_BACK */
     int16_t    target;      /* target unit slot index, or -1 if none */
     int16_t    cmd_kind;    /* UNIT_CMD_* */
     int16_t    attack_cooldown; /* ticks until next attack swing      */
@@ -1133,6 +1167,9 @@ typedef struct Unit {
     /* A building's quarter turns clockwise from how the original
      * places it, 0 to 3. Always 0 for a mobile unit. */
     uint8_t    facing;
+    /* The placement roll a building's Create saw, in 65536ths of a turn,
+     * within half of the def's buildangle either way. 0 for a mover. */
+    int16_t    build_roll;
     /* COB SET-VALUE port state written by unit scripts (0x10082000)
      * and read back by GET ports 1 / 5 / 18. */
     uint8_t    cob_activation;    /* port 1  ACTIVATION    */
@@ -1260,6 +1297,8 @@ typedef struct Unit {
     uint8_t    post_set;
     uint16_t   post_leash;
     int32_t    post_x, post_y;
+    /* A Standby_wander unit's wander while it has no order (tak_wander.h). */
+    UnitWander wander;
     /* A caster's own mana: a value and its cap (legacy unit+0xd8),
      * filled by manarechargerate per frame and spent per shot. */
     float      mana;
@@ -1354,6 +1393,10 @@ typedef struct Unit {
     int32_t    stall_order_x, stall_order_y;
     int16_t    stall_ticks;
     uint8_t    stall_esc;       /* rungs of the ladder taken so far */
+    /* Ticks a ship has been held on a hull, and where it was first held
+     * (M-012). */
+    uint16_t   hull_pin;
+    int32_t    hull_pin_x, hull_pin_y;
     /* Route following state (legacy mover, legacy:183376-183801).
      * route_seg is the start of the segment being walked, the point
      * before path_x[path_index]. route_check_cd counts down to the next
@@ -1545,7 +1588,8 @@ void              Units_LoadFinish(void);
  * team_color_idx (0..11) picks which entry of the team-color palette
  * tints flagged vertices at render time. Returns a unit handle
  * (index >= 0) on success, -1 if the array is full or def_idx is
- * invalid. */
+ * invalid. A unit whose file has a buildangle takes its placement roll
+ * here, however it is made. */
 int               Units_Spawn(int def_idx, int player_id, int team_color_idx,
                                int32_t world_x, int32_t world_y);
 
@@ -1703,11 +1747,19 @@ void              Units_DebugBumpVelocity(int32_t delta);
  * Units_TickEngines. */
 int               Units_DebugKillFirst(void);
 int               Units_DebugKillHandle(int handle);
+/* Run a script's EXPLODE of model piece `piece` with type word `how`
+ * for the unit. For tests. */
+void              Units_DebugExplode(int handle, int piece, int32_t how);
+/* Test hook: the same death by a blow of a weapon of this damagetype. */
+int               Units_DebugKillHandleBy(int handle, const char *damage_type);
 /* Test hook: take a unit out at once, as elimination does, script or
  * no script. */
 int               Units_DebugRemove(int handle);
 /* Set a standing unit down at (x, y) at once, for tests. */
 int               Units_DebugPlace(int handle, int32_t x, int32_t y);
+/* For tests: no route search starts once a tick's searches have opened this
+ * many cells, though one started may pass it. 0 restores the default. */
+void              Units_DebugSetPathTickWork(int work);
 /* Whether (x, y) is inside the unit's selection quad as it stands. */
 int               Units_DebugQuadHolds(int handle, int32_t x, int32_t y);
 /* Corpse model meshes currently baked and cached. */
@@ -2034,6 +2086,9 @@ float             Units_GroupPace(uint32_t group);
 float             Units_HeadingFromTurn(uint16_t turn);
 uint16_t          Units_TurnFromHeading(float heading);
 int               Units_OrderPatrol(int handle, int32_t world_x, int32_t world_y);
+/* A mission's attack move: a patrol to the point that fights what it meets
+ * and ends there. */
+int               Units_OrderHunt(int handle, int32_t world_x, int32_t world_y);
 int               Units_OrderAttackGround(int handle,
                                           int32_t world_x, int32_t world_y);
 int               Units_OrderGuard(int handle, int target_handle);
@@ -2284,6 +2339,9 @@ int               Units_SelfDestructing(int handle);
 /* The self destruct goes off now, as a mission's `d` order has it.
  * Returns the handle, or -1 when there is no live finished unit there. */
 int               Units_SelfDestructNow(int handle);
+/* The death type a kill by a weapon of this damagetype passes to the
+ * unit's Killed and Dying: UNIT_DEATH_CAUSE_*. NULL is no weapon. */
+int               Units_DeathCauseOf(const char *damage_type);
 /* The cloak order, on or off, for a unit that can cloak. Returns 1 when
  * it was taken. */
 int               Units_OrderCloak(int handle, int on);
@@ -2844,7 +2902,8 @@ void              Units_DebugSetBuildables(int def_idx, const int *list, int n);
  * would ask for with corpse type 1. Returns the feature instance, or -1. */
 int               Units_DebugLeaveCorpse(int handle);
 /* Test hook: spawn a finished unit standing at a facing, the way a
- * build, a capture or a raise spawns it. Returns the handle, or -1. */
+ * build, a capture or a raise spawns it, but with no placement roll.
+ * Returns the handle, or -1. */
 int               Units_DebugSpawnFacing(int def_idx, int player_id,
                                          int32_t world_x, int32_t world_y, int facing);
 
