@@ -68,6 +68,7 @@ static const ConsoleEntry g_table[] = {
     { "ShareManaLimit", CONSOLE_CMD_SHARE_MANA_LIMIT, CK_OPEN  },
     { "Logo",           CONSOLE_CMD_LOGO,             CK_OPEN  },
     { "NetStats",       CONSOLE_CMD_NET_STATS,        CK_OPEN  },
+    { "Kingdoms",       CONSOLE_CMD_KINGDOMS,         CK_OPEN  },
 };
 #define TABLE_N ((int)(sizeof(g_table) / sizeof(g_table[0])))
 
@@ -257,8 +258,28 @@ static int toggle_setting(const char *key, int dflt) {
     return on;
 }
 
+static int g_developer;
+
+void ConsoleCmd_LoadDeveloperMode(void) {
+    g_developer = Settings_GetInt(CONSOLE_DEVELOPER_SETTING, 0) != 0;
+}
+
+int ConsoleCmd_DeveloperMode(void) { return g_developer; }
+
+int ConsoleCmd_CodesAllowed(const GameWorld *w) {
+    if (!w) return 0;
+    if (w->cfg.power_codes) return 1;
+    return g_developer && World_IsMission(w) && !TAK_Match_IsLive();
+}
+
 static ConsoleRun run_open(const ConsoleCmdLine *l) {
     switch (l->id) {
+        case CONSOLE_CMD_KINGDOMS:
+            /* The original's passphrase asks for a sixth word its own count
+             * of five leaves out, so it only ever turns developer mode off
+             * (legacy:36653-36763). */
+            g_developer = 0;
+            return CONSOLE_RAN_LOCAL;
         case CONSOLE_CMD_CLOCK:
             toggle_setting("DisplayOnScreenClock", 0);
             return CONSOLE_RAN_LOCAL;
@@ -325,8 +346,7 @@ ConsoleRun ConsoleCmd_Run(const char *text) {
     if (ConsoleCmd_Parse(text, &l) == CONSOLE_CMD_UNKNOWN) return CONSOLE_RAN_NOTHING;
     ConsoleRun ran;
     if (ConsoleCmd_IsPowerCode(l.id)) {
-        const GameWorld *w = World_Get();
-        ran = (!w || !w->cfg.power_codes) ? CONSOLE_RAN_REFUSED : run_power(&l);
+        ran = ConsoleCmd_CodesAllowed(World_Get()) ? run_power(&l) : CONSOLE_RAN_REFUSED;
     } else {
         ran = run_open(&l);
     }
