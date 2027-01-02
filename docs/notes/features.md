@@ -54,8 +54,21 @@ cell plus the adjust keys (legacy:227423), and it keeps the unit's
 exact position, facing and team colour (legacy:128220-128232, 227429).
 Placing it clears whatever features stand in its footprint, and an
 indestructible one refuses it (legacy:128173-128185, 128843). A body
-that lands below sea level sinks instead (legacy:227440-227450). The
-engine departs here, see D-004.
+that lands below sea level sinks instead (legacy:227440-227450).
+
+A body whose ground is at or below the sea is placed on its cells like
+any other (legacy:227441) and given a sink of 0xFFFFD334 a frame, about
+0.175 px (legacy:227443-227447). Only a body on land gets the rot
+countdown (legacy:227430-227436), so one in the sea never rots and lies
+until it is swept or raised. It sinks from where the unit stood until it
+reaches the ground under it. Over ground at 0 it also fades as it sinks,
+at a rate set so it is gone the moment it reaches the ground
+(legacy:128462-128474, 128494-128497). The engine sinks it from where the
+unit was drawn, at most from the surface, at 0.0875 px a tick, and keeps
+the way left and the fade in the save and the hash. A unit that is
+`isfeature`, a wall, leaves a body that lies still and never rots there.
+On a map whose sea level is 0 a body on ground at 0 takes this branch
+too, so it never rots.
 
 ## Rot
 
@@ -99,7 +112,7 @@ through the routine a shell landing there runs
 (legacy:245709-245739, 244963-245050). It plays the weapon's hit sound
 and explosion, wounds every unit within half its area with the curved
 falloff, friend or foe as a shot fired at the ground does, and then
-reaches the scenery. The engine departs for an ally, see D-024. It is
+reaches the scenery. The engine does the same, whatever the rules. It is
 the dead unit's player's blast and no unit fired it, so a kill counts
 for that player and ranks no unit (legacy:227300-227327). A self
 destruct bursts `[SELFDESTRUCTAS]` instead, see
@@ -113,6 +126,28 @@ A unit script's EXPLODE asks the host to throw the named piece. The
 original does that only when the local player can see the unit, and
 the pieces fly on the C library's generator, so they are a picture and
 draw nothing from the simulation's generator (legacy:306894-306899).
+
+Without bit 32 the piece is thrown. In the original only that piece's
+own faces draw, flung out and turning as they fall under the pull a
+ballistic shot falls under, 0.031 world px a tick each tick. A piece
+goes the moment it reaches the ground under it, with no rest and no
+fade. From the ground the last goes 37 frames after the hit, and from
+a flyer 150 px up it falls all the way to the ground. The engine
+throws it out at 0.25 to 0.5 px a tick and up at 0.5 to 1, speeds
+fitted to those flight times. At most 256 are in the air, the oldest
+giving way, and a piece with no faces throws nothing. Like the burst, a
+piece is thrown only for a unit the local player sees. The 3D view draws
+the specks and stains but no thrown piece.
+
+A thrown piece bleeds only when the unit's script answers `QueryBlood`
+(legacy:126192-126203), in the unit's `bloodcolor1` to `bloodcolor3`,
+each red (255 0 0) when the file leaves it out (legacy:163110-163126).
+The engine throws 10 to 14 specks a piece. Each flies until it reaches
+the ground or the sea and stains it there. A stain has no timer and draws
+on any ground once seen, under the fog too. The original's blood is an
+emitter of up to 100 specks on the piece, not traced further. The speck
+count and speeds were fitted to grabs. Pieces, specks and stains are
+pictures only, in src/render/gibs.c, and in no save.
 
 ## What a blast reaches
 
