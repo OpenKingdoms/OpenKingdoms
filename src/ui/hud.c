@@ -1044,8 +1044,8 @@ static HUDInfoShown hud_info_shown(const GameWorld *world, HUDInfoPick pick) {
         const Unit *u = &units[pick.index];
         const UnitDef *d = Units_GetDef(u->def_idx);
         o.name = hud_unit_name(d);
-        /* A wall shows its name and nothing more, as in the original. */
-        if (d && d->is_feature) return o;
+        /* A finished wall is a feature in the original: its name alone. */
+        if (d && d->is_feature && !u->under_construction) return o;
         o.def_idx = u->def_idx;
         if (u->max_health > 0) o.hp = (float)u->health / (float)u->max_health;
         /* Another side's unit shows no mana or kills (reported from play). */

@@ -5130,7 +5130,8 @@ int Units_SelectForInspect(int handle) {
     return 1;
 }
 
-/* The original never selects a unit still being built, nor a wall. */
+/* The original drops from the selection every tick a unit still being
+ * built or carrying the wall's flag (legacy:236248-236253, legacy:237769). */
 static int selectable(int handle) {
     if (handle < 0 || handle >= g_unit_count || g_units[handle].alive != 1 ||
         g_units[handle].under_construction)

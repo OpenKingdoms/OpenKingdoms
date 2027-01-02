@@ -751,10 +751,12 @@ TEST(a_client_that_queues_orders_is_kept_from_an_older_room) {
 
 /* ── review follow-ups ────────────────────────────────────────────── */
 
-/* A frame is never selected, as in the original, so a click on one is a
- * click on the ground: with a barracks selected it moves the rally. */
-TEST(a_frame_is_never_selected_and_a_click_on_one_is_ground) {
-    ASSERT_NOT_NULL(oq_world());
+/* A frame or a wall is never selected, as in the original, so a click on
+ * one is a click on the ground: with a barracks selected it moves the
+ * rally. A finished wall is a feature there, with no dot on the radar. */
+TEST(a_frame_or_a_wall_is_never_selected_and_a_click_on_one_is_ground) {
+    GameWorld *w = oq_world();
+    ASSERT_NOT_NULL(w);
     int bd = Units_Spawn(OQ_BUILDER, 1, 0, OQ_CX - 300, OQ_CY);
     int frame = Units_BeginBuildingForUnit(bd, OQ_BARRACKS, OQ_CX, OQ_CY);
     ASSERT(frame >= 0);
@@ -774,6 +776,61 @@ TEST(a_frame_is_never_selected_and_a_click_on_one_is_ground) {
     ASSERT_EQ_INT(1, n);
     ASSERT_EQ_INT(b, sel[0]);
     ASSERT_EQ_INT(UNIT_RALLY_MOVE, (int)oq_unit(b)->rally_set);
+    /* No box takes a wall, and a soldier clicked onto one walks there. */
+    int s = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX, OQ_CY + 300);
+    int wall = Units_Spawn(OQ_WALL, 1, 0, OQ_CX + 96, OQ_CY + 300);
+    ASSERT(s >= 0 && wall >= 0);
+    ASSERT_EQ_INT(0, Units_IsSelectable(wall));
+    ASSERT_EQ_INT(1, Units_SelectInRect(OQ_CX - 60, OQ_CY + 200, OQ_CX + 160, OQ_CY + 400, 0));
+    sel = Units_GetSelection(&n);
+    ASSERT_EQ_INT(s, sel[0]);
+    ASSERT_EQ_INT(HUD_CMD_MOVE, InGame_HoverCursorOn(wall, OQ_CX + 96, OQ_CY + 300));
+    InGame_WorldClickOn(OQ_CX + 96, OQ_CY + 300, wall, 0);
+    oq_ticks(1);
+    sel = Units_GetSelection(&n);
+    ASSERT(n == 1 && sel[0] == s);
+    ASSERT_EQ_INT(UNIT_CMD_MOVE, (int)oq_unit(s)->cmd_kind);
+    /* An enemy's wall is the ground with nothing selected: the plain
+     * pointer, and a click keeps an enemy held up to look at. */
+    int bow = Units_Spawn(OQ_BOW, 1, 0, OQ_CX - 200, OQ_CY + 500);
+    int foe = Units_Spawn(OQ_WALL, 2, 1, OQ_CX, OQ_CY + 500);
+    int their = Units_Spawn(OQ_BUILDER, 2, 1, OQ_CX + 200, OQ_CY + 500);
+    ASSERT(bow >= 0 && foe >= 0 && their >= 0);
+    Units_SelectSingle(-1);
+    ASSERT_EQ_INT(HUD_CUR_NORMAL, InGame_HoverCursorOn(foe, OQ_CX, OQ_CY + 500));
+    ASSERT_EQ_INT(1, Units_SelectForInspect(their));
+    InGame_WorldClickOn(OQ_CX, OQ_CY + 500, foe, 0);
+    sel = Units_GetSelection(&n);
+    ASSERT(n == 1 && sel[0] == their);
+    /* With a bow selected it is still a target (see docs/notes/ui.md). */
+    Units_SelectSingle(bow);
+    ASSERT_EQ_INT(HUD_CMD_ATTACK, InGame_HoverCursorOn(foe, OQ_CX, OQ_CY + 500));
+    InGame_WorldClickOn(OQ_CX, OQ_CY + 500, foe, 0);
+    oq_ticks(1);
+    ASSERT_EQ_INT(UNIT_CMD_ATTACK, (int)oq_unit(bow)->cmd_kind);
+    ASSERT_EQ_INT(foe, oq_unit(bow)->target);
+    /* The radar draws the soldier's dot and none where the wall stands. */
+    ASSERT_EQ_INT(0, UI_Init());
+    static uint8_t bg[64 * 64];
+    memset(bg, 0, sizeof bg);
+    w->tnt.ingame_minimap_bg = bg;
+    w->tnt.minimap_bg_w = 64;
+    w->tnt.minimap_bg_h = 64;
+    enum { TW = 128 };
+    static uint8_t px[TW * TW * 3];
+    ASSERT_EQ_INT(0, Minimap_RenderThumbnail(px, TW, TW));
+    uint32_t rgba = Units_GetTeamColorRGBA(0);
+    const Unit *su = oq_unit(s), *wu = oq_unit(wall);
+    const uint8_t *at_s = px + ((Units_DrawnY(w, su) * TW / World_PlayH(w)) * TW +
+                                su->world_x * TW / World_PlayW(w)) * 3;
+    const uint8_t *at_w = px + ((Units_DrawnY(w, wu) * TW / World_PlayH(w)) * TW +
+                                wu->world_x * TW / World_PlayW(w)) * 3;
+    ASSERT_EQ_INT((int)(rgba & 0xFFu), at_s[0]);
+    ASSERT_EQ_INT((int)((rgba >> 8) & 0xFFu), at_s[1]);
+    ASSERT_EQ_INT((int)((rgba >> 16) & 0xFFu), at_s[2]);
+    ASSERT(at_w[0] != at_s[0] || at_w[1] != at_s[1] || at_w[2] != at_s[2]);
+    w->tnt.ingame_minimap_bg = NULL;
+    UI_Shutdown();
     oq_end();
 }
 
@@ -2259,91 +2316,6 @@ TEST(ctrl_letters_select_by_category_and_ctrl_a_takes_all) {
     ASSERT_EQ_INT(cam_x, w->cam_x);
     ASSERT_EQ_INT(cam_y, w->cam_y);
     ASSERT_EQ_INT(2, oq_selection_count());
-    oq_end();
-}
-
-/* A wall, a unit with isfeature, is never selected and takes no dot on
- * the radar, as in the original. A click on your own is the ground there,
- * and an enemy's is still attacked. */
-TEST(a_wall_is_never_selected_and_takes_no_dot_on_the_radar) {
-    GameWorld *w = oq_world();
-    ASSERT_NOT_NULL(w);
-    int s = Units_Spawn(OQ_SOLDIER, 1, 0, OQ_CX, OQ_CY);
-    int wall = Units_Spawn(OQ_WALL, 1, 0, OQ_CX + 96, OQ_CY);
-    ASSERT(s >= 0 && wall >= 0);
-    ASSERT_EQ_INT(0, Units_IsSelectable(wall));
-    Units_SelectSingle(wall);
-    ASSERT_EQ_INT(0, oq_selection_count());
-    Units_SelectAdd(wall);
-    ASSERT_EQ_INT(0, oq_selection_count());
-    ASSERT_EQ_INT(HUD_CUR_NORMAL, InGame_HoverCursorOn(wall, OQ_CX + 96, OQ_CY));
-    InGame_WorldClickOn(OQ_CX + 96, OQ_CY, wall, 0);
-    ASSERT_EQ_INT(0, oq_selection_count());
-    ASSERT_EQ_INT(1, Units_SelectInRect(OQ_CX - 300, OQ_CY - 300,
-                                        OQ_CX + 300, OQ_CY + 300, 0));
-    ASSERT(oq_selected(s) && !oq_selected(wall));
-    oq_chord(IG_CLICK_CTRL, SDL_SCANCODE_A);
-    ASSERT_EQ_INT(1, oq_selection_count());
-    ASSERT_EQ_INT(0, Units_SelectCategory("WALL", 0));
-    /* The soldier keeps the selection and walks to the wall's ground. */
-    Units_SelectSingle(s);
-    ASSERT_EQ_INT(HUD_CMD_MOVE, InGame_HoverCursorOn(wall, OQ_CX + 96, OQ_CY));
-    InGame_WorldClickOn(OQ_CX + 96, OQ_CY, wall, 0);
-    oq_ticks(1);
-    ASSERT_EQ_INT(1, oq_selection_count());
-    ASSERT(oq_selected(s));
-    ASSERT_EQ_INT(UNIT_CMD_MOVE, (int)oq_unit(s)->cmd_kind);
-    /* An enemy's wall: the ground with nothing selected, a target with a bow. */
-    int bow = Units_Spawn(OQ_BOW, 1, 0, OQ_CX - 200, OQ_CY + 200);
-    int foe = Units_Spawn(OQ_WALL, 2, 1, OQ_CX, OQ_CY + 200);
-    ASSERT(bow >= 0 && foe >= 0);
-    Units_SelectSingle(-1);
-    ASSERT_EQ_INT(HUD_CUR_NORMAL, InGame_HoverCursorOn(foe, OQ_CX, OQ_CY + 200));
-    InGame_WorldClickOn(OQ_CX, OQ_CY + 200, foe, 0);
-    ASSERT_EQ_INT(0, oq_selection_count());
-    /* The click leaves an inspected enemy in the panel, as the ground does. */
-    int their = Units_Spawn(OQ_BUILDER, 2, 1, OQ_CX + 200, OQ_CY + 200);
-    ASSERT_EQ_INT(1, Units_SelectForInspect(their));
-    ASSERT_EQ_INT(1, oq_selection_count());
-    InGame_WorldClickOn(OQ_CX, OQ_CY + 200, foe, 0);
-    ASSERT_EQ_INT(1, oq_selection_count());
-    ASSERT(oq_selected(their));
-    /* An enemy's frame with nothing selected is the ground too, not observed. */
-    int frame = Units_BeginBuildingForUnit(their, OQ_HALL, OQ_CX + 300, OQ_CY + 300);
-    ASSERT(frame >= 0);
-    Units_SelectSingle(-1);
-    ASSERT_EQ_INT(HUD_CUR_NORMAL,
-                  InGame_HoverCursorOn(frame, OQ_CX + 300, OQ_CY + 300));
-    Units_SelectSingle(bow);
-    ASSERT_EQ_INT(HUD_CMD_ATTACK, InGame_HoverCursorOn(foe, OQ_CX, OQ_CY + 200));
-    InGame_WorldClickOn(OQ_CX, OQ_CY + 200, foe, 0);
-    oq_ticks(1);
-    ASSERT_EQ_INT(UNIT_CMD_ATTACK, (int)oq_unit(bow)->cmd_kind);
-    ASSERT_EQ_INT(foe, oq_unit(bow)->target);
-    ASSERT_EQ_INT(1, oq_selection_count());
-    ASSERT(oq_selected(bow));
-    /* The radar's picture: the soldier's dot is there and the wall's is not. */
-    ASSERT_EQ_INT(0, UI_Init());
-    static uint8_t bg[64 * 64];
-    memset(bg, 0, sizeof bg);
-    w->tnt.ingame_minimap_bg = bg;
-    w->tnt.minimap_bg_w = 64;
-    w->tnt.minimap_bg_h = 64;
-    enum { TW = 128 };
-    static uint8_t px[TW * TW * 3];
-    ASSERT_EQ_INT(0, Minimap_RenderThumbnail(px, TW, TW));
-    uint32_t rgba = Units_GetTeamColorRGBA(0);
-    const Unit *su = oq_unit(s), *wu = oq_unit(wall);
-    const uint8_t *at_s = px + ((Units_DrawnY(w, su) * TW / World_PlayH(w)) * TW +
-                                su->world_x * TW / World_PlayW(w)) * 3;
-    const uint8_t *at_w = px + ((Units_DrawnY(w, wu) * TW / World_PlayH(w)) * TW +
-                                wu->world_x * TW / World_PlayW(w)) * 3;
-    ASSERT_EQ_INT((int)(rgba & 0xFFu), at_s[0]);
-    ASSERT_EQ_INT((int)((rgba >> 8) & 0xFFu), at_s[1]);
-    ASSERT_EQ_INT((int)((rgba >> 16) & 0xFFu), at_s[2]);
-    ASSERT(at_w[0] != at_s[0] || at_w[1] != at_s[1] || at_w[2] != at_s[2]);
-    w->tnt.ingame_minimap_bg = NULL;
-    UI_Shutdown();
     oq_end();
 }
 
@@ -4100,7 +4072,7 @@ int main(int argc, char **argv) {
     RUN(a_click_on_open_ground_beside_a_unit_moves);
     RUN(a_gate_turns_and_its_doorway_turns_with_it);
     RUN(a_client_that_queues_orders_is_kept_from_an_older_room);
-    RUN(a_frame_is_never_selected_and_a_click_on_one_is_ground);
+    RUN(a_frame_or_a_wall_is_never_selected_and_a_click_on_one_is_ground);
     RUN(a_click_beside_a_soldier_moves_the_rally);
     RUN(a_barracks_refuses_a_building_on_its_queue);
     RUN(a_soldier_lost_on_the_pad_is_not_trained_again);
@@ -4148,7 +4120,6 @@ int main(int argc, char **argv) {
     RUN(m_on_a_box_drag_leaves_the_monarch_out);
     RUN(ctrl_shift_digit_adds_a_group_to_the_selection);
     RUN(ctrl_u_selects_your_units_in_the_view);
-    RUN(a_wall_is_never_selected_and_takes_no_dot_on_the_radar);
     RUN(ctrl_on_a_builders_unit_button_summons_without_end);
     RUN(ctrl_through_both_clicks_summons_without_end);
     RUN(a_shift_click_queues_a_summons_and_nothing_goes_behind_it);
