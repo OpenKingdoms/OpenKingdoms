@@ -57,6 +57,7 @@ typedef enum ConsoleCmdId {
     CONSOLE_CMD_SHARE_MANA_LIMIT,
     CONSOLE_CMD_LOGO,
     CONSOLE_CMD_NET_STATS,
+    CONSOLE_CMD_KINGDOMS,
     /* A unit's name typed as a command: +ARASWORD makes one. A power
      * code, though it is in no table. */
     CONSOLE_CMD_UNIT,
@@ -111,6 +112,17 @@ void ConsoleCmd_SetPointer(int over_world, int32_t world_x, int32_t world_y);
  * that read them, and the last line forgotten. Called when a battle
  * starts. */
 void ConsoleCmd_ApplySettings(void);
+
+/* Developer mode, the original's hidden Game Options value, read once at
+ * startup and never written (legacy:131520-131546). Local to this machine. */
+#define CONSOLE_DEVELOPER_SETTING "GameOptions.corpseallowedfrozenbluefirereloadtime"
+struct GameWorld;
+void ConsoleCmd_LoadDeveloperMode(void);
+int  ConsoleCmd_DeveloperMode(void);
+/* Whether this machine may type a power code: the room allows them, or
+ * a campaign mission in developer mode outside a match (legacy:38975-38981,
+ * legacy:131595-131605). */
+int  ConsoleCmd_CodesAllowed(const struct GameWorld *w);
 
 /* 1 while +Clock has the battle clock up (DisplayOnScreenClock). */
 int ConsoleCmd_ClockOn(void);
