@@ -220,9 +220,12 @@ and reads `underattack_sound` (legacy:164683) and `underattack_delay`,
 `ALARMMON.WAV` under `english/Sounds`. There is no separate sting for
 first contact. This pair is the sound of a fight beginning.
 
-The engine checks on each hit by another player. The original reads
-the attacker recorded by the hit before (legacy:233764-233768), which
-the engine does not keep.
+A hit by the unit's own side raises the alarm only when the weapon's
+`damagetype` is plain, not fire, explosion or paralyzer
+(legacy:15223-15226, the kinds at legacy:250385-250404). An ally's hit
+always does. The original reads the attacker and kind recorded by the
+hit before (legacy:233764-233768), which the engine does not keep: it
+checks each hit a unit fired.
 
 ## Interface
 
