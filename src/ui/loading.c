@@ -894,11 +894,10 @@ static void loading_advance_step(TAK_Platform *platform) {
                         if (Units_GetMana(handle, &cur, &max))
                             Units_DebugSetMana(handle, max * (float)p->mana_percent * 0.01f);
                     }
-                    /* Its name for the orders that speak of it, and its
-                     * own orders, worked through one at a time
-                     * (legacy:228246). */
+                    /* Its name for the orders that speak of it. Its own
+                     * orders wait until every unit is placed, below. */
                     if (p->ident[0]) MissionOrders_NameUnit(p->ident, handle);
-                    MissionOrders_Give(handle, p->initial_mission);
+                    if (!handles) MissionOrders_Give(handle, p->initial_mission);
                     if (d) {
                         /* Storage and income only: the pool takes the
                          * mogrium storage field (legacy:226990-226996), a
@@ -916,6 +915,13 @@ static void loading_advance_step(TAK_Platform *platform) {
                     }
                     spawned++;
                 }
+            }
+            /* The original places every unit first and then reads each
+             * one's orders, so an `i` finds a transport placed after its
+             * rider (legacy:228815-228881, the parser at legacy:228246). */
+            for (int i = 0; handles && i < world->mission.placement_count; i++) {
+                if (handles[i] >= 0)
+                    MissionOrders_Give(handles[i], world->mission.placements[i].initial_mission);
             }
             tak_free(handles);
             fprintf(stderr, "LS_FINALIZE: spawned %d campaign unit(s)\n", spawned);

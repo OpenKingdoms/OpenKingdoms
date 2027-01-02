@@ -44,7 +44,7 @@ enum {
     MS_STEP_ATTACK_IDENT,   /* ref ident */
     MS_STEP_ATTACK_PLACE,   /* a, b squares */
     MS_STEP_BUILD,          /* ref unit type, a count, b, c squares */
-    MS_STEP_BOARD,          /* ref ident */
+    MS_STEP_BOARD,          /* ref ident, kept for older saves */
     MS_STEP_SELF_DESTRUCT = 11, /* saves keep the numbers, 10 was an `o` step */
     MS_STEP_UNLOAD,         /* a, b squares */
     MS_STEP_SKIP,           /* speed, unknown */
@@ -263,10 +263,6 @@ static void ms_step_from(const MissionCommand *c, MsStep *s) {
         s->ref = ms_clamp16(def);
         break;
     }
-    case MISSION_CMD_BOARD:
-        s->type = MS_STEP_BOARD;
-        s->ref = ms_clamp16(ms_ident_index(c->text, 1));
-        break;
     case MISSION_CMD_SELF_DESTRUCT: s->type = MS_STEP_SELF_DESTRUCT; break;
     case MISSION_CMD_CLOAK:         s->type = MS_STEP_CLOAK; break;
     case MISSION_CMD_SELECTABLE:    s->type = MS_STEP_RELEASE; break;
@@ -289,6 +285,11 @@ static int ms_cmd_holds(MissionCommandType t) {
     }
 }
 
+/* `o` and `i` act as the list is read and take no step. */
+static int ms_cmd_is_step(MissionCommandType t) {
+    return t != MISSION_CMD_ORDERS && t != MISSION_CMD_BOARD;
+}
+
 int MissionOrders_Give(int handle, const char *text) {
     const Unit *u = ms_unit(handle);
     if (!ms.active || !u || handle >= MS_MAX_UNITS) return 0;
@@ -307,8 +308,9 @@ int MissionOrders_Give(int handle, const char *text) {
      * read, so the last holds from the start (legacy:228595). */
     int level = -1, steps = 0, holds = 0, keeps = 0;
     for (int i = 0; i < n; i++) {
-        if (cmds[i].type != MISSION_CMD_ORDERS) steps++;
-        else if (cmds[i].a >= 0 && cmds[i].a <= 2) level = cmds[i].a;
+        if (ms_cmd_is_step(cmds[i].type)) steps++;
+        else if (cmds[i].type == MISSION_CMD_ORDERS && cmds[i].a >= 0 &&
+                 cmds[i].a <= 2) level = cmds[i].a;
         holds |= ms_cmd_holds(cmds[i].type);
         keeps |= cmds[i].type == MISSION_CMD_PATROL ||
                  cmds[i].type == MISSION_CMD_SELF_DESTRUCT;
@@ -324,6 +326,14 @@ int MissionOrders_Give(int handle, const char *text) {
         return 0;
     }
     if (level >= 0) Units_OrderSetAggro(handle, level);
+    /* `i` boards the named unit as the list is read, not as a step, so a
+     * placed rider is aboard before the battle's first tick
+     * (legacy:228557-228561). */
+    for (int i = 0; i < n; i++) {
+        if (cmds[i].type != MISSION_CMD_BOARD) continue;
+        int carrier = ms_ident_unit(ms_ident_index(cmds[i].text, 0));
+        if (carrier >= 0) Units_BoardAtOnce(handle, carrier);
+    }
     /* A list that gives an order takes the unit from the computer player
      * until it ends. A patrol, a `d` or an attack on a place leaves out the
      * MakeSelectable at its end, so only an `s` gives the unit back
@@ -339,7 +349,7 @@ int MissionOrders_Give(int handle, const char *text) {
         p->count = (uint16_t)steps;
         p->watch = -1;
         for (int i = 0; i < n; i++) {
-            if (cmds[i].type != MISSION_CMD_ORDERS)
+            if (ms_cmd_is_step(cmds[i].type))
                 ms_step_from(&cmds[i], &ms.step[ms.steps_used++]);
         }
         ms.program_of[handle] = (int16_t)(slot + 1);
@@ -577,7 +587,8 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     }
 
     case MS_STEP_BOARD: {
-        /* Aboard at once (legacy:228557-228561). */
+        /* Aboard at once (legacy:228557-228561), for a list saved before
+         * `i` was read at once. */
         int carrier = ms_ident_unit(s->ref);
         if (carrier >= 0) Units_BoardAtOnce(handle, carrier);
         return 1;

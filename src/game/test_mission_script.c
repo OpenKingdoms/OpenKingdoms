@@ -682,9 +682,10 @@ TEST(a_unit_aboard_a_transport_is_still_in_the_mission) {
     MissionScript_End();
 }
 
-/* `i` puts the unit aboard at once and the first unit of a name answers
- * to it (legacy:228197-228238, legacy:228557-228561). A wait runs out
- * aboard and the rest of the list holds until it is set down. */
+/* `i` puts the unit aboard as the list is read, before any tick, and the
+ * first unit of a name answers to it (legacy:228197-228238,
+ * legacy:228557-228561). A wait runs out aboard and the rest of the list
+ * holds until it is set down. */
 TEST(a_board_order_is_at_once_and_the_list_waits_to_be_set_down) {
     mock_reset();
     int sword = mock_def("ARASWORD", 1.0f);
@@ -696,10 +697,10 @@ TEST(a_board_order_is_at_once_and_the_list_waits_to_be_set_down) {
     int rider = Units_Spawn(sword, 1, 0, 820, 800);
     MissionOrders_NameUnit("han", ship);
     MissionOrders_NameUnit("HAN", rival);
-    ASSERT_EQ_INT(3, MissionOrders_Give(rider, "i han, w 1, m 10 20,"));
-    ticks(1);
+    int steps = MissionOrders_Give(rider, "i han, w 1, m 10 20,");
     ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)g_units[rider].alive);
     ASSERT_EQ_INT(ship, (int)g_units[rider].carried_by);
+    ASSERT_EQ_INT(2, steps);
 
     ticks(200);
     ASSERT_EQ_INT(0, g_move_calls);
