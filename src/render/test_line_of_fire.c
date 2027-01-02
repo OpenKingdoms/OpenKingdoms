@@ -3849,7 +3849,7 @@ TEST(a_paralyzer_hold_adds_up_to_a_minute_and_is_passed_over) {
 /* A unit standing by lets go of the target it picked once a paralyzer
  * holds it (legacy:19262-19284), so a Lighthouse spends its next beam
  * on a free enemy, not the held one. */
-TEST(a_standing_paralyzer_lets_go_of_a_target_once_held) {
+static void lf_beacon_lets_go_of_its_own_pick(void) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int s = lf_spawn(LF_BEACON, 1, LF_SX, LF_ROW);
     int v = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW);
@@ -3886,7 +3886,7 @@ TEST(a_standing_paralyzer_lets_go_of_a_target_once_held) {
 
 /* A player's own attack order is kept on a held target, and every beam
  * adds to the hold, as in the original. */
-TEST(a_players_paralyzer_order_keeps_firing_at_a_held_target) {
+static void lf_beacon_order_keeps_its_target(void) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int s = lf_spawn(LF_BEACON, 1, LF_SX, LF_ROW);
     int v = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW);
@@ -3920,7 +3920,7 @@ extern double g_path_plan_calls;
 /* A switcher with its stun in hand searches by that stun too: it passes
  * over a held unit out of its reach, takes a free one in reach, and lets
  * go of that once it is held, planning no walk on the way. */
-TEST(a_switcher_with_its_stun_in_hand_passes_over_a_held_unit) {
+static void lf_switcher_stun_in_hand(void) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int stun = lf_spawn(LF_STUNNER, 1, LF_SX, LF_ROW + 400);
     int v = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW + 400);
@@ -3959,7 +3959,7 @@ TEST(a_switcher_with_its_stun_in_hand_passes_over_a_held_unit) {
 
 /* A switcher with a bolt in hand takes a held unit, though its first
  * weapon is a stun that would pass over it. */
-TEST(a_switcher_with_its_bolt_in_hand_takes_a_held_unit) {
+static void lf_switcher_bolt_in_hand(void) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int stun = lf_spawn(LF_STUNNER, 1, LF_SX + 300, LF_ROW - 400);
     int v = lf_spawn(LF_TARGET, 2, LF_SX + 300, LF_ROW - 200);
@@ -3987,7 +3987,7 @@ TEST(a_switcher_with_its_bolt_in_hand_takes_a_held_unit) {
 /* A unit that does not switch judges a held target by its first weapon,
  * as its search does, whatever slot it was set to. So it keeps one out
  * of reach it took and walks to it, planning its way once. */
-TEST(a_non_switcher_set_to_its_stun_keeps_a_held_target_it_walks_to) {
+static void lf_non_switcher_keeps_by_first_weapon(void) {
     ASSERT_NOT_NULL(lf_world(0, 0));
     int stun = lf_spawn(LF_STUNNER, 1, LF_SX, LF_ROW + 400);
     int v = lf_spawn(LF_TARGET, 2, LF_SX + 200, LF_ROW + 400);
@@ -4011,6 +4011,21 @@ TEST(a_non_switcher_set_to_its_stun_keeps_a_held_target_it_walks_to) {
     ASSERT(held > 0);
     ASSERT(on_v > 800);
     ASSERT(plans <= 10);
+}
+
+/* A paralyzer lets go of a held target it took for itself and keeps
+ * one the player ordered (legacy:19262-19284). */
+TEST(a_paralyzer_lets_go_of_a_held_target_unless_ordered) {
+    lf_beacon_lets_go_of_its_own_pick();
+    if (!_tf_current_failed) lf_beacon_order_keeps_its_target();
+}
+
+/* A switcher judges a held unit by the weapon in hand, any other unit by
+ * its first weapon. */
+TEST(a_held_unit_is_judged_by_the_weapon_that_fires) {
+    lf_switcher_stun_in_hand();
+    if (!_tf_current_failed) lf_switcher_bolt_in_hand();
+    if (!_tf_current_failed) lf_non_switcher_keeps_by_first_weapon();
 }
 
 /* An AimWeapon that takes a quarter second, says the weapon is aimed
@@ -6842,11 +6857,8 @@ int main(int argc, char **argv) {
     RUN(a_unit_that_cannot_turn_in_place_shoots_without_turning);
     RUN(a_paralyzer_holds_its_target_without_wounding_it);
     RUN(a_paralyzer_hold_adds_up_to_a_minute_and_is_passed_over);
-    RUN(a_standing_paralyzer_lets_go_of_a_target_once_held);
-    RUN(a_players_paralyzer_order_keeps_firing_at_a_held_target);
-    RUN(a_switcher_with_its_stun_in_hand_passes_over_a_held_unit);
-    RUN(a_switcher_with_its_bolt_in_hand_takes_a_held_unit);
-    RUN(a_non_switcher_set_to_its_stun_keeps_a_held_target_it_walks_to);
+    RUN(a_paralyzer_lets_go_of_a_held_target_unless_ordered);
+    RUN(a_held_unit_is_judged_by_the_weapon_that_fires);
     RUN(a_weapon_fires_once_its_script_says_aimed_and_aims_while_it_reloads);
     RUN(a_weapon_its_script_never_says_aimed_fires_after_two_seconds_stopped_in_reach);
     RUN(a_turret_fires_only_once_it_has_turned_onto_its_target);
