@@ -1680,10 +1680,6 @@ void              Units_DebugRotateAll(float delta_rad);
  * is out of range or the slot is not alive. */
 void              Units_SetHeading(int handle, float heading);
 
-/* The heading a mission places a new unit at. The roll the unit took as
- * it was made turns on top, as on a unit made any other way (D-064). */
-void              Units_SetPlacementHeading(int handle, float heading);
-
 /* Apply a mission-authored starting health percentage after spawn.
  * pct is clamped to 0..100; units with a positive max health stay at
  * least 1 HP so scenario placement cannot create an immediately empty
