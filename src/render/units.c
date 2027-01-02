@@ -432,8 +432,8 @@ static int  unit_spawn_facing(int def_idx, int player_id, int color_idx,
                               int32_t x, int32_t y, int facing);
 /* Set around one call that makes a build frame, so its Create sees one. */
 static int  g_spawn_frame;
-/* Set around one Units_Spawn, a capture's or a test's: the new unit
- * takes the roll given and draws none. */
+/* Set around one test's Units_Spawn: the new unit takes the roll given
+ * and draws none. */
 static int  g_spawn_keep;
 static int  g_spawn_roll;
 static int  unit_place_roll(const UnitDef *d);
@@ -2762,11 +2762,11 @@ int Units_Capture(int handle, int player_id) {
      * unit limit takes nothing (legacy:228975). The cells change hands
      * first or the new footprint would land on the old one. */
     occ_lift(handle);
-    g_spawn_keep = 1;
-    g_spawn_roll = old->build_roll;
+    /* The new unit draws a roll of its own for its Create, as the
+     * original's capture makes one (legacy:228975 into legacy:226638), and
+     * keeps the old heading. */
     int made = unit_spawn_facing(def_idx, player_id,
                                  Units_PlayerColorIndex(player_id), x, y, facing);
-    g_spawn_keep = 0;
     if (made < 0) {
         occ_refresh(handle);
         occ_sync_mobile(handle);
