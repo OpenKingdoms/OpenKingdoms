@@ -248,9 +248,9 @@
  * 108: the map.whole_area enhancement opens the map's border. 109: a
  * mission is won when the second seat's count reaches nought, and lost
  * when the player has no finished unit left to select, walls not counted.
- * 110: a storm deals its blast at each drop as it lands, a drop at its
- * start and one every 1/particlespersecond through its end, and a ground
- * shot bursts at the height of its aim point. */
+ * 110: a storm deals its blast at its aim point on the original's beat,
+ * 20 of its frames after each drop, and a ground shot bursts at the
+ * height of its aim point. */
 #define TAK_ENGINE_BUILD_ID           110
 
 #define TAK_NET_FRAME_HEADER          3u
