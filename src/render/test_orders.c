@@ -4050,7 +4050,7 @@ TEST(a_mission_list_holds_its_attack_and_lets_a_guard_go) {
 /* A list's guard keeps its unit from the computer player while the
  * charge lives. Once the charge is gone, before the guard or during it,
  * the unit is the computer's again. */
-TEST(a_list_guard_gives_its_unit_back_when_the_charge_is_gone) {
+static void oq_list_guard_0(void) {
     ASSERT_NOT_NULL(oq_world());
     ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
     int early = Units_Spawn(OQ_BOW, 2, 1, OQ_CX, OQ_CY);
@@ -4082,7 +4082,7 @@ TEST(a_list_guard_gives_its_unit_back_when_the_charge_is_gone) {
 /* With its charge gone a guard's list goes on to its next step, held until
  * the list ends. A patrol after it keeps the unit, and a list given over a
  * guard leaves no hold behind. */
-TEST(a_list_guard_runs_on_when_its_charge_is_gone) {
+static void oq_list_guard_1(void) {
     ASSERT_NOT_NULL(oq_world());
     ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
     int mover = Units_Spawn(OQ_BOW, 2, 1, OQ_CX, OQ_CY);
@@ -4126,7 +4126,7 @@ TEST(a_list_guard_runs_on_when_its_charge_is_gone) {
 
 /* A guard that fights an enemy for its charge is still on its guard,
  * so the list keeps it from the computer player. */
-TEST(a_list_guard_that_fights_for_its_charge_stays_held) {
+static void oq_list_guard_2(void) {
     ASSERT_NOT_NULL(oq_world());
     ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
     int guard = Units_Spawn(OQ_BOW, 2, 1, OQ_CX, OQ_CY);
@@ -4161,7 +4161,7 @@ TEST(a_list_guard_that_fights_for_its_charge_stays_held) {
  * of another unit. A Shift order waits behind the guard and a
  * front-of-queue one takes the guard up again after it, so the list holds,
  * a front-of-queue guard of another unit or two of them included. */
-TEST(an_order_that_replaces_a_list_guard_ends_its_list) {
+static void oq_list_guard_3(void) {
     ASSERT_NOT_NULL(oq_world());
     ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
     int yanky = Units_Spawn(OQ_BOW, 1, 0, OQ_CX, OQ_CY);
@@ -4209,6 +4209,16 @@ TEST(an_order_that_replaces_a_list_guard_ends_its_list) {
     ASSERT_EQ_INT(1, MissionOrders_Running(twice));
     MissionScript_End();
     oq_end();
+}
+
+/* A list's guard holds its unit while the charge lives and gives it back
+ * once the charge is gone, a fight for the charge keeps it, and an order
+ * that replaces the guard ends the list (legacy:228536-228553). */
+TEST(a_list_guard_holds_while_its_charge_lives) {
+    oq_list_guard_0();
+    if (!_tf_current_failed) oq_list_guard_1();
+    if (!_tf_current_failed) oq_list_guard_2();
+    if (!_tf_current_failed) oq_list_guard_3();
 }
 
 int main(int argc, char **argv) {
@@ -4328,9 +4338,6 @@ int main(int argc, char **argv) {
     RUN(the_revive_cursor_shows_over_a_body_the_selection_can_raise);
     RUN(cob_entry_points_fire_once);
     RUN(a_mission_list_holds_its_attack_and_lets_a_guard_go);
-    RUN(a_list_guard_gives_its_unit_back_when_the_charge_is_gone);
-    RUN(a_list_guard_runs_on_when_its_charge_is_gone);
-    RUN(a_list_guard_that_fights_for_its_charge_stays_held);
-    RUN(an_order_that_replaces_a_list_guard_ends_its_list);
+    RUN(a_list_guard_holds_while_its_charge_lives);
     TEST_REPORT();
 }

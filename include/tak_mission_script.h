@@ -69,8 +69,8 @@ int  MissionOrders_Holds(int handle);
  * patrol, a `d` or an attack on a place (legacy:228749-228765,
  * legacy:8911). */
 int  MissionOrders_Selectable(int handle);
-/* 1 while the unit's list is on an attack, when it takes no order from
- * its player. */
+/* 1 while the unit's list is on `a TYPE`, when it takes no order from its
+ * player. */
 int  MissionOrders_Locked(int handle);
 /* Orders the lists have finished since Begin, for tests and probes. */
 int  MissionOrders_DebugDone(void);

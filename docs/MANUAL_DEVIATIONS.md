@@ -1380,10 +1380,10 @@ pull request, not here.
     gives the unit back to the computer player only once its list has
     ended. The original hands it over at the `s`.
   - The player may select a unit its list holds before its first `s`,
-    where the original's player cannot, and order it on any step but an
-    `a`. On an `a` the unit takes no order, a stop among them, as the
-    original does on `a TYPE`. The lock extends to `a NAME` and `a X Z`,
-    which no shipped player list lets the player test. The loss leaves
+    where the original's player cannot, and order it on any step but
+    `a TYPE`. On that the unit takes no order, a stop among them, as the
+    original does. `a NAME` and `a X Z` are plain attacks in the original
+    (legacy:228346-228404) and take orders. The loss leaves
     such a unit out until its first `s` or its list's end, as the
     original's does.
   - `g NAME` guards the named unit. A player's order that would end any

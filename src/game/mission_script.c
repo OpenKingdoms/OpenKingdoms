@@ -383,8 +383,10 @@ int MissionOrders_Selectable(int handle) {
     return 0;
 }
 
-/* A list on an attack keeps the unit from its player's orders, a stop
- * among them, though an `s` lets it be selected (seen in the original). */
+/* A list on `a TYPE` keeps the unit from its player's orders, a stop among
+ * them, though an `s` lets it be selected (seen in the original). The
+ * original runs that one as a mission of its own (legacy:228380-228395),
+ * and `a NAME` and `a X Z` as plain attacks, which take orders. */
 int MissionOrders_Locked(int handle) {
     const Unit *u = ms.active ? ms_unit(handle) : NULL;
     if (!u || handle >= MS_MAX_UNITS) return 0;
@@ -392,9 +394,7 @@ int MissionOrders_Locked(int handle) {
     if (!slot) return 0;
     const MsProgram *p = &ms.program[slot - 1];
     if (p->stable_id != u->stable_id) return 0;
-    uint8_t t = ms.step[p->first + p->pc].type;
-    return t == MS_STEP_ATTACK_TYPE || t == MS_STEP_ATTACK_IDENT ||
-           t == MS_STEP_ATTACK_PLACE;
+    return ms.step[p->first + p->pc].type == MS_STEP_ATTACK_TYPE;
 }
 
 int MissionOrders_DebugDone(void) { return ms.done_orders; }
