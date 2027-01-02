@@ -1214,8 +1214,10 @@ pull request, not here.
   - Developer mode is the original's Game Options value
     `corpseallowedfrozenbluefirereloadtime`, read at startup
     (legacy:131520-131546). It opens power codes in a campaign mission
-    and never in a match. The original's `+Kingdoms` passphrase never
-    turns it on (legacy:36653), only off.
+    with one human seat and never in a match. A skirmish takes them from
+    its lobby option alone, where the original's developer mode opens
+    them everywhere. The original's `+Kingdoms` passphrase never turns it
+    on (legacy:36653), only off.
   - `+UNITNAME PLAYER`, `+AI PLAYER` and `+Control PLAYER` are power
     codes too, where the original takes them only in its developer mode.
     The player is a number from 0 as the original reads it, player 0
@@ -1242,9 +1244,10 @@ pull request, not here.
   code is a command like a move order, and the room option that allows
   it is checked where it runs. A campaign has no room, so developer
   mode stands in for it there. `+UNITNAME`, `+AI` and `+Control`
-  together stage a battle scene from typed lines. A match stamps each order with its sender's own seat, so
-  `+Control` cannot move one there, and it takes a human seat the
-  computer plays as a player who dropped out.
+  together stage a battle scene from typed lines. A match stamps each
+  order with its sender's own seat, so `+Control` cannot move one
+  there, and it takes a human seat the computer plays as a player who
+  dropped out.
 - Citation: the command table, legacy:38938-38946. Manual §I Game
   Options is silent on console commands. The developer gate,
   legacy:38953-38984, `+AI` legacy:36198-36220, `+Control`
