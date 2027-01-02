@@ -184,7 +184,7 @@ static void sync_visual_checkboxes(void) {
     GUIRuntime_SetFrameOverride(opts.sub_rt, "Shadows",
                                 Settings_GetInt("DrawShadows", 1) ? 4 : 3);
     GUIRuntime_SetFrameOverride(opts.sub_rt, "AntiAliasing",
-                                Settings_GetInt(TAK_SETTING_ANTIALIAS, 1) ? 4 : 3);
+                                Settings_GetInt(TAK_SETTING_ANTIALIAS, TAK_ANTIALIAS_DEFAULT) ? 4 : 3);
 }
 
 /* A browser fixes antialias when the page makes the canvas, and Windows
@@ -194,7 +194,7 @@ static void visual_note_update(void) {
     opts.visual_note = NULL;
     if (!p) return;
     if (p->started_antialias >= 0 &&
-        (Settings_GetInt(TAK_SETTING_ANTIALIAS, 1) != 0) != p->started_antialias)
+        (Settings_GetInt(TAK_SETTING_ANTIALIAS, TAK_ANTIALIAS_DEFAULT) != 0) != p->started_antialias)
         opts.visual_note = "Takes effect when the page\nis next loaded";
     else if (p->started_scale >= 0 && p->scale_mode != p->started_scale)
         opts.visual_note = "On a scaled Windows display this\ntakes full effect after a restart";
@@ -315,7 +315,7 @@ static int handle_sub_click(const char *name) {
         return 1;
     }
     if (tak_stricmp(name, "AntiAliasing") == 0) {
-        int on = !Settings_GetInt(TAK_SETTING_ANTIALIAS, 1);
+        int on = !Settings_GetInt(TAK_SETTING_ANTIALIAS, TAK_ANTIALIAS_DEFAULT);
         Settings_SetInt(TAK_SETTING_ANTIALIAS, on);  /* kept by Ok */
         GL3D_SetAntialias(on);
         visual_note_update();
@@ -381,7 +381,7 @@ static void settings_snapshot(void) {
     opts.snap_unit_voices = GameSound_UnitVoicesOn() ? 1 : 0;
     opts.snap_damage_bars = Settings_GetInt("DisplayDamageBars", 0) ? 1 : 0;
     opts.snap_shadows     = Settings_GetInt("DrawShadows", 1) ? 1 : 0;
-    opts.snap_antialias   = Settings_GetInt(TAK_SETTING_ANTIALIAS, 1) ? 1 : 0;
+    opts.snap_antialias   = Settings_GetInt(TAK_SETTING_ANTIALIAS, TAK_ANTIALIAS_DEFAULT) ? 1 : 0;
     snprintf(opts.snap_scale_name, sizeof(opts.snap_scale_name), "%s",
              Settings_GetStr(TAK_SETTING_SCALE, "original"));
     opts.snap_pixel_setting = Settings_GetInt(TAK_SETTING_PIXEL_SIZE, 0);

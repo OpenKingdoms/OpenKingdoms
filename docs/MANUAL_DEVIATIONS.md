@@ -2144,29 +2144,15 @@ pull request, not here.
 
 ## D-065: Anti Aliasing multisamples the model pass
 
-- Change: the Visual page's Anti Aliasing box works. It is kept under
-  the original's key, `AntiAlias`, and is on by default. The original's
-  box supersamples a body 2x only for a unit whose definition carries
-  flag 0x2000000, the same units that cast no shadow. Here every model
-  is smoothed. The desktop GL renderer asks for 4x samples, which the
-  classic view's model pass and the 3D view use, and SDL's own drawing
-  stays single sampled, so the box switches at once. A browser fixes
-  antialias when the page makes its canvas, so there it covers the
-  whole canvas and a change takes effect when the page is next loaded.
-  The browser's 3D view draws into a target without samples and gets
-  none. Other renderers ignore the box, and so does a window made without
-  samples because the driver refused them.
-- Why: multisampling is what the hardware gives. Which data sets the
-  flag is not established, so every model is smoothed rather than a
-  guessed few. The default suits the hardware renderers the engine is
-  built for.
-- Citation: legacy:197621 for the original's pass and legacy:197182 for
-  the flag it shares with shadows, described in
-  docs/notes/2026-09-04-rendering-visuals.md under "Shadows" and
-  "Supersampling, stone and shading". `GL3D_SetAntialias` in
-  `src/render/gl3d.c` and `TAK_Platform_Init` in
-  `src/platform/sdl2_platform.c`. Covered by
-  options_music_level_is_kept_by_ok_and_undone_by_cancel in
-  `src/ui/test_ui_screens.c`.
-
-*(More entries added as deviations land.)*
+- Change: the Visual page's Anti Aliasing box, kept under the original's
+  `AntiAlias` and on by default as there (legacy:132105-132112),
+  multisamples every model. The original supersamples a body 2x only for
+  a unit whose definition carries flag 0x2000000 (legacy:197621,
+  legacy:197182), and which key sets that flag is not established. The
+  desktop switches at once. A browser fixes it with the page, so there a
+  change waits for the next load, and the box starts off because its
+  shaders cannot keep a sample inside the face's atlas cell.
+- Why: multisampling is what the hardware gives, and the flagged units
+  are not known.
+- Citation: `GL3D_SetAntialias` in `src/render/gl3d.c`, covered by
+  options_music_level_is_kept_by_ok_and_undone_by_cancel.

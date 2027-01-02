@@ -149,7 +149,8 @@ are wired. Each is kept by Ok under the original's registry name:
 but for `AntiAlias` in a browser, which waits for the page to be loaded
 again. Under the software renderer, or on a window made without samples
 because the driver refused them, `AntiAlias` is kept but smooths nothing.
-`AntiAlias` is on by default (D-065).
+`AntiAlias` is on by default, as in the original (legacy:132105-132112),
+and off by default in a browser (D-065).
 
 ## A click on the ground
 

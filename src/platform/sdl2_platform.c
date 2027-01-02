@@ -8,6 +8,8 @@
  */
 
 #include "tak_platform.h"
+#include "tak_settings.h"
+#include "tak_gl3d.h"
 #include "tak_click_map.h"
 #include "tak_hud_layout.h"
 #include <SDL.h>
@@ -17,11 +19,6 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/html5.h>
-#else
-#include <SDL_opengl.h>
-#ifndef APIENTRY
-#define APIENTRY
-#endif
 #endif
 
 TAK_DisplayConfig TAK_DisplayConfig_Default(void) {
@@ -51,7 +48,7 @@ TAK_DisplayConfig TAK_DisplayConfig_Default(void) {
     c.scale_mode      = HUD_SCALE_ORIGINAL;
     c.pixel_size      = 0;
     c.hold_size       = 0;
-    c.antialias       = 1;
+    c.antialias       = TAK_ANTIALIAS_DEFAULT;
     return c;
 }
 
@@ -377,14 +374,9 @@ int TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg) {
 #ifndef __EMSCRIPTEN__
         /* SDL's own drawing stays single sampled. The model pass turns
          * the samples on for itself (gl3d.c). */
-        int samples = 0;
-        if (multisample && info.name && strcmp(info.name, "opengl") == 0 &&
-            SDL_GL_GetAttribute(SDL_GL_MULTISAMPLESAMPLES, &samples) == 0 &&
-            samples > 0) {
-            void (APIENTRY *disable)(GLenum) =
-                (void (APIENTRY *)(GLenum))SDL_GL_GetProcAddress("glDisable");
-            if (disable) disable(GL_MULTISAMPLE);
-            fprintf(stderr, "Multisampling: %d samples\n", samples);
+        if (multisample && info.name && strcmp(info.name, "opengl") == 0) {
+            int samples = GL3D_WindowSamplesOff();
+            if (samples > 0) fprintf(stderr, "Multisampling: %d samples\n", samples);
         }
 #endif
     }

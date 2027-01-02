@@ -186,9 +186,20 @@ static struct {
 static int s_antialias = 1;
 
 void GL3D_SetAntialias(int on) { s_antialias = on != 0; }
+
+int GL3D_WindowSamplesOff(void) {
+    int samples = 0;
+    if (SDL_GL_GetAttribute(SDL_GL_MULTISAMPLESAMPLES, &samples) != 0 || samples <= 0)
+        return 0;
+    void (APIENTRY *disable)(GLenum) =
+        (void (APIENTRY *)(GLenum))SDL_GL_GetProcAddress("glDisable");
+    if (disable) disable(GL_MULTISAMPLE);
+    return samples;
+}
 #else
 /* WebGL fixes antialias when the page makes the canvas. */
 void GL3D_SetAntialias(int on) { (void)on; }
+int  GL3D_WindowSamplesOff(void) { return 0; }
 #endif
 
 int GL3D_LayoutFloats(GL3D_Layout layout) {
