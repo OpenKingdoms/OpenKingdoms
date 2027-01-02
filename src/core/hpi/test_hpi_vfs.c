@@ -673,6 +673,7 @@ static void arc_dir_create(void) {
 
 static void arc_dir_remove(void) {
     remove("test_vfs_archives_tmp/alpha.hpi");
+    remove("test_vfs_archives_tmp/data.hpi");
     remove("test_vfs_archives_tmp/zulu.hpi");
     remove("test_vfs_archives_tmp/extra.ufo");
     remove("test_vfs_archives_tmp/Maps/Custom Field.kmp");
@@ -994,6 +995,8 @@ static void mod_root_remove(void) {
     remove("test_vfs_mods_tmp/Mods/My Mod/gamedata/sidedata.tdf");
     remove("test_vfs_mods_tmp/Mods/My Mod/gamedata/extra.tdf");
     remove("test_vfs_mods_tmp/Mods/My Mod/mod.tdf");
+    remove("test_vfs_mods_tmp/Mods/My Mod/guis/side.gui");
+    tak_test_rmdir("test_vfs_mods_tmp/Mods/My Mod/guis");
     tak_test_rmdir("test_vfs_mods_tmp/Mods/My Mod/gamedata");
     tak_test_rmdir("test_vfs_mods_tmp/Mods/My Mod");
     tak_test_rmdir("test_vfs_mods_tmp/Mods");
@@ -1075,25 +1078,33 @@ TEST(a_mod_wins_over_the_game_and_a_later_mod_over_an_earlier_one) {
     ASSERT_EQ_STR("the game, newest", got_game);
 }
 
+/* The engine names a file by the archive it sits in, data/guis/x.gui
+ * for guis/x.gui in data.hpi, and a folder mod keeps it at guis/x.gui. */
 TEST(a_loose_file_in_a_mod_folder_wins_over_everything) {
     ensure_clean_vfs();
     arc_dir_create();
     mod_root_create();
     TestHPIEntry game[] = { { "gamedata/sidedata.tdf", "the game", 1000 } };
     TestHPIEntry one[] = { { "gamedata/sidedata.tdf", "mod one", 1000 } };
+    TestHPIEntry data[] = { { "guis/side.gui", "the game", 1000 } };
     int w = test_write_hpi("test_vfs_archives_tmp/alpha.hpi", game, 1);
     w |= test_write_hpi("test_vfs_mods_tmp/Mods/one.hpi", one, 1);
+    w |= test_write_hpi("test_vfs_archives_tmp/data.hpi", data, 1);
     write_text_file("test_vfs_mods_tmp/Mods/My Mod/gamedata/sidedata.tdf", "edited by hand");
     write_text_file("test_vfs_mods_tmp/Mods/My Mod/gamedata/extra.tdf", "new file");
+    tak_test_mkdir("test_vfs_mods_tmp/Mods/My Mod/guis");
+    write_text_file("test_vfs_mods_tmp/Mods/My Mod/guis/side.gui", "the mod");
     const char *mods[] = { "test_vfs_mods_tmp/Mods/one.hpi", "test_vfs_mods_tmp/Mods/My Mod" };
-    char got[64] = "", extra[64] = "";
-    int listed = -1, exists = -1;
+    char got[64] = "", extra[64] = "", gui[64] = "";
+    int listed = -1, exists = -1, gui_exists = -1;
     if (w == 0) {
         VFS_SetModArchives(mods, 2);
         if (VFS_Init(ARC_DIR, NULL) == 0) {
             snprintf(got, sizeof got, "%s", vfs_read_str("gamedata/sidedata.tdf"));
             snprintf(extra, sizeof extra, "%s", vfs_read_str("gamedata/extra.tdf"));
             exists = VFS_FileExists("GameData/Extra.tdf");
+            snprintf(gui, sizeof gui, "%s", vfs_read_str("data/guis/side.gui"));
+            gui_exists = VFS_FileExists("data/guis/side.gui");
             char **paths = NULL;
             int n = 0;
             VFS_ListFiles("gamedata/*.tdf", &paths, &n);
@@ -1111,38 +1122,8 @@ TEST(a_loose_file_in_a_mod_folder_wins_over_everything) {
     ASSERT_EQ_STR("new file", extra);
     ASSERT_EQ_INT(0, exists);
     ASSERT_EQ_INT(2, listed);
-}
-
-/* The engine names a file by the archive it sits in, data/guis/x.gui for
- * guis/x.gui in data.hpi, and a folder mod keeps it at guis/x.gui. */
-TEST(a_mod_folder_file_wins_under_its_archive_path) {
-    ensure_clean_vfs();
-    arc_dir_create();
-    mod_root_create();
-    TestHPIEntry game[] = { { "guis/side.gui", "the game", 1000 } };
-    int w = test_write_hpi("test_vfs_archives_tmp/data.hpi", game, 1);
-    tak_test_mkdir("test_vfs_mods_tmp/Mods/My Mod/guis");
-    write_text_file("test_vfs_mods_tmp/Mods/My Mod/guis/side.gui", "the mod");
-    const char *mods[] = { "test_vfs_mods_tmp/Mods/My Mod" };
-    char got[64] = "";
-    int exists = -1;
-    if (w == 0) {
-        VFS_SetModArchives(mods, 1);
-        if (VFS_Init(ARC_DIR, NULL) == 0) {
-            snprintf(got, sizeof got, "%s", vfs_read_str("data/guis/side.gui"));
-            exists = VFS_FileExists("data/guis/side.gui");
-        }
-        VFS_Shutdown();
-        VFS_SetModArchives(NULL, 0);
-    }
-    remove("test_vfs_mods_tmp/Mods/My Mod/guis/side.gui");
-    tak_test_rmdir("test_vfs_mods_tmp/Mods/My Mod/guis");
-    remove("test_vfs_archives_tmp/data.hpi");
-    arc_dir_remove();
-    mod_root_remove();
-    ASSERT_EQ_INT(0, w);
-    ASSERT_EQ_STR("the mod", got);
-    ASSERT_EQ_INT(0, exists);
+    ASSERT_EQ_STR("the mod", gui);
+    ASSERT_EQ_INT(0, gui_exists);
 }
 
 TEST(a_tak_enhanced_preset_reads_as_a_mod_set) {
@@ -1272,7 +1253,6 @@ int main(void) {
     RUN(a_model_in_the_game_folder_leaves_the_groups_alone);
     RUN(a_mod_wins_over_the_game_and_a_later_mod_over_an_earlier_one);
     RUN(a_loose_file_in_a_mod_folder_wins_over_everything);
-    RUN(a_mod_folder_file_wins_under_its_archive_path);
     RUN(a_tak_enhanced_preset_reads_as_a_mod_set);
     RUN(the_mod_root_lists_presets_and_folders);
 
