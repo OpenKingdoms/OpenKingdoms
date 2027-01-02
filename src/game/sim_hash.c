@@ -216,6 +216,17 @@ static uint32_t hash_unit(uint32_t h, const Unit *u) {
         h = TAK_HashU32(h, u->course);
     }
     if (u->air_floor) h = TAK_HashI32(h, 0xe00 | u->air_floor);
+    /* Only a unit that wanders adds its wander. */
+    if (u->wander.phase) {
+        h = TAK_HashI32(h, 0xf00 | u->wander.phase);
+        h = TAK_HashI32(h, u->wander.anchor_x);
+        h = TAK_HashI32(h, u->wander.anchor_y);
+        h = TAK_HashI32(h, u->wander.point_x);
+        h = TAK_HashI32(h, u->wander.point_y);
+        h = TAK_HashU32(h, (uint32_t)u->wander.next | (uint32_t)u->wander.out << 16 |
+                               (uint32_t)u->wander.wait << 20 |
+                               (uint32_t)u->wander.walking << 28);
+    }
     /* Only a unit counting down to its self destruct adds to the hash. */
     if (u->selfd_ticks) h = TAK_HashI32(h, 0x1000 | u->selfd_ticks);
     if (u->cloak_want || u->cloaked || u->cloak_wait)
@@ -446,6 +457,8 @@ static uint32_t hash_projectiles(uint32_t h) {
             h = TAK_HashI32(h, 0x400);
             h = TAK_HashI32(h, p[i].turn_rate);
         }
+        /* Whether a kill by it leaves a body. */
+        if (p[i].death_cause) h = TAK_HashI32(h, 0x300 | p[i].death_cause);
         h = TAK_HashI32(h, p[i].dest_x);
         h = TAK_HashI32(h, p[i].dest_y);
         h = TAK_HashI32(h, p[i].is_beam);
@@ -543,6 +556,11 @@ static uint32_t hash_features(uint32_t h, const GameWorld *w) {
         if (f->rubble) h = TAK_HashI32(h, 0x400);
         if (f->sparks) h = TAK_HashI32(h, 0x800 | f->sparks);
         if (f->swept) h = TAK_HashI32(h, 0x1000 | f->swept);
+        if (f->sea) {
+            h = TAK_HashI32(h, 0x2000);
+            h = TAK_HashI32(h, f->sea_lift);
+            h = TAK_HashI32(h, f->sea_fade);
+        }
     }
     /* The wind and the frames the scenery keeps, where a map blows or
      * a feature has been set to work. */

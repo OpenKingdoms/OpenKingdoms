@@ -689,6 +689,30 @@ TEST(a_power_code_is_refused_unless_the_room_allows_it) {
     ASSERT(w->console.share_limit[1] == 0.25f);
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("ShareManaPct 2"));
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Profile"));
+    /* Developer mode, the original's hidden Game Options value, lets a
+     * campaign mission take codes with no room to allow them, never a
+     * match, and the original's passphrase only turns it off. */
+    w->mission.placement_count = 1;
+    for (int i = 1; i < 4; i++) w->cfg.players[i].kind = TAK_SLOT_AI;
+    ASSERT_EQ_INT(CONSOLE_RAN_REFUSED, ConsoleCmd_Run("DoubleShot"));
+    Settings_SetInt(CONSOLE_DEVELOPER_SETTING, 1);
+    ConsoleCmd_LoadDeveloperMode();
+    ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run("DoubleShot"));
+    cp_tick();
+    ASSERT_EQ_INT(1, (int)w->console.double_shot);
+    static TAK_NetClient lone;
+    TAK_Match_Begin(&lone, 0, 3);
+    ASSERT_EQ_INT(CONSOLE_RAN_REFUSED, ConsoleCmd_Run("HalfShot"));
+    TAK_Match_End();
+    ASSERT_EQ_INT(CONSOLE_RAN_LOCAL, ConsoleCmd_Run("Kingdoms fire joy frozen bluefire reloadtime"));
+    ASSERT_EQ_INT(0, ConsoleCmd_DeveloperMode());
+    ASSERT_EQ_INT(CONSOLE_RAN_REFUSED, ConsoleCmd_Run("HalfShot"));
+    /* With a second human seat the executor keeps to the room's option. */
+    for (int i = 1; i < 4; i++) w->cfg.players[i].kind = TAK_SLOT_HUMAN;
+    cp_code(1, TAK_CODE_DOUBLE_SHOT, 0);
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    Settings_SetInt(CONSOLE_DEVELOPER_SETTING, 0);
+    w->mission.placement_count = 0;
     cp_end();
 }
 
