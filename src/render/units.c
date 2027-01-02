@@ -18966,13 +18966,14 @@ static void Units_TickCombat(void) {
                 if (slot < 0 || slot >= def->num_weapons) slot = 0;
                 target_allowed = weapon_can_target_unit(&def->weapons[slot],
                                                         &g_units[u->target]);
-                /* A paralyzer lets go of a held target it took for itself
-                 * (legacy:19262-19284), judged by the weapon in hand on a
-                 * switcher, the first weapon on any other unit. A player's
-                 * own order keeps it. */
+                /* A paralyzer firing at will lets go of a held target it
+                 * took for itself (legacy:19246-19284), judged by the weapon
+                 * in hand on a switcher, the first on any other unit. A
+                 * player's own order keeps it, and so does an immune one. */
                 if (target_allowed && unit_attack_own(u) &&
-                    weapon_scan_skips(unit_scan_weapon(u, &def->weapons[0]),
-                                      &g_units[u->target]))
+                    u->aggro_mode == UNIT_AGGRO_OFFENSIVE &&
+                    unit_scan_weapon(u, &def->weapons[0])->paralyzer &&
+                    g_units[u->target].paralyzed_ticks != 0)
                     target_allowed = 0;
             }
             int friendly_target =
