@@ -386,6 +386,9 @@ endif()
 if(EMSCRIPTEN)
     add_executable(atlas-dec
         atlas/atlas_dec.c
+        game/sim_rand.c
+        render/cob.c
+        render/cob_vm.c
         core/hpi/hpi.c
         core/hpi/hpi_decompress.c
         core/memory.c

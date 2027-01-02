@@ -942,7 +942,7 @@
   /* ── the preview ──────────────────────────────────────────────────── */
 
   var V = { e: null, token: 0, mode: '', frames: [], frame: 0, playing: false, timer: 0, zoom: 1, fit: true, px: 0, py: 0,
-            img: null, pal: null, shade: false, colour: 0, tiles: 1, spin: prefs.get('spin', true), model: null, pair: null,
+            img: null, pal: null, shade: false, colour: 0, vet: 0, tiles: 1, spin: prefs.get('spin', true), model: null, pair: null,
             r: null, raf: 0, bg: prefs.get('bg', 'check'), lit: true };
 
   function msg(text) {
@@ -977,6 +977,7 @@
     V.pal = null;
     V.pairLoading = 0;
     V.colour = 0;
+    V.vet = 0;
     V.fit = true;
     V.px = V.py = 0;
     if (V.r) { V.r.release(V.model); V.r.release(V.pair && V.pair[1]); V.r.release(V.mineModel); }
@@ -1225,7 +1226,7 @@
         return G.fromGlb(bytes, { scale: A.takScale(g && g.json), image: decodeImage });
       });
     }
-    return call('model', { pkg: e.pkg, path: e.path, opts: { shade: V.lit, colour: V.colour, flatPalette: A.flatPalette(e), own: ownTextures(e.pkg) } })
+    return call('model', { pkg: e.pkg, path: e.path, opts: { shade: V.lit, colour: V.colour, vet: V.vet, flatPalette: A.flatPalette(e), own: ownTextures(e.pkg) } })
       .then(function (d) {
         if (!d) throw new Error('This model would not read.');
         V.d3do = d;
@@ -1602,6 +1603,16 @@
       sel.onchange = function () { V.colour = +sel.value; reloadModelColour(e); };
       col.appendChild(sel);
       wrap.appendChild(col);
+      var vet = el('div', 'pal-row');
+      vet.appendChild(el('span', 'fine', 'Veteran level'));
+      var vsel = el('select');
+      vsel.setAttribute('aria-label', 'Veteran level');
+      for (var v = 0; v <= 10; v++) { var vo = el('option', '', String(v)); vo.value = v; vsel.appendChild(vo); }
+      vsel.value = V.vet;
+      vsel.onchange = function () { V.vet = +vsel.value; reloadModelColour(e); };
+      vet.appendChild(vsel);
+      wrap.appendChild(vet);
+      wrap.appendChild(el('div', 'why', 'The pieces the unit’s own script shows at that rank, as in a battle. A model with no script shows every piece.'));
       wrap.appendChild(el('div', 'why', 'Flat faces take the map’s kingdom palette in a battle, so ' + A.flatPalette(e).replace('data/palettes/', '') + ' stands in.'));
       return wrap;
     }
