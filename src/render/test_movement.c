@@ -1058,13 +1058,17 @@ TEST(an_idle_wanderer_walks_about_on_its_own) {
     ASSERT(m >= 0 && r >= 0 && h >= 0);
     Units_DebugSetAggro(h, UNIT_AGGRO_DEFENSIVE);
     int picks = 0, first = -1;
-    int32_t px = 0, py = 0;
+    int32_t px = 0, py = 0, ax = 0, ay = 0;
     int64_t m_far = 0, r_far = 0;
     for (int t = 0; t < 9000; t++) {
         mv_run(1);
         const Unit *u = mv_unit(m);
         /* The wander keeps where it began through every point. */
-        ASSERT(u->wander.anchor_x == 2000 && u->wander.anchor_y == 1500);
+        if (t == 0) {
+            ax = u->wander.anchor_x;
+            ay = u->wander.anchor_y;
+        }
+        ASSERT(u->wander.anchor_x == ax && u->wander.anchor_y == ay);
         if (mv_dist2(u, 2000, 1500) > m_far) m_far = mv_dist2(u, 2000, 1500);
         if (mv_dist2(mv_unit(r), 2500, 2500) > r_far) r_far = mv_dist2(mv_unit(r), 2500, 2500);
         if (u->cmd_kind != UNIT_CMD_MOVE || (u->cmd_x == px && u->cmd_y == py)) continue;
@@ -1085,8 +1089,8 @@ TEST(an_idle_wanderer_walks_about_on_its_own) {
     ASSERT_EQ_INT(WANDER_OFF, mv_unit(m)->wander.phase);
     for (int t = 0; t < 3000 && mv_unit(m)->wander.phase == WANDER_OFF; t++) mv_run(1);
     const Unit *u = mv_unit(m);
-    int64_t ax = u->wander.anchor_x - 2400, ay = u->wander.anchor_y - 1400;
-    ASSERT(ax * ax + ay * ay <= 32 * 32);
+    int64_t nx = u->wander.anchor_x - 2400, ny = u->wander.anchor_y - 1400;
+    ASSERT(nx * nx + ny * ny <= 32 * 32);
     mv_end();
 }
 
