@@ -23,9 +23,11 @@ int HUD_PickCursor(const HUDCursorFacts *f) {
     if (f->armed != HUD_CMD_NONE) return hud_armed_cursor(f);
     if (f->unit) {
         if (f->mend) return HUD_CMD_HEAL;
-        /* A frame nobody can help is its ground (legacy:186553). */
-        if (f->selectable || f->enemy) {
-            if (!f->enemy || !f->own_selected) return HUD_CUR_SELECT;
+        int orders = f->enemy && f->own_selected;
+        /* A frame nobody can help is its ground (legacy:186553), and so
+         * is a wall nobody can order against. */
+        if (f->selectable || orders) {
+            if (!orders) return HUD_CUR_SELECT;
             if (f->weapons_take > 0) return HUD_CMD_ATTACK;
             if (f->weapons > 0) return HUD_CUR_TOOFAR;
             /* Nobody armed: the click walks to the ground there. */
