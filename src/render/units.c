@@ -22868,6 +22868,7 @@ static void flush_tall_features(TAK_Platform *plat, int row);
 static int  tall_feature_before(int row);
 static int  unit_draw_row(const Unit *u);
 static void note_drawn_box(const UnitMesh *m, int v_off);
+static int  feature_tall(const FeatureDef *fd);
 
 static void submit_intangible_mass(TAK_Platform *plat, const UnitMesh *m,
                                    const Unit *u, const UnitDef *def, int n_verts);
@@ -24145,7 +24146,6 @@ static void Units_Submit(TAK_Platform *plat, const struct GameWorld *world,
                          int n) {
     if (!plat || !plat->renderer || !world) return;
     memset(g_debug_run_size, 0, sizeof(g_debug_run_size));
-    collect_tall_features(world);
     if (n <= 0) {
         /* A tall whiteout goes down with no walker on screen too. */
         flush_tall_features(plat, INT_MAX);
@@ -24464,16 +24464,17 @@ static void submit_static_mesh_run_xf(TAK_Platform *plat,
                                       const struct GameWorld *world,
                                       const UnitMesh *m,
                                       const StaticMeshInstance *inst, int n,
-                                      const NodeXform *xf, FaceLight fl);
+                                      const NodeXform *xf, FaceLight fl, int boxed);
 static void static_mesh_project(const struct GameWorld *world, const UnitMesh *m,
                                 const StaticMeshInstance *p, const NodeXform *xf,
                                 FaceLight fl, int v_off);
 
+/* `boxed`: each instance's box is noted for the tall scenery to cover. */
 static void submit_static_mesh_run(TAK_Platform *plat,
                                    const struct GameWorld *world,
                                    const UnitMesh *m,
                                    const StaticMeshInstance *inst, int n,
-                                   int all_pieces, FaceLight fl)
+                                   int all_pieces, FaceLight fl, int boxed)
 {
     if (!m || m->vert_count == 0 || n <= 0) return;
     /* No script state, so the node transforms are the mesh's static
@@ -24482,7 +24483,7 @@ static void submit_static_mesh_run(TAK_Platform *plat,
      * the node buffer yet. */
     if (ensure_scratch(m->vert_count, m->tri_count * 3) != 0) return;
     compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !all_pieces);
-    submit_static_mesh_run_xf(plat, world, m, inst, n, g_scratch_node_xform, fl);
+    submit_static_mesh_run_xf(plat, world, m, inst, n, g_scratch_node_xform, fl, boxed);
 }
 
 /* The same with the node transforms given, the same for every instance. */
@@ -24490,7 +24491,7 @@ static void submit_static_mesh_run_xf(TAK_Platform *plat,
                                       const struct GameWorld *world,
                                       const UnitMesh *m,
                                       const StaticMeshInstance *inst, int n,
-                                      const NodeXform *xf, FaceLight fl)
+                                      const NodeXform *xf, FaceLight fl, int boxed)
 {
     if (!m || m->vert_count == 0 || n <= 0) return;
     const int V = m->vert_count;
@@ -24506,6 +24507,7 @@ static void submit_static_mesh_run_xf(TAK_Platform *plat,
         int translucent = 0;
         for (int ci = 0; ci < cn; ci++) {
             static_mesh_project(world, m, &inst[start + ci], xf, fl, ci * V);
+            if (boxed) note_drawn_box(m, ci * V);
             if (inst[start + ci].alpha != 255) translucent = 1;
         }
 
@@ -24603,7 +24605,7 @@ static void submit_projectile_run(TAK_Platform *plat,
         g_static_inst[i].roll    = p->roll;
         g_static_inst[i].alpha   = 255;
     }
-    submit_static_mesh_run(plat, world, m, g_static_inst, n, 0, model_def_light(NULL));
+    submit_static_mesh_run(plat, world, m, g_static_inst, n, 0, model_def_light(NULL), 0);
 }
 
 static void submit_projectile_models(TAK_Platform *plat,
@@ -24677,7 +24679,7 @@ static void submit_thrown_pieces(TAK_Platform *plat, const struct GameWorld *wor
         memcpy(xf[t->node].rot, t->rot, sizeof t->rot);
         xf[t->node].hidden = 0;
         StaticMeshInstance in = { t->x, t->y, t->h, t->heading, t->pitch, t->roll, 255 };
-        submit_static_mesh_run_xf(plat, world, m, &in, 1, xf, model_def_light(d));
+        submit_static_mesh_run_xf(plat, world, m, &in, 1, xf, model_def_light(d), 0);
     }
 }
 
@@ -24924,9 +24926,10 @@ static void submit_corpse_models(TAK_Platform *plat,
             si->roll    = angle16_to_heading(mf->roll);
             si->alpha   = (uint8_t)Features_InstanceSeaAlpha(world, g_proj_draw[i]);
         }
+        const FeatureDef *fd = Features_GetByIndex(key / 12);
         if (m && run > 0)
             submit_static_mesh_run(plat, world, m, g_static_inst, run, CORPSE_ALL_PIECES,
-                                   feature_light(Features_GetByIndex(key / 12)));
+                                   feature_light(fd), fd && !feature_tall(fd));
     }
 }
 
@@ -26023,8 +26026,9 @@ static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
  * row (legacy:210713-210733). The height kept is the low byte of the
  * feature's `height` (legacy:127053-127054). The classic view lays all
  * scenery under the fog before any unit, so a tall feature goes down
- * again, body only, over each unit that stood behind it. A swept one
- * is not laid with the ground and goes down once, in its row. */
+ * again, its sprite only, over each short body under it and each unit that
+ * stood behind it. A swept one is not laid with the ground and goes down
+ * once, in its row. */
 typedef struct TallFeature {
     int            row;       /* map row of the anchor cell */
     int            idx;       /* world->features index, for ties */
@@ -26036,8 +26040,10 @@ typedef struct TallFeature {
 } TallFeature;
 static TallFeature *g_tall;
 static int          g_tall_cap, g_tall_count, g_tall_next;
-/* Screen boxes of the walkers and tall whiteouts drawn so far this frame. */
-static SDL_Rect     g_drawn_box[TAK_MAX_UNITS];
+/* Screen boxes of the short bodies, walkers and tall whiteouts drawn so far
+ * this frame. */
+#define TALL_BOX_MAX (TAK_MAX_UNITS + TAK_MAX_PROJECTILES)
+static SDL_Rect     g_drawn_box[TALL_BOX_MAX];
 static int          g_drawn_count;
 
 static int tall_cmp(const void *a, const void *b) {
@@ -26175,9 +26181,10 @@ static void tall_tex_release(void) {
     }
 }
 
-/* Lays the tall features of every row before `row` over the walkers and
- * whiteouts drawn so far, clipped to each one's box so nothing else moves.
- * A swept one's whiteout is not on the ground, so it goes down once, whole. */
+/* Lays the tall features of every row before `row` over the short bodies,
+ * walkers and whiteouts drawn so far, clipped to each one's box. A short
+ * body lies under tall scenery, as in the original (legacy:211089). A
+ * swept one's whiteout is not on the ground, so it goes down once, whole. */
 static void flush_tall_features(TAK_Platform *plat, int row) {
     if (!tall_feature_before(row)) return;
     depth_close();
@@ -26192,7 +26199,7 @@ static void flush_tall_features(TAK_Platform *plat, int row) {
             if (changed) SDL_RenderSetClipRect(r, clipped ? &prev : NULL);
             changed = 0;
             /* A tall feature of a later row goes down again over it. */
-            if (g_drawn_count < TAK_MAX_UNITS) g_drawn_box[g_drawn_count++] = t->rect;
+            if (g_drawn_count < TALL_BOX_MAX) g_drawn_box[g_drawn_count++] = t->rect;
             SDL_Texture *tex = tall_tex_for(r, t->fs, t->frame, 1);
             if (!tex) {
                 blit_feature_frame_white(r, t->fs, t->frame, t->sx, t->sy, t->fade);
@@ -26226,9 +26233,10 @@ static int tall_feature_before(int row) {
     return g_tall_next < g_tall_count && g_tall[g_tall_next].row < row;
 }
 
-/* Notes where a walker just went, when a tall feature may cover it. */
+/* Notes where a walker or short body just went, when a tall feature may
+ * cover it. */
 static void note_drawn_box(const UnitMesh *m, int v_off) {
-    if (g_tall_next >= g_tall_count || g_drawn_count >= TAK_MAX_UNITS) return;
+    if (g_tall_next >= g_tall_count || g_drawn_count >= TALL_BOX_MAX) return;
     float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
     for (int v = 0; v < m->vert_count; v++) {
         if (g_scratch_node_xform[m->vert_node_idx[v]].hidden) continue;
@@ -27131,6 +27139,7 @@ static void submit_swept_models(TAK_Platform *plat, const struct GameWorld *worl
             angle16_to_heading(mf->pitch), angle16_to_heading(mf->roll), 255 };
         compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !CORPSE_ALL_PIECES);
         static_mesh_project(world, m, &si, g_scratch_node_xform, feature_light(fd), 0);
+        if (!feature_tall(fd)) note_drawn_box(m, 0);
         SDL_Rect box;
         if (silhouette_prepare(m, m->vert_count, &box) != 0) continue;
         if (silhouette_open(plat) != 0) {
@@ -27167,6 +27176,8 @@ void Units_Render(const struct GameWorld *world, TAK_Platform *plat) {
      * so their models go out before the units, their shadows first. A
      * body in the sea is one, so the fog, drawn last, lies over it. */
     render_feature_shadows(world, plat);
+    /* Ahead of the bodies, which note their boxes for the tall scenery. */
+    collect_tall_features(world);
     submit_corpse_models(plat, world);
     submit_swept_models(plat, world);
     /* Shadows go down before any unit body, the order the original
