@@ -13320,14 +13320,15 @@ static void unit_place_body(const Unit *u, const UnitDef *d, int fidx) {
                                           u->team_color_idx, facing);
     if (inst < 0) return;
     const int32_t ground = Terrain_SampleHeight(w, u->world_x, u->world_y);
-    if (w->water_height > 0 && ground <= w->water_height) {
+    if (ground <= w->water_height) {
         /* At or below the sea it sinks from where the unit was drawn, a
-         * ship at its waterline, a wader on the ground (legacy:227441). */
+         * ship at its waterline, a wader on the ground, but a wall's body
+         * stays where it is (legacy:227426-227447). */
         Unit low = *u;
         low.flight_alt = 0.0f;
-        int32_t lift = (int32_t)Units_DrawnAlt(w, &low) - ground;
+        int32_t lift = (int32_t)Units_DrawnAlt(w, &low);
         if (lift > w->water_height - ground) lift = w->water_height - ground;
-        Features_SinkInSea(w, inst, lift);
+        Features_SinkInSea(w, inst, d->is_feature ? 0 : lift);
     }
     /* All three of the unit's angles go on the body record
      * (legacy:128220-128224). */

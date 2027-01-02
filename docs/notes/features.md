@@ -65,9 +65,10 @@ reaches the ground under it. Over ground at 0 it also fades as it sinks,
 at a rate set so it is gone the moment it reaches the ground
 (legacy:128462-128474, 128494-128497). The engine sinks it from where the
 unit was drawn, at most from the surface, at 0.0875 px a tick, and keeps
-the way left and the fade in the save and the hash. The original's flag
-0x1000000, which spares a body the sink, has no known FBI key and is not
-built. A map whose sea level is 0 sinks nothing in the engine.
+the way left and the fade in the save and the hash. A unit that is
+`isfeature`, a wall, leaves a body that lies still and never rots there.
+On a map whose sea level is 0 a body on ground at 0 takes this branch
+too, so it never rots.
 
 ## Rot
 

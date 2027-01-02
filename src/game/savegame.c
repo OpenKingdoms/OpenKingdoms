@@ -457,7 +457,7 @@ static size_t unit_leg_off(int i) {
  * mark gets a record and a dead one carries only its flag. */
 #define P_ALIVE           0u
 /* The death type a kill by the shot passes on, in a byte the alive word
- * never used. An older record reads back the default. */
+ * never used. An older record reads back 0, a death with no weapon's. */
 #define P_DEATH_CAUSE     1u
 #define P_WORLD_X         4u
 #define P_WORLD_Y         8u

@@ -581,7 +581,8 @@ float Features_InstanceSeaLift(const struct GameWorld *world, int idx) {
 int Features_InstanceSeaAlpha(const struct GameWorld *world, int idx) {
     if (!world || !world->features || idx < 0 || idx >= world->feature_count) return 255;
     const struct MapFeature *mf = &world->features[idx];
-    return mf->sea_fade > 0 ? (int)((int64_t)255 * mf->sea_lift / mf->sea_fade) : 255;
+    return mf->sea_fade > 0
+         ? (int)(((int64_t)255 * mf->sea_lift + mf->sea_fade - 1) / mf->sea_fade) : 255;
 }
 
 void Features_TickDecompose(struct GameWorld *world) {
