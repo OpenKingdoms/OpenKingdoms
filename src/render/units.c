@@ -5134,10 +5134,14 @@ int Units_SelectForInspect(int handle) {
     return 1;
 }
 
-/* The original never selects a unit still being built. */
+/* The original drops from the selection every tick a unit still being
+ * built or carrying the wall's flag (legacy:236248-236253, legacy:237769). */
 static int selectable(int handle) {
-    return handle >= 0 && handle < g_unit_count && g_units[handle].alive == 1 &&
-           !g_units[handle].under_construction;
+    if (handle < 0 || handle >= g_unit_count || g_units[handle].alive != 1 ||
+        g_units[handle].under_construction)
+        return 0;
+    const UnitDef *d = Units_GetDef(g_units[handle].def_idx);
+    return !(d && d->is_feature);
 }
 
 int Units_IsSelectable(int handle) { return selectable(handle); }
