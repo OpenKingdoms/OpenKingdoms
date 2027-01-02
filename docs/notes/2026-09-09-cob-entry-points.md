@@ -164,7 +164,8 @@ and taken through the original's fixed sine (legacy:245338-245341,
 legacy:233823-233826). A blast hands each unit it reaches the way to the
 shot the same way, so a death blast's comes from the dying unit. A blow
 lands at once in the engine, so the striker stands in for the blow's
-shot, and a beam hands its strike point. The engine's rules live in
+shot. A shot's place is where it stood as it met its target, before the
+engine moves it onto the body. The engine's rules live in
 src/game/hit_lean.c.
 
 ## Piece axes

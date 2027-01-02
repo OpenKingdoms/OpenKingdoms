@@ -231,10 +231,6 @@ float tak_atan2f(float y, float x) {
     return ny ? (float)(a - PI) : (float)(a + PI);
 }
 
-/* A fixed workload every platform must hash the same way. It runs both
- * ways round zero, so the quadrant index taken from a negative angle is
- * covered, and out past where the reduction stops being exact. Keeping
- * it here rather than in the test lets the game print it too. */
 /* The original's sine, a quarter of a turn in 129 steps of 1/8192
  * (legacy:254683-254701). */
 static const int16_t k_sin_quarter[129] = {
@@ -268,6 +264,10 @@ int32_t tak_fixed_cos_mul(uint16_t a, int32_t v) {
     return (int32_t)(p >> 13);
 }
 
+/* A fixed workload every platform must hash the same way. It runs both
+ * ways round zero, so the quadrant index taken from a negative angle is
+ * covered, and out past where the reduction stops being exact. Keeping
+ * it here rather than in the test lets the game print it too. */
 uint32_t tak_trig_probe(void) {
     uint32_t h = 2166136261u;
     for (int i = -720; i < 720; i++) {

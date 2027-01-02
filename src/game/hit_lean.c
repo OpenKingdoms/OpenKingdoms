@@ -11,8 +11,8 @@ int HitLean_Runs(int cls) { return cls >= 1 && cls <= 3; }
 
 void HitLean_Turns(int32_t unit_x, int32_t unit_y, float heading,
                    int32_t from_x, int32_t from_y, int32_t out[2]) {
-    /* The original's angles: atan2(dx, dz) from the south, and a heading
-     * that turns the other way to ours (legacy:183366). */
+    /* The original's angles: the arc tangent of dx over dz from the south,
+     * and a heading that turns the other way to ours (legacy:183366). */
     const float turn = 65536.0f / 6.2831853f;
     const int32_t way = (int32_t)floorf(
         tak_atan2f((float)((int64_t)from_x - unit_x), (float)((int64_t)from_y - unit_y)) * turn +

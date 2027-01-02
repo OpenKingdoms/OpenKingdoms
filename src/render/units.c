@@ -127,6 +127,11 @@ static int        g_projectile_count = 0;
  * Not a wall clock and not local view state: it advances once per
  * simulation tick and identically on every client. */
 static uint32_t g_sim_tick;
+/* Where each shot stood when it met its target this tick, its place at
+ * the hit in the original (legacy:245401-245410), before the engine moves
+ * it onto the body. Set and read within the tick: neither saved nor hashed. */
+static int32_t  g_proj_met[TAK_MAX_PROJECTILES][2];
+static uint32_t g_proj_met_tick[TAK_MAX_PROJECTILES];
 
 static const float TAK_PIXELS_PER_UNIT = 16.0f;
 
@@ -1952,6 +1957,7 @@ static uint8_t weapon_path_flags(const UnitWeapon *w) {
 
 /* Which of its def's weapons a shot left, for the blast hook. */
 static void proj_note_source(int slot, const Unit *shooter, const UnitWeapon *wp) {
+    g_proj_met_tick[slot] = 0;
     const UnitDef *d = shooter ? Units_GetDef(shooter->def_idx) : NULL;
     g_proj_def[slot] = (int16_t)(d ? shooter->def_idx : -1);
     g_proj_wslot[slot] = -1;
@@ -3620,6 +3626,12 @@ static int shot_walk(const Projectile *p, int32_t x0, int32_t y0, float h0,
             float dh = ph < (float)t_lo ? (float)t_lo - ph
                      : ph > (float)t_hi ? ph - (float)t_hi : 0.0f;
             if (d2 <= (int64_t)24 * 24 && (float)d2 + dh * dh <= 24.0f * 24.0f) {
+                const int ms = slot_of_projectile(p);
+                if (ms >= 0 && ms < TAK_MAX_PROJECTILES) {
+                    g_proj_met[ms][0] = sx;
+                    g_proj_met[ms][1] = sy;
+                    g_proj_met_tick[ms] = g_sim_tick + 1u;
+                }
                 int32_t px = ax + (int32_t)floorf(ex * f + 0.5f);
                 int32_t py = ay + (int32_t)floorf(ey * f + 0.5f);
                 /* The cells on the way there, at most 8 px apart. */
@@ -12412,11 +12424,19 @@ static void unit_take_hit(Unit *victim, int shooter, int shooter_player, int32_t
     if (cls >= 0) unit_hit_by_weapon(victim, cls, from_x, from_y, hit);
 }
 
-/* A shot's blow comes from where the shot is as it hits, for the one it
- * strikes and for each its blast reaches (legacy:245338-245341). */
+/* Where a shot's blow comes from: the shot's place as it hit, for the one
+ * it strikes and each its blast reaches (legacy:245338-245341). */
+static void shot_blow_from(const Projectile *p, int32_t *x, int32_t *y) {
+    const int s = slot_of_projectile(p);
+    const int met = s >= 0 && s < TAK_MAX_PROJECTILES && g_proj_met_tick[s] == g_sim_tick + 1u;
+    *x = met ? g_proj_met[s][0] : p->world_x;
+    *y = met ? g_proj_met[s][1] : p->world_y;
+}
+
 static void shot_take_hit(Unit *victim, const Projectile *p, int32_t damage) {
-    unit_take_hit(victim, p->shooter, (int)p->player_id, damage, p->death_cause,
-                  p->world_x, p->world_y);
+    int32_t fx, fy;
+    shot_blow_from(p, &fx, &fy);
+    unit_take_hit(victim, p->shooter, (int)p->player_id, damage, p->death_cause, fx, fy);
 }
 
 /* The longest a paralyzer holds a unit, 1800 of the original's frames
@@ -16347,9 +16367,10 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             unit_paralyze(t, shooter_idx, (int)g_units[shooter_idx].player_id,
                           projectile_base_damage_for_unit(b, t));
         } else {
+            int32_t fx, fy;
+            shot_blow_from(b, &fx, &fy);
             unit_take_hit(t, shooter_idx, (int)g_units[shooter_idx].player_id,
-                          projectile_base_damage_for_unit(b, t),
-                          wp->death_cause, b->world_x, b->world_y);
+                          projectile_base_damage_for_unit(b, t), wp->death_cause, fx, fy);
             unit_alarm_on_damage(t, shooter_idx);
             if (t->health <= 0) {
                 credit_kill(shooter_idx, (int)g_units[shooter_idx].player_id, t);
