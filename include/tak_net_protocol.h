@@ -248,9 +248,9 @@
  * 108: the map.whole_area enhancement opens the map's border. 109: a
  * mission is won when the second seat's count reaches nought, and lost
  * when the player has no finished unit left to select, walls not counted.
- * 112: a unit turns by a random roll within half its buildangle as it
+ * 116: a unit turns by a random roll within half its buildangle as it
  * is made, however it is made. */
-#define TAK_ENGINE_BUILD_ID           112
+#define TAK_ENGINE_BUILD_ID           116
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
