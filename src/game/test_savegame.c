@@ -791,19 +791,16 @@ static int setup(const char *map_name) {
     g_units[1].air_hold = 9;
     g_units[1].air_floor = 33;
     g_units[1].course = 0x4321;
-    /* And wanders, its next point 345 ticks off. */
-    g_units[1].wander_ticks = 345;
-    g_units[1].wander_x = 1234;
-    g_units[1].wander_y = -56;
-    g_units[1].wander_home_x = 2048;
-    g_units[1].wander_home_y = 1600;
-    g_units[1].wander_walking = 1;
-    g_units[1].wander_chk_t = 17;
-    g_units[1].wander_chk_turn = 0x9abc;
-    g_units[1].wander_from_x = 1100;
-    g_units[1].wander_from_y = -7;
-    g_units[1].wander_chk_x = 1150;
-    g_units[1].wander_chk_y = 1700;
+    /* And wanders, its next call 45 ticks off. */
+    g_units[1].wander.anchor_x = 2048;
+    g_units[1].wander.anchor_y = 1600;
+    g_units[1].wander.point_x = 1234;
+    g_units[1].wander.point_y = -56;
+    g_units[1].wander.next = 45;
+    g_units[1].wander.phase = WANDER_WAKE;
+    g_units[1].wander.out = 1;
+    g_units[1].wander.wait = 17;
+    g_units[1].wander.walking = 1;
     /* And holds a hover attack's point off its target. */
     g_units[1].hover_state = UNIT_HOVER_WAIT;
     g_units[1].hover_wait = 21;
@@ -1871,7 +1868,7 @@ static uint32_t rec_u32(const uint8_t *r, int at) {
  * that fires them all took at 1069, version 22 the legs past sixteen
  * at 1081 with their bits without end at 1465, and version 23 the
  * heading each weapon's aim was asked for at 1467, version 24 a
- * flyer's course and floor at 1473, and version 25 a wanderer's 38 bytes
+ * flyer's course and floor at 1473, and version 25 a wanderer's 22 bytes
  * at TS_WANDER_AT, the record's end before them. */
 #define TS_WANDER_AT 1477
 TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
@@ -1889,7 +1886,7 @@ TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     ASSERT_EQ_INT(496 + 24 * 16 + 29 + 65 + 9 + 8 + 1 + 1 + 7 + 24 + 12 + 11 + 2 + 8 + 3 + 2 + 3 + 4 + 12 +
                   24 * 16 + 2 + 6 + 4,
                   TS_WANDER_AT);
-    ASSERT_EQ_INT(TS_WANDER_AT + 38, (int)stored);
+    ASSERT_EQ_INT(TS_WANDER_AT + 22, (int)stored);
     const uint8_t *r1 = recs + (size_t)1 * stored;
     /* The bowman's formation group at 487 and its second leg at 520. */
     ASSERT_EQ_INT((int)((2u << 24) | 7u), (int)rec_u32(r1, 487));
@@ -1959,18 +1956,15 @@ TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     ASSERT_EQ_INT(1234, (int)rec_u32(r1, 1039));
     ASSERT_EQ_INT(-77, (int)rec_u32(r1, 1043));
     const uint8_t *wr = r1 + TS_WANDER_AT;
-    ASSERT_EQ_INT(345, wr[0] | wr[1] << 8);
-    ASSERT_EQ_INT(1234, (int)rec_u32(wr, 2));
-    ASSERT_EQ_INT(-56, (int)rec_u32(wr, 6));
-    ASSERT_EQ_INT(2048, (int)rec_u32(wr, 10));
-    ASSERT_EQ_INT(1600, (int)rec_u32(wr, 14));
-    ASSERT_EQ_INT(1, wr[18]);
-    ASSERT_EQ_INT(17, wr[19]);
-    ASSERT_EQ_INT(0x9abc, wr[20] | wr[21] << 8);
-    ASSERT_EQ_INT(1100, (int)rec_u32(wr, 22));
-    ASSERT_EQ_INT(-7, (int)rec_u32(wr, 26));
-    ASSERT_EQ_INT(1150, (int)rec_u32(wr, 30));
-    ASSERT_EQ_INT(1700, (int)rec_u32(wr, 34));
+    ASSERT_EQ_INT(2048, (int)rec_u32(wr, 0));
+    ASSERT_EQ_INT(1600, (int)rec_u32(wr, 4));
+    ASSERT_EQ_INT(1234, (int)rec_u32(wr, 8));
+    ASSERT_EQ_INT(-56, (int)rec_u32(wr, 12));
+    ASSERT_EQ_INT(45, wr[16] | wr[17] << 8);
+    ASSERT_EQ_INT(WANDER_WAKE, wr[18]);
+    ASSERT_EQ_INT(1, wr[19]);
+    ASSERT_EQ_INT(17, wr[20]);
+    ASSERT_EQ_INT(1, wr[21]);
     /* The self destruct count at 1047. */
     ASSERT_EQ_INT(131, r1[1047] | r1[1048] << 8);
     /* What hit it last at 1049 and when at 1053. */
