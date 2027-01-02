@@ -99,6 +99,11 @@ typedef struct TAK_PathQuery {
      * goal cell (the target itself) does not shift the goal, so an
      * attacker walks up to contact. */
     int goal_is_unit;
+    /* Over 0 for a meeting: no cell over meet_px from (meet_x, meet_y) is
+     * opened and the route ends at the reached cell nearest the goal, or at
+     * its start if none is nearer. A walk out of closed ground is not held. */
+    int meet_px;
+    int32_t meet_x, meet_y;
 } TAK_PathQuery;
 
 /* Footprint-aware plan. A cell is open when the largest square
@@ -110,6 +115,13 @@ int TAK_PathPlanQuery(const struct GameWorld *world,
                       int32_t goal_x, int32_t goal_y,
                       const TAK_PathQuery *query,
                       TAK_Path *out_path);
+
+/* Whether the query's body can go from a to b in one straight line: on
+ * ground its class crosses at every pixel, over nothing the search goes
+ * round. A unit on the move and the owner's own gate do not shut it. */
+int TAK_PathLineClear(const struct GameWorld *world,
+                      int32_t ax, int32_t ay, int32_t bx, int32_t by,
+                      const TAK_PathQuery *query);
 
 /* Clearance at a 16-px tile for a move class: the side of the largest
  * square of tiles with this tile at its top left that the class can

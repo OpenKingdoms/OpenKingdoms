@@ -145,6 +145,29 @@ the severity is worked out, which causes force a corpse type and when
 [2026-09-04-rendering-visuals.md](2026-09-04-rendering-visuals.md),
 under Death and corpses.
 
+### Hits
+
+`HitByWeapon` gets the class, two turns and the damage the hit dealt.
+The class is the death type the weapon's `damagetype` gives, 1 to 3. It
+runs for a hit that leaves the unit standing, never for the killing hit
+and never for a paralyzer, whose hit only holds the unit
+(legacy:233771-233826). Of the 31 shipped scripts, 26 rock the unit.
+Each turns its base about x by the first turn and about z by the second,
+times the damage over divisors of its own, swings back half as far at
+half the speed, and settles at a quarter of the speed. None rocks for 10
+damage or less. Five turn their `QueryBlood` piece to face the hit. A
+second hit mid rock restarts it.
+
+The turns are 400 times the cosine and the sine of the way from the
+unit to the shot where it hit, less the unit's heading, cut to 256 steps
+and taken through the original's fixed sine (legacy:245338-245341,
+legacy:233823-233826). A blast hands each unit it reaches the way to the
+shot the same way, so a death blast's comes from the dying unit. A blow
+lands at once in the engine, so the striker stands in for the blow's
+shot. A shot's place is where it stood as it met its target, before the
+engine moves it onto the body. The engine's rules live in
+src/game/hit_lean.c.
+
 ## Piece axes
 
 The 3DO and COB model frame is left-handed: +x is the model's left, +y
