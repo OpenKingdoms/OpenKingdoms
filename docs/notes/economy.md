@@ -115,9 +115,26 @@ A def with a movement class takes its footprint from the class
 (legacy:163193-163195), so an orc snaps as 3 by 3 and a giant as 4 by 4,
 where the harpy keeps the 2 by 2 its own file gives. A placement valid
 flag says whether the snapped cell can be built on. There is one ghost
-and no preview of more. Every building is placed at the one fixed
-heading, facing south. The engine lets a building be placed turned, see
-D-022.
+and no preview of more. Every building is placed facing south, and the
+engine lets one be placed a quarter turn round, see D-022.
+
+A placed unit then turns by a random roll, drawn from the simulation's
+generator as it is created, however it is created (legacy:226638-226643).
+Its file's `buildangle`, kept in 16 bits (legacy:162951-162952), is the
+window: the draw is under it, less half of it, so up to 22.5 degrees
+either way for the 8192 of ARACASTL and ARAKEEP and 45 for the 16384 of
+VERKEEP. Under 2 draws nothing, as walls, gates and lodestones do. A
+mover keeps the turn it was made with and nothing more, TARFIRE being
+the one with the key.
+
+The `Create` scripts of ARACASTL, ARAKEEP, TARCASTL, TARDUNG, TARHELL,
+VERASY, VERCASTL and VERKEEP turn their pad piece by 32768 minus
+ORIENTATION, which undoes the roll, so a rolled building's pad lies
+where a straight one's would. A mission then sets its building square
+at the mission's angle, so its body stands straight and its pad lies
+turned by the roll, as grabs of the original show. A capture makes
+the unit again, so its `Create` sees a fresh roll under the heading the
+building kept (legacy:228975-229005).
 
 The site search (legacy:219074) judges each cell of the footprint. A
 cell fails when its lowest point lies more than `maxwaterdepth` under

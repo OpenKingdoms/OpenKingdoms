@@ -85,6 +85,8 @@ set(TAK_RENDER_SOURCES
     render/jpg_decode.c
     render/minimap.c
     render/units.c
+    render/gibs.c
+    render/gibs_draw.c
     render/view_shake.c
     render/obj3d.c
     render/tex_atlas.c
@@ -120,8 +122,12 @@ set(TAK_GAME_SOURCES
     game/pathing.c
     game/occupancy.c
     game/shot_path.c
+    game/patrol_leg.c
     game/fog.c
     game/features.c
+    game/hit_lean.c
+    game/wander.c
+    game/quake.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c
@@ -538,8 +544,12 @@ set(TAK_SCREEN_TEST_SOURCES
     game/pathing.c
     game/occupancy.c
     game/shot_path.c
+    game/patrol_leg.c
     game/fog.c
     game/features.c
+    game/hit_lean.c
+    game/wander.c
+    game/quake.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c
@@ -558,6 +568,8 @@ set(TAK_SCREEN_TEST_SOURCES
     render/jpg_decode.c
     render/minimap.c
     render/units.c
+    render/gibs.c
+    render/gibs_draw.c
     render/view_shake.c
     render/obj3d.c
     render/tex_atlas.c
@@ -850,8 +862,12 @@ add_executable(test_unit_stall
     game/pathing.c
     game/occupancy.c
     game/shot_path.c
+    game/patrol_leg.c
     game/fog.c
     game/features.c
+    game/hit_lean.c
+    game/wander.c
+    game/quake.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c
@@ -869,6 +885,8 @@ add_executable(test_unit_stall
     render/jpg_decode.c
     render/minimap.c
     render/units.c
+    render/gibs.c
+    render/gibs_draw.c
     render/view_shake.c
     render/obj3d.c
     render/tex_atlas.c
@@ -1064,6 +1082,7 @@ target_compile_definitions(test_orders PRIVATE
 set(TAK_INTEGER_ONLY_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/game/occupancy.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/shot_path.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/game/patrol_leg.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/pathing.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/moveinfo.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/ai_influence.c
@@ -1086,6 +1105,7 @@ string(JOIN "|" TAK_INTEGER_ONLY_ARG ${TAK_INTEGER_ONLY_SOURCES})
 # TAK_INTEGER_ONLY_SOURCES above instead. See cmake/libm_guard.cmake.
 set(TAK_OWN_TRIG_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/render/units.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/render/gibs.c
     ${CMAKE_CURRENT_SOURCE_DIR}/render/cob.c
     ${CMAKE_CURRENT_SOURCE_DIR}/render/cob_vm.c
     ${CMAKE_CURRENT_SOURCE_DIR}/render/obj3d.c
@@ -1093,6 +1113,8 @@ set(TAK_OWN_TRIG_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/game/world.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/economy.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/features.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/game/hit_lean.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/game/wander.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/fog.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/ai.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/mission.c
@@ -1376,6 +1398,7 @@ endif()
 add_executable(test_paths
     core/test_paths.c
     core/paths.c
+    core/rules.c
     core/settings.c
     core/util.c
     core/memory.c

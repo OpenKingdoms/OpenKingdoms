@@ -385,6 +385,7 @@ static int setup_platform(TAK_Platform *p) {
     p->offset_x = 0;
     p->offset_y = 0;
     p->has_focus = 1;
+    p->started_antialias = -1;
     p->canvas_tex = SDL_CreateTexture(p->renderer, SDL_PIXELFORMAT_RGBA32,
                                       SDL_TEXTUREACCESS_STREAMING,
                                       p->canvas_w, p->canvas_h);
@@ -3071,7 +3072,8 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     ASSERT_EQ_STR("Enhanced", enh_kept);
     /* The room on Enhanced, remastered on 0x0080 and the others at 16 plus
      * their ids, takes 3D sight off. */
-    ASSERT_EQ_INT((int)(TAK_ROOMOPT_REMASTERED | (1u << 16) | (1u << 18)), (int)enh_room);
+    ASSERT_EQ_INT((int)(TAK_ROOMOPT_REMASTERED | (1u << 16) | (1u << 18) | (1u << 19)),
+                  (int)enh_room);
     ASSERT(ehost >= 0);
     ASSERT_EQ_INT(1, room_rules);
     ASSERT_EQ_INT(0, took_enh);
@@ -3847,9 +3849,18 @@ TEST(options_music_level_is_kept_by_ok_and_undone_by_cancel) {
     ASSERT_EQ_INT(HUD_SCALE_FIT, platform.scale_mode);
     ASSERT_EQ_STR("fit", Settings_GetStr(TAK_SETTING_SCALE, ""));
     ASSERT_EQ_INT(1, Options_ClickWidget("incbutton"));
+    /* Anti Aliasing starts on (D-065). A click turns it off until Cancel.
+     * On a page made with it, the reload note outlasts a Resolution step. */
+    ASSERT_EQ_INT(1, Settings_GetInt(TAK_SETTING_ANTIALIAS, 1));
+    platform.started_antialias = 1;
+    ASSERT_EQ_INT(1, Options_ClickWidget("AntiAliasing"));
+    ASSERT_EQ_INT(0, Settings_GetInt(TAK_SETTING_ANTIALIAS, 1));
+    ASSERT_EQ_INT(1, Options_ClickWidget("decbutton"));
+    ASSERT_NOT_NULL(strstr(Options_DebugHelpNote(), "page"));
 
     ASSERT_EQ_INT(1, Options_ClickWidget("Cancel"));
     ASSERT_EQ_INT(HUD_SCALE_FIT, platform.scale_mode);
+    ASSERT_EQ_INT(1, Settings_GetInt(TAK_SETTING_ANTIALIAS, 1));
     Options_Shutdown();
 
     /* The mixer and the store are both global, and Ok wrote to the file,
@@ -7721,7 +7732,8 @@ TEST(hud_idle_frames_selection_and_queue_badges) {
     ASSERT(gate_def >= 0);
     int32_t kx = 0, ky = 0, gx = 0, gy = 0;
     ASSERT(inspect_find_site(keep_def, ax, ay, &kx, &ky));
-    int keep = Units_Spawn(keep_def, 2, 1, kx, ky);
+    /* Unrolled, so the click below lands on it whatever the seed. */
+    int keep = Units_DebugSpawnFacing(keep_def, 2, kx, ky, 0);
     ASSERT(keep >= 0);
     ASSERT(inspect_find_site(gate_def, ax, ay, &gx, &gy));
     int gate = Units_Spawn(gate_def, 2, 1, gx, gy);
@@ -12717,8 +12729,48 @@ TEST(the_sidebar_gauges_show_a_casters_reserve_and_the_pool) {
     ASSERT(g_pool < want + 0.02f && g_pool > want - 0.02f);
     Units_SelectSingle(-1);
 
-    /* The battle's draw steps a shake out a frame at a time, and moves
-     * only the drawn view: whatever the draw did, the camera is where it was. */
+    /* The pointer on a unit describes it. On a wall it gives the name
+     * and nothing more, as in the original: no health, shield or kills. */
+    int wall_def = Units_FindDefByName("VERWALL");
+    ASSERT(wall_def >= 0);
+    int wall = Units_Spawn(wall_def, 1, 0, units[0].world_x + 300, units[0].world_y + 160);
+    ASSERT(wall >= 0);
+    Units_SetHealthPercent(wall, 70);
+    units = Units_GetActive(&unit_count);
+    world->cam_x = units[mage].world_x - 200;
+    world->cam_y = Units_DrawnY(world, &units[mage]) - 100;
+    for (int k = 0; k < 2; k++) {
+        const Unit *pu = &units[k ? wall : mage];
+        InGame_DebugMouse(1, pu->world_x - world->cam_x,
+                          Units_DrawnY(world, pu) - world->cam_y, 0);
+        timer.accumulator = 0.0;
+        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
+        HUD_GetGaugeFractions(&g_hp, &g_mana, &g_pool);
+        const UnitDef *pd = Units_GetDef(pu->def_idx);
+        ASSERT_NOT_NULL(pd);
+        ASSERT(pd->display_name[0] != 0);
+        /* The name is in the panel's label, the one of two the target leaves. */
+        GUIRuntime *rt = HUD_DebugRuntime();
+        int named = 0;
+        for (int i = 0; i < GUIRuntime_NumWidgets(rt); i++) {
+            const GUIWidget *gw = GUIRuntime_WidgetAt(rt, i);
+            named += tak_stricmp(gw->name, "UnitText") == 0 &&
+                     strcmp(gw->display_text, pd->display_name) == 0;
+        }
+        ASSERT_EQ_INT(1, named);
+        if (k) {
+            ASSERT(g_hp == 0.0f && g_mana == 0.0f);
+            ASSERT_EQ_INT(1, HUD_WidgetHidden("Experience"));
+            ASSERT_EQ_INT(1, HUD_WidgetHidden("KillCount"));
+            ASSERT_EQ_INT(1, HUD_WidgetHidden("UnitImage"));
+        } else {
+            ASSERT(g_hp > 0.5f && g_hp < 0.9f);
+        }
+    }
+    InGame_DebugMouse(0, 0, 0, 0);
+
+    /* The battle steps a shake out a tick at a time, and it moves only
+     * the drawn view: whatever the draw did, the camera is where it was. */
     int32_t cam_x = world->cam_x, cam_y = world->cam_y;
     ViewShake_Start(3, 60);
     int shaking_frames = 0;
@@ -14931,6 +14983,11 @@ static int sm_count(int player, const char *name) {
     return c;
 }
 
+static int sm_barred(const char *name) {
+    const UnitDef *d = Units_GetDef(Units_FindDefByName(name));
+    return d ? d->mission_barred : -1;
+}
+
 /* King of the Hill in a match, built from START_GAME as a client builds
  * it: each seat starts with its start's units from the map's .crt and
  * no monarch, a rule sends a swordsman to its base every few seconds,
@@ -15001,6 +15058,10 @@ TEST(a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot) {
         ASSERT_EQ_INT(1, sm_count(p, "NPCFLAG"));
         ASSERT_EQ_INT(0, sm_count(p, "ARASWORD"));
     }
+    /* Its useonlyunits roster holds, and the monarch stays allowed. */
+    ASSERT_EQ_INT(1, sm_barred("ARAKNIGH"));
+    ASSERT_EQ_INT(0, sm_barred("ARASWORD"));
+    ASSERT_EQ_INT(0, sm_barred("ARAKING"));
     /* The second start's flag stands at ten times its hit points. */
     {
         int flag = Units_FindDefByName("NPCFLAG"), un = 0;
@@ -15079,6 +15140,7 @@ TEST(a_scripted_map_plays_its_script_in_a_match_and_through_a_snapshot) {
     ASSERT_EQ_INT(GAMESTATE_IN_GAME, pl_run_loading(&platform, 900));
     ASSERT_EQ_INT(660, (int)TAK_CmdQueue_Tick());
     ASSERT_EQ_INT(1, MapScenario_Active());
+    ASSERT_EQ_INT(1, sm_barred("ARAKNIGH"));
     ASSERT_EQ_INT(0, InGame_Init(&platform));
     sr_turns(c, 220, 1200, UINT32_MAX, 0, 2200);
     sr_run_to(c, &rebuilt, 1800);

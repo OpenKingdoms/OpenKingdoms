@@ -151,6 +151,12 @@ GL3D_Texture *GL3D_UploadClassicIndex(const uint8_t *la, int w, int h);
 GL3D_Texture *GL3D_UploadClassicRamp(const uint32_t *rgba);
 /* The window's depth bits: 0 before the first session, -1 for none. */
 int  GL3D_ClassicDepthBits(void);
+/* The Visual page's Anti Aliasing: on, the classic sessions and the
+ * desktop 3D view multisample where the window has samples. */
+void GL3D_SetAntialias(int on);
+/* A desktop window made with samples draws SDL's own batches without
+ * them. Returns the samples it has, 0 for none. */
+int  GL3D_WindowSamplesOff(void);
 /* The renderer the helper was started on. */
 SDL_Renderer *GL3D_Renderer(void);
 
