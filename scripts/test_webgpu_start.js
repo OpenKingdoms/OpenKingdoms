@@ -15,7 +15,7 @@ async function check(failure, paired = true) {
         destroy() { destroyed = true; }
     };
     const adapter = {
-        info: {}, async requestDevice() {
+        info: failure === 'noinfo' ? undefined : {}, async requestDevice() {
             if (failure === 'device') throw new Error('no device');
             return device;
         }
@@ -33,6 +33,7 @@ async function check(failure, paired = true) {
                                 console: {log() {}, error() {}}});
     Module.preRun[0]();
     await new Promise(resolve => setImmediate(resolve));
+    if (failure === 'noinfo') failure = null;  /* older browsers have no GPUAdapter.info */
     assert.equal(dependency, failure ? 1 : 0);
     assert.equal(destroyed, failure === 'canvas');
     if (failure && paired) {
@@ -48,7 +49,7 @@ async function check(failure, paired = true) {
 }
 
 (async () => {
-    for (const issue of [null, 'missing', 'adapter', 'device', 'canvas']) await check(issue);
+    for (const issue of [null, 'noinfo', 'missing', 'adapter', 'device', 'canvas']) await check(issue);
     await check('missing', false);
     console.log('WebGPU startup checks passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

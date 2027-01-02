@@ -115,6 +115,12 @@ jobs:
       - name: The Asset Atlas indexes, searches and merges notes as it says
         run: node scripts/test_atlas.js
 
+      - name: The WebGPU build falls back to OpenGL when it cannot start
+        run: python3 scripts/test_play_renderer.py
+
+      - name: The WebGPU page falls back to WebGL when WebGPU is missing
+        run: node scripts/test_webgpu_start.js
+
       - name: What this change owes locally
         run: |
           base="origin/${{ github.base_ref || 'main' }}"

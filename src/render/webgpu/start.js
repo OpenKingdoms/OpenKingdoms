@@ -13,8 +13,9 @@ Module['preRun'].push(function () {
         }
         d.addEventListener('uncapturederror', e => console.error('WebGPU:', e.error.message));
         d.lost.then(info => console.error('WebGPU device lost', info.message));
+        const info = a.info || {};
+        console.log('WebGPU adapter', info.vendor, info.architecture, 'fallback', info.isFallbackAdapter);
         Module['preinitializedWebGPUDevice'] = d;
-        console.log('WebGPU adapter', a.info.vendor, a.info.architecture, 'fallback', a.info.isFallbackAdapter);
     })().catch(function (error) {
         console.error(error);
         if (location.pathname.endsWith('/webgpu/tak-re.html') && new URLSearchParams(location.search).has('paired')) {
