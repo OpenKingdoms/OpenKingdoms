@@ -311,6 +311,11 @@ typedef struct GameWorld {
     uint32_t   wind_rand;
 } GameWorld;
 
+/* A campaign mission: a map from the missions folder, with its orders. */
+static inline int World_IsMission(const GameWorld *w) {
+    return w && (w->mission.objective_count > 0 || w->mission.placement_count > 0);
+}
+
 /* The original plays every map on all but its last 32 px east and 128 px
  * south. The camera and the radar stop there (legacy:224660-224661). */
 #define TAK_MAP_BORDER_EAST_PX  32
