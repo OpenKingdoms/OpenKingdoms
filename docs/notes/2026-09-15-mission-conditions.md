@@ -124,9 +124,11 @@ That count rises for every unit the seat is given, walls and frames
 included (legacy:226969-226970), and falls when one's record ends
 (legacy:227378), so the win comes when it reaches nought, whether or
 not any unit of the seat is left to look at. A wall is counted only
-while it is a frame. A finished one is marked as it is finished
-(legacy:39435-39437) and at its next update dies into its own feature
-(legacy:236325-236326), which ends its record. So the hundred walls the
+while it is a frame. A finished one is marked as it is placed finished
+(legacy:226962-226967) or as its frame is finished (legacy:39435-39437),
+and at its next update dies into its own feature (legacy:236325-236326),
+which ends its record. A map script's unit count, port 5, reads the same
+count, so it leaves out finished walls too. So the hundred walls the
 Lieges ring the keep with in `takmission17_mt` do not hold the win off.
 `KillAllMobileUnits` (legacy:240354-240377) and `KillAllOfType`
 (legacy:240545-240568) test a unit's owner byte for that seat, number

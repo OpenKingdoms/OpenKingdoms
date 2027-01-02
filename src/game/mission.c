@@ -171,7 +171,8 @@ static int no_matching_alive(const MissionUnitSnapshot *units,
 /* The second seat's count at nought, and none need be left to read (the
  * key at legacy:239280, the count at legacy:226969-226970, legacy:227378).
  * A finished wall leaves the count at its first update, where the original
- * lays it as a feature (legacy:39435-39437, legacy:236325-236326). */
+ * lays it as a feature (legacy:226962-226967, legacy:39435-39437,
+ * legacy:236325-236326). */
 static int no_enemy_unit_left(const MissionUnitSnapshot *units,
                               int unit_count,
                               int local_player) {

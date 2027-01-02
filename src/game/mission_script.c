@@ -779,16 +779,28 @@ static int32_t ms_mission_command(void *user, const char *text,
     return 0;
 }
 
+/* A finished wall, which the original kills into its feature at its
+ * first update (legacy:226962-226967, legacy:39435-39437,
+ * legacy:236325-236326), ending its record. */
+static int ms_def_is_wall(int def) {
+    const UnitDef *d = def >= 0 ? Units_GetDef(def) : NULL;
+    return d && d->is_feature;
+}
+
 /* A seat's count falls when a record is freed, so it holds the dying and
- * the unit UnitDestroyed speaks of (legacy:226968-226970, legacy:227378). */
+ * the unit UnitDestroyed speaks of (legacy:226968-226970, legacy:227378),
+ * and no finished wall. */
 static int32_t ms_player_units(int player) {
     int n = 0, count = 0;
     const Unit *units = Units_GetActive(&n);
     for (int i = 0; i < n; i++) {
-        if (units[i].alive != UNIT_ALIVE_DEAD && units[i].player_id == player)
+        if (units[i].alive != UNIT_ALIVE_DEAD && units[i].player_id == player &&
+            !(ms_def_is_wall(units[i].def_idx) && !units[i].under_construction))
             count++;
     }
+    /* The event's unit was looked at finished, so a wall's is not counted. */
     if (g_ms_going >= 0 && g_ms_going < n && ms.unit_owner[g_ms_going] == player &&
+        !ms_def_is_wall(ms.unit_def[g_ms_going]) &&
         (units[g_ms_going].alive == UNIT_ALIVE_DEAD ||
          units[g_ms_going].stable_id != g_ms_going_id)) count++;
     return count;

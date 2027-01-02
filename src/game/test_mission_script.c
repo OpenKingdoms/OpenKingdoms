@@ -761,6 +761,11 @@ TEST(unit_destroyed_reads_the_unit_it_speaks_of_through_a_save) {
     int ship = Units_Spawn(flag, 1, 0, 100, 100);
     int other = Units_Spawn(flag, 1, 0, 200, 200);
     ASSERT(ship >= 0 && other >= 0);
+    /* A finished wall is out of the count, as it leaves the original's at
+     * its first update (legacy:236325-236326). */
+    int wall = mock_def("VERWALL", 0.0f);
+    g_defs[wall].is_feature = 1;
+    ASSERT(Units_Spawn(wall, 1, 0, 300, 300) >= 0);
     ticks(2);
     g_units[ship].alive = UNIT_ALIVE_DEAD;
 
