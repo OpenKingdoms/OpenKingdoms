@@ -1470,12 +1470,14 @@ pull request, not here.
   and yardmap turn with it, and with them the site test, the blocked and
   water cells and a builder's approach. The order, the save, the state
   hash and the client's hello carry the facing. A new placement starts
-  unturned, a lodestone never turns, and the 2D view places unturned but
-  draws turned buildings, so a match can mix clients. A turned
-  building's scripts read its unturned orientation, and a factory never
-  swings its base toward its own pad.
+  unturned, a lodestone never takes a quarter turn, and the 2D view
+  places unturned but draws turned buildings, so a match can mix
+  clients. A turned building's scripts read its unturned orientation
+  and its placement roll, and a factory never swings its base toward
+  its own pad.
 - Why: a choice for the 3D view and the remaster. The original places
-  every building facing south.
+  every building facing south, turned only by the roll its `buildangle`
+  gives (docs/notes/economy.md, "Placing a building").
 - Citation: keys.tdf binds nothing to R, [ or ]. The original reads a
   footprint's centre back from its top left cell (legacy:184168,
   legacy:184216), which a turned footprint does with its sides swapped.

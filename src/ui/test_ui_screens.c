@@ -6614,7 +6614,8 @@ TEST(render_probe_models) {
     int lode   = Units_Spawn(lode_def, 1, 0, cx - 150, cy + 40);
     int king   = Units_Spawn(king_def, 1, 0, cx - 40,  cy + 40);
     int king_n = Units_Spawn(king_def, 1, 0, cx + 60,  cy + 40);
-    int keep   = Units_Spawn(keep_def, 1, 0, cx - 190, cy + 420);
+    /* Unrolled: the layering check below is the keep's at facing 0. */
+    int keep   = Units_DebugSpawnFacing(keep_def, 1, cx - 190, cy + 420, 0);
     int castle = Units_Spawn(cast_def, 1, 0, cx + 20,  cy + 420);
     ASSERT(lode >= 0);
     ASSERT(king >= 0);
@@ -7722,7 +7723,8 @@ TEST(hud_idle_frames_selection_and_queue_badges) {
     ASSERT(gate_def >= 0);
     int32_t kx = 0, ky = 0, gx = 0, gy = 0;
     ASSERT(inspect_find_site(keep_def, ax, ay, &kx, &ky));
-    int keep = Units_Spawn(keep_def, 2, 1, kx, ky);
+    /* Unrolled, so the click below lands on it whatever the seed. */
+    int keep = Units_DebugSpawnFacing(keep_def, 2, kx, ky, 0);
     ASSERT(keep >= 0);
     ASSERT(inspect_find_site(gate_def, ax, ay, &gx, &gy));
     int gate = Units_Spawn(gate_def, 2, 1, gx, gy);

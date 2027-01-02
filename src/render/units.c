@@ -442,6 +442,11 @@ static int  unit_spawn_facing(int def_idx, int player_id, int color_idx,
                               int32_t x, int32_t y, int facing);
 /* Set around one call that makes a build frame, so its Create sees one. */
 static int  g_spawn_frame;
+/* Set around one test's Units_Spawn: the new unit takes the roll given
+ * and draws none. */
+static int  g_spawn_keep;
+static int  g_spawn_roll;
+static int  unit_place_roll(const UnitDef *d);
 static void unit_half_extent(const Unit *u, const UnitDef *d, int dflt,
                              int *hx, int *hz);
 
@@ -2795,6 +2800,9 @@ int Units_Capture(int handle, int player_id) {
      * unit limit takes nothing (legacy:228975). The cells change hands
      * first or the new footprint would land on the old one. */
     occ_lift(handle);
+    /* The new unit draws a roll of its own for its Create, as the
+     * original's capture makes one (legacy:228975 into legacy:226638), and
+     * keeps the old heading. */
     int made = unit_spawn_facing(def_idx, player_id,
                                  Units_PlayerColorIndex(player_id), x, y, facing);
     if (made < 0) {
@@ -8314,7 +8322,8 @@ int Units_BeginBuildingForUnitFacing(int builder_handle,
                                             facing)) {
         return -1;
     }
-    /* A product leaves the yard as a unit and never stands turned. */
+    /* A product leaves the yard as a unit and never stands turned. It
+     * still takes its placement roll, as a frame does. */
     facing = factory_production ? 0 : Units_DefFacing(building_def_idx, facing);
 
     g_spawn_frame = 1;
@@ -8326,8 +8335,6 @@ int Units_BeginBuildingForUnitFacing(int builder_handle,
     if (new_handle < 0) return -1;
 
     Unit *bu = &g_units[new_handle];
-    bu->heading = factory_production ? build_heading_for_def(bd)
-                                     : Units_BuildHeadingFacing(building_def_idx, facing);
     bu->health = (bd->max_health > 0) ? 1 : 1;
     bu->under_construction = 1;
     bu->build_hp_accum = 0.0f;
@@ -9705,12 +9712,8 @@ static int ascii_contains_ci(const char *s, const char *needle) {
 }
 
 static float build_heading_for_def(const UnitDef *d) {
-    /* All structures place facing SOUTH (toward the viewer), like the
-     * original. Under the corrected facing convention heading 0 =
-     * north, so south = π. The old lodestone-only π special case was
-     * compensating for the pre-mirror backwards convention.
-     * TODO(parity): honor the FBI `buildangle` field for defs that
-     * author a non-default placement orientation. */
+    /* Structures place facing south, heading pi, as in the original. A
+     * placement roll comes on top of it (unit_place_roll). */
     (void)d;
     return 3.14159265358979323846f;
 }
@@ -9978,6 +9981,7 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
      * footprintx/z are in 16-pixel TA tiles. */
     out->footprint_x = TDF_ReadInt(tdf, "footprintx", 0);
     out->footprint_z = TDF_ReadInt(tdf, "footprintz", 0);
+    out->build_angle = TDF_ReadInt(tdf, "buildangle", 0);
     out->max_slope   = TDF_ReadInt(tdf, "maxslope",   255);
     if (out->bad_slope <= 0) out->bad_slope = out->max_slope >> 1;
 
@@ -11897,6 +11901,14 @@ int Units_SpawnUncapped(int def_idx, int player_id, int team_color_idx,
     return h;
 }
 
+/* Every unit made turns by a draw under its buildangle less half of it,
+ * the buildangle held in 16 bits (legacy:162951-162952,
+ * legacy:226638-226643). Under 2 draws nothing. */
+static int unit_place_roll(const UnitDef *d) {
+    const uint32_t ba = d ? (uint16_t)d->build_angle : 0u;
+    return (int32_t)World_Rand(ba) - (int32_t)(ba >> 1);
+}
+
 int Units_Spawn(int def_idx, int player_id, int team_color_idx,
                 int32_t world_x, int32_t world_y) {
     if (def_idx < 0 || def_idx >= g_def_count) return -1;
@@ -12045,6 +12057,15 @@ int Units_Spawn(int def_idx, int player_id, int team_color_idx,
     if (g_spawn_facing) {
         u->facing = (uint8_t)g_spawn_facing;
         u->heading = Units_BuildHeadingFacing(def_idx, g_spawn_facing);
+    }
+    /* The roll is in place before Create, which reads it through
+     * ORIENTATION. A mover only starts turned by it and keeps none. */
+    {
+        const int roll = g_spawn_keep ? g_spawn_roll : unit_place_roll(def);
+        if (roll) {
+            if (!(def->max_velocity > 0.0f)) u->build_roll = (int16_t)roll;
+            u->heading += (float)roll * (6.2831853f / 65536.0f);
+        }
     }
 
     /* Stamp the footprint before the script runs: the legacy building
@@ -12774,13 +12795,12 @@ static int32_t cob_host_call_function(void *user, int fn_id,
         case 26: /* FINISHED_DYING */
             return (u->anim_state == UNIT_ANIM_DEAD) ? 1 : 0;
         case 27: /* ORIENTATION — heading in TA angle units */
-            /* A turned building reports the heading it would have
-             * unturned. Scripts counter-turn pieces by it (ARAKEEP's
-             * Create turns piece 18 by 32768 minus it), written for the
-             * one heading the original places at, and the whole model
-             * already turns with the facing. */
-            if (u->facing)
-                return (int32_t)(Units_BuildHeading(u->def_idx) * 65536.0f / 6.2831853f);
+            /* A turned or rolled building reports its unturned heading and
+             * its roll. A script's turn runs against Unit.heading, so the
+             * roll enters negated and ARAKEEP's pad stays below its body. */
+            if (u->facing || u->build_roll)
+                return (int32_t)(Units_BuildHeading(u->def_idx) * 65536.0f / 6.2831853f) -
+                       u->build_roll;
             return (int32_t)(u->heading * 65536.0f / 6.2831853f);
         case 28: { /* IN_WATER: a mover below the sea (legacy:185197-185206) */
             if (!def || !(def->max_velocity > 0.0f)) return 0;
@@ -20909,8 +20929,13 @@ static void unit_leave_corpse(const Unit *u);
 
 int Units_DebugSpawnFacing(int def_idx, int player_id,
                            int32_t world_x, int32_t world_y, int facing) {
-    return unit_spawn_facing(def_idx, player_id, Units_PlayerColorIndex(player_id),
-                             world_x, world_y, facing);
+    /* Set down exactly as asked, with no roll, for a test to measure from. */
+    g_spawn_keep = 1;
+    g_spawn_roll = 0;
+    int h = unit_spawn_facing(def_idx, player_id, Units_PlayerColorIndex(player_id),
+                              world_x, world_y, facing);
+    g_spawn_keep = 0;
+    return h;
 }
 
 int Units_DebugLeaveCorpse(int handle) {
