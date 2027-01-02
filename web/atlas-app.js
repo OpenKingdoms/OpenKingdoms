@@ -7,8 +7,9 @@
 (function () {
   'use strict';
   var A = window.OKAtlas, G = window.OKAtlas3D;
-  /* 2: a 3DO is drawn in the game's frame and shows its front. */
-  var THUMB_V = 2;
+  /* 2: a 3DO is drawn in the game's frame and shows its front.
+     3: a unit shows only the pieces its script shows at veteran level 0. */
+  var THUMB_V = 3;
   var STORE = 'game';
   var CONTRIB_SOD = 'https://github.com/' + A.SOD_REPO + '/blob/main/docs/CONTRIBUTING-MODELS.md';
   var CUSTOM_MODELS = 'https://github.com/' + A.ENGINE_REPO + '/blob/main/docs/CUSTOM_MODELS.md';
