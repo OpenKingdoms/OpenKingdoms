@@ -1378,6 +1378,7 @@ endif()
 add_executable(test_paths
     core/test_paths.c
     core/paths.c
+    core/rules.c
     core/settings.c
     core/util.c
     core/memory.c
