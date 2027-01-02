@@ -2198,4 +2198,17 @@ pull request, not here.
   the folder, tested in `src/core/test_paths.c`, and the page's profile
   functions are tested in `scripts/test_shell_replays.js`.
 
-*(More entries added as deviations land.)*
+## D-065: Anti Aliasing multisamples the model pass
+
+- Change: the Visual page's Anti Aliasing box, kept under the original's
+  `AntiAlias` and on by default as there (legacy:132105-132112),
+  multisamples every model. The original supersamples a body 2x only for
+  a unit whose definition carries flag 0x2000000 (legacy:197621,
+  legacy:197182), and which key sets that flag is not established. The
+  desktop switches at once. A browser fixes it with the page, so there a
+  change waits for the next load, and the box starts off because its
+  shaders cannot keep a sample inside the face's atlas cell.
+- Why: multisampling is what the hardware gives, and the flagged units
+  are not known.
+- Citation: `GL3D_SetAntialias` in `src/render/gl3d.c`, covered by
+  options_music_level_is_kept_by_ok_and_undone_by_cancel.
