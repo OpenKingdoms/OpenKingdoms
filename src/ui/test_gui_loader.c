@@ -391,6 +391,11 @@ TEST(parse_real_ingame_gui_keeps_widget_sounds) {
     GUIWidget *stop = GUIDialog_FindByName(&d, "STOP");
     ASSERT_NOT_NULL(stop);
     ASSERT_EQ_STR("stop.wav", stop->sound);
+    /* The crystal ball keeps all 24 frames, so a full pool reaches the last. */
+    GUIWidget *ball = GUIDialog_FindByName(&d, "CrystalBall");
+    ASSERT_NOT_NULL(ball);
+    ASSERT_EQ_INT(24, ball->num_frames);
+    ASSERT_EQ_INT(23, ball->frames[ball->num_frames - 1].frame_index);
 
     GUIDialog_Free(&d);
     VFS_Shutdown();
