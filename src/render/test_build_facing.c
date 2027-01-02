@@ -16,6 +16,7 @@
 #include "tak_game_sound.h"
 #include "tak_hpi.h"
 #include "tak_soundclass.h"
+#include "tak_cob.h"
 #include "tak_command_exec.h"
 #include "tak_command_queue.h"
 #include "tak_commands.h"
@@ -26,6 +27,7 @@
 #include "tak_net_protocol.h"
 #include "tak_occupancy.h"
 #include "tak_pathing.h"
+#include "tak_platform.h"
 #include "tak_sim_hash.h"
 #include "tak_terrain.h"
 #include "tak_tnt.h"
@@ -51,8 +53,8 @@
 #define BF_GROUND 64
 
 enum { BF_BUILDER = 0, BF_WALKER, BF_HALL, BF_CORNER, BF_LODE, BF_KEEP, BF_TOWER,
-       BF_RAISER, BF_RAMP, BF_DOCK, BF_PIER, BF_FLAT, BF_BARE, BF_SHIP, BF_FLYER,
-       BF_DEF_COUNT };
+       BF_RAISER, BF_RAMP, BF_DOCK, BF_PIER, BF_FLAT, BF_BARE, BF_BASTION, BF_SHIP,
+       BF_FLYER, BF_DEF_COUNT };
 
 static void bf_fill(UnitDef *d, const char *name, float velocity, int fx, int fz) {
     memset(d, 0, sizeof(*d));
@@ -78,7 +80,42 @@ static void bf_fill(UnitDef *d, const char *name, float velocity, int fx, int fz
     d->max_water_depth = 0;
 }
 
+/* A pad hung from the model's origin, as ARAKEEP's buildpad is. */
+static UnitMesh g_pad_mesh;
+static float g_pad_pos[12];
+static uint16_t g_pad_node[4];
+
+static const UnitMesh *bf_pad_mesh(void) {
+    static const float corner[4][2] = { { 8, -56 }, { -8, -56 }, { -8, -72 }, { 8, -72 } };
+    UnitMesh *m = &g_pad_mesh;
+    memset(m, 0, sizeof(*m));
+    for (int v = 0; v < 4; v++) {
+        g_pad_pos[3 * v + 0] = corner[v][0] * 65536.0f;
+        g_pad_pos[3 * v + 1] = 0.0f;
+        g_pad_pos[3 * v + 2] = corner[v][1] * 65536.0f;
+        g_pad_node[v] = 1;
+    }
+    m->positions = g_pad_pos;
+    m->vert_node_idx = g_pad_node;
+    m->vert_count = 4;
+    m->node_count = 2;
+    m->nodes[0].parent = -1;
+    snprintf(m->nodes[0].name, sizeof(m->nodes[0].name), "base");
+    m->nodes[1].parent = 0;
+    snprintf(m->nodes[1].name, sizeof(m->nodes[1].name), "buildpad");
+    return m;
+}
+
+/* The pad mesh is static, never the module's to free, so it comes off
+ * the def before anything frees the defs, a failed case's included. */
+static void bf_drop_pad_mesh(void) {
+    UnitDef *bastion = (UnitDef *)Units_GetDef(BF_BASTION);
+    if (bastion && bastion->mesh_per_color[0] == &g_pad_mesh)
+        bastion->mesh_per_color[0] = NULL;
+}
+
 static GameWorld *bf_world(void) {
+    bf_drop_pad_mesh();
     BattleConfig cfg;
     BattleConfig_SetDefaults(&cfg);
     cfg.line_of_sight = 0;
@@ -140,6 +177,7 @@ static GameWorld *bf_world(void) {
     defs[BF_DOCK].max_slope = 20;
     defs[BF_DOCK].min_water_depth = 0;
     defs[BF_DOCK].max_water_depth = 255;
+    strncpy(defs[BF_DOCK].corpse, "TESTHULL", sizeof(defs[BF_DOCK].corpse) - 1);
     /* Two rows of ground above one row of water, at any depth. */
     bf_fill(&defs[BF_PIER], "TESTPIER", 0.0f, 2, 3);
     defs[BF_PIER].max_slope = 20;
@@ -149,6 +187,10 @@ static GameWorld *bf_world(void) {
     defs[BF_FLAT].max_slope = 0;
     bf_fill(&defs[BF_BARE], "TESTBARE", 0.0f, 2, 2);
     defs[BF_BARE].max_slope = 0;
+    /* A building with a buildangle of 8192, whose Create counter-turns
+     * its pad by 32768 minus ORIENTATION as ARAKEEP's script does. */
+    bf_fill(&defs[BF_BASTION], "TESTBASTN", 0.0f, 3, 3);
+    defs[BF_BASTION].build_angle = 8192;
     /* A mover that needs water under it, with a model, and a flyer that
      * asks the same depth. */
     bf_fill(&defs[BF_SHIP], "TESTSHIP", 2.0f, 2, 2);
@@ -159,7 +201,7 @@ static GameWorld *bf_world(void) {
     defs[BF_FLYER] = defs[BF_SHIP];
     strncpy(defs[BF_FLYER].unitname, "TESTFLYER", sizeof(defs[BF_FLYER].unitname) - 1);
     defs[BF_FLYER].can_fly = 1;
-    FeatureDef ruins[3];
+    FeatureDef ruins[4];
     memset(ruins, 0, sizeof ruins);
     strncpy(ruins[0].name, "TESTKEEP_dead", sizeof(ruins[0].name) - 1);
     ruins[0].footprint_x = 3;
@@ -175,7 +217,13 @@ static GameWorld *bf_world(void) {
     ruins[2].footprint_x = 2;
     ruins[2].footprint_z = 2;
     ruins[2].sacred_site = 2.0f;
-    if (Features_DebugSetDefs(ruins, 3) != 3) return NULL;
+    /* The dock's wreck, which rots on land. */
+    strncpy(ruins[3].name, "TESTHULL", sizeof(ruins[3].name) - 1);
+    ruins[3].footprint_x = 2;
+    ruins[3].footprint_z = 2;
+    ruins[3].blocking = 1;
+    ruins[3].decompose_time = 10;
+    if (Features_DebugSetDefs(ruins, 4) != 4) return NULL;
     if (Units_DebugSetDefs(defs, BF_DEF_COUNT) != BF_DEF_COUNT) return NULL;
     if (Units_DebugSetYardmap(BF_HALL, "ooo") != 0) return NULL;
     /* Only the north west cell blocks. */
@@ -187,12 +235,24 @@ static GameWorld *bf_world(void) {
     if (Units_DebugSetYardmap(BF_DOCK, "wwww") != 0) return NULL;
     if (Units_DebugSetYardmap(BF_PIER, "oo oo ww") != 0) return NULL;
     if (Units_DebugSetYardmap(BF_FLAT, "oooo") != 0) return NULL;
+    if (Units_DebugSetYardmap(BF_BASTION, "ooooooooo") != 0) return NULL;
+    {
+        static const uint32_t create[] = {
+            0x10021001u, 32768u, 0x10021001u, 27u, 0x10042000u, 0x10032000u,
+            0x1000c000u, 1u, 1u, 0x10021001u, 0u, 0x10065000u };
+        static const char *const names[] = { "Create" };
+        static const uint32_t offsets[] = { 0 };
+        static const char *const pieces[] = { "base", "buildpad" };
+        if (Units_DebugSetDefScript(BF_BASTION, create, 12, names, offsets, 1) != 0 ||
+            Units_DebugSetDefScriptPieces(BF_BASTION, pieces, 2) != 0) return NULL;
+    }
     Units_SetLocalPlayer(1);
     TAK_CmdQueue_Reset(0);
     return w;
 }
 
 static void bf_end(void) {
+    bf_drop_pad_mesh();
     Units_ClearInstances();
     Features_FreeAll();
     World_End(NULL);
@@ -868,6 +928,87 @@ TEST(a_captured_building_keeps_its_facing) {
     bf_end();
 }
 
+/* The pad's turn Create left, in 65536ths of a turn. */
+static int32_t bf_pad_turn(int h) {
+    const Unit *u = bf_unit(h);
+    return (u && u->cob && u->cob->piece_count > 1) ? u->cob->pieces[1].rot[1] & 0xffff : -1;
+}
+
+/* A builder's frame turns by a roll within half of its buildangle, drawn
+ * before Create, whose counter-turn keeps the pad where a straight
+ * building's sits. A capture draws again, and the state hash counts it. */
+TEST(a_placed_building_rolls_within_half_its_buildangle) {
+    const float unit = 6.2831853f / 65536.0f;
+    int seen_low = 0, seen_high = 0;
+    for (uint32_t seed = 1; seed <= 24; seed++) {
+        const int f = (int)(seed & 3);
+        ASSERT_NOT_NULL(bf_world());
+        ((UnitDef *)Units_GetDef(BF_BASTION))->mesh_per_color[0] = (UnitMesh *)bf_pad_mesh();
+        float o[3], straight[3], placed[3];
+        int plain = Units_DebugSpawnFacing(BF_BASTION, 1, BF_CX - 320, BF_CY + 320, f);
+        ASSERT(plain >= 0);
+        ASSERT_EQ_INT(0, (int)bf_unit(plain)->build_roll);
+        ASSERT_EQ_INT(1, Units_DebugPieceWorldOffset(plain, "buildpad", o, straight));
+        World_SeedRand(seed * 7919u);
+        int b = Units_Spawn(BF_BUILDER, 1, 0, BF_CX - 200, BF_CY);
+        int k = Units_BeginBuildingForUnitFacing(b, BF_BASTION, BF_CX, BF_CY, f);
+        ASSERT(k >= 0);
+        const int roll = bf_unit(k)->build_roll;
+        ASSERT(roll >= -4096 && roll < 4096);
+        if (roll < -1024) seen_low = 1;
+        if (roll > 1024) seen_high = 1;
+        ASSERT_EQ_INT(f, (int)bf_unit(k)->facing);
+        ASSERT(bf_unit(k)->heading ==
+               Units_BuildHeadingFacing(BF_BASTION, f) + (float)roll * unit);
+        /* Create turned the pad by 32768 minus ORIENTATION. */
+        ASSERT_EQ_INT(roll & 0xffff, bf_pad_turn(k));
+        ASSERT_EQ_INT(1, Units_DebugPieceWorldOffset(k, "buildpad", o, placed));
+        ASSERT(placed[0] - straight[0] < 0.01f && straight[0] - placed[0] < 0.01f);
+        ASSERT(placed[2] - straight[2] < 0.01f && straight[2] - placed[2] < 0.01f);
+        if (roll) {
+            Unit *u = (Unit *)bf_unit(k);
+            const uint32_t rolled = TAK_SimHash();
+            u->build_roll = 0;
+            ASSERT(TAK_SimHash() != rolled);
+            u->build_roll = (int16_t)roll;
+        }
+        /* A capture draws a roll of its own for its Create and keeps the
+         * body where it stood. */
+        const float stood = bf_unit(k)->heading;
+        int taken = Units_Capture(k, 2);
+        ASSERT(taken >= 0);
+        const int again = bf_unit(taken)->build_roll;
+        ASSERT(again >= -4096 && again < 4096);
+        ASSERT_EQ_INT(again & 0xffff, bf_pad_turn(taken));
+        ASSERT(bf_unit(taken)->heading == stood);
+        bf_end();
+    }
+    ASSERT(seen_low && seen_high);
+
+    /* A unit set down bare, as a scripted map or a start does, rolls too. */
+    ASSERT_NOT_NULL(bf_world());
+    World_SeedRand(7919u);
+    int bare = Units_Spawn(BF_BASTION, 1, 0, BF_CX, BF_CY);
+    ASSERT(bare >= 0);
+    const int bare_roll = bf_unit(bare)->build_roll;
+    ASSERT(bare_roll != 0 && bare_roll >= -4096 && bare_roll < 4096);
+    ASSERT(bf_unit(bare)->heading == Units_BuildHeading(BF_BASTION) + (float)bare_roll * unit);
+    ASSERT_EQ_INT(bare_roll & 0xffff, bf_pad_turn(bare));
+    bf_end();
+
+    /* No buildangle, no roll, and no draw from the generator. */
+    ASSERT_NOT_NULL(bf_world());
+    World_SeedRand(99u);
+    int b = Units_Spawn(BF_BUILDER, 1, 0, BF_CX - 200, BF_CY);
+    const uint32_t before = World_RandState();
+    int hall = Units_BeginBuildingForUnitFacing(b, BF_HALL, BF_CX, BF_CY, 1);
+    ASSERT(hall >= 0);
+    ASSERT_EQ_INT(0, (int)bf_unit(hall)->build_roll);
+    ASSERT(bf_unit(hall)->heading == Units_BuildHeadingFacing(BF_HALL, 1));
+    ASSERT(World_RandState() == before);
+    bf_end();
+}
+
 /* Only buildings turn: a walking product ignores any facing asked. */
 TEST(nothing_that_walks_turns) {
     ASSERT_NOT_NULL(bf_world());
@@ -1270,6 +1411,97 @@ TEST(a_ship_hull_is_read_off_its_model) {
     ASSERT_EQ_INT(0, dock);
 }
 
+/* The surface's colour at (x, y), as 0xRRGGBB. */
+static uint32_t bf_pixel(SDL_Surface *surf, int x, int y) {
+    const uint32_t *row = (const uint32_t *)((const uint8_t *)surf->pixels +
+                                             (size_t)y * (size_t)surf->pitch);
+    return row[x] & 0x00ffffffu;
+}
+
+/* A short body lies under tall scenery it overlaps, one in front of it
+ * too, as in the original (docs/notes/2026-09-04-rendering-visuals.md). */
+TEST(tall_scenery_covers_a_short_body_it_overlaps) {
+    /* A flat body six px square. */
+    static const int32_t body_v[4][3] = {
+        { BF_PX(-3), 0, BF_PX(3) },  { BF_PX(3), 0, BF_PX(3) },
+        { BF_PX(3), 0, BF_PX(-3) },  { BF_PX(-3), 0, BF_PX(-3) } };
+    static const int32_t body_off[3] = { 0, 0, 0 };
+    static uint8_t bytes[256];
+    memset(bytes, 0, sizeof bytes);
+    size_t len = bf_3do_node(bytes, 0, "base", body_off, body_v, 4, 1, 4, 0xFFFFFFFFu, 0);
+    /* The ruin: one raw 32x32 frame of colour 1, its hotspot at its centre. */
+    static uint8_t gaf[84 + 32 * 32];
+    memset(gaf, 0, sizeof gaf);
+    const uint32_t gaf_head[4] = { 0x00010100u, 1, 0, 16 };
+    memcpy(gaf, gaf_head, sizeof gaf_head);
+    gaf[16] = 1;
+    strncpy((char *)gaf + 24, "testruin", 31);
+    const uint32_t frame_at = 64, pixels_at = 84;
+    memcpy(gaf + 56, &frame_at, 4);
+    gaf[60] = 1;
+    const uint16_t frame_head[4] = { 32, 32, 16, 16 };
+    memcpy(gaf + 64, frame_head, sizeof frame_head);
+    memcpy(gaf + 80, &pixels_at, 4);
+    memset(gaf + 84, 1, 32 * 32);
+    bf_mkdir(BF_HULL_ROOT);
+    bf_mkdir(BF_HULL_ROOT "/objects3d");
+    bf_mkdir(BF_HULL_ROOT "/data");
+    bf_mkdir(BF_HULL_ROOT "/data/anims");
+    ASSERT_EQ_INT(0, bf_write(BF_HULL_ROOT "/objects3d/testbody.3do", bytes, len));
+    ASSERT_EQ_INT(0, bf_write(BF_HULL_ROOT "/data/anims/testruin.gaf", gaf, sizeof gaf));
+    GameWorld *w = bf_world();
+    ASSERT_NOT_NULL(w);
+    ASSERT_EQ_INT(0, VFS_Init(BF_HULL_ROOT, BF_HULL_ROOT));
+    /* The body's colour 0 opaque red, the ruin's colour 1 opaque green. */
+    w->terrain_rgba[0] = 0xFF0000FFu;
+    w->features_rgba[1] = 0xFF00FF00u;
+    FeatureDef fd[2];
+    memset(fd, 0, sizeof fd);
+    strncpy(fd[0].name, "TESTRUIN", sizeof(fd[0].name) - 1);
+    strncpy(fd[0].filename, "testruin", sizeof(fd[0].filename) - 1);
+    strncpy(fd[0].seqname, "testruin", sizeof(fd[0].seqname) - 1);
+    fd[0].height = 40;
+    strncpy(fd[1].name, "TESTBODY", sizeof(fd[1].name) - 1);
+    strncpy(fd[1].object, "testbody", sizeof(fd[1].object) - 1);
+    for (int k = 0; k < 2; k++) fd[k].footprint_x = fd[k].footprint_z = 1;
+    ASSERT_EQ_INT(2, Features_DebugSetDefs(fd, 2));
+    /* The ruin in row 61 covers world y 968 to 1000, the body in row 62 at
+     * y 996. */
+    ASSERT(Features_AddInstance(w, 0, 60, 61, 968, 984, 0, -1) >= 0);
+    ASSERT(Features_AddInstance(w, 1, 60, 62, 968, 996, 0, 0) >= 0);
+    SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormat(0, 640, 480, 32,
+                                                       SDL_PIXELFORMAT_ARGB8888);
+    ASSERT_NOT_NULL(surf);
+    SDL_Renderer *r = SDL_CreateSoftwareRenderer(surf);
+    ASSERT_NOT_NULL(r);
+    TAK_Platform plat;
+    memset(&plat, 0, sizeof plat);
+    plat.renderer = r;
+    plat.renderer_gen = TAK_Platform_NewRendererGen();
+    w->cam_x = 968 - 320;
+    w->cam_y = 984 - 240;
+    Units_RenderFeatures(w, &plat);
+    Units_Render(w, &plat);
+    SDL_RenderFlush(r);
+    /* The ruin's top edge, beside the body, the ground lifting all alike. */
+    int top = 0;
+    while (top < 400 && !bf_pixel(surf, 330, top)) top++;
+    const uint32_t body = bf_pixel(surf, 320, top + 28);
+    /* The world goes first: its teardown frees textures made on r. */
+    VFS_Shutdown();
+    bf_end();
+    SDL_DestroyRenderer(r);
+    SDL_FreeSurface(surf);
+    remove(BF_HULL_ROOT "/objects3d/testbody.3do");
+    remove(BF_HULL_ROOT "/data/anims/testruin.gaf");
+    bf_rmdir(BF_HULL_ROOT "/objects3d");
+    bf_rmdir(BF_HULL_ROOT "/data/anims");
+    bf_rmdir(BF_HULL_ROOT "/data");
+    bf_rmdir(BF_HULL_ROOT);
+    ASSERT(top < 400);
+    ASSERT_EQ_INT(0x00ff00, (int)body);
+}
+
 /* ── a battle's kills on a mission's kill key, from the screen suite (#545) ── */
 
 /* A unit's record ending tells the mission's kill keys (legacy:227277-227286),
@@ -1311,10 +1543,50 @@ TEST(a_kill_key_counts_the_kills_of_a_battle) {
     bf_end();
 }
 
+/* A wreck that lands below the sea lies on its cells as any other but
+ * never rots, and sinks from the waterline. Over ground at 0 it fades
+ * as it goes and is gone on reaching it (legacy:227441-227447,
+ * legacy:128462-128497). */
+TEST(a_wreck_below_the_sea_sinks_and_never_rots) {
+    GameWorld *w = bf_world();
+    ASSERT_NOT_NULL(w);
+    memset(w->tnt.heightmap, 0, (size_t)w->tnt.height_w * (size_t)w->tnt.height_h);
+    w->water_height = 40;
+    int dock = Units_Spawn(BF_DOCK, 1, 0, BF_CX, BF_CY);
+    ASSERT(dock >= 0);
+    int sunk = Units_DebugLeaveCorpse(dock);
+    ASSERT(sunk >= 0);
+    ASSERT_EQ_INT(1, Features_InstanceBlocks(w, sunk));
+    ASSERT_EQ_INT(-1, (int)Features_InstanceDecomposeTicks(w, sunk));
+    ASSERT_EQ_INT(40, (int)Features_InstanceSeaLift(w, sunk));
+    const int count = w->feature_count;
+    int t = 0;
+    for (; t < 600 && w->feature_count == count; t++) {
+        ASSERT(Features_InstanceSeaAlpha(w, sunk) > 0);
+        Units_TickEngines();
+    }
+    /* 40 px at 0.0875 a tick. */
+    ASSERT_EQ_INT(458, t);
+    /* In the shallows it lies on the ground, whole, and stays. */
+    memset(w->tnt.heightmap, BF_GROUND, (size_t)w->tnt.height_w * (size_t)w->tnt.height_h);
+    w->water_height = BF_GROUND + 10;
+    int dock2 = Units_Spawn(BF_DOCK, 1, 0, BF_CX + 200, BF_CY);
+    ASSERT(dock2 >= 0);
+    int low = Units_DebugLeaveCorpse(dock2);
+    ASSERT(low >= 0);
+    ASSERT_EQ_INT(10, (int)Features_InstanceSeaLift(w, low));
+    for (int k = 0; k < 600; k++) Units_TickEngines();
+    ASSERT_EQ_INT(low + 1, w->feature_count);
+    ASSERT_EQ_INT(0, (int)Features_InstanceSeaLift(w, low));
+    ASSERT_EQ_INT(255, Features_InstanceSeaAlpha(w, low));
+    bf_end();
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     TEST_SUITE("Buildings placed turned");
     RUN(a_quarter_turn_swaps_the_footprint);
+    RUN(a_wreck_below_the_sea_sinks_and_never_rots);
     RUN(the_yardmap_turns_clockwise_with_the_building);
     RUN(a_long_hall_is_blocked_on_the_side_it_turns_onto);
     RUN(a_turned_hall_holds_the_cells_it_stands_on);
@@ -1341,6 +1613,7 @@ int main(int argc, char **argv) {
     RUN(a_small_wreck_turns_clockwise_with_its_tower);
     RUN(a_raised_keep_stands_the_way_it_fell);
     RUN(a_captured_building_keeps_its_facing);
+    RUN(a_placed_building_rolls_within_half_its_buildangle);
     RUN(nothing_that_walks_turns);
     RUN(the_classic_view_never_turns_the_ghost);
     RUN(the_turn_keys_turn_only_in_the_3d_view);
@@ -1349,6 +1622,7 @@ int main(int argc, char **argv) {
     RUN(a_raise_that_cannot_spawn_leaves_the_body);
     RUN(sound_ambient_feature_plays_on_timer);
     RUN(a_ship_hull_is_read_off_its_model);
+    RUN(tall_scenery_covers_a_short_body_it_overlaps);
     RUN(a_kill_key_counts_the_kills_of_a_battle);
     TEST_REPORT();
 }
