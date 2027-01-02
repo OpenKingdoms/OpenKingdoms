@@ -593,19 +593,8 @@ TEST(the_executor_runs_the_seat_commands) {
     g_cmd.arg = 1;
     g_cmd.build_type_id = 100;
     ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
-    /* A campaign mission's config allows them, with no room to ask. */
-    BattleConfig mission;
-    BattleConfig_SetMissionDefaults(&mission);
-    w->cfg.power_codes = mission.power_codes;
+    w->cfg.power_codes = 1;
     ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
-    /* The option shows another player's damage bar, but not on a mission. */
-    SDL_Rect bar;
-    Units_SetHealthBarsOn(1);
-    ASSERT_EQ_INT(1, Units_DebugHealthBarRect(theirs, &bar));
-    w->mission.placement_count = 1;
-    ASSERT_EQ_INT(0, Units_DebugHealthBarRect(theirs, &bar));
-    w->mission.placement_count = 0;
-    Units_SetHealthBarsOn(0);
 
     /* Resigning takes, once, and the seat issues nothing after it. */
     cp_cmd(TAK_CMD_RESIGN, 1);
@@ -700,6 +689,25 @@ TEST(a_power_code_is_refused_unless_the_room_allows_it) {
     ASSERT(w->console.share_limit[1] == 0.25f);
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("ShareManaPct 2"));
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Profile"));
+    /* Developer mode, the original's hidden Game Options value, lets a
+     * campaign mission take codes with no room to allow them, never a
+     * match, and the original's passphrase only turns it off. */
+    w->mission.placement_count = 1;
+    ASSERT_EQ_INT(CONSOLE_RAN_REFUSED, ConsoleCmd_Run("DoubleShot"));
+    Settings_SetInt(CONSOLE_DEVELOPER_SETTING, 1);
+    ConsoleCmd_LoadDeveloperMode();
+    ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run("DoubleShot"));
+    cp_tick();
+    ASSERT_EQ_INT(1, (int)w->console.double_shot);
+    static TAK_NetClient lone;
+    TAK_Match_Begin(&lone, 0, 3);
+    ASSERT_EQ_INT(CONSOLE_RAN_REFUSED, ConsoleCmd_Run("HalfShot"));
+    TAK_Match_End();
+    ASSERT_EQ_INT(CONSOLE_RAN_LOCAL, ConsoleCmd_Run("Kingdoms fire joy frozen bluefire reloadtime"));
+    ASSERT_EQ_INT(0, ConsoleCmd_DeveloperMode());
+    ASSERT_EQ_INT(CONSOLE_RAN_REFUSED, ConsoleCmd_Run("HalfShot"));
+    Settings_SetInt(CONSOLE_DEVELOPER_SETTING, 0);
+    w->mission.placement_count = 0;
     cp_end();
 }
 

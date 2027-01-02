@@ -86,8 +86,9 @@ static int exec_console_code(const TAK_GameCommand *cmd, GameWorld *w) {
     unsigned param = cmd->arg >> 8;
     WorldConsole *c = &w->console;
     /* Refused unless the room turned them on, so a client that sends
-     * one anyway changes nothing anywhere. */
-    if (TAK_ConsoleCodeNeedsRoom(code) && !w->cfg.power_codes) return 0;
+     * one anyway changes nothing anywhere. A campaign mission has no room
+     * and one typist, whose console let it through in developer mode. */
+    if (TAK_ConsoleCodeNeedsRoom(code) && !w->cfg.power_codes && !World_IsMission(w)) return 0;
     switch (code) {
         case TAK_CODE_ATM: {
             /* The pool to its cap, the difference counted as earned. */

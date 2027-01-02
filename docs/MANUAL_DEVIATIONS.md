@@ -1211,8 +1211,11 @@ pull request, not here.
     `+Gods`, `+BurnOne`, `+BurnAll` and `+LotsaBlood` need only the
     room's power codes, like the rest, and `+ShootAll`, beside
     `+GiveMana` in the open table, needs none.
-  - A campaign mission has no room to set the option, so it allows
-    power codes, which the original's campaign missions take.
+  - Developer mode is the original's Game Options value
+    `corpseallowedfrozenbluefirereloadtime`, read at startup
+    (legacy:131520-131546). It opens power codes in a campaign mission
+    and never in a match. The original's `+Kingdoms` passphrase never
+    turns it on (legacy:36653), only off.
   - `+UNITNAME PLAYER`, `+AI PLAYER` and `+Control PLAYER` are power
     codes too, where the original takes them only in its developer mode.
     The player is a number from 0 as the original reads it, player 0
@@ -1228,7 +1231,7 @@ pull request, not here.
     `+Control` changes the typing machine alone.
   - Backslash runs the last console line that took once more, where the
     pointer is now, as Keys.TDF's `DebugRepeatLast` does in the
-    original's developer mode. It needs the room's power codes, shows in
+    original's developer mode. It needs power codes allowed, shows in
     the chat as a typed line does, and a new battle forgets it. The
     original keeps every typed line, here only one that took.
   - A refused power code leaves the typist a note, as do `+ShootAll`,
@@ -1237,9 +1240,9 @@ pull request, not here.
     yet.
 - Why: in lockstep no machine may change the battle alone, so a power
   code is a command like a move order, and the room option that allows
-  it is checked where it runs. The engine has no developer mode, and
-  `+UNITNAME`, `+AI` and `+Control` together stage a battle scene from
-  typed lines. A match stamps each order with its sender's own seat, so
+  it is checked where it runs. A campaign has no room, so developer
+  mode stands in for it there. `+UNITNAME`, `+AI` and `+Control`
+  together stage a battle scene from typed lines. A match stamps each order with its sender's own seat, so
   `+Control` cannot move one there, and it takes a human seat the
   computer plays as a player who dropped out.
 - Citation: the command table, legacy:38938-38946. Manual §I Game
