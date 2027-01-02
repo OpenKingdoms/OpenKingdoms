@@ -314,6 +314,10 @@ int Mission_ParseInitialMission(const char *text,
             break;
         case 'm':
             cmd.type = MISSION_CMD_MOVE;
+            if (*p == 'a' || *p == 'A') {
+                p++;
+                cmd.type = MISSION_CMD_ATTACK_MOVE;
+            }
             read_int_arg(&p, &cmd.a);
             read_int_arg(&p, &cmd.b);
             break;

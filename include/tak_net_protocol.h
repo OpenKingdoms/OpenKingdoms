@@ -275,8 +275,9 @@
  * held.
  * 120: a ship's search keeps off the hulls of ships at rest and of slower
  * ships near it, and a ship held 4 s on the hull of one at rest goes
- * through it by the cells. */
-#define TAK_ENGINE_BUILD_ID           120
+ * through it by the cells.
+ * 121: a mission list's `ma X Z` is an attack move to the square. */
+#define TAK_ENGINE_BUILD_ID           121
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
