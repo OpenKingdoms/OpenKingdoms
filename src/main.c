@@ -30,6 +30,7 @@
  * At runtime, Alt+Enter toggles fullscreen regardless of startup mode.
  */
 
+#include "tak_console_cmd.h"
 #include "tak_modset.h"
 #include "tak_mod_fetch.h"
 #include "tak_data_fingerprint.h"
@@ -940,6 +941,7 @@ int main(int argc, char *argv[]) {
     FILE *had_options = fopen(Settings_FilePath(), "r");
     if (had_options) fclose(had_options);
     Settings_Load();
+    ConsoleCmd_LoadDeveloperMode();
     Keybinds_Init();
     Camera_ResetDefaults();
 

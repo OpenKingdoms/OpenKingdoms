@@ -893,6 +893,8 @@ static void InGame_SimulationStep(GameWorld *world) {
         InGame_ReadCalledMission(world, world->skirmish_elapsed_ticks);
         InGame_OpenStatsAfterBanner(world, world->skirmish_elapsed_ticks);
     }
+    /* A shake runs on the battle's clock, not the display's. */
+    ViewShake_Step(NULL, NULL);
     /* What an end screen tells beyond the tallies. It reads the tick
      * as it ends and changes nothing. */
     BattleRecord_Tick(world);
@@ -1948,15 +1950,16 @@ static int ig_walker_not_sweeper(int handle, int target) {
     return Units_CanWalk(handle) && !Units_CanSweep(handle);
 }
 
-/* A click with nothing armed that resumes no frame. A frame not an
- * enemy's is no unit to select, so a click on it is a click on the
- * ground there (legacy:237815-237922 picks, and the original never
- * selects a frame). */
+/* A click with nothing armed that resumes no frame. A frame or a wall
+ * is never selected, so a click on one is a click on the ground there
+ * unless it is an enemy the selection may attack (legacy:237815-237922
+ * picks). */
 static void ig_world_click_rest(GameWorld *world, int32_t world_x, int32_t world_y,
                                 int32_t gx, int32_t gy, int hit, int shift_held,
                                 uint16_t q) {
     if (hit >= 0 && !Units_IsSelectable(hit) &&
-        !Units_PlayersAreEnemies(Units_LocalPlayer(), g_units_get_player(hit)))
+        (!Units_PlayersAreEnemies(Units_LocalPlayer(), g_units_get_player(hit)) ||
+         Units_SelectionOwnedCount() == 0))
         hit = -1;
     if (hit >= 0 && g_units_get_player(hit) == Units_LocalPlayer()) {
         /* Friendly unit click: replace selection; shift-click
@@ -2267,16 +2270,12 @@ static int ig_pointer_unit(TAK_Platform *platform, GameWorld *world,
 }
 
 /* The unit, else the shown feature, under the pointer over the world,
- * for the info panel. A feature is named only where it is drawn. */
+ * for the info panel. A feature is named only where it is drawn, and a
+ * wall is a unit here, named as in the original. */
 static void ig_info_pointer(TAK_Platform *platform, GameWorld *world) {
     int unit = -1, feature = -1;
     int32_t x = 0, y = 0;
     if (ig_pointer_unit(platform, world, &unit, &x, &y)) {
-        /* A wall under the pointer is passed over (reported from play). */
-        int n = 0;
-        const Unit *units = Units_GetActive(&n);
-        const UnitDef *d = (unit >= 0 && unit < n) ? Units_GetDef(units[unit].def_idx) : NULL;
-        if (d && d->is_feature) unit = -1;
         if (unit < 0) {
             int32_t gx = x, gy = y;
             Units_GroundUnderPoint(x, y, &gx, &gy);
@@ -2466,7 +2465,7 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
         OrderOverlay_SetHover(hover);
     }
     int32_t shake_x = 0, shake_y = 0;
-    ViewShake_Step(&shake_x, &shake_y);
+    ViewShake_Offset(&shake_x, &shake_y);
     world->cam_x += shake_x;
     world->cam_y += shake_y;
     /* Model textures play by the game clock, in the original's 30 Hz

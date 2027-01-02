@@ -59,6 +59,9 @@ void TAK_PathDebugFlowWhole(int on);
 void TAK_PathCacheReset(void);
 /* Cells the last TAK_PathPlanQuery opened, the measure of its work. */
 int  TAK_PathLastWork(void);
+/* Whether the last TAK_PathPlanQuery stopped at its cap on cells opened,
+ * so any route it gave is the part it found. */
+int  TAK_PathLastCapped(void);
 /* A blocking feature came or went over tiles tx0..tx1 by ty0..ty1
  * (inclusive). The cached layers are patched to what a fresh build
  * would hold, which costs the area and not the map. */
@@ -81,6 +84,13 @@ int TAK_PathPlanForMoveClass(const struct GameWorld *world,
                              int player_id,
                              TAK_Path *out_path);
 
+/* A ship's hull as a search keeps clear of it: the line from a to b, in
+ * px, and the reach r round it. */
+typedef struct TAK_PathAvoid {
+    int32_t ax, ay, bx, by, r;
+} TAK_PathAvoid;
+#define TAK_PATH_AVOID_MAX 32
+
 /* Who is planning. footprint_x/z are in 16-px tiles; 0 takes the move
  * class footprint (1 without a class). self_plus1 is the planner's own
  * occupancy id so its parked footprint never blocks its own start.
@@ -99,6 +109,16 @@ typedef struct TAK_PathQuery {
      * goal cell (the target itself) does not shift the goal, so an
      * attacker walks up to contact. */
     int goal_is_unit;
+    /* Over 0 for a meeting: no cell over meet_px from (meet_x, meet_y) is
+     * opened and the route ends at the reached cell nearest the goal, or at
+     * its start if none is nearer. A walk out of closed ground is not held. */
+    int meet_px;
+    int32_t meet_x, meet_y;
+    /* Hulls a ship's search keeps its centre off (M-012): no placement
+     * comes nearer than r to the line from a to b, a leg between two may.
+     * The start, and a goal that is a unit, are never shut in by one. */
+    int avoid_n;
+    const struct TAK_PathAvoid *avoid;
 } TAK_PathQuery;
 
 /* Footprint-aware plan. A cell is open when the largest square
@@ -110,6 +130,13 @@ int TAK_PathPlanQuery(const struct GameWorld *world,
                       int32_t goal_x, int32_t goal_y,
                       const TAK_PathQuery *query,
                       TAK_Path *out_path);
+
+/* Whether the query's body can go from a to b in one straight line: on
+ * ground its class crosses at every pixel, over nothing the search goes
+ * round. A unit on the move and the owner's own gate do not shut it. */
+int TAK_PathLineClear(const struct GameWorld *world,
+                      int32_t ax, int32_t ay, int32_t bx, int32_t by,
+                      const TAK_PathQuery *query);
 
 /* Clearance at a 16-px tile for a move class: the side of the largest
  * square of tiles with this tile at its top left that the class can
