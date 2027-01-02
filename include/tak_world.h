@@ -240,16 +240,13 @@ typedef struct GameWorld {
         /* Ticks left of the whiteout a finished sweep starts. The
          * feature keeps its cells and takes no orders until it ends. */
         uint8_t  swept;
-        /* 1 for a body that went down in the sea: in the list so it can
-         * be swept, on no cell of the map, so it blocks and stops nothing. */
-        uint8_t  unplaced;
-        /* An unplaced body's ticks going down, which fade it, and what is
-         * left of its way to the ground under it in 1/131072 px. */
-        uint16_t sea_age;
+        /* 1 for a body that went down in the sea. It lies on its cells
+         * as any body does but never rots, and draws sea_lift over the
+         * ground, in 1/131072 px, while it sinks. sea_fade is the lift
+         * its fade began at, 0 when it does not fade. */
+        uint8_t  sea;
         int32_t  sea_lift;
-        /* The stable id of the unit that left it. Bodies in the sea can
-         * share a cell, so an order holds its body by this. */
-        uint32_t sea_from;
+        int32_t  sea_fade;
     } *features;
     int        feature_count;
     int        feature_cap;   /* allocated entries; >= feature_count */

@@ -323,19 +323,15 @@ void Features_TickDecompose(struct GameWorld *world);
 #define FEATURE_SINK_TICKS       120
 #define FEATURE_SINK_PER_TICK    0.0625f
 
-/* A body that falls below the sea joins the list on no cell of the map,
- * `lift` px over the ground under it (legacy:227395-227456), marked with
- * the stable id of the unit `from` that left it. It goes down
- * 0xFFFFD334 of a world unit a frame, to the ground or until it has faded. */
-#define FEATURE_SEA_FADE_TICKS  402
+/* A body that lands below the sea is placed as any other, then sinks
+ * 0xFFFFD334 of a world unit a frame, lift_px from the ground under it
+ * (legacy:227441-227447). See Features_TickDecompose. */
 #define FEATURE_SEA_RATE_Q      11468   /* 1/131072 px a tick */
-int  Features_AddUnplaced(struct GameWorld *world, int global_idx,
-                          int cell_x, int cell_z,
-                          int32_t world_x, int32_t world_y,
-                          uint16_t heading, int color_idx, int facing,
-                          int32_t lift, uint32_t from);
-/* Whether instance `idx` is such a body. */
-int  Features_InstanceUnplaced(const struct GameWorld *world, int idx);
+void  Features_SinkInSea(struct GameWorld *world, int idx, int32_t lift_px);
+/* Such a body's height over the ground under it in px, and how opaque
+ * it is, 255 for whole. 0 and 255 for any other feature. */
+float Features_InstanceSeaLift(const struct GameWorld *world, int idx);
+int   Features_InstanceSeaAlpha(const struct GameWorld *world, int idx);
 
 /* Remaining decompose ticks for instance `idx`, or -1 when the
  * instance has no countdown. For tests. */
