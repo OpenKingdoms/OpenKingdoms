@@ -248,8 +248,8 @@
  * 108: the map.whole_area enhancement opens the map's border. 109: a
  * mission is won when the second seat's count reaches nought, and lost
  * when the player has no finished unit left to select, walls not counted.
- * 123: a mission list's `ma X Z` is an attack move to the square. */
-#define TAK_ENGINE_BUILD_ID           123
+ * 121: a mission list's `ma X Z` is an attack move to the square. */
+#define TAK_ENGINE_BUILD_ID           121
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
