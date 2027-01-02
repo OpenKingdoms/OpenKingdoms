@@ -1381,6 +1381,10 @@ typedef struct Unit {
     int32_t    stall_order_x, stall_order_y;
     int16_t    stall_ticks;
     uint8_t    stall_esc;       /* rungs of the ladder taken so far */
+    /* Ticks a ship has been held on a hull, and where it was first held
+     * (M-012). */
+    uint16_t   hull_pin;
+    int32_t    hull_pin_x, hull_pin_y;
     /* Route following state (legacy mover, legacy:183376-183801).
      * route_seg is the start of the segment being walked, the point
      * before path_x[path_index]. route_check_cd counts down to the next
@@ -1741,6 +1745,9 @@ int               Units_DebugKillHandleBy(int handle, const char *damage_type);
 int               Units_DebugRemove(int handle);
 /* Set a standing unit down at (x, y) at once, for tests. */
 int               Units_DebugPlace(int handle, int32_t x, int32_t y);
+/* For tests: no route search starts once a tick's searches have opened this
+ * many cells, though one started may pass it. 0 restores the default. */
+void              Units_DebugSetPathTickWork(int work);
 /* Whether (x, y) is inside the unit's selection quad as it stands. */
 int               Units_DebugQuadHolds(int handle, int32_t x, int32_t y);
 /* Corpse model meshes currently baked and cached. */

@@ -454,7 +454,12 @@ _Static_assert(DEFS_HASH + 8u == TAK_DEFS_RECORD_BYTES,
 /* Version 26 on: a building's placement roll. An older record reads back
  * none, a building standing straight. */
 #define U_BUILD_ROLL    (U_WANDER_WALK + 1u)
-#define U_END           (U_BUILD_ROLL + 2u)
+/* Version 27 on: how long a ship has been held on a hull and where. An
+ * older record reads back not held. */
+#define U_HULL_PIN      (U_BUILD_ROLL + 2u)
+#define U_HULL_PIN_X    (U_HULL_PIN + 2u)
+#define U_HULL_PIN_Y    (U_HULL_PIN_X + 4u)
+#define U_END           (U_HULL_PIN_Y + 4u)
 _Static_assert(U_END == TAK_UNIT_RECORD_BYTES, "UNIT layout and width disagree");
 
 /* Where leg i of a unit record starts: the first sixteen in their
@@ -693,7 +698,7 @@ _Static_assert(CT_END == TAK_COB_THREAD_BYTES,
 #define VER_THMB 1
 #define VER_STRT 1
 #define VER_SUMM 1
-#define VER_UNIT 26
+#define VER_UNIT 27
 #define VER_UPTH 1
 #define VER_UCOB 1
 #define VER_PROJ 5
@@ -1332,6 +1337,9 @@ static void encode_unit(uint8_t *r, const Unit *u, const DefOrdinals *o) {
     tak_put_u8(r + U_WANDER_WAIT, u->wander.wait);
     tak_put_u8(r + U_WANDER_WALK, u->wander.walking);
     tak_put_i16(r + U_BUILD_ROLL, u->build_roll);
+    tak_put_u16(r + U_HULL_PIN, u->hull_pin);
+    tak_put_i32(r + U_HULL_PIN_X, u->hull_pin_x);
+    tak_put_i32(r + U_HULL_PIN_Y, u->hull_pin_y);
     for (int s = 0; s < 3; s++)
         tak_put_u32(r + U_SLOT_ID + 4u * (unsigned)s, u->slot_id[s]);
     /* Bits 3-4 hold a held order's facing. */
@@ -1627,6 +1635,9 @@ static int decode_unit(Unit *u, const uint8_t *r, const TAK_SaveGame *sg,
     u->wander.out = tak_get_u8(r + U_WANDER_OUT);
     u->wander.wait = tak_get_u8(r + U_WANDER_WAIT);
     u->wander.walking = tak_get_u8(r + U_WANDER_WALK);
+    u->hull_pin = tak_get_u16(r + U_HULL_PIN);
+    u->hull_pin_x = tak_get_i32(r + U_HULL_PIN_X);
+    u->hull_pin_y = tak_get_i32(r + U_HULL_PIN_Y);
     for (int s = 0; s < 3; s++)
         u->slot_id[s] = tak_get_u32(r + U_SLOT_ID + 4u * (unsigned)s);
     uint8_t summons = tak_get_u8(r + U_BUILD_ENDLESS);
