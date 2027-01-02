@@ -168,13 +168,16 @@ static int no_matching_alive(const MissionUnitSnapshot *units,
     return seen;
 }
 
-/* The second seat's count at nought. Every unit it ever had counts while
- * it stands, walls and frames too, and none need be left to read (the
- * key at legacy:239280, the count at legacy:226969-226970, legacy:227378). */
+/* The second seat's count at nought, and none need be left to read (the
+ * key at legacy:239280, the count at legacy:226969-226970, legacy:227378).
+ * A finished wall leaves the count at its first update, where the original
+ * lays it as a feature (legacy:226962-226967, legacy:39435-39437,
+ * legacy:236325-236326). */
 static int no_enemy_unit_left(const MissionUnitSnapshot *units,
                               int unit_count,
                               int local_player) {
     for (int i = 0; i < unit_count; i++) {
+        if (units[i].wall && !units[i].frame) continue;
         if (units[i].alive && mission_unit_is_enemy(&units[i], local_player)) return 0;
     }
     return 1;

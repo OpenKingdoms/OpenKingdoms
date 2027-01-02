@@ -263,10 +263,6 @@ static void ms_step_from(const MissionCommand *c, MsStep *s) {
         s->ref = ms_clamp16(def);
         break;
     }
-    case MISSION_CMD_BOARD:
-        s->type = MS_STEP_BOARD;
-        s->ref = ms_clamp16(ms_ident_index(c->text, 1));
-        break;
     case MISSION_CMD_SELF_DESTRUCT: s->type = MS_STEP_SELF_DESTRUCT; break;
     case MISSION_CMD_CLOAK:         s->type = MS_STEP_CLOAK; break;
     case MISSION_CMD_SELECTABLE:    s->type = MS_STEP_RELEASE; break;
@@ -295,6 +291,11 @@ static int ms_cmd_holds(MissionCommandType t) {
     }
 }
 
+/* `o` and `i` act as the list is read and take no step. */
+static int ms_cmd_is_step(MissionCommandType t) {
+    return t != MISSION_CMD_ORDERS && t != MISSION_CMD_BOARD;
+}
+
 int MissionOrders_Give(int handle, const char *text) {
     const Unit *u = ms_unit(handle);
     if (!ms.active || !u || handle >= MS_MAX_UNITS) return 0;
@@ -313,8 +314,9 @@ int MissionOrders_Give(int handle, const char *text) {
      * read, so the last holds from the start (legacy:228595). */
     int level = -1, steps = 0, holds = 0, keeps = 0;
     for (int i = 0; i < n; i++) {
-        if (cmds[i].type != MISSION_CMD_ORDERS) steps++;
-        else if (cmds[i].a >= 0 && cmds[i].a <= 2) level = cmds[i].a;
+        if (ms_cmd_is_step(cmds[i].type)) steps++;
+        else if (cmds[i].type == MISSION_CMD_ORDERS && cmds[i].a >= 0 &&
+                 cmds[i].a <= 2) level = cmds[i].a;
         holds |= ms_cmd_holds(cmds[i].type);
         keeps |= cmds[i].type == MISSION_CMD_PATROL ||
                  cmds[i].type == MISSION_CMD_SELF_DESTRUCT;
@@ -330,6 +332,14 @@ int MissionOrders_Give(int handle, const char *text) {
         return 0;
     }
     if (level >= 0) Units_OrderSetAggro(handle, level);
+    /* `i` boards the named unit as the list is read, not as a step, so a
+     * placed rider is aboard before the battle's first tick
+     * (legacy:228557-228561). */
+    for (int i = 0; i < n; i++) {
+        if (cmds[i].type != MISSION_CMD_BOARD) continue;
+        int carrier = ms_ident_unit(ms_ident_index(cmds[i].text, 0));
+        if (carrier >= 0) Units_BoardAtOnce(handle, carrier);
+    }
     /* A list that gives an order takes the unit from the computer player
      * until it ends. A patrol, a `d` or an attack on a place leaves out the
      * MakeSelectable at its end, so only an `s` gives the unit back
@@ -345,7 +355,7 @@ int MissionOrders_Give(int handle, const char *text) {
         p->count = (uint16_t)steps;
         p->watch = -1;
         for (int i = 0; i < n; i++) {
-            if (cmds[i].type != MISSION_CMD_ORDERS)
+            if (ms_cmd_is_step(cmds[i].type))
                 ms_step_from(&cmds[i], &ms.step[ms.steps_used++]);
         }
         ms.program_of[handle] = (int16_t)(slot + 1);
@@ -673,7 +683,8 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     }
 
     case MS_STEP_BOARD: {
-        /* Aboard at once (legacy:228557-228561). */
+        /* Aboard at once (legacy:228557-228561), for a list saved before
+         * `i` was read at once. */
         int carrier = ms_ident_unit(s->ref);
         if (carrier >= 0) Units_BoardAtOnce(handle, carrier);
         return 1;
@@ -880,16 +891,28 @@ static int32_t ms_mission_command(void *user, const char *text,
     return 0;
 }
 
+/* A finished wall, which the original kills into its feature at its
+ * first update (legacy:226962-226967, legacy:39435-39437,
+ * legacy:236325-236326), ending its record. */
+static int ms_def_is_wall(int def) {
+    const UnitDef *d = def >= 0 ? Units_GetDef(def) : NULL;
+    return d && d->is_feature;
+}
+
 /* A seat's count falls when a record is freed, so it holds the dying and
- * the unit UnitDestroyed speaks of (legacy:226968-226970, legacy:227378). */
+ * the unit UnitDestroyed speaks of (legacy:226968-226970, legacy:227378),
+ * and no finished wall. */
 static int32_t ms_player_units(int player) {
     int n = 0, count = 0;
     const Unit *units = Units_GetActive(&n);
     for (int i = 0; i < n; i++) {
-        if (units[i].alive != UNIT_ALIVE_DEAD && units[i].player_id == player)
+        if (units[i].alive != UNIT_ALIVE_DEAD && units[i].player_id == player &&
+            !(ms_def_is_wall(units[i].def_idx) && !units[i].under_construction))
             count++;
     }
+    /* The event's unit was looked at finished, so a wall's is not counted. */
     if (g_ms_going >= 0 && g_ms_going < n && ms.unit_owner[g_ms_going] == player &&
+        !ms_def_is_wall(ms.unit_def[g_ms_going]) &&
         (units[g_ms_going].alive == UNIT_ALIVE_DEAD ||
          units[g_ms_going].stable_id != g_ms_going_id)) count++;
     return count;

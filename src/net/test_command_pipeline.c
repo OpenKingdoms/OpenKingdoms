@@ -2838,8 +2838,10 @@ TEST(an_order_list_rides_a_ship_and_walks_on_from_where_it_lands) {
     ASSERT(boat >= 0 && first >= 0 && second >= 0);
     ASSERT_EQ_INT(0, MissionScript_Begin(NULL, 1, 0));
     MissionOrders_NameUnit("ferry", boat);
-    ASSERT_EQ_INT(2, MissionOrders_Give(first, "i ferry, m 50 40,"));
-    ASSERT_EQ_INT(1, MissionOrders_Give(second, "i ferry,"));
+    ASSERT_EQ_INT(1, MissionOrders_Give(first, "i ferry, m 50 40,"));
+    ASSERT_EQ_INT(0, MissionOrders_Give(second, "i ferry,"));
+    ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)cp_unit(first)->alive);
+    ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)cp_unit(second)->alive);
     InGame_DebugRunSimTicks(2);
     ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)cp_unit(first)->alive);
     ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, (int)cp_unit(second)->alive);
