@@ -616,6 +616,14 @@ TEST(a_mission_carrying_all_units_killed_is_won_by_its_victory_conditions) {
      * left to read at all (legacy:239280, legacy:227378). */
     units[0].alive = 1;
     ASSERT(Mission_VictoryMet(&mission, units, 1, 1, 0));
+    /* A finished wall leaves that count at its first update, laid as a
+     * feature (legacy:236325-236326), so only a wall's frame holds it off. */
+    units[1].wall = 1;
+    ASSERT(Mission_VictoryMet(&mission, units, 2, 1, 0));
+    units[1].frame = 1;
+    ASSERT(!Mission_VictoryMet(&mission, units, 2, 1, 0));
+    units[1].frame = 0;
+    units[1].wall = 0;
 
     /* The loss counts a finished unit on the map that the player may
      * select and that is no wall (legacy:240923-240936). A frame, a unit
