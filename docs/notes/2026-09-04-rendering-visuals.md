@@ -113,6 +113,15 @@ A corner's animated colour is built in five steps.
    result c is a grey level, and the corner's colour is opaque grey,
    alpha 0xFF with R, G and B all c.
 
+Grabs of the original show each water corner as a sine at a rate f
+plus one at exactly 3f, the f share 1 to 3 times the 3f one by corner.
+Two sines at one rate cannot make that, so the decoded sum is missing a
+term: a product such as the square of one sine times the other would
+give it. Through the engine's blend the shore measures 60, not the
+original's 64, and nothing wraps. The engine draws the grey from a
+hash of the corner's place, fitted to those grabs, in place of the
+original's two tables.
+
 Neighbouring tiles share their corners' phases, so the shimmer runs
 across tile edges with no seams. The values of the amplitude and phase
 rate scalars are not established.
@@ -741,6 +750,8 @@ A Remote Effect spell with `subtype = hailstorm` rains its `weaponart`
 at `particlespersecond` for `duration` seconds over `areaofeffect`,
 each drop bursting with the weapon's `explosionclass`. Hail Shower,
 Fire Storm and Ice Storm are this one, with `iceballspin` or `meteor`.
+Its blasts at the aim point are under Damage and splash in the combat
+mechanics note.
 
 The engine departs in how it draws storms and lightning, see D-054,
 D-055 and D-056.

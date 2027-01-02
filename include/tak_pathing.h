@@ -99,6 +99,11 @@ typedef struct TAK_PathQuery {
      * goal cell (the target itself) does not shift the goal, so an
      * attacker walks up to contact. */
     int goal_is_unit;
+    /* Over 0 for a meeting: no cell over meet_px from (meet_x, meet_y) is
+     * opened and the route ends at the reached cell nearest the goal, or at
+     * its start if none is nearer. A walk out of closed ground is not held. */
+    int meet_px;
+    int32_t meet_x, meet_y;
 } TAK_PathQuery;
 
 /* Footprint-aware plan. A cell is open when the largest square

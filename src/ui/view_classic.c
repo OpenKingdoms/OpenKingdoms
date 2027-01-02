@@ -31,19 +31,22 @@ static int classic_mist(const TAK_Platform *plat) {
     return (info.flags & SDL_RENDERER_SOFTWARE) == 0;
 }
 
+/* Render time in play, so the mist and the water move while paused, the
+ * sim tick under a capture. */
+static uint32_t classic_clock_ms(void) {
+    return g_sim_clock ? (uint32_t)((uint64_t)Units_SimTick() * 1000u / 60u) : SDL_GetTicks();
+}
+
 static void classic_fog(const GameWorld *world, TAK_Platform *plat) {
     if (!classic_mist(plat)) {
         Fog_RenderOverlay(world, plat);
         return;
     }
-    /* Render time in play, so it drifts while paused, the sim tick under
-     * a capture. The tint is the side of the seat whose fog is shown. */
-    uint32_t clock_ms = g_sim_clock ? (uint32_t)((uint64_t)Units_SimTick() * 1000u / 60u)
-                                    : SDL_GetTicks();
+    /* The tint is the side of the seat whose fog is shown. */
     int seat = Fog_Viewer() >= 1 ? Fog_Viewer() : Units_LocalPlayer();
     const TakSideInfo *side = Sides_Get(Units_PlayerSide(seat));
     static const uint8_t white[3] = { 255, 255, 255 };
-    FogMist_Render(world, plat, clock_ms, side ? side->name : NULL,
+    FogMist_Render(world, plat, classic_clock_ms(), side ? side->name : NULL,
                    side ? side->fog_rgb : white);
 }
 
@@ -59,7 +62,7 @@ static void classic_shutdown(TAK_Platform *plat) {
 static void classic_render(const GameWorld *world, TAK_Platform *plat,
                            const SDL_Rect *viewport) {
     (void)viewport;
-    Terrain_Render(world, plat);
+    Terrain_Render(world, plat, classic_clock_ms());
     Units_RenderFeatures(world, plat);
     Fog_RenderJamHaze(world, plat);   /* on the ground, under units (D-045) */
     Units_Render(world, plat);
