@@ -1955,6 +1955,14 @@ static void proj_note_source(int slot, const Unit *shooter, const UnitWeapon *wp
         if (wp == &d->weapons[k]) g_proj_wslot[slot] = (int8_t)k;
 }
 
+/* A free slot in the shot pool, -1 when it is full. */
+static int proj_free_slot(void) {
+    for (int i = 0; i < g_projectile_count; i++)
+        if (!g_projectiles[i].alive) return i;
+    if (g_projectile_count >= TAK_MAX_PROJECTILES) return -1;
+    return g_projectile_count++;
+}
+
 /* Spawn a new projectile aimed at `target_handle`. Returns -1 if the
  * pool is full. */
 static int spawn_projectile(int32_t x, int32_t y,
@@ -1970,14 +1978,8 @@ static int spawn_projectile(int32_t x, int32_t y,
                              uint8_t player_id,
                              uint8_t color_idx)
 {
-    int slot = -1;
-    for (int i = 0; i < g_projectile_count; i++) {
-        if (!g_projectiles[i].alive) { slot = i; break; }
-    }
-    if (slot < 0) {
-        if (g_projectile_count >= TAK_MAX_PROJECTILES) return -1;
-        slot = g_projectile_count++;
-    }
+    int slot = proj_free_slot();
+    if (slot < 0) return -1;
     Projectile *p = &g_projectiles[slot];
     int drop_frames = 0;
     float line_ticks = -1.0f;   /* a shot sent along its 3D line: its time there */
@@ -16337,32 +16339,39 @@ static void rain_drop_point(const UnitWeapon *wp, int32_t x, int32_t y, uint32_t
     }
 }
 
-/* A storm rains a drop at its start and one every 1/particlespersecond
- * through its duration, its end included, as in the original: 16 for 5 a
- * second over 3 s. Each falls FX_RAIN_FALL_PX at weaponvelocity. */
-static int rain_drop_count(const UnitWeapon *wp) {
-    return wp->rain_per_second * wp->rain_ticks / 60 + 1;
+/* A storm's shot sits at its aim point and runs two counters at the
+ * original's 30 Hz (legacy:248570-248578, legacy:248618-248651): a drop
+ * every 30/particlespersecond whole ticks through its duration, and a
+ * blast at the aim point 20 ticks after each, until 20 past the end. So
+ * 16 blasts for Fire Storm's 5 a second over 3 s, 21 for Wrath's 8 over
+ * 2 s. Here in 60 Hz ticks. */
+#define STORM_BLAST_TICKS 40
+
+static int storm_period(const UnitWeapon *wp) {
+    int p = wp->rain_per_second > 0 ? 30 / wp->rain_per_second : 0;
+    return 2 * (p > 0 ? p : 1);
 }
 
+static int rain_drop_count(const UnitWeapon *wp) {
+    if (wp->rain_per_second <= 0) return 1;
+    return (wp->rain_ticks / 2) / (storm_period(wp) / 2) + 1;
+}
+
+/* Each drop falls FX_RAIN_FALL_PX at weaponvelocity, drawing only. */
 static int rain_fall_ticks(const UnitWeapon *wp) {
     int32_t t = wp->velocity_pps > 0 ? FX_RAIN_FALL_PX * 60 / wp->velocity_pps : 36;
     return t > 0 ? t : 1;
 }
 
 static int rain_drop_delay(const UnitWeapon *wp, int j) {
-    return wp->buildup_ticks + (wp->rain_per_second > 0 ? j * 60 / wp->rain_per_second : 0);
+    return j * storm_period(wp);
 }
 
 /* A copy of shot `from` in a free slot, its source and shake the same.
  * -1 when the pool is full. */
 static int proj_clone(int from) {
-    int slot = -1;
-    for (int i = 0; i < g_projectile_count; i++)
-        if (!g_projectiles[i].alive) { slot = i; break; }
-    if (slot < 0) {
-        if (g_projectile_count >= TAK_MAX_PROJECTILES) return -1;
-        slot = g_projectile_count++;
-    }
+    int slot = proj_free_slot();
+    if (slot < 0) return -1;
     g_projectiles[slot] = g_projectiles[from];
     g_proj_def[slot] = g_proj_def[from];
     g_proj_wslot[slot] = g_proj_wslot[from];
@@ -16373,50 +16382,34 @@ static int proj_clone(int from) {
     return slot;
 }
 
-/* Each drop deals the storm's blast where and when it bursts, as in the
- * original. The cast's hidden shot is drop 0, the rest copies. Each runs
- * the ground from as far east as its wait and fall take: a distance fuse. */
-static void rain_drop_shots(const UnitWeapon *wp, int shot, int32_t x, int32_t y,
-                            uint32_t seed) {
+/* One hidden shot per blast, all aimed at the storm's point: the cast's
+ * shot is the first and the rest copies. Each runs the ground at 1 px a
+ * tick from as far east as its tick, so the distance is its fuse and the
+ * save and the state hash carry it. Each goes off on the tick a drop's
+ * burst is drawn for Fire Storm. */
+static void storm_blast_shots(const UnitWeapon *wp, int shot, int32_t x, int32_t y) {
     if (shot < 0 || shot >= g_projectile_count || !g_projectiles[shot].alive) return;
     const GameWorld *w = World_Get();
-    const float v = g_projectiles[shot].speed_ppt > 1.0f ? g_projectiles[shot].speed_ppt : 1.0f;
-    const int n = rain_drop_count(wp), fall = rain_fall_ticks(wp);
-    /* Steps as the drops take them, so each lead lands on its tick. */
-    Projectile probe;
-    memset(&probe, 0, sizeof probe);
-    probe.dir_x = -1.0f;
-    probe.speed_ppt = v;
-    int steps = 0;
-    int32_t before = 0;
+    const int n = rain_drop_count(wp);
     for (int j = 0; j < n; j++) {
         int s = j == 0 ? shot : proj_clone(shot);
         if (s < 0) return;
         Projectile *p = &g_projectiles[s];
-        int32_t px = x, py = y;
-        rain_drop_point(wp, x, y, seed, j, &px, &py);
-        /* Its wait, its fall and the tick it is seen to land. A shot goes
-         * off within 24 px of its point: outside it at step t-1, inside at t. */
-        const int t = rain_drop_delay(wp, j) + fall + 1;
-        while (steps < t) {
-            before = -probe.world_x;
-            shot_step_flat(&probe);
-            steps++;
-        }
-        const int32_t run = 24 + (before - probe.world_x + 1) / 2;
-        p->world_x = px + run;
-        p->world_y = py;
+        /* A shot goes off within 24 px of its point: at step t. */
+        const int t = STORM_BLAST_TICKS + 1 + rain_drop_delay(wp, j);
+        p->world_x = x + 24 + t;
+        p->world_y = y;
         p->sub_x = 0.0f;
         p->sub_y = 0.0f;
         p->src_x = p->world_x;
         p->src_y = p->world_y;
-        p->dest_x = px;
-        p->dest_y = py;
+        p->dest_x = x;
+        p->dest_y = y;
         p->dir_x = -1.0f;
         p->dir_y = 0.0f;
-        p->speed_ppt = v;
+        p->speed_ppt = 1.0f;
         p->target = -1;
-        p->ttl_ticks = (int16_t)(t + 30);
+        p->ttl_ticks = (int16_t)(t + 30 < 32767 ? t + 30 : 32767);
         p->height = w ? (float)Terrain_SampleHeight(w, p->world_x, p->world_y) : 0.0f;
     }
 }
@@ -16476,7 +16469,7 @@ static void spell_effects_at(const UnitWeapon *wp, int shot, int32_t x, int32_t 
         }
         return;
     }
-    rain_drop_shots(wp, shot, x, y, seed);
+    storm_blast_shots(wp, shot, x, y);
     if (wp->rain_sprite < 0) return;
     const int n = rain_drop_count(wp);
     const int32_t fall_px = FX_RAIN_FALL_PX;

@@ -426,21 +426,18 @@ that reach takes the weapon's damage, unless the weapon is `unitsonly`
 (legacy:245236-245302). Where the map lets shots through the sea, a
 burst over the sea bed does nothing (legacy:244975-244984).
 
-A `hailstorm` spell deals its blast once for each drop, where and when
-that drop bursts. It rains a drop at its start and one every
-1/`particlespersecond` through its `duration`, the end included. This
-was seen for Fire Storm in captures of the original at 30 frames a
-second, and in play for the other four storms, Hail Shower, Wrath, Ice
-Storm and Ice Storms. One Fire Mage's Fire Storm, 300 at 5 a second for
-3 s, stepped a Veruna lodestone's health bar 16 times, 6 frames apart,
-each on the frame a meteor burst. The first came 20 frames after the
-casting circle, the fall of 1000 px at its `weaponvelocity` of 1500.
-Fifteen of the steps read about 293 health each, 300 within the bar's
-grain of 59 a pixel. The first read short, a limit of the capture with
-no mechanic behind it. Each drop lands within half the `areaofeffect`
-of the aim point. Its blast is like any other: it falls off by the
-weapon's own `edgeeffectiveness` and treats friends as any area shot's
-does. A storm goes on after its caster dies.
+A `hailstorm` spell's shot sits at its aim point from the cast and
+runs two counters at 30 Hz (legacy:248570-248578,
+legacy:248618-248651). One rains a drop every 30/`particlespersecond`
+whole ticks through its `duration`, each at a random point within half
+the `areaofeffect`, drawing only. The other deals the weapon's blast at
+the aim point 20 ticks after the first drop and on the same beat after
+it, until 20 ticks past the end. So Fire Storm, 300 at 5 a second for
+3 s, deals 16 blasts 6 frames apart, the first 20 frames after the
+cast, which captures of the original's lodestone health bar show, and
+Wrath at 8 a second for 2 s deals 21, 3 frames apart. Each blast plays
+the hit sound and draws no explosion of its own (legacy:244963-245050
+with no explosion flag). A storm goes on after its caster dies.
 
 ## Finding targets
 
