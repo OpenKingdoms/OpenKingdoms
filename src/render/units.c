@@ -509,6 +509,23 @@ static int unit_seat_is_human(int player_id) {
     return w->cfg.players[player_id - 1].kind == TAK_SLOT_HUMAN;
 }
 
+/* An idle wanderer's walk to a point it drew itself, which is no order. */
+static int unit_on_wander(const Unit *u) {
+    return u->wander.phase != WANDER_OFF && u->cmd_kind == UNIT_CMD_MOVE &&
+           u->leg_count == 0 && u->cmd_x == u->wander.point_x && u->cmd_y == u->wander.point_y;
+}
+
+/* An order from outside ends the wander, and the next begins where the
+ * unit next stands idle, as a new mission does. */
+static void unit_wander_end(Unit *u) { memset(&u->wander, 0, sizeof u->wander); }
+
+/* The wander's stance: holding position it draws no point, and one that
+ * roams has no leash (legacy:13703-13712, legacy:13761-13782). */
+static int unit_wander_mode(const Unit *u, const UnitDef *d) {
+    if (u->aggro_mode != UNIT_AGGRO_OFFENSIVE) return WANDER_HOLD;
+    return d->roams ? WANDER_ROAM : WANDER_MANEUVER;
+}
+
 /* A mission seat its PlayerN line makes, or NULL (seats 9 and 10 lie
  * past the lobby's eight). */
 static const MissionSeat *unit_mission_seat(const GameWorld *w, int p) {
@@ -2643,7 +2660,9 @@ static void unit_on_damaged(Unit *victim, int shooter_handle) {
         unit_mission_seat_plans(victim->player_id)) return;
     unit_slots_answer(victim, shooter);
     if (shooter->flying && !victim->flying) unit_allies_answer_flyer(victim, shooter_handle);
-    if (victim->cmd_kind == UNIT_CMD_MOVE) {
+    /* A wanderer's own walk gives way to the fight, as in the original. */
+    int wander = unit_on_wander(victim);
+    if (victim->cmd_kind == UNIT_CMD_MOVE && !wander) {
         unit_pass_answer(victim, shooter);
         return;
     }
@@ -2652,7 +2671,7 @@ static void unit_on_damaged(Unit *victim, int shooter_handle) {
         return;
     }
     if (victim->cmd_kind != UNIT_CMD_NONE &&
-        victim->cmd_kind != UNIT_CMD_PATROL) return;
+        victim->cmd_kind != UNIT_CMD_PATROL && !wander) return;
     if (!unit_would_answer(victim, shooter)) return;
     const UnitDef *vd = Units_GetDef(victim->def_idx);
     if (!unit_post_may_take(victim, vd, shooter)) return;
@@ -5472,6 +5491,7 @@ static void order_air_fresh(Unit *u) {
  * formation and the heading it was to take or hold all go. */
 static void order_fresh(Unit *u) {
     if (!g_leg_taking) u->leg_count = 0;
+    unit_wander_end(u);
     u->xfer_wait = 0;   /* a pickup's count and mark end with its order */
     /* A new mission starts its level over (legacy:11091-11093). */
     u->blocked_shots &= 7u;
@@ -5730,6 +5750,7 @@ static int hand_as_leg(const Unit *u, UnitMoveLeg *leg) {
     uint32_t tid = t >= 0 && t < g_unit_count ? g_units[t].stable_id : 0u;
     switch (u->cmd_kind) {
         case UNIT_CMD_MOVE:
+            if (unit_on_wander(u)) return 0;
             leg->kind = UNIT_LEG_MOVE;
             leg->group = u->move_group;
             leg->paced = u->move_paced ? 1 : 0;
@@ -5785,8 +5806,9 @@ int Units_OrderLeg(int handle, const UnitMoveLeg *leg, int queued) {
         return factory_standing_order(u, leg->kind, leg->x, leg->y,
                                       queued == UNIT_ORDER_FRONT ? 1 : queued);
     }
-    /* A fight the unit picked for itself is no order to wait behind. */
-    int busy = u->cmd_kind != UNIT_CMD_NONE &&
+    /* A fight or a wander walk the unit picked for itself is no order to
+     * wait behind. */
+    int busy = u->cmd_kind != UNIT_CMD_NONE && !unit_on_wander(u) &&
                !(u->cmd_kind == UNIT_CMD_ATTACK && !u->attack_explicit);
     /* Nothing queued with Shift goes behind a summons without end, which
      * would never come to it: a building (legacy:39208-39219) or any other
@@ -6408,6 +6430,11 @@ static void unit_post_take(Unit *u, const UnitDef *d) {
     u->post_set = UNIT_POST_FIGHT;
     u->post_x = u->world_x;
     u->post_y = u->world_y;
+    /* A wanderer's fight carries where its wander began (legacy:13748). */
+    if (u->wander.phase != WANDER_OFF) {
+        u->post_x = u->wander.anchor_x;
+        u->post_y = u->wander.anchor_y;
+    }
     u->post_leash = (uint16_t)d->leash_length;
 }
 
@@ -6511,10 +6538,7 @@ void Units_CommandMoveSelected(int32_t world_x, int32_t world_y) {
     }
 }
 
-void Units_CommandMoveUnit(int handle, int32_t world_x, int32_t world_y) {
-    if (handle < 0 || handle >= g_unit_count) return;
-    Unit *u = &g_units[handle];
-    if (u->alive != 1) return;
+static void unit_command_move(Unit *u, int32_t world_x, int32_t world_y) {
     /* The computer sends the same move again and again: that is one. Sent
      * idle to the point it was last sent to, a flyer has had its try there. */
     const UnitDef *d = Units_GetDef(u->def_idx);
@@ -6533,6 +6557,14 @@ void Units_CommandMoveUnit(int handle, int32_t world_x, int32_t world_y) {
     unit_kick_walk(u);
 }
 
+void Units_CommandMoveUnit(int handle, int32_t world_x, int32_t world_y) {
+    if (handle < 0 || handle >= g_unit_count) return;
+    Unit *u = &g_units[handle];
+    if (u->alive != 1) return;
+    unit_wander_end(u);
+    unit_command_move(u, world_x, world_y);
+}
+
 /* Standing patrol order for one unit (mission-scripted patrols).
  * Anchor = current position, so the unit bounces anchor↔target. */
 void Units_CommandPatrolUnit(int handle, int32_t world_x, int32_t world_y) {
@@ -6540,6 +6572,7 @@ void Units_CommandPatrolUnit(int handle, int32_t world_x, int32_t world_y) {
     Unit *u = &g_units[handle];
     if (u->alive != 1) return;
     order_air_fresh(u);
+    unit_wander_end(u);
     u->cmd_kind = UNIT_CMD_PATROL;
     u->cmd_x = world_x;
     u->cmd_y = world_y;
@@ -6584,6 +6617,7 @@ static void command_attack_unit_ex(int handle, int target_handle, int respect_fo
     if (!unit_players_are_enemies(u->player_id, t->player_id)) return;
     if (respect_fog && !unit_can_see_target(u, t)) return;
     order_air_fresh(u);
+    unit_wander_end(u);
     u->cmd_kind = UNIT_CMD_ATTACK;
     u->attack_explicit = UNIT_ATTACK_ORDER;
     u->target = (int16_t)target_handle;
@@ -9838,6 +9872,8 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
             out->roams = TDF_ReadInt(tdf, "standingmoveorder", 2) == 2;
         }
     }
+    out->idle_wander = (uint8_t)(tak_stricmp(TDF_ReadString(tdf, "defaultmissiontype", ""),
+                                             "standby_wander") == 0);
     out->no_shadow      = TDF_ReadInt(tdf, "noshadow", 0);
     copy_bounded(out->shadow_gaf, sizeof(out->shadow_gaf),
                  TDF_ReadString(tdf, "shadowgaf", ""));
@@ -19113,6 +19149,34 @@ static int64_t guard_reach_px(const Unit *g, const Unit *c) {
     return (int64_t)((cfx > cfz ? cfx : cfz) + 5 + gfx) * 16;
 }
 
+/* A Standby_wander unit with no order of its own. A fight it takes up
+ * keeps the wander under it (legacy:13732-13748), any other order ends it. */
+static void unit_wander_tick(Unit *u, int self, const UnitDef *d) {
+    if (d->max_velocity <= 0.0f || MissionOrders_Holds(self)) {
+        unit_wander_end(u);
+        return;
+    }
+    if (u->target >= 0 || u->post_set != UNIT_POST_NONE) {
+        u->wander.walking = 0;
+        return;
+    }
+    const int own = unit_on_wander(u);
+    if (!own && (u->cmd_kind != UNIT_CMD_NONE || u->leg_count > 0)) {
+        unit_wander_end(u);
+        return;
+    }
+    if (u->wander.phase == WANDER_OFF) Wander_Begin(&u->wander, u->world_x, u->world_y);
+    const int ended = u->wander.walking && !own;
+    u->wander.walking = (uint8_t)own;
+    int32_t px, py;
+    if (Wander_Tick(&u->wander, unit_wander_mode(u, d), d->leash_length, u->world_x,
+                    u->world_y, ended, &px, &py)) {
+        unit_command_move(u, px, py);
+        u->face_mode = UNIT_FACE_NONE;
+        u->wander.walking = 1;
+    }
+}
+
 /* A builder on patrol with nothing to fight mends a damaged ally or
  * helps raise one of its side's frames inside its sight, one drawn at
  * random from those standing still. A computer player's minds only its
@@ -19424,10 +19488,11 @@ static void Units_TickCombat(void) {
          *               (will chase out of weapon range to engage)
          * Builders/lodestones with no weapons skip auto-target entirely. */
         /* Patrollers fight en route: they may acquire, but keep their
-         * standing PATROL order so the route resumes after the kill. */
+         * standing PATROL order so the route resumes after the kill. A
+         * wanderer's own walk counts as idle, as in the original. */
         if (u->target < 0 &&
             (u->cmd_kind == UNIT_CMD_NONE ||
-             u->cmd_kind == UNIT_CMD_PATROL) &&
+             u->cmd_kind == UNIT_CMD_PATROL || unit_on_wander(u)) &&
             def->num_weapons > 0 &&
             u->aggro_mode != UNIT_AGGRO_PASSIVE &&
             def->sight_distance > 0)
@@ -19439,6 +19504,15 @@ static void Units_TickCombat(void) {
                     : ugrid_nearest_enemy(u, i, scan_radius, &def->weapons[0]);
                 if (best_i >= 0 && !unit_post_may_take(u, def, &g_units[best_i]))
                     best_i = -1;
+                /* A maneuver wanderer leaves a target past its leash from
+                 * where the wander began, and draws a new point (legacy:13713). */
+                if (best_i >= 0 && u->wander.phase != WANDER_OFF &&
+                    unit_wander_mode(u, def) == WANDER_MANEUVER &&
+                    unit_dist_px(g_units[best_i].world_x, g_units[best_i].world_y,
+                                 u->wander.anchor_x, u->wander.anchor_y) >= def->leash_length) {
+                    Wander_DropPoint(&u->wander);
+                    best_i = -1;
+                }
                 if (best_i >= 0) {
                     unit_post_take(u, def);
                     u->target = (int16_t)best_i;
@@ -19456,7 +19530,7 @@ static void Units_TickCombat(void) {
              * army is that human's to order, so this never moves one,
              * whichever seat this machine plays, nor one a mission's list holds. */
             if (u->target < 0 && u->cmd_kind == UNIT_CMD_NONE &&
-                u->post_set == UNIT_POST_NONE &&
+                u->post_set == UNIT_POST_NONE && !def->idle_wander &&
                 !unit_seat_is_human(u->player_id) &&
                 def->max_velocity > 0.0f && !MissionOrders_Holds(i))
             {
@@ -19481,6 +19555,7 @@ static void Units_TickCombat(void) {
         if (u->cmd_kind == UNIT_CMD_PATROL && u->target < 0 &&
             u->post_set == UNIT_POST_NONE && !def->can_fly)
             patrol_take_work(u, i, def);
+        if (def->idle_wander) unit_wander_tick(u, i, def);
 
         CMB_MARK(1);
         /* Determine desired state. Order of precedence:

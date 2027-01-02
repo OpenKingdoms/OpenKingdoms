@@ -1037,6 +1037,63 @@ TEST(a_move_order_ends_at_its_point) {
     ASSERT(worst <= 8 * 8);
 }
 
+/* A Standby_wander unit with no order draws its first point at once and
+ * walks from point to point, on maneuver within its leash of where the
+ * wander began and on roam past it, and stands still holding position
+ * (legacy:13646-13794). An order ends the wander, and the next begins
+ * where the unit stands. */
+TEST(an_idle_wanderer_walks_about_on_its_own) {
+    GameWorld *w = mv_world();
+    ASSERT_NOT_NULL(w);
+    UnitDef *d = (UnitDef *)Units_GetDef(MV_DEF_WALKER);
+    UnitDef *k = (UnitDef *)Units_GetDef(MV_DEF_KNIGHT);
+    ASSERT(d && k);
+    d->idle_wander = k->idle_wander = 1;
+    d->leash_length = k->leash_length = 500;
+    d->roams = 0;
+    k->roams = 1;
+    int m = Units_Spawn(MV_DEF_WALKER, 3, 0, 2000, 1500);
+    int r = Units_Spawn(MV_DEF_KNIGHT, 3, 0, 2500, 2500);
+    int h = Units_Spawn(MV_DEF_WALKER, 3, 0, 1500, 2500);
+    ASSERT(m >= 0 && r >= 0 && h >= 0);
+    Units_DebugSetAggro(h, UNIT_AGGRO_DEFENSIVE);
+    int picks = 0, first = -1;
+    int32_t px = 0, py = 0, ax = 0, ay = 0;
+    int64_t m_far = 0, r_far = 0;
+    for (int t = 0; t < 9000; t++) {
+        mv_run(1);
+        const Unit *u = mv_unit(m);
+        /* The wander keeps where it began through every point. */
+        if (t == 0) {
+            ax = u->wander.anchor_x;
+            ay = u->wander.anchor_y;
+        }
+        ASSERT(u->wander.anchor_x == ax && u->wander.anchor_y == ay);
+        if (mv_dist2(u, 2000, 1500) > m_far) m_far = mv_dist2(u, 2000, 1500);
+        if (mv_dist2(mv_unit(r), 2500, 2500) > r_far) r_far = mv_dist2(mv_unit(r), 2500, 2500);
+        if (u->cmd_kind != UNIT_CMD_MOVE || (u->cmd_x == px && u->cmd_y == py)) continue;
+        px = u->cmd_x;
+        py = u->cmd_y;
+        if (first < 0) first = t;
+        picks++;
+    }
+    printf("\n    %d points, maneuver out %d px, roam out %d px ", picks,
+           (int)sqrt((double)m_far), (int)sqrt((double)r_far));
+    ASSERT(first >= 0 && first < 4);
+    ASSERT(picks >= 3);
+    ASSERT(m_far <= 516 * 516);
+    ASSERT(r_far > 516 * 516);
+    ASSERT_EQ_INT(0, (int)mv_dist2(mv_unit(h), 1500, 2500));
+    /* Moved by an order, it wanders round its new spot. */
+    ASSERT_EQ_INT(1, Units_OrderMove(m, 2400, 1400));
+    ASSERT_EQ_INT(WANDER_OFF, mv_unit(m)->wander.phase);
+    for (int t = 0; t < 3000 && mv_unit(m)->wander.phase == WANDER_OFF; t++) mv_run(1);
+    const Unit *u = mv_unit(m);
+    int64_t nx = u->wander.anchor_x - 2400, ny = u->wander.anchor_y - 1400;
+    ASSERT(nx * nx + ny * ny <= 32 * 32);
+    mv_end();
+}
+
 /* Where a unit is drawn: lifted by half the ground's height. */
 static int32_t mv_drawn_y(const Unit *u) {
     return u->world_y - (int32_t)((float)Terrain_SampleHeight(
@@ -4359,6 +4416,7 @@ int main(int argc, char **argv) {
     (void)argc; (void)argv;
     TEST_SUITE("Movement without game data");
     RUN(a_move_order_ends_at_its_point);
+    RUN(an_idle_wanderer_walks_about_on_its_own);
     RUN(a_click_sends_the_unit_to_the_ground_under_the_pointer);
     RUN(a_marquee_takes_the_units_it_is_drawn_over);
     RUN(a_walker_crosses_open_ground);

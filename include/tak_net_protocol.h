@@ -258,8 +258,9 @@
  * that way plans without the bound.
  * 113: a kill passes its weapon's death type to Killed and Dying, and a
  * body that falls in the sea keeps its cells, sinks and never rots.
- * 114: a hit runs the victim's HitByWeapon. */
-#define TAK_ENGINE_BUILD_ID           114
+ * 114: a hit runs the victim's HitByWeapon.
+ * 115: a Standby_wander unit with no order walks about on its own. */
+#define TAK_ENGINE_BUILD_ID           115
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u

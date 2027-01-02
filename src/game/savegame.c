@@ -442,7 +442,16 @@ _Static_assert(DEFS_HASH + 8u == TAK_DEFS_RECORD_BYTES,
 #define U_COURSE_SET    (U_AIM_HDG + 6u)
 #define U_COURSE        (U_COURSE_SET + 1u)
 #define U_AIR_FLOOR     (U_COURSE + 2u)
-#define U_END           (U_AIR_FLOOR + 1u)
+/* Version 25 on: a wanderer's wander (tak_wander.h). An older record
+ * reads back none, and one begins where the unit stands. */
+#define U_WANDER_ANCHOR (U_AIR_FLOOR + 1u)
+#define U_WANDER_POINT  (U_WANDER_ANCHOR + 8u)
+#define U_WANDER_NEXT   (U_WANDER_POINT + 8u)
+#define U_WANDER_PHASE  (U_WANDER_NEXT + 2u)
+#define U_WANDER_OUT    (U_WANDER_PHASE + 1u)
+#define U_WANDER_WAIT   (U_WANDER_OUT + 1u)
+#define U_WANDER_WALK   (U_WANDER_WAIT + 1u)
+#define U_END           (U_WANDER_WALK + 1u)
 _Static_assert(U_END == TAK_UNIT_RECORD_BYTES, "UNIT layout and width disagree");
 
 /* Where leg i of a unit record starts: the first sixteen in their
@@ -681,7 +690,7 @@ _Static_assert(CT_END == TAK_COB_THREAD_BYTES,
 #define VER_THMB 1
 #define VER_STRT 1
 #define VER_SUMM 1
-#define VER_UNIT 24
+#define VER_UNIT 25
 #define VER_UPTH 1
 #define VER_UCOB 1
 #define VER_PROJ 5
@@ -910,6 +919,7 @@ static uint64_t hash_unit_def(const UnitDef *d) {
     h = h64_i32(h, d->standing_order);
     h = h64_i32(h, d->roams);
     h = h64_i32(h, d->script_launches);
+    if (d->idle_wander) h = h64_i32(h, 0x57414e44);   /* wanders when idle */
     /* The yardmap decides which cells a building blocks. */
     int cells = d->footprint_x * d->footprint_z;
     if (cells < 0) cells = 0;
@@ -1309,6 +1319,15 @@ static void encode_unit(uint8_t *r, const Unit *u, const DefOrdinals *o) {
     tak_put_u8(r + U_COURSE_SET, 2);
     tak_put_u16(r + U_COURSE, u->course);
     tak_put_u8(r + U_AIR_FLOOR, u->air_floor);
+    tak_put_i32(r + U_WANDER_ANCHOR, u->wander.anchor_x);
+    tak_put_i32(r + U_WANDER_ANCHOR + 4u, u->wander.anchor_y);
+    tak_put_i32(r + U_WANDER_POINT, u->wander.point_x);
+    tak_put_i32(r + U_WANDER_POINT + 4u, u->wander.point_y);
+    tak_put_u16(r + U_WANDER_NEXT, u->wander.next);
+    tak_put_u8(r + U_WANDER_PHASE, u->wander.phase);
+    tak_put_u8(r + U_WANDER_OUT, u->wander.out);
+    tak_put_u8(r + U_WANDER_WAIT, u->wander.wait);
+    tak_put_u8(r + U_WANDER_WALK, u->wander.walking);
     for (int s = 0; s < 3; s++)
         tak_put_u32(r + U_SLOT_ID + 4u * (unsigned)s, u->slot_id[s]);
     /* Bits 3-4 hold a held order's facing. */
@@ -1595,6 +1614,15 @@ static int decode_unit(Unit *u, const uint8_t *r, const TAK_SaveGame *sg,
               ? tak_get_u16(r + U_COURSE)
               : (uint16_t)(int32_t)(u->heading * (65536.0f / 6.2831853f));
     u->air_floor = tak_get_u8(r + U_AIR_FLOOR);
+    u->wander.anchor_x = tak_get_i32(r + U_WANDER_ANCHOR);
+    u->wander.anchor_y = tak_get_i32(r + U_WANDER_ANCHOR + 4u);
+    u->wander.point_x = tak_get_i32(r + U_WANDER_POINT);
+    u->wander.point_y = tak_get_i32(r + U_WANDER_POINT + 4u);
+    u->wander.next = tak_get_u16(r + U_WANDER_NEXT);
+    u->wander.phase = tak_get_u8(r + U_WANDER_PHASE);
+    u->wander.out = tak_get_u8(r + U_WANDER_OUT);
+    u->wander.wait = tak_get_u8(r + U_WANDER_WAIT);
+    u->wander.walking = tak_get_u8(r + U_WANDER_WALK);
     for (int s = 0; s < 3; s++)
         u->slot_id[s] = tak_get_u32(r + U_SLOT_ID + 4u * (unsigned)s);
     uint8_t summons = tak_get_u8(r + U_BUILD_ENDLESS);

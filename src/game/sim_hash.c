@@ -214,6 +214,17 @@ static uint32_t hash_unit(uint32_t h, const Unit *u) {
         h = TAK_HashU32(h, u->course);
     }
     if (u->air_floor) h = TAK_HashI32(h, 0xe00 | u->air_floor);
+    /* Only a unit that wanders adds its wander. */
+    if (u->wander.phase) {
+        h = TAK_HashI32(h, 0xf00 | u->wander.phase);
+        h = TAK_HashI32(h, u->wander.anchor_x);
+        h = TAK_HashI32(h, u->wander.anchor_y);
+        h = TAK_HashI32(h, u->wander.point_x);
+        h = TAK_HashI32(h, u->wander.point_y);
+        h = TAK_HashU32(h, (uint32_t)u->wander.next | (uint32_t)u->wander.out << 16 |
+                               (uint32_t)u->wander.wait << 20 |
+                               (uint32_t)u->wander.walking << 28);
+    }
     /* Only a unit counting down to its self destruct adds to the hash. */
     if (u->selfd_ticks) h = TAK_HashI32(h, 0x1000 | u->selfd_ticks);
     if (u->cloak_want || u->cloaked || u->cloak_wait)

@@ -1,6 +1,7 @@
 #ifndef TAK_UNIT_H
 #define TAK_UNIT_H
 
+#include "tak_wander.h"
 #include "tak_types.h"
 #include "tak_platform.h"
 #include "tak_cob.h"      /* for CobScript */
@@ -805,6 +806,9 @@ typedef struct UnitDef {
      * default 2, roam, which has no leash (legacy:162930-162934,
      * legacy:13733-13737). */
     uint8_t  roams;
+    /* defaultmissiontype = Standby_wander: with no order the unit walks
+     * about on its own (tak_wander.h). */
+    uint8_t  idle_wander;
     /* The script releases the shot itself, by setting port 23 during
      * FireWeapon (legacy:223397-223400). Found by reading the script. */
     uint8_t  script_launches;
@@ -1275,6 +1279,8 @@ typedef struct Unit {
     uint8_t    post_set;
     uint16_t   post_leash;
     int32_t    post_x, post_y;
+    /* A Standby_wander unit's wander while it has no order (tak_wander.h). */
+    UnitWander wander;
     /* A caster's own mana: a value and its cap (legacy unit+0xd8),
      * filled by manarechargerate per frame and spent per shot. */
     float      mana;
