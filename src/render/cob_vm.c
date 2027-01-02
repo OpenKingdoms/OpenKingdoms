@@ -521,6 +521,9 @@ static int push_stack(CobThread *t, int32_t v) {
 
 static int pop_stack(CobThread *t, int32_t *out) {
     if (t->sp == 0) {
+        /* An empty stack reads 0, so a script that pops too far gets
+         * the same value on every machine instead of stale memory. */
+        *out = 0;
         fprintf(stderr, "Cob: stack underflow\n");
         return -1;
     }

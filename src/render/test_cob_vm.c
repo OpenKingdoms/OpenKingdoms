@@ -246,6 +246,24 @@ static int run_selftests(void) {
     }
 
     {
+        /* A pop from an empty stack reads 0 rather than stale memory,
+         * so every machine computes the same. */
+        uint32_t code[] = { T_OP_POP_VAR_STATIC, 0, T_OP_RETURN };
+        CobScript s;
+        selftest_script(&s, code, (uint32_t)(sizeof(code) / sizeof(code[0])), 1, 0);
+        CobEngine e;
+        if (Cob_EngineInit(&e, &s, 0, NULL) != 0) return 1;
+        e.static_vars[0] = 123;
+        Cob_StartThread(&e, 0, NULL, 0);
+        Cob_RunAllThreads(&e);
+        if (e.static_vars[0] != 0) {
+            fprintf(stderr, "selftest empty-stack pop failed (%d)\n", (int)e.static_vars[0]);
+            failed = 1;
+        }
+        Cob_EngineFree(&e);
+    }
+
+    {
         /* RAND pops lo and hi and pushes lo plus a draw over the span.
          * A stub pushed the midpoint every time, so no roll a script
          * made could ever come up. Without a host the VM keeps its own
