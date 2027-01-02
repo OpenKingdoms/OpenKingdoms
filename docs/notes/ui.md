@@ -171,6 +171,15 @@ and fog.
   [features.md](features.md).
 - An enemy offers the attack. The sweep cursor is never offered over a
   live building.
+- A wall, a unit whose FBI sets `isfeature`, is never selected. The
+  original makes a finished wall with the flag that drops a unit from
+  the selection every tick (legacy:39435-39437, legacy:226964-226966,
+  legacy:236248-236253), and on its next tick kills it into the feature
+  its `corpse` names (legacy:236325-236326, legacy:227088-227120). The
+  engine keeps the wall a unit but gives it the ground's cursor and
+  click, and the info panel shows its name alone, as a feature's. One
+  known difference: an enemy's wall with units of the player's
+  selected is a target, with the sword and an attack on a click.
 
 Shift changes none of this, so a Shift click on a unit the selection
 could mend queues the mend.

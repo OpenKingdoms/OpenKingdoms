@@ -7,8 +7,8 @@ deviation needs a recorded reason.
 Some deviations are enhancements: off by default, so the original's rule
 plays, and on when a player or a game built on the engine chooses them.
 [ENHANCEMENTS.md](ENHANCEMENTS.md) lists them with their keys and says how
-to add one. Today they are D-036 for the remastered battlefield, D-061 for
-true 3D sight and D-062 for the whole map.
+to add one. Today they are D-024 for Relaxed Friendly Fire, D-036 for the
+remastered battlefield, D-061 for true 3D sight and D-062 for the whole map.
 
 Format per entry, in a few lines. Measurements and history go in the
 pull request, not here.
@@ -248,15 +248,13 @@ pull request, not here.
 - Citation: The manual is silent. Behaviour note
   `docs/notes/features.md`.
 
-## D-004: No underwater corpse sink
+## D-004: Withdrawn
 
-- Change: A corpse that lands below sea level is placed like any other
-  and rots on the normal schedule, where the original sinks it straight
-  away (legacy:227440-227450).
-- Why: There is no water rendering or water gameplay yet, and bodies in
-  water are rare on land maps. The sink can land with water.
-- Citation: The manual is silent. Behaviour note
-  `docs/notes/features.md`.
+- Change: none. This entry left a corpse that lands below sea level to
+  rot on the normal schedule.
+- Why: withdrawn. A body below the sea now sinks and never rots, as the
+  original's does (legacy:227441-227447). See `docs/notes/features.md`.
+- Citation: none.
 
 ## M-001: Route following near obstacles
 
@@ -845,6 +843,20 @@ pull request, not here.
 - Citation: The manual is silent. Behaviour note
   `docs/notes/2026-09-11-transport-load-unload.md`, "Unloading".
 
+## T-004: A rider and its transport meet by the nearest way
+
+- Change: a rider makes for the point half way to its transport, then
+  for the transport once its approach has ended, and neither plans a way
+  that leads more than 64 px further from the other than it stands. A
+  pickup stuck out of reach for 10 frames plans the long way round once
+  more before it is dropped. A flying transport is as before.
+- Why: the original's rider seeks the transport (legacy:10505-10580), and
+  in play the two close by a direct way. Our search took a rider whose
+  only way down led off from the transport the long way round. The half
+  way point and the 64 px are ours.
+- Citation: the manual is silent. Behaviour note
+  `docs/notes/2026-09-11-transport-load-unload.md`, "Loading".
+
 ## R-002: One shadow pass, drawn before the units
 
 - Change: Every unit shadow of a frame, and every shot's, is drawn into
@@ -1211,6 +1223,13 @@ pull request, not here.
     `+Gods`, `+BurnOne`, `+BurnAll` and `+LotsaBlood` need only the
     room's power codes, like the rest, and `+ShootAll`, beside
     `+GiveMana` in the open table, needs none.
+  - Developer mode is the original's Game Options value
+    `corpseallowedfrozenbluefirereloadtime`, read at startup
+    (legacy:131520-131546). It opens power codes in a campaign mission
+    with one human seat and never in a match. A skirmish takes them from
+    its lobby option alone, where the original's developer mode opens
+    them everywhere. The original's `+Kingdoms` passphrase never turns it
+    on (legacy:36653), only off.
   - `+UNITNAME PLAYER`, `+AI PLAYER` and `+Control PLAYER` are power
     codes too, where the original takes them only in its developer mode.
     The player is a number from 0 as the original reads it, player 0
@@ -1226,7 +1245,7 @@ pull request, not here.
     `+Control` changes the typing machine alone.
   - Backslash runs the last console line that took once more, where the
     pointer is now, as Keys.TDF's `DebugRepeatLast` does in the
-    original's developer mode. It needs the room's power codes, shows in
+    original's developer mode. It needs power codes allowed, shows in
     the chat as a typed line does, and a new battle forgets it. The
     original keeps every typed line, here only one that took.
   - A refused power code leaves the typist a note, as do `+ShootAll`,
@@ -1235,11 +1254,12 @@ pull request, not here.
     yet.
 - Why: in lockstep no machine may change the battle alone, so a power
   code is a command like a move order, and the room option that allows
-  it is checked where it runs. The engine has no developer mode, and
-  `+UNITNAME`, `+AI` and `+Control` together stage a battle scene from
-  typed lines. A match stamps each order with its sender's own seat, so
-  `+Control` cannot move one there, and it takes a human seat the
-  computer plays as a player who dropped out.
+  it is checked where it runs. A campaign has no room, so developer
+  mode stands in for it there. `+UNITNAME`, `+AI` and `+Control`
+  together stage a battle scene from typed lines. A match stamps each
+  order with its sender's own seat, so `+Control` cannot move one
+  there, and it takes a human seat the computer plays as a player who
+  dropped out.
 - Citation: the command table, legacy:38938-38946. Manual §I Game
   Options is silent on console commands. The developer gate,
   legacy:38953-38984, `+AI` legacy:36198-36220, `+Control`
@@ -1457,12 +1477,14 @@ pull request, not here.
   and yardmap turn with it, and with them the site test, the blocked and
   water cells and a builder's approach. The order, the save, the state
   hash and the client's hello carry the facing. A new placement starts
-  unturned, a lodestone never turns, and the 2D view places unturned but
-  draws turned buildings, so a match can mix clients. A turned
-  building's scripts read its unturned orientation, and a factory never
-  swings its base toward its own pad.
+  unturned, a lodestone never takes a quarter turn, and the 2D view
+  places unturned but draws turned buildings, so a match can mix
+  clients. A turned building's scripts read its unturned orientation
+  and its placement roll, and a factory never swings its base toward
+  its own pad.
 - Why: a choice for the 3D view and the remaster. The original places
-  every building facing south.
+  every building facing south, turned only by the roll its `buildangle`
+  gives (docs/notes/economy.md, "Placing a building").
 - Citation: keys.tdf binds nothing to R, [ or ]. The original reads a
   footprint's centre back from its top left cell (legacy:184168,
   legacy:184216), which a turned footprint does with its sides swapped.
@@ -1483,19 +1505,21 @@ pull request, not here.
 - Citation: the original's move order names a single point for the whole
   selection (see D-018 on its per unit order lists).
 
-## D-024: An ally stops a shot and takes nothing from it
+## D-024: Relaxed Friendly Fire, an enhancement
 
-- Change: a shot is stopped by a unit, building or wall of any player
-  but the shooter's, as in the original. An ally that stops a shot from
-  a weapon with no areaofeffect takes no damage, and a splash harms only
-  enemies unless the shot was fired at a point on the ground, so no shot
-  wounds an ally by accident.
-- Why: the original damages what stops a shot, ally or not, and its
-  splash spares only the firing unit. Taking its blocking without its
-  friendly fire keeps archers from wounding an ally's front line.
+- Change: with `battlefield.friends_spared` on, a shot aimed at a unit
+  spares the shooter's own and allied units in its blast, and a friend
+  that stops a shot with no areaofeffect takes nothing however it was
+  aimed. A shot at the ground still hurts friends in its blast. Off in
+  Classic, on in Enhanced.
+- Why: the original's blast spares only the firing unit however the shot
+  was aimed, and what stops a shot takes it, ally or not. On, archers do
+  not wound an ally's front line and a mage's blast at a foe does not
+  burn its own swordsmen.
 - Citation: the cell test's owner check (legacy:245419), the struck
-  unit's hit (legacy:245029-245031), the area pass (legacy:245150).
-  docs/notes/2026-09-04-combat-mechanics.md.
+  unit's hit (legacy:245029-245031), the area pass (legacy:245150), the
+  mind control, stone and ice hits (legacy:247769, legacy:247865-247896,
+  legacy:247964-247996). The manual is silent.
 
 ## D-025: A unit lets go of a target its shots cannot reach
 

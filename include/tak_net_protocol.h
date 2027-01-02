@@ -248,6 +248,20 @@
  * 108: the map.whole_area enhancement opens the map's border. 109: a
  * mission is won when the second seat's count reaches nought, and lost
  * when the player has no finished unit left to select, walls not counted.
+ * 110: a storm deals its blast at its aim point on the original's beat,
+ * 20 of its frames after each drop, and a ground shot bursts at the
+ * height of its aim point.
+ * 111: a blast hurts every unit but the one that fired, and an ally that
+ * stops a shot takes it, unless battlefield.friends_spared is on.
+ * 112: a rider makes for the point half way to its transport, neither
+ * plans a way that leads off from the other, and a pair left out of reach
+ * that way plans without the bound.
+ * 113: a kill passes its weapon's death type to Killed and Dying, and a
+ * body that falls in the sea keeps its cells, sinks and never rots.
+ * 114: a hit runs the victim's HitByWeapon.
+ * 115: a Standby_wander unit with no order walks about on its own.
+ * 116: a unit turns by a random roll within half its buildangle as it
+ * is made, however it is made.
  * 117: a mission list's move after a move goes queued, a list's patrol
  * points are queued on the unit at once, a patrol leg with a clear way
  * steers straight and keeps its speed, and a built on patrol point is

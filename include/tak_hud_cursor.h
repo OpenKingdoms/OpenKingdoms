@@ -8,7 +8,7 @@ typedef struct HUDCursorFacts {
     int own_selected;   /* units of the player's own are selected */
     int own_walker;     /* one of them can move */
     int unit;           /* a unit is under the pointer */
-    int selectable;     /* it can be selected: not a frame */
+    int selectable;     /* it can be selected: not a frame or a wall */
     int enemy;          /* it belongs to an enemy */
     int mend;           /* the selection can heal it or help build it */
     int weapons;        /* selected units with a weapon in hand */
