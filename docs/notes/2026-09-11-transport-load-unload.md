@@ -71,6 +71,10 @@ in range.
   attached (legacy:14470-14473, legacy:234562-234580) and no longer
   drawn (legacy:198693-198706).
 
+Seen in play, the rider and the transport close on each other by a
+direct way, and the rider needs only to come inside the radius. Where
+the engine's rider heads is its own rule, see T-004.
+
 The original's unit chatter has a cannot transport unit line. A flying
 transport has air pickup and unload missions of its own
 (legacy:27164). The engine departs there, see T-001.

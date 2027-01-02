@@ -845,6 +845,20 @@ pull request, not here.
 - Citation: The manual is silent. Behaviour note
   `docs/notes/2026-09-11-transport-load-unload.md`, "Unloading".
 
+## T-004: A rider and its transport meet by the nearest way
+
+- Change: a rider makes for the point half way to its transport, then
+  for the transport once its approach has ended, and neither plans a way
+  that leads more than 64 px further from the other than it stands. A
+  pickup stuck out of reach for 10 frames plans the long way round once
+  more before it is dropped. A flying transport is as before.
+- Why: the original's rider seeks the transport (legacy:10505-10580), and
+  in play the two close by a direct way. Our search took a rider whose
+  only way down led off from the transport the long way round. The half
+  way point and the 64 px are ours.
+- Citation: the manual is silent. Behaviour note
+  `docs/notes/2026-09-11-transport-load-unload.md`, "Loading".
+
 ## R-002: One shadow pass, drawn before the units
 
 - Change: Every unit shadow of a frame, and every shot's, is drawn into

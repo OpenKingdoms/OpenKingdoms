@@ -252,8 +252,11 @@
  * 20 of its frames after each drop, and a ground shot bursts at the
  * height of its aim point.
  * 111: a blast hurts every unit but the one that fired, and an ally that
- * stops a shot takes it, unless battlefield.friends_spared is on. */
-#define TAK_ENGINE_BUILD_ID           111
+ * stops a shot takes it, unless battlefield.friends_spared is on.
+ * 112: a rider makes for the point half way to its transport, neither
+ * plans a way that leads off from the other, and a pair left out of reach
+ * that way plans without the bound. */
+#define TAK_ENGINE_BUILD_ID           112
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
