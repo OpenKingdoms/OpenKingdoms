@@ -432,8 +432,8 @@ static int  unit_spawn_facing(int def_idx, int player_id, int color_idx,
                               int32_t x, int32_t y, int facing);
 /* Set around one call that makes a build frame, so its Create sees one. */
 static int  g_spawn_frame;
-/* Set around one Units_Spawn, a capture's, a yard's ship's or a test's:
- * the new unit takes the roll given and draws none. */
+/* Set around one Units_Spawn, a capture's or a test's: the new unit
+ * takes the roll given and draws none. */
 static int  g_spawn_keep;
 static int  g_spawn_roll;
 static int  unit_place_roll(const UnitDef *d);
@@ -8174,8 +8174,6 @@ int Units_BeginBuildingForUnitFacing(int builder_handle,
      * buildings are placement construction at (world_x, world_y). */
     int factory_production =
         (bd->max_velocity > 0.0f && ud->max_velocity <= 0.0f);
-    const UnitDef *hd = NULL;
-    int roll = 0;
     if (factory_production) {
         /* On the build pad, not under the building: QueryBuildInfo
          * names the piece and the piece gives the spot
@@ -8205,14 +8203,10 @@ int Units_BeginBuildingForUnitFacing(int builder_handle,
         /* A ship is begun once the last one's hull is off the pad, and
          * the factory tries again shortly. The side's own idle ships in
          * the way are sent off meanwhile (M-012). */
-        hd = def_hull(building_def_idx);
-        /* A hull turns with the roll, so the pad is tested in the pose the
-         * ship is begun in, and a held pad draws again next try. */
-        if (hd) roll = unit_place_roll(bd);
+        const UnitDef *hd = def_hull(building_def_idx);
         int held = hd ? ship_hull_blocked(hd, -1, UNIT_HULL_MARGIN,
-                                          build_heading_for_def(bd) +
-                                              (float)roll * (6.2831853f / 65536.0f),
-                                          world_x, world_y, 0, 0.0f, 0, 0) : 0;
+                                          build_heading_for_def(bd), world_x,
+                                          world_y, 0, 0.0f, 0, 0) : 0;
         if (held) {
             /* Where it waits, for the ships that read it (ship_holds_up_yard). */
             if (u->cmd_kind == UNIT_CMD_NONE) {
@@ -8235,13 +8229,10 @@ int Units_BeginBuildingForUnitFacing(int builder_handle,
     facing = factory_production ? 0 : Units_DefFacing(building_def_idx, facing);
 
     g_spawn_frame = 1;
-    g_spawn_keep = hd != NULL;
-    g_spawn_roll = roll;
     int new_handle = unit_spawn_facing(building_def_idx,
                                        u->player_id,
                                        u->team_color_idx,
                                        world_x, world_y, facing);
-    g_spawn_keep = 0;
     g_spawn_frame = 0;
     if (new_handle < 0) return -1;
 
@@ -11801,13 +11792,12 @@ int Units_SpawnUncapped(int def_idx, int player_id, int team_color_idx,
     return h;
 }
 
-/* Every unit made turns within half of its buildangle either way, as in
- * the original. The draw is even. 0 or no key draws nothing. */
+/* Every unit made turns by a draw under its buildangle less half of it,
+ * the buildangle held in 16 bits (legacy:162951-162952,
+ * legacy:226638-226643). Under 2 draws nothing. */
 static int unit_place_roll(const UnitDef *d) {
-    if (!d || d->build_angle <= 0) return 0;
-    /* Under a full turn, so the roll fits its int16. */
-    const int32_t ba = d->build_angle > 65534 ? 65534 : d->build_angle;
-    return (int32_t)World_Rand((uint32_t)ba + 1u) - ba / 2;
+    const uint32_t ba = d ? (uint16_t)d->build_angle : 0u;
+    return (int32_t)World_Rand(ba) - (int32_t)(ba >> 1);
 }
 
 int Units_Spawn(int def_idx, int player_id, int team_color_idx,
@@ -12140,15 +12130,6 @@ void Units_SetHeading(int handle, float heading) {
     if (handle < 0 || handle >= g_unit_count) return;
     if (!g_units[handle].alive) return;
     g_units[handle].heading = heading;
-}
-
-void Units_SetPlacementHeading(int handle, float heading) {
-    if (handle < 0 || handle >= g_unit_count) return;
-    Unit *u = &g_units[handle];
-    if (!u->alive) return;
-    /* What the unit stands off its spawn heading by is its roll, and
-     * exactly nought for a unit that took none. */
-    u->heading = heading + (u->heading - Units_BuildHeadingFacing(u->def_idx, u->facing));
 }
 
 void Units_SetHealthPercent(int handle, int pct) {

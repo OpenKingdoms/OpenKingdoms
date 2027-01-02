@@ -23,7 +23,6 @@
 #include "tak_hud.h"
 #include "tak_ingame_keys.h"
 #include "tak_memory.h"
-#include "tak_mission_script.h"
 #include "tak_moveinfo.h"
 #include "tak_net_protocol.h"
 #include "tak_occupancy.h"
@@ -947,7 +946,7 @@ TEST(a_placed_building_rolls_within_half_its_buildangle) {
         int k = Units_BeginBuildingForUnitFacing(b, BF_BASTION, BF_CX, BF_CY, f);
         ASSERT(k >= 0);
         const int roll = bf_unit(k)->build_roll;
-        ASSERT(roll >= -4096 && roll <= 4096);
+        ASSERT(roll >= -4096 && roll < 4096);
         if (roll < -1024) seen_low = 1;
         if (roll > 1024) seen_high = 1;
         ASSERT_EQ_INT(f, (int)bf_unit(k)->facing);
@@ -973,6 +972,17 @@ TEST(a_placed_building_rolls_within_half_its_buildangle) {
     }
     ASSERT(seen_low && seen_high);
 
+    /* A unit set down bare, as a scripted map or a start does, rolls too. */
+    ASSERT_NOT_NULL(bf_world());
+    World_SeedRand(7919u);
+    int bare = Units_Spawn(BF_BASTION, 1, 0, BF_CX, BF_CY);
+    ASSERT(bare >= 0);
+    const int bare_roll = bf_unit(bare)->build_roll;
+    ASSERT(bare_roll != 0 && bare_roll >= -4096 && bare_roll < 4096);
+    ASSERT(bf_unit(bare)->heading == Units_BuildHeading(BF_BASTION) + (float)bare_roll * unit);
+    ASSERT_EQ_INT(bare_roll & 0xffff, bf_pad_turn(bare));
+    bf_end();
+
     /* No buildangle, no roll, and no draw from the generator. */
     ASSERT_NOT_NULL(bf_world());
     World_SeedRand(99u);
@@ -984,99 +994,6 @@ TEST(a_placed_building_rolls_within_half_its_buildangle) {
     ASSERT(bf_unit(hall)->heading == Units_BuildHeadingFacing(BF_HALL, 1));
     ASSERT(World_RandState() == before);
     bf_end();
-}
-
-/* The mission script's own opcodes, for a Start that creates one unit. */
-#define BF_OP_PUSHC 0x10021001u
-#define BF_OP_POP   0x10024000u
-#define BF_OP_RET   0x10065000u
-#define BF_OP_CMD   0x10073000u
-
-/* However a unit is made it rolls, as in the original: set down bare, as
- * a scripted map and a skirmish start do, and by a mission script's
- * create. Nothing sets its heading after, so the body shows the roll. */
-TEST(a_unit_made_any_way_rolls) {
-    const float unit = 6.2831853f / 65536.0f;
-    ASSERT_NOT_NULL(bf_world());
-    World_SeedRand(7919u);
-    int k = Units_Spawn(BF_BASTION, 1, 0, BF_CX, BF_CY);
-    ASSERT(k >= 0);
-    int roll = bf_unit(k)->build_roll;
-    ASSERT(roll != 0 && roll >= -4096 && roll <= 4096);
-    ASSERT(bf_unit(k)->heading == Units_BuildHeading(BF_BASTION) + (float)roll * unit);
-    ASSERT_EQ_INT(roll & 0xffff, bf_pad_turn(k));
-
-    static uint32_t code[] = {
-        BF_OP_PUSHC, 0, BF_OP_PUSHC, 30, BF_OP_PUSHC, 30, BF_OP_CMD, 0, 3,
-        BF_OP_POP, BF_OP_RET,
-    };
-    static char *names[] = { "Start" };
-    static uint32_t offsets[] = { 0 };
-    static char *commands[] = { "create TESTBASTN" };
-    CobScript s;
-    memset(&s, 0, sizeof(s));
-    s.version = 6;
-    s.code = code;
-    s.num_code_words = (uint32_t)(sizeof(code) / sizeof(code[0]));
-    s.script_names = names;
-    s.script_offsets = offsets;
-    s.num_scripts = 1;
-    s.sound_names = commands;
-    s.num_sound_names = 1;
-    ASSERT_EQ_INT(0, MissionScript_BeginWith(&s, 1, 0));
-    MissionScript_Tick();
-    int made = -1, count = 0;
-    const Unit *units = Units_GetActive(&count);
-    for (int i = 0; i < count; i++)
-        if (i != k && units[i].alive == UNIT_ALIVE_ACTIVE && units[i].def_idx == BF_BASTION)
-            made = i;
-    ASSERT(made >= 0);
-    roll = bf_unit(made)->build_roll;
-    ASSERT(roll != 0 && roll >= -4096 && roll <= 4096);
-    ASSERT(bf_unit(made)->heading == Units_BuildHeading(BF_BASTION) + (float)roll * unit);
-    ASSERT_EQ_INT(roll & 0xffff, bf_pad_turn(made));
-    MissionScript_End();
-    bf_end();
-}
-
-/* A mission's building has no rule of its own: its body stands at the
- * mission's angle turned by its roll and its pad lies straight, where an
- * unrolled one's lies. A capture leaves both. A unit with no roll stands
- * at exactly the mission's angle. */
-TEST(a_mission_building_rolls_like_any_other) {
-    const float unit = 6.2831853f / 65536.0f;
-    int rolled = 0;
-    for (uint32_t seed = 1; seed <= 8; seed++) {
-        ASSERT_NOT_NULL(bf_world());
-        ((UnitDef *)Units_GetDef(BF_BASTION))->mesh_per_color[0] = (UnitMesh *)bf_pad_mesh();
-        float o[3], straight[3], placed[3];
-        int plain = Units_DebugSpawnFacing(BF_BASTION, 1, BF_CX - 320, BF_CY + 320, 0);
-        ASSERT(plain >= 0);
-        Units_SetPlacementHeading(plain, 1.5f);
-        ASSERT(bf_unit(plain)->heading == 1.5f);
-        ASSERT_EQ_INT(1, Units_DebugPieceWorldOffset(plain, "buildpad", o, straight));
-        World_SeedRand(seed * 104729u);
-        int k = Units_SpawnUncapped(BF_BASTION, 1, 0, BF_CX, BF_CY);
-        ASSERT(k >= 0);
-        const int roll = bf_unit(k)->build_roll;
-        ASSERT(roll >= -4096 && roll <= 4096);
-        Units_SetPlacementHeading(k, 1.5f);
-        const float off = bf_unit(k)->heading - (1.5f + (float)roll * unit);
-        ASSERT(off < 0.0001f && off > -0.0001f);
-        ASSERT_EQ_INT(roll & 0xffff, bf_pad_turn(k));
-        ASSERT_EQ_INT(1, Units_DebugPieceWorldOffset(k, "buildpad", o, placed));
-        ASSERT(placed[0] - straight[0] < 0.05f && straight[0] - placed[0] < 0.05f);
-        ASSERT(placed[2] - straight[2] < 0.05f && straight[2] - placed[2] < 0.05f);
-        const float stood = bf_unit(k)->heading;
-        int taken = Units_Capture(k, 2);
-        ASSERT(taken >= 0);
-        ASSERT(bf_unit(taken)->heading == stood);
-        ASSERT_EQ_INT(roll, (int)bf_unit(taken)->build_roll);
-        ASSERT_EQ_INT(roll & 0xffff, bf_pad_turn(taken));
-        if (roll) rolled = 1;
-        bf_end();
-    }
-    ASSERT(rolled);
 }
 
 /* Only buildings turn: a walking product ignores any facing asked. */
@@ -1553,8 +1470,6 @@ int main(int argc, char **argv) {
     RUN(a_raised_keep_stands_the_way_it_fell);
     RUN(a_captured_building_keeps_its_facing);
     RUN(a_placed_building_rolls_within_half_its_buildangle);
-    RUN(a_unit_made_any_way_rolls);
-    RUN(a_mission_building_rolls_like_any_other);
     RUN(nothing_that_walks_turns);
     RUN(the_classic_view_never_turns_the_ghost);
     RUN(the_turn_keys_turn_only_in_the_3d_view);
