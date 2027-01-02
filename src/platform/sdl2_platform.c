@@ -816,6 +816,20 @@ void TAK_Platform_Present(TAK_Platform *plat) {
 #endif
 }
 
+int TAK_Platform_ReadFrame(TAK_Platform *plat, SDL_Surface *rgba) {
+    if (!plat || !plat->renderer || !rgba) return -1;
+    /* The HUD canvas goes on at present time, so lay it on first. */
+#ifdef TAK_WEBGPU_GAME
+    if (!WgHost_HasCanvas() && plat->canvas_tex)
+        SDL_RenderCopy(plat->renderer, plat->canvas_tex, NULL, NULL);
+    return WgHost_Capture(rgba);
+#else
+    if (plat->canvas_tex) SDL_RenderCopy(plat->renderer, plat->canvas_tex, NULL, NULL);
+    return SDL_RenderReadPixels(plat->renderer, NULL, SDL_PIXELFORMAT_RGBA32,
+                                rgba->pixels, rgba->pitch);
+#endif
+}
+
 int TAK_Platform_MouseThisFrame(const TAK_Platform *plat, int *out_cx, int *out_cy) {
     int wx = 0, wy = 0;
     uint32_t held = SDL_GetMouseState(&wx, &wy) & SDL_BUTTON(SDL_BUTTON_LEFT);

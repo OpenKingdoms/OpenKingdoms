@@ -3744,61 +3744,6 @@ TEST(battle_setup_swatches_match_authored_frames) {
 
 /* ── Options smoke test ─────────────────────────────────────────────── */
 
-TEST(visual_options_apply_revert_and_persist) {
-    if (setup_vfs() != 0) SKIP("no data dir");
-    TAK_Platform platform;
-    if (setup_platform(&platform) != 0) { VFS_Shutdown(); return; }
-    ASSERT_EQ_INT(0, UI_Init());
-#ifdef _WIN32
-    _mkdir("visualoptions_scratch");
-#else
-    mkdir("visualoptions_scratch", 0755);
-#endif
-    Settings_SetDirectory("visualoptions_scratch");
-    remove(Settings_FilePath());
-    const char *const buttons[] = { "Shading", "Shadows", "AntiAliasing",
-        "ShowDamage", "ShowBlood", "HardwareCursor", "VolumetricFog", "RollingFog" };
-    const char *const keys[] = { TAK_SETTING_SHADING, "DrawShadows", TAK_SETTING_AA,
-        "DisplayDamageBars", TAK_SETTING_BLOOD, TAK_SETTING_CURSOR, TAK_SETTING_VOLUME, TAK_SETTING_FOG_MIST };
-    const int initial[] = { 1, 1, 0, 0, 1, 0, 1, 1 };
-    int saved[SDL_arraysize(keys)];
-    for (int i = 0; i < (int)SDL_arraysize(keys); ++i) {
-        saved[i] = Settings_GetInt(keys[i], initial[i]);
-        Settings_SetInt(keys[i], initial[i]);
-    }
-    Options_SetReturnState(GAMESTATE_MENU);
-    ASSERT_EQ_INT(0, Options_Init(&platform));
-    ASSERT(Options_ClickWidget("Visual"));
-    for (int i = 0; i < (int)SDL_arraysize(keys); ++i) {
-        ASSERT(Options_ClickWidget(buttons[i]));
-        ASSERT_EQ_INT(!initial[i], Settings_GetInt(keys[i], -1));
-    }
-    ASSERT(!Units_GetShadowsOn() && Units_GetHealthBarsOn());
-    ASSERT(Options_ClickWidget("Ok"));
-    Options_Shutdown();
-    ASSERT_EQ_INT(0, Settings_Load());
-    ASSERT_EQ_INT(0, Options_Init(&platform));
-    ASSERT(Options_ClickWidget("Visual"));
-    for (int i = 0; i < (int)SDL_arraysize(keys); ++i) ASSERT_EQ_INT(!initial[i], Settings_GetInt(keys[i], -1));
-    ASSERT(Options_ClickWidget("SetDefaults"));
-    for (int i = 0; i < (int)SDL_arraysize(keys); ++i) ASSERT_EQ_INT(initial[i], Settings_GetInt(keys[i], -1));
-    ASSERT(Units_GetShadowsOn() && !Units_GetHealthBarsOn());
-    ASSERT(Options_ClickWidget("Cancel"));
-    Options_Shutdown();
-    ASSERT(!Units_GetShadowsOn() && Units_GetHealthBarsOn());
-    for (int i = 0; i < (int)SDL_arraysize(keys); ++i) {
-        ASSERT_EQ_INT(!initial[i], Settings_GetInt(keys[i], -1));
-        Settings_SetInt(keys[i], saved[i]);
-    }
-    Units_SetShadowsOn(saved[1]);
-    Units_SetHealthBarsOn(saved[3]);
-    Settings_Save();
-    Settings_SetDirectory(NULL);
-    UI_Shutdown();
-    teardown_platform(&platform);
-    VFS_Shutdown();
-}
-
 /* The Music page moves the mixer and the dialog only keeps it on Ok, the
  * way the help strip says (`#enter#Ok#esc#Cancel` in options.gui). The
  * level shows as 0-100 over a mixer that counts to 127, so the case also
@@ -13799,26 +13744,6 @@ TEST(los_off_minimap_blacks_only_unexplored_ground) {
     ASSERT_EQ_INT(1, fog_px_mostly(shot, base, x_lit, y, fog_clear));
     ASSERT_EQ_INT(1, (int)radar_draws);
     SDL_FreeSurface(shot);
-
-    /* Exercise a cache hit, then change LOS without changing cells or
-     * advancing the clock. Explored ground must immediately change back
-     * and forth. Unexplored ground must remain hidden. */
-    for (int i = 0; i < 3; i++) {
-        world->cfg.line_of_sight = i != 1;
-        Minimap_Draw(&platform);
-        shot = minimap_shoot(&platform);
-        ASSERT(shot != NULL);
-        ASSERT_EQ_INT(1, fog_px_mostly(shot, base, x_dark, y, fog_black));
-        ASSERT_EQ_INT(1, fog_px_mostly(shot, base, x_seen, y,
-                                      i == 1 ? fog_clear : fog_shaded));
-        SDL_FreeSurface(shot);
-    }
-    memset(layer, TAK_FOG_VISIBLE, cells);
-    Minimap_Draw(&platform);
-    shot = minimap_shoot(&platform);
-    ASSERT(shot != NULL);
-    ASSERT_EQ_INT(1, fog_px_mostly(shot, base, x_dark, y, fog_clear));
-    SDL_FreeSurface(shot);
     SDL_FreeSurface(base);
 
     /* All in sight at full south-east scroll, the fog drawn 64 px up leaves
@@ -18616,7 +18541,6 @@ static void ui_run_cases(void) {
     RUN_UI_TEST(hud_magic_buttons_select_their_weapon_anywhere_on_the_art);
 
     TEST_SUITE("Options screen");
-    RUN_UI_TEST(visual_options_apply_revert_and_persist);
     RUN_UI_TEST(options_music_level_is_kept_by_ok_and_undone_by_cancel);
 
     TEST_SUITE("Loading screen");

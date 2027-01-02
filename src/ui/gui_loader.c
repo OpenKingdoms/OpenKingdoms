@@ -416,11 +416,7 @@ static int option_caption(const GUIDialog *d, const GUIWidget *box) {
         if (w->rect.x + w->rect.w > box->rect.x + 4) continue;
         int off = w->rect.y + w->rect.h / 2 - mid;
         if (off < 0) off = -off;
-        if (off <= 8 && (off < best ||
-            (off == best && label >= 0 && w->rect.x > d->children[label].rect.x))) {
-            best = off;
-            label = i;
-        }
+        if (off <= 8 && off < best) { best = off; label = i; }
     }
     return label;
 }

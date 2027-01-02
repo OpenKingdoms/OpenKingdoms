@@ -13,9 +13,6 @@
  * card once and shared by every colour of the model.
  */
 
-#ifdef TAK_WEBGPU_GAME
-#include "host.h"
-#endif
 #include "tak_model_store.h"
 #include "tak_gltf.h"
 #include "tak_hpi.h"
@@ -34,9 +31,6 @@
 
 static GpuModel *g_models[MODEL_STORE_CAP];
 static int       g_model_count;
-/* Bound additional storage across all model and player variants. */
-#define SHEET_PIXEL_LIMIT (4 * 1024 * 1024)
-static int g_sheet_pixels;
 
 /* One picture of one artist's model, on the card, whatever colour asked. */
 typedef struct SharedTex {
@@ -60,11 +54,6 @@ int ModelStore_Count(void) { return g_model_count; }
 static void free_model(GpuModel *m) {
     if (!m) return;
     if (m->gl) GL3D_FreeMesh(m->gl);
-#ifdef TAK_WEBGPU_GAME
-    if (m->sheet) WgHost_Forget(m->sheet);
-#endif
-    if (m->sheet) SDL_DestroyTexture(m->sheet);
-    g_sheet_pixels -= m->sheet_pixels;
     /* A mesh built here is freed here; a baked one goes back to
      * the bake that made it. */
     if (m->mesh) {
@@ -195,20 +184,6 @@ static GpuModel *finish(GpuModel *m, UnitMesh *src, const GL3D_ModelBatch *proto
     }
     const float *nsrc = src->normals ? src->normals : normals;
 
-    int budget = GL3D_MaxNodesPerDraw();
-    uint8_t packed[UNIT_MESH_MAX_BATCHES] = {0};
-    float *uv = NULL;
-    if (!protos && src->batch_count > 1 && src->node_count <= budget &&
-        g_sheet_pixels < SHEET_PIXEL_LIMIT) {
-        uv = tak_malloc(2 * sizeof(float) * (size_t)V);
-        if (uv) {
-            m->sheet = TexAtlas_PackModel(src, m->color_idx,
-                                          SHEET_PIXEL_LIMIT - g_sheet_pixels,
-                                          uv, packed, &m->sheet_pixels);
-            g_sheet_pixels += m->sheet_pixels;
-        }
-    }
-
     /* Which vertices belong to a textured batch: those keep the texture
      * and get a white tint, the rest carry their palette colour. */
     for (int b = 0; b < src->batch_count; b++) {
@@ -224,9 +199,8 @@ static GpuModel *finish(GpuModel *m, UnitMesh *src, const GL3D_ModelBatch *proto
             float len = sqrtf(nx * nx + ny * ny + nz * nz);
             if (len > 0.0f) { nx /= len; ny /= len; nz /= len; } else { ny = 1.0f; }
             o[3] = nx; o[4] = ny; o[5] = nz;
-            const float *coords = m->sheet && packed[b] ? uv : src->uvs;
-            o[6] = coords[2 * v];
-            o[7] = coords[2 * v + 1];
+            o[6] = src->uvs[2 * v + 0];
+            o[7] = src->uvs[2 * v + 1];
             uint32_t c = src->colors[v];
             if (textured) {
                 o[8] = o[9] = o[10] = 1.0f;
@@ -251,29 +225,15 @@ static GpuModel *finish(GpuModel *m, UnitMesh *src, const GL3D_ModelBatch *proto
         }
     }
     if (normals) tak_free(normals);
-    if (uv) tak_free(uv);
 
     m->gl = GL3D_UploadMesh(layout, verts, V, src->indices, src->tri_count * 3);
     tak_free(verts);
     if (!m->gl) { free_model(m); return NULL; }
 
+    int budget = GL3D_MaxNodesPerDraw();
     for (int b = 0; b < src->batch_count; b++) {
         GL3D_ModelBatch proto;
         memset(&proto, 0, sizeof(proto));
-        /* Baked 3DO indices are already contiguous by material. Keep
-         * their order and only merge when all nodes fit in one pose. */
-        if (m->sheet && packed[b]) {
-            if (b && packed[b - 1]) {
-                m->batches[m->batch_count - 1].index_count += src->batches[b].index_count;
-            } else {
-                proto.sdl_tex = m->sheet;
-                proto.first_index = src->batches[b].first_index;
-                proto.index_count = src->batches[b].index_count;
-                proto.node_hi = src->node_count - 1;
-                m->batches[m->batch_count++] = proto;
-            }
-            continue;
-        }
         if (protos) proto = protos[b];
         else proto.sdl_tex = GPU_TextureSDL(src->batches[b].atlas_tex);
         if (add_batches(m, src, b, budget, &proto) != 0) {

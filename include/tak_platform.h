@@ -116,7 +116,8 @@ typedef struct TAK_Resolution {
 } TAK_Resolution;
 
 /* Initialise the platform from a display config. Creates the window +
- * renderer + canvas texture. Returns 0 on success, negative on failure. */
+ * renderer + canvas texture. Returns 0 on success, negative on failure,
+ * TAK_GPU_UNAVAILABLE when an opt-in GPU backend could not start. */
 #define TAK_GPU_UNAVAILABLE (-2)
 int  TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg);
 
@@ -146,6 +147,10 @@ void TAK_Platform_UpdateCanvas(TAK_Platform *plat, SDL_Surface *canvas);
 /* Clear the window, draw the canvas texture letterboxed to the current
  * transform, and present. Called once at the end of each frame by main. */
 void TAK_Platform_Present(TAK_Platform *plat);
+
+/* The frame drawn so far with the canvas laid on, read back into a
+ * window sized RGBA32 surface, for captures. 0 on success. */
+int TAK_Platform_ReadFrame(TAK_Platform *plat, SDL_Surface *rgba);
 
 /* Map a window-space mouse coord (e.g. from SDL_GetMouseState) back to
  * canvas coords. If the point lies in the letterbox bars, returns 0 and

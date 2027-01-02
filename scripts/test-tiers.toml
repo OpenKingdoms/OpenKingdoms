@@ -174,7 +174,7 @@ ctest = "^(test_build_facing|test_capture|test_command_pipeline|test_gui_loader|
 ui = [
   ["battle_", 5],
   ["mp_room", 8],
-  ["options_", 4],
+  ["options_", 3],
   ["story_", 3],
   ["end_screen", 3],
   ["main_menu", 3],

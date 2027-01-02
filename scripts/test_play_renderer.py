@@ -27,7 +27,6 @@ class BackendChoice(unittest.TestCase):
                 self.assertEqual((status, len(calls)), (0, 2))
                 self.assertEqual(calls[0].args[0][1:], calls[1].args[0][1:-2])
                 self.assertEqual(calls[1].args[0][-2:], ["--renderer", "opengl"])
-                self.assertEqual(calls[1].kwargs["env"]["TAK_GL_FALLBACK"], "1")
 
     def test_no_restart_on_game_failure(self):
         for code in (1, 2, -11):
@@ -40,7 +39,6 @@ class BackendChoice(unittest.TestCase):
         status, calls = self.run_pair("opengl", [0])
         self.assertEqual((status, len(calls)), (0, 1))
         self.assertEqual(calls[0].args[0][-2:], ["--renderer", "opengl"])
-        self.assertNotIn("TAK_GL_FALLBACK", calls[0].kwargs["env"])
 
 
 if __name__ == "__main__":

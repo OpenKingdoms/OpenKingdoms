@@ -29,7 +29,6 @@ typedef struct {
      * (one GAF per dialog in practice) — we track a pointer to the
      * runtime's shared GAF cache for lifecycle, not owned here. */
     uint32_t  *frames[GUI_MAX_FRAMES];
-    uint8_t    opaque[GUI_MAX_FRAMES]; /* cached for repeated HUD strips */
     int        frame_w[GUI_MAX_FRAMES];
     int        frame_h[GUI_MAX_FRAMES];
     /* GAF hotspot: the frame is drawn at rect - offset (legacy:45228 hands
@@ -137,18 +136,6 @@ static void widget_decode_frames(GUIRuntime *rt, const GUIWidget *w, WidgetCache
         int w_px = 0, h_px = 0;
         c->frames[i] = UI_DecodeFrame(slot->gaf, entry_off, fr->frame_index,
                                        slot->rgba_table, &w_px, &h_px);
-        /* Blit_RGBA skips only zero-alpha texels. Cache whether the
-         * entire decoded frame can instead use row copies. */
-        if (c->frames[i] && UI_RGBAFormat()) {
-            uint32_t mask = UI_RGBAFormat()->Amask;
-            c->opaque[i] = 1;
-            for (size_t j = 0; j < (size_t)w_px * h_px; j++) {
-                if (!(c->frames[i][j] & mask)) {
-                    c->opaque[i] = 0;
-                    break;
-                }
-            }
-        }
         c->frame_w[i] = w_px;
         c->frame_h[i] = h_px;
         FrameHeader *fh = NULL;
@@ -669,17 +656,10 @@ static void render_child(GUIRuntime *rt, SDL_Surface *offscreen, int i) {
             for (int x = 0; x < dst.w; x += c->frame_w[fi]) {
                 SDL_Rect t = { dst.x + x, dst.y, c->frame_w[fi], c->frame_h[fi] };
                 int left = dst.w - x;
-                if (c->opaque[fi] && left >= t.w) {
-                    Blit_RGBA_Opaque(offscreen, t.x, t.y, c->frames[fi], t.w, t.h);
-                    continue;
-                }
                 blit_frame_to_rect(offscreen, t, c->frames[fi],
                                    c->frame_w[fi], c->frame_h[fi],
                                    left < t.w ? left : -1);
             }
-        } else if (c->opaque[fi] && clip_w < 0 &&
-                   dst.w == c->frame_w[fi] && dst.h == c->frame_h[fi]) {
-            Blit_RGBA_Opaque(offscreen, dst.x, dst.y, c->frames[fi], dst.w, dst.h);
         } else {
             blit_frame_to_rect(offscreen, dst,
                                c->frames[fi], c->frame_w[fi], c->frame_h[fi],

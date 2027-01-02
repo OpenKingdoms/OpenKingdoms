@@ -18,21 +18,18 @@ def main():
     parser.add_argument("options", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     options = args.options[1:] if args.options[:1] == ["--"] else args.options
-    env = os.environ.copy()
-    env.pop("TAK_GL_FALLBACK", None)
     if args.backend != "opengl":
         print("Starting WebGPU", file=sys.stderr, flush=True)
         try:
-            status = subprocess.call([args.gpu.resolve(), *options], env=env)
+            status = subprocess.call([args.gpu.resolve(), *options])
         except OSError as error:
             print(error, file=sys.stderr)
             status = UNAVAILABLE
         if status != UNAVAILABLE or args.backend == "webgpu":
             return status
         print("WebGPU unavailable at startup. Falling back to OpenGL.", file=sys.stderr)
-        env["TAK_GL_FALLBACK"] = "1"
     print("Starting OpenGL", file=sys.stderr, flush=True)
-    return subprocess.call([args.gl.resolve(), *options, "--renderer", "opengl"], env=env)
+    return subprocess.call([args.gl.resolve(), *options, "--renderer", "opengl"])
 
 
 if __name__ == "__main__":

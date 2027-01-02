@@ -13,7 +13,6 @@
  */
 
 #include "tak_options.h"
-#include "tak_view.h"
 #include "tak_settings.h"
 #include "tak_unit.h"
 #include "tak_music.h"
@@ -61,22 +60,6 @@ static const char *tab_label[TAB_COUNT] = {
     "Interface", "Music", "Sound", "Visual"
 };
 
-/* Keep defaults, checkbox frames and Cancel in sync. */
-static const struct VisualOption {
-    const char *widget, *key;
-    int initial;
-} visual[] = {
-    {"ShowDamage", "DisplayDamageBars", 0},
-    {"Shadows", "DrawShadows", 1},
-    {"Shading", TAK_SETTING_SHADING, 1},
-    {"AntiAliasing", TAK_SETTING_AA, 0},
-    {"HardwareCursor", TAK_SETTING_CURSOR, 0},
-    {"ShowBlood", TAK_SETTING_BLOOD, 1},
-    {"VolumetricFog", TAK_SETTING_VOLUME, 1},
-    {"RollingFog", TAK_SETTING_FOG_MIST, 1},
-};
-enum { VISUAL_COUNT = sizeof visual / sizeof visual[0] };
-
 static struct {
     int          initialized;
     GUIDialog    shell;           /* options.gui — the outer panel + tabs */
@@ -99,7 +82,7 @@ static struct {
      * in percent, as the dialog shows them. */
     int          snap_music_vol, snap_sound_vol, snap_music_on;
     int          snap_sound_on, snap_unit_voices;
-    int          snap_visual[VISUAL_COUNT];
+    int          snap_damage_bars, snap_shadows;
     Font        *tooltip_font;
     /* The Key Binds plate on the Interface page, and the dialog it
      * opens, which takes the frame while it is up (D-057). */
@@ -194,16 +177,10 @@ void Options_SetReturnState(int state) { opts.return_state = state; }
  * off and 4 is on (the sheet the setup screen uses too). */
 static void sync_visual_checkboxes(void) {
     if (!opts.sub_rt || opts.active_tab != TAB_VISUAL) return;
-    for (int i = 0; i < VISUAL_COUNT; ++i)
-        GUIRuntime_SetFrameOverride(opts.sub_rt, visual[i].widget,
-            Settings_GetInt(visual[i].key, visual[i].initial) ? 4 : 3);
-}
-
-static void visual_set(int i, int on) {
-    Settings_SetInt(visual[i].key, on);
-    if (!strcmp(visual[i].key, TAK_SETTING_FOG_MIST)) View_ClassicSetMist(on);
-    if (!strcmp(visual[i].key, "DrawShadows")) Units_SetShadowsOn(on);
-    if (!strcmp(visual[i].key, "DisplayDamageBars")) Units_SetHealthBarsOn(on);
+    GUIRuntime_SetFrameOverride(opts.sub_rt, "ShowDamage",
+                                Settings_GetInt("DisplayDamageBars", 0) ? 4 : 3);
+    GUIRuntime_SetFrameOverride(opts.sub_rt, "Shadows",
+                                Settings_GetInt("DrawShadows", 1) ? 4 : 3);
 }
 
 /* Music On reflects the mode the mixer is in; there is no getter for it,
@@ -257,8 +234,6 @@ static void sync_sound_checkboxes(void) {
 /* The level control lives further down; the arrows are clicked here. */
 static int  res_live(void);
 static void res_step(int step);
-static void res_apply(int stop);
-static void res_sync_widgets(void);
 static int  volume_slider_live(void);
 static int  volume_get(void);
 static void volume_set(int percent);
@@ -308,22 +283,19 @@ static int handle_sub_click(const char *name) {
         sync_volume_widgets();
         return 1;
     }
-    if (opts.active_tab == TAB_VISUAL) {
-        if (tak_stricmp(name, "SetDefaults") == 0) {
-            for (int i = 0; i < VISUAL_COUNT; ++i)
-                visual_set(i, visual[i].initial);
-            opts.res_stop = 0;
-            res_apply(0);
-            res_sync_widgets();
-            sync_visual_checkboxes();
-            return 1;
-        }
-        for (int i = 0; i < VISUAL_COUNT; ++i) {
-            if (tak_stricmp(name, visual[i].widget) != 0) continue;
-            visual_set(i, !Settings_GetInt(visual[i].key, visual[i].initial));
-            sync_visual_checkboxes();
-            return 1;
-        }
+    if (tak_stricmp(name, "ShowDamage") == 0) {
+        int on = !Settings_GetInt("DisplayDamageBars", 0);
+        Settings_SetInt("DisplayDamageBars", on);  /* kept by Ok */
+        Units_SetHealthBarsOn(on);
+        sync_visual_checkboxes();
+        return 1;
+    }
+    if (tak_stricmp(name, "Shadows") == 0) {
+        int on = !Settings_GetInt("DrawShadows", 1);
+        Settings_SetInt("DrawShadows", on);        /* kept by Ok */
+        Units_SetShadowsOn(on);
+        sync_visual_checkboxes();
+        return 1;
     }
     return 0;
 }
@@ -382,8 +354,8 @@ static void settings_snapshot(void) {
     opts.snap_music_on    = Settings_GetInt("MusicOn", 1) ? 1 : 0;
     opts.snap_sound_on    = sound_is_on();
     opts.snap_unit_voices = GameSound_UnitVoicesOn() ? 1 : 0;
-    for (int i = 0; i < VISUAL_COUNT; ++i)
-        opts.snap_visual[i] = Settings_GetInt(visual[i].key, visual[i].initial);
+    opts.snap_damage_bars = Settings_GetInt("DisplayDamageBars", 0) ? 1 : 0;
+    opts.snap_shadows     = Settings_GetInt("DrawShadows", 1) ? 1 : 0;
     snprintf(opts.snap_scale_name, sizeof(opts.snap_scale_name), "%s",
              Settings_GetStr(TAK_SETTING_SCALE, "original"));
     opts.snap_pixel_setting = Settings_GetInt(TAK_SETTING_PIXEL_SIZE, 0);
@@ -403,13 +375,16 @@ static void settings_revert(void) {
                                          : TAK_MUSIC_OFF);
     TAK_Sound_SetEnabled(opts.snap_sound_on);
     GameSound_SetUnitVoicesOn(opts.snap_unit_voices);
-    for (int i = 0; i < VISUAL_COUNT; ++i) visual_set(i, opts.snap_visual[i]);
+    Units_SetHealthBarsOn(opts.snap_damage_bars);
+    Units_SetShadowsOn(opts.snap_shadows);
 
     Settings_SetInt("MusicVolume",       opts.snap_music_vol);
     Settings_SetInt("SoundVolume",       opts.snap_sound_vol);
     Settings_SetInt("MusicOn",           opts.snap_music_on);
     Settings_SetInt("SoundOn",           opts.snap_sound_on);
     Settings_SetInt("UnitSounds",        opts.snap_unit_voices);
+    Settings_SetInt("DisplayDamageBars", opts.snap_damage_bars);
+    Settings_SetInt("DrawShadows",       opts.snap_shadows);
 
     Settings_SetStr(TAK_SETTING_SCALE,      opts.snap_scale_name);
     Settings_SetInt(TAK_SETTING_PIXEL_SIZE, opts.snap_pixel_setting);
@@ -693,16 +668,6 @@ static int load_tab(int tab) {
         fprintf(stderr, "Options: sub-dialog %s missing (tab renders as blank panel)\n",
                 tab_gui[tab]);
         return -1;
-    }
-    if (tab == TAB_VISUAL) {
-        const char *const rows[] = {"Shading", "Shadows", "AntiAliasing"};
-        const char *const right[] = {"ShowDamage", "ShowBlood", "HardwareCursor"};
-        if (!GUIDialog_FindByName(&opts.sub, "RollingFog"))
-            GUIDialog_AddOptionRow(&opts.sub, right, 3, "RollingFog", "Rolling Fog",
-                                    "Drifting clouds over explored ground in Classic and 3D.");
-        if (!GUIDialog_FindByName(&opts.sub, "VolumetricFog"))
-            GUIDialog_AddOptionRow(&opts.sub, rows, 3, "VolumetricFog", "Volumetric Fog",
-                                    "Layer mist over the 3D fog of war. Sight stays the same.");
     }
     opts.sub_loaded = 1;
     opts.sub_rt = GUIRuntime_Create(&opts.sub);

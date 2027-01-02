@@ -1,7 +1,6 @@
 /* WebGPU implementation of the existing 3D view. The host owns the
  * device, colour attachment, SDL overlay and presentation. */
 #include "tak_gl3d.h"
-#include "tak_fog_mist.h"
 #include "tak_memory.h"
 #include "host.h"
 #include "world_shader.h"
@@ -63,13 +62,12 @@ static struct {
     WGPUShaderModule shader;
     WGPUBindGroupLayout storage_layout, material_layout;
     WGPUPipelineLayout layout;
-    WGPURenderPipeline pipelines[2 * PIPE_COUNT];
+    WGPURenderPipeline pipelines[PIPE_COUNT];
     WGPUSampler samplers[4];
     Material *materials[BUCKETS];
-    GL3D_Texture *white, *fog, *cloud, *dead_tex;
+    GL3D_Texture *white, *fog, *dead_tex;
     GL3D_Mesh *dead_mesh;
-    WGPUTextureView depth, color, msaa;
-    int antialias;
+    WGPUTextureView depth, color;
     int width, height;
     SDL_Rect viewport;
     WGPUColor sky;
@@ -82,16 +80,6 @@ static struct {
     Draw state;
     int no_depth, no_color, model_pass, failed;
 } g;
-
-int GL3D_LayoutFloats(GL3D_Layout layout) {
-    switch (layout) {
-    case GL3D_LAYOUT_TERRAIN: return 8;
-    case GL3D_LAYOUT_MODEL: return 13;
-    case GL3D_LAYOUT_SPRITE: return 9;
-    case GL3D_LAYOUT_MODEL_PBR: return 17;
-    default: return 0;
-    }
-}
 
 static WGPUBuffer new_buffer(size_t size, WGPUBufferUsage usage, const void *data) {
     WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
@@ -236,7 +224,6 @@ static void forget_materials(GL3D_Texture *tex) {
 void GL3D_FreeTexture(GL3D_Texture *tex) {
     if (!tex) return;
     if (g.fog == tex) g.fog = NULL;
-    if (g.cloud == tex) g.cloud = NULL;
     if (g.color) {
         tex->next = g.dead_tex;
         g.dead_tex = tex;
@@ -305,7 +292,6 @@ static WGPUBindGroupLayout make_layout(int storage) {
 }
 
 static WGPURenderPipeline pipeline(unsigned key) {
-    if (g.msaa) key += PIPE_COUNT;
     if (g.pipelines[key]) return g.pipelines[key];
     GL3D_Layout type = key & 3;
     static const char *vs[] = {"terrain", "model", "sprite", "gltf"};
@@ -357,7 +343,6 @@ static WGPURenderPipeline pipeline(unsigned key) {
     desc.vertex.buffers = &buffer;
     desc.fragment = &fragment;
     desc.depthStencil = &depth;
-    desc.multisample.count = g.msaa ? 4 : 1;
     desc.primitive.frontFace = WGPUFrontFace_CW;
     desc.primitive.cullMode = key & CULL ? WGPUCullMode_Back : WGPUCullMode_None;
     g.pipelines[key] = wgpuDeviceCreateRenderPipeline(g.device, &desc);
@@ -428,8 +413,7 @@ void GL3D_Shutdown(void) {
     retire();
     forget_materials(NULL);
     GL3D_FreeTexture(g.white);
-    if (g.msaa) wgpuTextureViewRelease(g.msaa);
-    for (int i = 0; i < 2 * PIPE_COUNT; i++)
+    for (int i = 0; i < PIPE_COUNT; i++)
         if (g.pipelines[i]) wgpuRenderPipelineRelease(g.pipelines[i]);
     for (int i = 0; i < 4; i++)
         if (g.samplers[i]) wgpuSamplerRelease(g.samplers[i]);
@@ -450,17 +434,10 @@ void GL3D_Shutdown(void) {
     memset(&g, 0, sizeof g);
 }
 
-void GL3D_SetVisualOptions(int shading, int antialias, int volume) {
-    g.state.pose[3] = !shading;
-    g.state.map_cut_fog[3] = volume ? 1.f : 0.f;
-    g.antialias = !!antialias;
-}
-
-static WGPUTextureView attachment(int w, int h, WGPUTextureFormat format, int samples) {
+static WGPUTextureView attachment(int w, int h, WGPUTextureFormat format) {
     WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
     desc.size = (WGPUExtent3D){w, h, 1};
     desc.format = format;
-    desc.sampleCount = samples;
     desc.usage = WGPUTextureUsage_RenderAttachment;
     WGPUTexture tex = wgpuDeviceCreateTexture(g.device, &desc);
     if (!tex) return NULL;
@@ -474,12 +451,9 @@ void GL3D_BeginFrame(SDL_Renderer *renderer, int w, int h,
     if (!g.device || g.color || renderer != g.renderer || w < 1 || h < 1) return;
     SDL_Rect full = {0, 0, w, h};
     if (!SDL_IntersectRect(viewport ? viewport : &full, &full, &g.viewport)) return;
-    /* Resolve only the scene. The HUD follows at the display resolution. */
-    if (!g.depth || w != g.width || h != g.height || !!g.msaa != g.antialias) {
+    if (!g.depth || w != g.width || h != g.height) {
         if (g.depth) wgpuTextureViewRelease(g.depth);
-        if (g.msaa) wgpuTextureViewRelease(g.msaa);
-        g.msaa = g.antialias ? attachment(w, h, WgHost_Format(), 4) : NULL;
-        g.depth = attachment(w, h, WGPUTextureFormat_Depth24Plus, g.msaa ? 4 : 1);
+        g.depth = attachment(w, h, WGPUTextureFormat_Depth24Plus);
         if (!g.depth) return;
         g.width = w;
         g.height = h;
@@ -580,19 +554,6 @@ void GL3D_SetTint(const float rgb[3], float mix) {
     g.state.tint[3] = !rgb || mix <= 0 ? 0 : (mix > 1 ? 1 : mix);
 }
 
-void GL3D_SetMist(GL3D_Texture *tile, const FogMistFrame *frame) {
-    g.cloud = tile;
-    float *layers = g.state.model;
-    if (!tile || !frame) {
-        memset(layers, 0, 16 * sizeof(float));
-        return;
-    }
-    memcpy(layers, frame->veil, sizeof frame->veil);
-    memcpy(layers + 4, frame->layer, sizeof frame->layer);
-    layers[12] = frame->shade;
-    layers[13] = frame->density;
-}
-
 void GL3D_SetFog(GL3D_Texture *fog, float w, float h) {
     g.fog = fog;
     g.state.map_cut_fog[0] = w > 0 ? w : 1;
@@ -651,7 +612,7 @@ static Draw *record(const GL3D_Mesh *mesh, unsigned key, WGPUBindGroup group,
 
 void GL3D_DrawTerrain(const GL3D_Mesh *mesh, GL3D_Texture *tex, int first, int count) {
     if (!g.color || !mesh || mesh->layout != GL3D_LAYOUT_TERRAIN) return;
-    record(mesh, mesh->layout, material(tex, g.fog, g.cloud, NULL), first, count, 0, 0);
+    record(mesh, mesh->layout, material(tex, g.fog, NULL, NULL), first, count, 0, 0);
 }
 
 void GL3D_DrawModel(const GL3D_Mesh *mesh, const float model[16],
@@ -720,7 +681,7 @@ void GL3D_DrawSprites(const float *verts, int vert_count, const uint16_t *indice
     if (!v || !ix) return;
     memcpy(v, verts, stride * vert_count);
     memcpy(ix, indices, sizeof(uint16_t) * index_count);
-    WGPUBindGroup group = material(tex, (blend || tex) ? g.fog : NULL, g.cloud, NULL);
+    WGPUBindGroup group = material(tex, (blend || tex) ? g.fog : NULL, NULL, NULL);
     Draw *d = record(NULL, GL3D_LAYOUT_SPRITE | (blend ? BLEND : 0),
                      group, first, index_count, vertex, 0);
     if (d) d->map_cut_fog[2] = alpha_cut ? 0.5f : 0;
@@ -799,10 +760,9 @@ static void encode(WGPURenderPassEncoder pass) {
 void GL3D_EndFrame(void) {
     if (!g.color) return;
     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    color.view = g.msaa ? g.msaa : g.color;
-    color.resolveTarget = g.msaa ? g.color : NULL;
+    color.view = g.color;
     color.loadOp = WGPULoadOp_Clear;
-    color.storeOp = g.msaa ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
+    color.storeOp = WGPUStoreOp_Store;
     color.clearValue = g.sky;
     WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     depth.view = g.depth;

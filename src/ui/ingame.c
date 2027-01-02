@@ -9,7 +9,6 @@
 #include "tak_ingame.h"
 #include "tak_savegame.h"
 #include "tak_settings.h"
-#include "tak_cursor.h"
 #include "tak_gameloop.h"
 #include "tak_game_speed.h"
 #include "tak_ingame_debug.h"
@@ -2286,30 +2285,6 @@ static void ig_info_pointer(TAK_Platform *platform, GameWorld *world) {
     HUD_SetPointerInfo(unit, feature);
 }
 
-/* HUD ids and cursors.gaf sequence numbers are different namespaces.
- * Building placement stays in the view because it has a world-space ghost. */
-static int platform_cursor(int id) {
-    CursorType type;
-    switch (id) {
-    case HUD_CUR_NORMAL: type = CURSOR_NORMAL; break;
-    case HUD_CUR_SELECT: type = CURSOR_SELECT; break;
-    case HUD_CUR_RED: type = CURSOR_RED; break;
-    case HUD_CUR_TOOFAR: type = CURSOR_TOOFAR; break;
-    case HUD_CUR_REVIVE:
-    case HUD_CMD_RESURRECT: type = CURSOR_REVIVE; break;
-    case HUD_CMD_MOVE: type = CURSOR_MOVE; break;
-    case HUD_CMD_ATTACK: type = CURSOR_ATTACK; break;
-    case HUD_CMD_GUARD: type = CURSOR_DEFEND; break;
-    case HUD_CMD_PATROL: type = CURSOR_PATROL; break;
-    case HUD_CMD_LOAD: type = CURSOR_LOAD; break;
-    case HUD_CMD_UNLOAD: type = CURSOR_UNLOAD; break;
-    case HUD_CMD_HEAL: type = CURSOR_REPAIR; break;
-    case HUD_CMD_CLEAR: type = CURSOR_RECLAMATE; break;
-    default: return 0;
-    }
-    return Cursor_TrySetType(type);
-}
-
 int InGame_Tick(TAK_Platform *platform, Timer *timer) {
     {
         static unsigned s_ticks;
@@ -2337,9 +2312,7 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
      * via alpha compositing in TAK_Platform_Present. Without this,
      * old pixels from previous frames stick around — most visibly as
      * "ghost" trails when the debug panel is dragged. */
-    /* UI_Offscreen owns an uncompressed RGBA32 surface. Transparent
-     * black is zero in every byte, including the row padding. */
-    if (off) memset(off->pixels, 0, (size_t)off->pitch * off->h);
+    if (off) SDL_FillRect(off, NULL, SDL_MapRGBA(off->format, 0, 0, 0, 0));
 
     world->viewport_w = platform->window_w;
     world->viewport_h = platform->window_h;
@@ -2452,7 +2425,6 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
         }
         if (off) SDL_FillRect(off, NULL, SDL_MapRGBA(off->format, 0, 0, 0, 255));
         int next = EndScreen_Tick(platform, world);
-        Cursor_SetType(CURSOR_NORMAL);
         SDL_ShowCursor(SDL_ENABLE);
         UI_Present(platform);
         memcpy(ig.prev_keys, SDL_GetKeyboardState(NULL), sizeof(ig.prev_keys));
@@ -2498,11 +2470,6 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
      * frames, so every display rate shows the same picture. */
     TexAtlas_Animate(Units_ViewFrame());
     ig_view()->render(world, platform, have_clip ? &world_clip : NULL);
-    if (PerfProbe_Active()) {
-        View3DDrawCounts drawn = {0};
-        if (ig.view3d) drawn = View3D_DebugDrawCounts();
-        PerfProbe_RecordView(drawn.completed, drawn.units);
-    }
     world->cam_x -= shake_x;
     world->cam_y -= shake_y;
     if (have_clip) SDL_RenderSetClipRect(platform->renderer, NULL);
@@ -2570,7 +2537,6 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
             InGame_SetPaused(ig.brief_resume_paused);
         }
         ig_mouse_away(platform);
-        Cursor_SetType(CURSOR_NORMAL);
         SDL_ShowCursor(SDL_ENABLE);
         UI_Present(platform);
         memcpy(ig.prev_keys, keys, sizeof(ig.prev_keys));
@@ -2585,7 +2551,6 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
     }
     if (InGameMenu_IsOpen()) {
         int next = InGameMenu_Tick(platform);
-        Cursor_SetType(CURSOR_NORMAL);
         SDL_ShowCursor(SDL_ENABLE);
         DebugPanel_TickFPS((float)Timer_GetFrameDT(timer));
         DebugPanel_Draw();
@@ -2598,7 +2563,6 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
      * and the frame that answers it. */
     if (ig.sd_ask) {
         (void)ig_self_destruct_ask_frame(platform, keys);
-        Cursor_SetType(CURSOR_NORMAL);
         SDL_ShowCursor(SDL_ENABLE);
         UI_Present(platform);
         memcpy(ig.prev_keys, keys, sizeof(ig.prev_keys));
@@ -2618,8 +2582,7 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
                          !HUD_HitTest(mx, my, platform) &&
                          ig_view()->pointer_to_world(world, platform, mx, my,
                                                      &hover_x, &hover_y);
-        int drew_cursor = 0, hardware = 0;
-        int use_platform = Settings_GetInt(TAK_SETTING_CURSOR, 0);
+        int drew_cursor = 0;
         /* The unit under the pointer is the one drawn there, which the
          * view knows: a flyer up at its height in either view. */
         int hover_unit = over_world
@@ -2629,18 +2592,16 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
         if (over_world && HUD_GetCommandMode() != 0) {
             int mode = HUD_GetCommandMode();
             int cid = InGame_CommandCursorOn(mode, hover_unit, hover_x, hover_y);
-            hardware = use_platform && platform_cursor(cid);
-            if (!hardware && cid != mode)
+            if (cid != mode)
                 drew_cursor = HUD_DrawCursorById(platform, cid, mx, my);
-            if (!hardware && !drew_cursor) {
+            if (!drew_cursor) {
                 ig_draw_build_line(platform, world, hover_x, hover_y);
                 HUD_DrawCommandCursor(platform, mx, my, hover_x, hover_y);
                 drew_cursor = 1;
             }
         } else if (over_world) {
             int cur_id = InGame_HoverCursorOn(hover_unit, hover_x, hover_y);
-            hardware = use_platform && platform_cursor(cur_id);
-            if (!hardware) drew_cursor = HUD_DrawCursorById(platform, cur_id, mx, my);
+            drew_cursor = HUD_DrawCursorById(platform, cur_id, mx, my);
         } else if (platform->has_focus &&
                    Minimap_PointToWorld(platform, mx, my, 0, &hover_x, &hover_y)) {
             /* The minimap and the Tab map show what a press there gives,
@@ -2648,10 +2609,8 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
             int cur_id = InGame_MapCursorOn(HUD_GetCommandMode(),
                                             Minimap_UnitAt(platform, mx, my),
                                             hover_x, hover_y);
-            hardware = use_platform && platform_cursor(cur_id);
-            if (!hardware) drew_cursor = HUD_DrawCursorById(platform, cur_id, mx, my);
+            drew_cursor = HUD_DrawCursorById(platform, cur_id, mx, my);
         }
-        if (!hardware) Cursor_SetType(CURSOR_NORMAL);
         SDL_ShowCursor(drew_cursor ? SDL_DISABLE : SDL_ENABLE);
     }
 
@@ -2854,7 +2813,6 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
 }
 
 void InGame_Shutdown(void) {
-    Cursor_SetType(CURSOR_NORMAL);
     /* The battle is over as far as a recording goes, and a replay stops
      * with the screen that played it. */
     Replay_RecordClose();

@@ -31,8 +31,6 @@
 #include "tak_ui.h"
 #include "tak_unit.h"
 #include "tak_fog.h"
-#include "tak_fog_mist.h"
-#include "tak_settings.h"
 #include "tak_view.h"
 #include "tak_view3d.h"
 #include "tak_model_store.h"
@@ -228,109 +226,6 @@ static void signal_of(const uint32_t *px, int *out_lit, int *out_bins) {
     }
     *out_lit = lit;
     *out_bins = nb;
-}
-
-TEST(rolling_mist_covers_explored_ground_independently_of_volume) {
-    FogMistFrame a, b;
-    FogMist_Frame(&a, 0, "ARAMON", NULL);
-    FogMist_Frame(&b, 1000, "ARAMON", NULL);
-    ASSERT(b.layer[0][0] > 0.9f && b.layer[0][1] > 0);
-    /* Negative motion wraps in tile space before the second layer's offset. */
-    ASSERT(b.layer[1][0] > a.layer[1][0]);
-    ASSERT(b.layer[1][1] > 1.0f && b.layer[1][1] - 1.0f < a.layer[1][1]);
-    ASSERT(b.layer[0][3] > a.layer[0][3]);
-    float clear = (1 - b.veil[3]) * (1 - b.layer[0][3]) * (1 - b.layer[1][3]);
-    ASSERT(fabsf(clear - 0.4f) < 0.0001f);
-
-    TAK_Platform platform;
-    GameWorld *world = NULL;
-    int rc = boot(&platform, &world);
-    if (rc == 1) return;
-    ASSERT_EQ_INT(0, rc);
-    Timer timer;
-    Timer_Init(&timer);
-    int player = Fog_Viewer();
-    ASSERT(player >= 1 && player <= TAK_MAX_PLAYERS && world->fog_layers[player]);
-    world->cfg.line_of_sight = 1;
-    size_t cells = (size_t)world->fog_w * world->fog_h;
-    memset(world->fog_layers[player], TAK_FOG_EXPLORED, cells);
-    ASSERT(InGame_SetView3D(1));
-    const int volume = Settings_GetInt(TAK_SETTING_VOLUME, 1);
-    const int rolling = Settings_GetInt(TAK_SETTING_FOG_MIST, 1);
-    static uint32_t flat[WIN_W * WIN_H], mist[WIN_W * WIN_H], again[WIN_W * WIN_H];
-    Settings_SetInt(TAK_SETTING_VOLUME, 0);
-    Settings_SetInt(TAK_SETTING_FOG_MIST, 0);
-    ASSERT(frame(&platform, &timer) && capture(&platform, flat));
-    Settings_SetInt(TAK_SETTING_FOG_MIST, 1);
-    ASSERT(frame(&platform, &timer) && capture(&platform, mist));
-    ASSERT(differing_pixels(flat, mist) > 100);
-    ASSERT(frame(&platform, &timer) && capture(&platform, again));
-    ASSERT_EQ_INT(0, differing_pixels(mist, again));
-    Settings_SetInt(TAK_SETTING_FOG_MIST, 0);
-    ASSERT(frame(&platform, &timer) && capture(&platform, again));
-    ASSERT_EQ_INT(0, differing_pixels(flat, again));
-    for (size_t i = 0; i < cells; ++i) ASSERT(world->fog_layers[player][i] == TAK_FOG_EXPLORED);
-    /* Compare the effect at a new clock on the same explored mask. Subtract
-     * the flat controls so animated units, water and the HUD cannot pass it. */
-    InGame_DebugRunSimTicks(240);
-    memset(world->fog_layers[player], TAK_FOG_EXPLORED, cells);
-    static uint32_t later[WIN_W * WIN_H];
-    ASSERT(frame(&platform, &timer) && capture(&platform, later));
-    Settings_SetInt(TAK_SETTING_FOG_MIST, 1);
-    ASSERT(frame(&platform, &timer) && capture(&platform, again));
-    int changed = 0;
-    for (int i = 0; i < WIN_W * WIN_H; ++i)
-        if (flat[i] == later[i] && mist[i] != again[i]) changed++;
-    ASSERT(changed > 100);
-    Settings_SetInt(TAK_SETTING_VOLUME, volume);
-    Settings_SetInt(TAK_SETTING_FOG_MIST, rolling);
-    ASSERT(InGame_SetView3D(0));
-    shutdown_all(&platform);
-}
-
-TEST(visual_fog_and_blood_follow_settings_in_a_frozen_battle) {
-    TAK_Platform platform;
-    GameWorld *world = NULL;
-    int rc = boot(&platform, &world);
-    if (rc == 1) return;
-    ASSERT_EQ_INT(0, rc);
-    Timer timer;
-    Timer_Init(&timer);
-    ASSERT_EQ_INT(1, InGame_SetView3D(1));
-    const int volume = Settings_GetInt(TAK_SETTING_VOLUME, 1);
-    const int blood = Settings_GetInt(TAK_SETTING_BLOOD, 1);
-    int count;
-    const Unit *units = Units_GetActive(&count);
-    ASSERT(count > 0);
-    ProjectileEffect e = {0};
-    e.world_x = units[0].world_x;
-    e.world_y = units[0].world_y;
-    e.sprite_idx = Units_FindSpriteArt("bloodsmall");
-    ASSERT(e.sprite_idx >= 0);
-    Fog_SetSeeAll(1);
-    Settings_SetInt(TAK_SETTING_BLOOD, 1);
-    ASSERT(Units_EffectShows(world, &e));
-    Settings_SetInt(TAK_SETTING_BLOOD, 0);
-    ASSERT(!Units_EffectShows(world, &e));
-    e.sprite_idx = Units_SpriteArtSlot("bigsmoke");
-    ASSERT(e.sprite_idx >= 0 && Units_EffectShows(world, &e));
-    Fog_SetSeeAll(0);
-    Settings_SetInt(TAK_SETTING_BLOOD, blood);
-
-    static uint32_t flat[WIN_W * WIN_H], mist[WIN_W * WIN_H], again[WIN_W * WIN_H];
-    Settings_SetInt(TAK_SETTING_VOLUME, 0);
-    ASSERT(frame(&platform, &timer) && capture(&platform, flat));
-    Settings_SetInt(TAK_SETTING_VOLUME, 1);
-    ASSERT(frame(&platform, &timer) && capture(&platform, mist));
-    ASSERT(differing_pixels(flat, mist) > 100);
-    ASSERT(frame(&platform, &timer) && capture(&platform, again));
-    ASSERT_EQ_INT(0, differing_pixels(mist, again));
-    Settings_SetInt(TAK_SETTING_VOLUME, 0);
-    ASSERT(frame(&platform, &timer) && capture(&platform, again));
-    ASSERT_EQ_INT(0, differing_pixels(flat, again));
-    Settings_SetInt(TAK_SETTING_VOLUME, volume);
-    ASSERT_EQ_INT(1, InGame_SetView3D(0));
-    shutdown_all(&platform);
 }
 
 TEST(toggling_3d_on_and_off_leaves_the_classic_frame_byte_identical) {
@@ -3040,8 +2935,6 @@ int main(int argc, char **argv) {
     TAK_Crash_Install();
     printf("test_view3d\n");
     TEST_ALLOW_SKIPS("no game data or no opengl renderer on this machine");
-    RUN_NAMED(rolling_mist_covers_explored_ground_independently_of_volume);
-    RUN_NAMED(visual_fog_and_blood_follow_settings_in_a_frozen_battle);
     RUN_NAMED(toggling_3d_on_and_off_leaves_the_classic_frame_byte_identical);
     RUN_NAMED(the_3d_pointer_lands_where_the_camera_looks);
     RUN_NAMED(the_3d_pointer_picks_a_flyer_where_it_is_drawn);

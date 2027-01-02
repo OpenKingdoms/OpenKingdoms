@@ -23,13 +23,6 @@ window and the renderer, from these switches:
 For example `--perf-probe crowd --perf-ticks 3600` plays one sim
 minute of crowd.
 
-For a 3D comparison add `--view3d` and on macOS `--renderer opengl`.
-The closing line reports battle views (`views`), completed 3D views
-(`views3d`) and the most units drawn in one 3D frame (`peak3d`).
-An explicit 3D probe fails if it measured no views or any fell back
-to Classic. Check the visible count before comparing camera positions.
-In the browser runner quote the whole scenario, e.g. `"crowd --view3d"`.
-
 In a browser the flags arrive through the page's query string, as in
 `?args=--perf-probe%20ffa`. `scripts/web-perf.js` drives that, as in
 `node scripts/web-perf.js <url> <game dir> ffa crowd`. It feeds the

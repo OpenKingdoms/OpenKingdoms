@@ -57,7 +57,6 @@ set(TAK_HPI_SOURCES
 # The view seam and the 3D view: the battle screen draws through one
 # active view, so every binary that compiles ui/ingame.c needs these.
 set(TAK_VIEW_SOURCES
-    render/cursor.c
     ui/view_classic.c
     render/fog_mist.c
     ui/order_overlay.c
@@ -78,6 +77,7 @@ set(TAK_RENDER_SOURCES
     render/bink_player.c
     sound/clip_audio.c
     render/font.c
+    render/cursor.c
     render/ui.c
     render/main_menu.c
     render/terrain.c

@@ -33,9 +33,6 @@
 #include "tak_modset.h"
 #include "tak_mod_fetch.h"
 #include "tak_data_fingerprint.h"
-#ifdef TAK_WEBGPU_GAME
-#include "host.h"
-#endif
 #include "tak_platform.h"
 #include "tak_paths.h"
 #include "tak_settings.h"
@@ -451,16 +448,7 @@ static void save_screenshot(TAK_Platform *plat, const char *path) {
     SDL_Surface *shot = SDL_CreateRGBSurfaceWithFormat(0, plat->window_w,
         plat->window_h, 32, SDL_PIXELFORMAT_RGBA32);
     if (!shot) return;
-    /* The HUD canvas goes on at present time, so lay it on first. */
-#ifdef TAK_WEBGPU_GAME
-    if (!WgHost_HasCanvas() && plat->canvas_tex)
-        SDL_RenderCopy(plat->renderer, plat->canvas_tex, NULL, NULL);
-    if (WgHost_Capture(shot) == 0) {
-#else
-    if (plat->canvas_tex) SDL_RenderCopy(plat->renderer, plat->canvas_tex, NULL, NULL);
-    if (SDL_RenderReadPixels(plat->renderer, NULL, SDL_PIXELFORMAT_RGBA32,
-                             shot->pixels, shot->pitch) == 0) {
-#endif
+    if (TAK_Platform_ReadFrame(plat, shot) == 0) {
         if (SDL_SaveBMP(shot, path) == 0)
             fprintf(stderr, "Screenshot: %s\n", path);
         else
@@ -819,27 +807,7 @@ static void app_frame(AppState *app) {
     static const char *shown;
     if (name != shown) {
         char title[128];
-#ifdef TAK_WEBGPU_GAME
-        const char *backend = "WebGPU";
-#elif defined(__EMSCRIPTEN__)
-        const char *backend = EM_ASM_INT({
-            return !!Module['canvas'].getContext('webgl2');
-        }) ? "WebGL 2" : "WebGL";
-#else
-        SDL_RendererInfo info;
-        const char *backend = "SDL";
-        if (SDL_GetRendererInfo(app->platform.renderer, &info) == 0 && info.name)
-            backend = !strcmp(info.name, "opengl") ? "OpenGL" : info.name;
-#endif
-        const char *fallback = "";
-#if defined(__EMSCRIPTEN__) && !defined(TAK_WEBGPU_GAME)
-        if (EM_ASM_INT({ return new URLSearchParams(location.search).has('gpuFallback'); }))
-            fallback = " fallback";
-#elif !defined(TAK_WEBGPU_GAME)
-        if (getenv("TAK_GL_FALLBACK")) fallback = " fallback";
-#endif
-        snprintf(title, sizeof(title), "OpenKingdoms | %s%s | %s", backend, fallback, name);
-        if (!shown) fprintf(stderr, "Active renderer: %s%s\n", backend, fallback);
+        snprintf(title, sizeof(title), "OpenKingdoms | %s", name);
         SDL_SetWindowTitle(app->platform.window, title);
         shown = name;
 #ifdef __EMSCRIPTEN__
@@ -853,13 +821,7 @@ static void app_frame(AppState *app) {
     }
 
     if (PerfProbe_Active()) PerfProbe_EndFrame(perf_now_ms() - frame_t0);
-    if (PerfProbe_Finished()) {
-        if (g_perf_scenario && g_start_view3d && !PerfProbe_Only3D()) {
-            fprintf(stderr, "perf-probe: requested 3D, missing or mixed 3D frames\n");
-            g_exit_code = 3;
-        }
-        app->quit_requested = 1;
-    }
+    if (PerfProbe_Finished()) app->quit_requested = 1;
 }
 
 #ifdef __EMSCRIPTEN__
@@ -1106,9 +1068,8 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "Failed to initialize platform\n");
         VFS_Shutdown();
         tak_mem_shutdown();
-        /* Paired native launcher may retry only this failure on OpenGL. */
-        if (platform_status == TAK_GPU_UNAVAILABLE) return 78;
-        return 1;
+        /* scripts/play_renderer.py retries the OpenGL build on this code only. */
+        return platform_status == TAK_GPU_UNAVAILABLE ? 78 : 1;
     }
 
     Timer_Init(&g_app.timer);

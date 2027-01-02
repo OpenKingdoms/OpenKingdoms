@@ -1,10 +1,10 @@
-#ifdef TAK_WEBGPU_GAME
-#include "host.h"
-#endif
 #include "tak_gpu.h"
 #include "tak_platform.h"
 #include "tak_memory.h"
 #include "SDL.h"
+#ifdef TAK_WEBGPU_GAME
+#include "host.h"   /* the WebGPU 3D renderer keeps copies of the unit atlases */
+#endif
 
 
 struct GPU_Texture {
@@ -38,6 +38,14 @@ GPU_Texture *GPU_UploadRGBA(TAK_Platform *plat, const uint32_t *pixels, int w, i
     return gpu_tex_handle;
 }
 
+GPU_Texture *GPU_UploadRGBA3D(TAK_Platform *plat, const uint32_t *pixels, int w, int h) {
+    GPU_Texture *t = GPU_UploadRGBA(plat, pixels, w, h);
+#ifdef TAK_WEBGPU_GAME
+    if (t) WgHost_Register(t->tex, pixels, w, h);
+#endif
+    return t;
+}
+
 void GPU_FreeTexture(TAK_Platform *plat, GPU_Texture *tex) {
     if (!tex || !tex->tex) return;
     if (!plat) return;
@@ -50,6 +58,9 @@ void GPU_FreeTexture(TAK_Platform *plat, GPU_Texture *tex) {
 }
 
 void GPU_AbandonTexture(GPU_Texture *tex) {
+#ifdef TAK_WEBGPU_GAME
+    if (tex) WgHost_Forget(tex->tex);
+#endif
     if (tex) tak_free(tex);
 }
 

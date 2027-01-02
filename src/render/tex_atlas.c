@@ -17,9 +17,6 @@
  * log2 ≈ 12 comparisons per query. Fine without a hashtable.
  */
 
-#ifdef TAK_WEBGPU_GAME
-#include "host.h"
-#endif
 #include "tak_tex_atlas.h"
 #include "tak_hpi.h"
 #include "tak_gaf.h"
@@ -195,7 +192,6 @@ typedef struct AtlasGroup {
     struct Placement *places;           /* placement per decoded entry */
     uint8_t     *team;                  /* per placement: team coloured */
     int          n_places;
-    uint16_t    *team_idx[TAK_PLAYER_COLOR_COUNT]; /* only the player rectangles */
     GPU_Texture *atlas_tex_per_color[TAK_PLAYER_COLOR_COUNT];
     GL3D_Texture *index_per_color[TAK_PLAYER_COLOR_COUNT];
 } AtlasGroup;
@@ -454,10 +450,7 @@ static GPU_Texture *upload_bands(TAK_Platform *plat, const AtlasGroup *g,
         for (size_t k = 0; k < band_px; k++)
             dst[k] = idx[k] == PALETTE_TEXEL_CLEAR ? 0u : row[idx[k]];
     }
-    GPU_Texture *t = GPU_UploadRGBA(plat, rgba, ATLAS_W, g->atlas_h);
-#ifdef TAK_WEBGPU_GAME
-    if (t) WgHost_Register(GPU_TextureSDL(t), rgba, ATLAS_W, g->atlas_h);
-#endif
+    GPU_Texture *t = GPU_UploadRGBA3D(plat, rgba, ATLAS_W, g->atlas_h);
     tak_free(rgba);
     if (!t) return NULL;
     g_uploaded_mb += 4.0 * ATLAS_W * g->atlas_h / 1048576.0;
@@ -895,53 +888,6 @@ static uint16_t *color_variant_idx(const AtlasGroup *g, int color_idx) {
     return variant;
 }
 
-/* Keep the actual variant handed to upload_bands, including any fallback
- * frames. Only player-coloured entries differ from base_idx. If the cache
- * fills, keep that atlas as a separate batch. No second GAF decode. */
-#define TEAM_INDEX_LIMIT (1024 * 1024)  /* 2 MiB of uint16_t across colours */
-static size_t g_team_indices;
-
-static void cache_team_indices(AtlasGroup *g, int color, const uint16_t *idx) {
-    size_t count = 0;
-    for (int i = 0; i < g->n_places; i++)
-        if (g->team[i]) count += (size_t)g->places[i].w * g->places[i].h;
-    if (!count || count > TEAM_INDEX_LIMIT - g_team_indices) return;
-    uint16_t *out = tak_malloc(count * sizeof(*out));
-    if (!out) return;
-    g->team_idx[color] = out;
-    g_team_indices += count;
-    for (int i = 0; i < g->n_places; i++) {
-        if (!g->team[i]) continue;
-        const Placement *r = &g->places[i];
-        for (int y = 0; y < r->h; y++) {
-            memcpy(out, idx + (r->y + y) * ATLAS_W + r->x, r->w * sizeof(*out));
-            out += r->w;
-        }
-    }
-}
-
-/* The rectangle must start at a known entry. Never infer a player colour
- * from the base picture when placement or dimensions disagree. */
-static const uint16_t *patch_indices(const AtlasGroup *g, int color,
-                                     int x, int y, int w, int h, int *stride) {
-    *stride = ATLAS_W;
-    const uint16_t *base = g->base_idx + y * ATLAS_W + x;
-    if (!g->has_team_color) return base;
-    const uint16_t *team = g->team_idx[color];
-    if (!team) return NULL;
-    for (int i = 0; i < g->n_places; i++) {
-        const Placement *r = &g->places[i];
-        if (r->x == x && r->y == y) {
-            if (w > r->w || h > r->h) return NULL;
-            if (!g->team[i]) return base;
-            *stride = r->w;
-            return team;
-        }
-        if (g->team[i]) team += (size_t)r->w * r->h;
-    }
-    return NULL;
-}
-
 static GPU_Texture *build_color_variant(TAK_Platform *plat, AtlasGroup *g,
                                          int color_idx)
 {
@@ -976,7 +922,6 @@ static GPU_Texture *build_color_variant(TAK_Platform *plat, AtlasGroup *g,
     if (!variant) return NULL;
     GPU_Texture *t = upload_bands(plat, g, variant);
     if (t && g_gpu_shade) g->index_per_color[color_idx] = upload_index(g, variant);
-    if (t) cache_team_indices(g, color_idx, variant);
     tak_free(variant);
     if (!t) return NULL;
     g->atlas_tex_per_color[color_idx] = t;
@@ -1041,138 +986,6 @@ GPU_Texture *TexAtlas_GetByName(const char *texture_name, int color_idx,
     return grp->atlas_tex_per_color[color_idx];
 }
 
-/* A 3DO has one batch per source atlas. Copy only the static pictures
- * used by this model and colour into one sheet. Animated batches stay
- * on their original atlases. The classic mesh and UVs are unchanged. */
-#define MODEL_PICTURES 256
-
-SDL_Texture *TexAtlas_PackModel(const UnitMesh *mesh, int color, int limit,
-                                float *uv, uint8_t *packed, int *pixels) {
-    if (color < 0 || color >= TAK_PLAYER_COLOR_COUNT) return NULL;
-    int n = mesh->batch_count;
-    if (!g_plat || !g_plat->renderer || n < 2 || n > UNIT_MESH_MAX_BATCHES ||
-        !mesh->faces || !mesh->face_count || limit <= 0) return NULL;
-    const AtlasGroup *groups[UNIT_MESH_MAX_BATCHES] = {0};
-    for (int b = 0; b < n; b++) {
-        const GPU_Texture *tex = mesh->batches[b].atlas_tex;
-        if (!tex) {
-            packed[b] = 1; /* palette colours sample white */
-            continue;
-        }
-        for (int i = 0; i < g_group_count; i++) {
-            const AtlasGroup *g = &g_groups[i];
-            if (g->atlas_tex_per_color[color] == tex) {
-                if (g->has_team_color && !g->team_idx[color]) break;
-                groups[b] = g;
-                packed[b] = 1;
-                break;
-            }
-        }
-    }
-    for (int i = 0; i < mesh->face_count; i++) {
-        const UnitMeshFace *f = &mesh->faces[i];
-        if (f->batch >= n) return NULL;
-        if (f->anim) packed[f->batch] = 0;
-    }
-    int joins = 0;
-    for (int b = 1; b < n; b++) joins += packed[b - 1] && packed[b];
-    if (!joins) return NULL;
-
-    /* bake_emit starts a face at the top left texel centre and visits
-     * the opposite corner third, even for a triangle. */
-    typedef struct Patch {
-        const AtlasGroup *group;
-        int x, y, w, h;
-    } Patch;
-    Patch patches[MODEL_PICTURES];
-    ShelfRect rects[MODEL_PICTURES];
-    Placement places[MODEL_PICTURES];
-    int count = 0, width = 64, area = 0;
-    for (int i = 0; i < mesh->face_count; i++) {
-        const UnitMeshFace *f = &mesh->faces[i];
-        if (!packed[f->batch]) continue;
-        const AtlasGroup *g = groups[f->batch];
-        if (f->vert_count < 3 || f->first_vert + f->vert_count > mesh->vert_count) return NULL;
-        const float *a = mesh->uvs + 2 * f->first_vert;
-        int x = g ? (int)(a[0] * ATLAS_W) : 0;
-        int y = g ? (int)(a[1] * g->atlas_h) : 0;
-        int w = g ? (int)(a[4] * ATLAS_W) - x + 1 : 1;
-        int h = g ? (int)(a[5] * g->atlas_h) - y + 1 : 1;
-        if (w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > ATLAS_W ||
-            (g && y + h > g->band_h)) return NULL;
-        int k = 0;
-        for (; k < count; k++) {
-            const Patch *p = &patches[k];
-            if (p->group == g && p->x == x && p->y == y && p->w == w && p->h == h) break;
-        }
-        if (k == count) {
-            if (count == MODEL_PICTURES) return NULL;
-            patches[k] = (Patch){g, x, y, w, h};
-            rects[k] = (ShelfRect){w, h, k};
-            area += w * h;
-            while (width < w || width * width < area) width *= 2;
-            count++;
-        }
-        /* The first UV slot holds the patch index until placement. */
-        uv[2 * f->first_vert] = (float)k;
-    }
-    int height = 0;
-    if (!count || width > 512 || shelf_pack(rects, places, count, width, 512, &height) ||
-        width * height > limit) return NULL;
-    uint32_t *rgba = tak_malloc(sizeof(*rgba) * (size_t)width * height);
-    if (!rgba) return NULL;
-    memset(rgba, 0, sizeof(*rgba) * (size_t)width * height);
-    for (int i = 0; i < count; i++) {
-        const Patch *p = &patches[i];
-        const AtlasGroup *g = p->group;
-        uint32_t *dst = rgba + places[i].y * width + places[i].x;
-        if (!g) {
-            *dst = 0xffffffffu;
-            continue;
-        }
-        int stride;
-        const uint16_t *idx = patch_indices(g, color, p->x, p->y, p->w, p->h, &stride);
-        if (!idx) {
-            tak_free(rgba);
-            return NULL;
-        }
-        const uint32_t *row = g->pal->ramp + band_row(0) * 256;
-        for (int y = 0; y < p->h; y++) {
-            const uint16_t *src = idx + y * stride;
-            for (int x = 0; x < p->w; x++)
-                dst[y * width + x] = src[x] == PALETTE_TEXEL_CLEAR ? 0u : row[src[x]];
-        }
-    }
-    /* Match upload_bands, including SDL's choice of native format. */
-    SDL_Texture *tex = SDL_CreateTexture(g_plat->renderer, SDL_PIXELFORMAT_RGBA32,
-                                         SDL_TEXTUREACCESS_STATIC, width, height);
-    if (tex && (SDL_UpdateTexture(tex, NULL, rgba, width * 4) < 0 ||
-                SDL_SetTextureScaleMode(tex, SDL_ScaleModeNearest) < 0 ||
-                SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND) < 0)) {
-        SDL_DestroyTexture(tex);
-        tex = NULL;
-    }
-#ifdef TAK_WEBGPU_GAME
-    if (tex) WgHost_Register(tex, rgba, width, height);
-#endif
-    tak_free(rgba);
-    if (!tex) return NULL;
-    *pixels = width * height;
-    for (int i = 0; i < mesh->face_count; i++) {
-        const UnitMeshFace *f = &mesh->faces[i];
-        if (!packed[f->batch]) continue;
-        int k = (int)uv[2 * f->first_vert];
-        const Patch *p = &patches[k];
-        for (int j = f->first_vert; j < f->first_vert + f->vert_count; j++) {
-            float u = p->group ? mesh->uvs[2 * j] * ATLAS_W - p->x : 0.5f;
-            float v = p->group ? mesh->uvs[2 * j + 1] * p->group->atlas_h - p->y : 0.5f;
-            uv[2 * j] = (places[k].x + u) / width;
-            uv[2 * j + 1] = (places[k].y + v) / height;
-        }
-    }
-    return tex;
-}
-
 void TexAtlas_Shutdown(TAK_Platform *plat) {
     /* Free all GPU textures (each variant gets one). g_atlases is the
      * authoritative list — atlas_tex_per_color in groups may have
@@ -1191,7 +1004,6 @@ void TexAtlas_Shutdown(TAK_Platform *plat) {
     if (g_groups) {
         for (int i = 0; i < g_group_count; i++) {
             for (int c = 0; c < TAK_PLAYER_COLOR_COUNT; c++) {
-                if (g_groups[i].team_idx[c]) tak_free(g_groups[i].team_idx[c]);
                 GL3D_Texture *ix = g_groups[i].index_per_color[c];
                 if (!ix) continue;
                 for (int d = c; d < TAK_PLAYER_COLOR_COUNT; d++)
@@ -1206,7 +1018,6 @@ void TexAtlas_Shutdown(TAK_Platform *plat) {
         g_groups = NULL;
     }
     g_group_count = 0;
-    g_team_indices = 0;
     g_group_cap = 0;
 
     if (g_entries) {
