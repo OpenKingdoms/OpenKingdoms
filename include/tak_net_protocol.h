@@ -248,9 +248,9 @@
  * 108: the map.whole_area enhancement opens the map's border. 109: a
  * mission is won when the second seat's count reaches nought, and lost
  * when the player has no finished unit left to select, walls not counted.
- * 120: an earthquake's landing harms nothing and it goes off every
+ * 122: an earthquake's landing harms nothing and it goes off every
  * shakeduration after. */
-#define TAK_ENGINE_BUILD_ID           120
+#define TAK_ENGINE_BUILD_ID           122
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
