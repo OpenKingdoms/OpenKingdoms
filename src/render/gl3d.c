@@ -16,7 +16,7 @@
 #include <string.h>
 
 #ifdef __EMSCRIPTEN__
-#include <GLES2/gl2.h>
+#include <GLES3/gl3.h>
 #define GLF(name) gl##name
 #else
 #include <SDL_opengl.h>
@@ -123,7 +123,7 @@ struct GL3D_Mesh    { GLuint vbo, ibo; GL3D_Layout layout; int vert_count, index
 typedef struct Program {
     GLuint id;
     GLint  u_vp, u_model, u_eye, u_light, u_tex, u_fog, u_mapsize;
-    GLint  u_nodes, u_texscale, u_textured, u_alpha, u_alphacut, u_nsign;
+    GLint  u_nodes, u_texscale, u_textured, u_alpha, u_alphacut;
     GLint  u_usefog, u_nodebase;
     GLint  u_tint, u_tintmix;
     /* The PBR program alone. */
@@ -202,16 +202,6 @@ void GL3D_SetAntialias(int on) { (void)on; }
 int  GL3D_WindowSamplesOff(void) { return 0; }
 #endif
 
-int GL3D_LayoutFloats(GL3D_Layout layout) {
-    switch (layout) {
-    case GL3D_LAYOUT_TERRAIN: return 8;
-    case GL3D_LAYOUT_MODEL:   return 13;
-    case GL3D_LAYOUT_MODEL_PBR: return 17;
-    case GL3D_LAYOUT_SPRITE:  return 9;
-    default: return 0;
-    }
-}
-
 int GL3D_Available(void) { return g.ready; }
 SDL_Renderer *GL3D_Renderer(void) { return g.ready ? g.renderer : NULL; }
 int GL3D_MaxNodesPerDraw(void) { return g.max_nodes; }
@@ -257,9 +247,9 @@ static const char *k_model_vs_fmt =
     "attribute vec3 a_pos; attribute vec3 a_nrm; attribute vec2 a_uv;\n"
     "attribute vec4 a_col; attribute float a_node;\n"
     "uniform mat4 u_vp; uniform mat4 u_model; uniform vec4 u_nodes[%d];\n"
-    "uniform vec2 u_texscale; uniform vec3 u_light; uniform vec3 u_eye; uniform float u_nsign;\n"
+    "uniform vec2 u_texscale; uniform vec3 u_light; uniform vec3 u_eye;\n"
     "uniform float u_nodebase;\n"
-    "varying vec2 v_uv; varying vec4 v_col; varying float v_light; varying float v_dist;\n"
+    "varying vec2 v_uv; varying vec4 v_col; varying vec3 v_face; varying vec3 v_world; varying float v_dist;\n"
     "void main() {\n"
     "  int n = (int(a_node) - int(u_nodebase)) * 3;\n"
 #ifdef __EMSCRIPTEN__
@@ -275,25 +265,43 @@ static const char *k_model_vs_fmt =
     "  vec3 p = vec3(dot(r0.xyz, a_pos) + r0.w, dot(r1.xyz, a_pos) + r1.w, dot(r2.xyz, a_pos) + r2.w);\n"
     "  vec3 nn = vec3(dot(r0.xyz, a_nrm), dot(r1.xyz, a_nrm), dot(r2.xyz, a_nrm));\n"
     "  vec4 wp = u_model * vec4(p, 1.0);\n"
-    "  vec3 wn = normalize(mat3(u_model) * nn) * u_nsign;\n"
+    "  vec3 wn = normalize(mat3(u_model) * nn);\n"
     "  gl_Position = u_vp * wp;\n"
     "  v_uv = a_uv * u_texscale;\n"
     "  v_col = a_col;\n"
-    "  v_light = 0.5 + 0.5 * max(dot(wn, u_light), 0.0);\n"
+    "  v_face = wn; v_world = wp.xyz;\n"
     "  v_dist = length(wp.xyz - u_eye);\n"
     "}\n";
 
+/* Face the generated 3DO normal toward the visible triangle, including
+ * reversed fans: by screen derivatives on desktop GL and WebGL 1, by the
+ * eye direction where ES 1.00 has none (WebGL 2 runs these as ES 1.00). */
 static const char *k_model_fs =
-    GLSL_VERSION GLSL_PRECISION
+    GLSL_VERSION
+#ifdef __EMSCRIPTEN__
+    "#ifdef GL_OES_standard_derivatives\n"
+    "#extension GL_OES_standard_derivatives : enable\n"
+    "#endif\n"
+#endif
+    GLSL_PRECISION
+    "uniform vec3 u_light; uniform vec3 u_eye;\n"
     "uniform sampler2D u_tex; uniform float u_textured; uniform float u_alpha;\n"
     "uniform vec3 u_tint; uniform float u_tintmix;\n"
-    "varying vec2 v_uv; varying vec4 v_col; varying float v_light; varying float v_dist;\n"
+    "varying vec2 v_uv; varying vec4 v_col; varying vec3 v_face; varying vec3 v_world; varying float v_dist;\n"
     "void main() {\n"
     "  vec4 t = u_textured > 0.5 ? texture2D(u_tex, v_uv) : vec4(1.0);\n"
     "  vec4 c = t * v_col;\n"
+    "  vec3 n = normalize(v_face);\n"
+    "#if defined(GL_ES) && !defined(GL_OES_standard_derivatives)\n"
+    "  vec3 face = u_eye - v_world;\n"
+    "#else\n"
+    "  vec3 face = cross(dFdx(v_world), dFdy(v_world));\n"
+    "#endif\n"
+    "  if (dot(n, face) < 0.0) n = -n;\n"
+    "  float light = 0.5 + 0.5 * max(dot(n, u_light), 0.0);\n"
     "  if (c.a < 0.2) discard;\n"
     "  float haze = clamp((v_dist - 2500.0) / 9000.0, 0.0, 0.55);\n"
-    "  vec3 lit = mix(c.rgb * v_light, u_tint, u_tintmix);\n"
+    "  vec3 lit = mix(c.rgb * light, u_tint, u_tintmix);\n"
     "  vec3 rgb = mix(lit, vec3(0.62, 0.70, 0.80), haze);\n"
     "  gl_FragColor = vec4(rgb, c.a * u_alpha);\n"
     "}\n";
@@ -306,7 +314,7 @@ static const char *k_model_pbr_vs_fmt =
     "attribute vec3 a_pos; attribute vec3 a_nrm; attribute vec2 a_uv;\n"
     "attribute vec4 a_col; attribute float a_node; attribute vec4 a_tan;\n"
     "uniform mat4 u_vp; uniform mat4 u_model; uniform vec4 u_nodes[%d];\n"
-    "uniform vec2 u_texscale; uniform float u_nsign; uniform float u_nodebase;\n"
+    "uniform vec2 u_texscale; uniform float u_nodebase;\n"
     "varying vec2 v_uv; varying vec4 v_col; varying vec3 v_nrm; varying vec3 v_tan;\n"
     "varying vec3 v_bit; varying vec3 v_wpos;\n"
     "void main() {\n"
@@ -323,7 +331,8 @@ static const char *k_model_pbr_vs_fmt =
     "  vec3 nn = vec3(dot(r0.xyz, a_nrm), dot(r1.xyz, a_nrm), dot(r2.xyz, a_nrm));\n"
     "  vec3 tt = vec3(dot(r0.xyz, a_tan.xyz), dot(r1.xyz, a_tan.xyz), dot(r2.xyz, a_tan.xyz));\n"
     "  vec4 wp = u_model * vec4(p, 1.0);\n"
-    "  vec3 wn = normalize(mat3(u_model) * nn) * u_nsign;\n"
+    /* Gltf_ToUnitMesh already converted the normal to the model basis. */
+    "  vec3 wn = normalize(mat3(u_model) * nn);\n"
     "  vec3 wt = mat3(u_model) * tt;\n"
     "  float tl = length(wt);\n"
     "  wt = tl > 0.0 ? wt / tl : vec3(0.0);\n"
@@ -478,7 +487,6 @@ static int build_program(Program *p, const char *vs_src, const char *fs_src) {
     p->u_textured = GLF(GetUniformLocation)(p->id, "u_textured");
     p->u_alpha    = GLF(GetUniformLocation)(p->id, "u_alpha");
     p->u_alphacut = GLF(GetUniformLocation)(p->id, "u_alphacut");
-    p->u_nsign    = GLF(GetUniformLocation)(p->id, "u_nsign");
     p->u_usefog   = GLF(GetUniformLocation)(p->id, "u_usefog");
     p->u_nodebase = GLF(GetUniformLocation)(p->id, "u_nodebase");
     p->u_tint     = GLF(GetUniformLocation)(p->id, "u_tint");
@@ -722,7 +730,12 @@ static void attach_depth(int w, int h) {
     if (!g.depth_rb) {
         glGenRenderbuffers(1, &g.depth_rb);
         glBindRenderbuffer(GL_RENDERBUFFER, g.depth_rb);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+        /* At battle zoom 16-bit depth can merge dry terrain with the
+         * water plane. WebGL 2 guarantees a 24-bit depth attachment. */
+        const char *version = (const char *)glGetString(GL_VERSION);
+        const int depth24 = version && strncmp(version, "OpenGL ES 3", 11) == 0;
+        glRenderbufferStorage(GL_RENDERBUFFER,
+                              depth24 ? GL_DEPTH_COMPONENT24 : GL_DEPTH_COMPONENT16, w, h);
         glBindRenderbuffer(GL_RENDERBUFFER, 0);
         g.depth_w = w;
         g.depth_h = h;
@@ -1066,9 +1079,6 @@ void GL3D_DrawModel(const GL3D_Mesh *mesh, const float model[16],
     GLF(UniformMatrix4fv)(p->u_model, 1, GL_FALSE, model);
     GLF(Uniform1f)(p->u_alpha, alpha);
     if (g.no_color_write) GLF(ColorMask)(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-    /* The model to map mapping mirrors one axis, which turns a normal
-     * the other way round. */
-    GLF(Uniform1f)(p->u_nsign, -1.0f);
     if (alpha < 1.0f) {
         GLF(Enable)(GL_BLEND);
         GLF(BlendFunc)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -1160,6 +1170,9 @@ void GL3D_DrawModel(const GL3D_Mesh *mesh, const float model[16],
 }
 
 void GL3D_SetDepthWrite(int on) { g.no_depth_write = on ? 0 : 1; }
+/* GL draws each model as it comes. */
+void GL3D_BeginModelPass(void) {}
+void GL3D_EndModelPass(void) {}
 void GL3D_SetColorWrite(int on) { g.no_color_write = on ? 0 : 1; }
 
 void GL3D_DrawSprites(const float *verts, int vert_count,

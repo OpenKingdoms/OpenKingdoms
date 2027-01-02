@@ -12,6 +12,9 @@ typedef struct GPU_Texture GPU_Texture;
 // Given an RGBA pixel buffer - send it to the GPU
 // Caller must free this texture via GPU_FreeTexture
 GPU_Texture *GPU_UploadRGBA(TAK_Platform *plat, const uint32_t *pixels, int w, int h);
+/* The same, for a unit atlas the 3D view also samples. A 3D renderer with a
+ * device of its own (the WebGPU build) keeps its copy, freed with this one. */
+GPU_Texture *GPU_UploadRGBA3D(TAK_Platform *plat, const uint32_t *pixels, int w, int h);
 
 void GPU_FreeTexture(TAK_Platform *plat, GPU_Texture *tex);
 /* Drop the handle of a texture whose renderer is already gone, and

@@ -1769,8 +1769,8 @@ static int v3_built_for(const GameWorld *world) {
 
 static void v3_render(const GameWorld *world, TAK_Platform *plat,
                       const SDL_Rect *viewport) {
-    if (!v.ready || !world || !world->loaded || !plat) return;
     memset(&s_counts, 0, sizeof(s_counts));
+    if (!v.ready || !world || !world->loaded || !plat) return;
     double t0 = (double)SDL_GetPerformanceCounter();
     if (!v3_built_for(world)) {
         free_terrain();
@@ -1813,7 +1813,9 @@ static void v3_render(const GameWorld *world, TAK_Platform *plat,
     draw_features(world, planes);
     draw_selection_rings(world);
     draw_cloak_rings(world);
+    GL3D_BeginModelPass();
     draw_units(world, planes, 0);
+    GL3D_EndModelPass();
     draw_build_ghost(world);
     draw_effects(world, planes);
     draw_wakes(world, planes);

@@ -450,7 +450,7 @@ static GPU_Texture *upload_bands(TAK_Platform *plat, const AtlasGroup *g,
         for (size_t k = 0; k < band_px; k++)
             dst[k] = idx[k] == PALETTE_TEXEL_CLEAR ? 0u : row[idx[k]];
     }
-    GPU_Texture *t = GPU_UploadRGBA(plat, rgba, ATLAS_W, g->atlas_h);
+    GPU_Texture *t = GPU_UploadRGBA3D(plat, rgba, ATLAS_W, g->atlas_h);
     tak_free(rgba);
     if (!t) return NULL;
     g_uploaded_mb += 4.0 * ATLAS_W * g->atlas_h / 1048576.0;

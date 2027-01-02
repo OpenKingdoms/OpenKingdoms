@@ -34,7 +34,16 @@ typedef enum GL3D_Layout {
     GL3D_LAYOUT_MODEL_PBR = 3
 } GL3D_Layout;
 
-int GL3D_LayoutFloats(GL3D_Layout layout);
+/* Shared by every 3D backend, so vertex data means the same to each. */
+static inline int GL3D_LayoutFloats(GL3D_Layout layout) {
+    switch (layout) {
+    case GL3D_LAYOUT_TERRAIN:   return 8;
+    case GL3D_LAYOUT_MODEL:     return 13;
+    case GL3D_LAYOUT_MODEL_PBR: return 17;
+    case GL3D_LAYOUT_SPRITE:    return 9;
+    default:                    return 0;
+    }
+}
 
 /* One draw range of a model: a texture (an SDL texture the atlas
  * already uploaded, or one of ours, or neither for flat colour) and
@@ -114,6 +123,11 @@ void GL3D_SetDepthWrite(int on);
 /* Off: models write depth only, so a later translucent pass over the
  * same model blends only its front surface. */
 void GL3D_SetColorWrite(int on);
+
+/* Brackets the 3D view's opaque unit pass, in which a backend may group
+ * draws of the same model. Draw order and the picture stay the same. */
+void GL3D_BeginModelPass(void);
+void GL3D_EndModelPass(void);
 
 void GL3D_DrawModel(const GL3D_Mesh *mesh, const float model[16],
                     const float *node_xforms, const uint8_t *node_hidden,
