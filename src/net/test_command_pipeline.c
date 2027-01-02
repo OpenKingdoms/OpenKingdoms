@@ -4621,8 +4621,8 @@ TEST(caster_reserve_recharges_and_gates_shots) {
 }
 
 /* The setup screen, the room, the end screen and the unit art all use
- * the ten authored colours in frame order. The minimap has to agree. */
-TEST(minimap_draws_a_dot_per_visible_unit_in_its_setup_colour) {
+ * the ten authored colours in frame order. */
+TEST(team_colours_are_the_setup_colours_in_frame_order) {
     for (int i = 0; i < TAK_PLAYER_COLOR_COUNT; i++) {
         const TakPlayerColor *c = BattleConfig_PlayerColor(i);
         uint32_t want = (uint32_t)c->r | ((uint32_t)c->g << 8) |
@@ -5177,7 +5177,7 @@ int main(int argc, char **argv) {
     RUN(drag_in_load_mode_without_a_single_transport_box_selects);
     RUN(an_ai_player_orders_a_raise_for_itself);
     RUN(caster_reserve_recharges_and_gates_shots);
-    RUN(minimap_draws_a_dot_per_visible_unit_in_its_setup_colour);
+    RUN(team_colours_are_the_setup_colours_in_frame_order);
     RUN(sound_chatty_script_category_needs_selection);
     RUN(skirmish_expendable_player_stands_until_the_last_unit);
     RUN(the_battle_record_keeps_what_an_end_screen_tells);

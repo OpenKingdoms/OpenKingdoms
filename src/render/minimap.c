@@ -52,8 +52,8 @@ static int g_mm_large;
 void Minimap_SetLarge(int on) { g_mm_large = on ? 1 : 0; }
 int  Minimap_IsLarge(void) { return g_mm_large; }
 
-/* The large radar's blips from anims/blips.gaf, five shapes by the kind
- * of unit, each with a frame per player colour (legacy:207767-207826,
+/* The radar blips from anims/blips.gaf, five shapes by the kind of unit,
+ * each with a frame per player colour (legacy:207767-207826,
  * legacy:208481-208500). */
 #define MM_BLIP_KINDS   5
 #define MM_BLIP_COLOURS 10
@@ -84,9 +84,12 @@ static void blips_load(TAK_Platform *plat) {
     /* The blips' colours are the fx palette's, where frame c's fill is
      * player colour c. */
     Palette pal;
-    if (Palette_LoadPCX(&pal, "data/palettes/fx.pcx") != 0) return;
     GAFFile *gaf = NULL;
-    if (GAF_Open(&gaf, "data/anims/blips.gaf") != 0 || !gaf) return;
+    if (Palette_LoadPCX(&pal, "data/palettes/fx.pcx") != 0 ||
+        GAF_Open(&gaf, "data/anims/blips.gaf") != 0 || !gaf) {
+        fprintf(stderr, "Minimap: no radar blips, units show no mark\n");
+        return;
+    }
     uint32_t table[256];
     SDL_PixelFormat *fmt = SDL_AllocFormat(SDL_PIXELFORMAT_RGBA32);
     if (!fmt) { GAF_Close(gaf); return; }
@@ -117,7 +120,8 @@ static void blips_load(TAK_Platform *plat) {
 }
 
 /* The blip a unit takes on the large radar: a building that builds, a
- * building, a flyer, a floater, anything else (legacy:208481-208500). */
+ * building, a flyer, a floater, anything else (legacy:208481-208500). The
+ * corner radar gives every unit the first (legacy:208480). */
 static int blip_kind(const UnitDef *d) {
     if (!d) return 0;
     if (!(d->max_velocity > 0.0f))
@@ -180,11 +184,8 @@ static int minimap_slot_rect(TAK_Platform *plat, SDL_Rect *out) {
     return HUD_GetMinimapRect(plat, out);
 }
 
-/* Unit blip size. The original loads five blip shapes from the blips
- * anim file and picks between them by unit kind, but only once the
- * expanded map view is up (legacy:208481). The corner radar always
- * takes the first shape (legacy:208480), a 4x4 frame whose hotspot
- * sits one pixel in from its top-left corner. */
+/* Where a blip lands with the HUD at scale 1, for the debug rect. The
+ * corner radar's shape is a 4x4 frame with its hotspot one pixel in. */
 #define MINIMAP_DOT_PX      4
 #define MINIMAP_DOT_ORIGIN  1
 
@@ -276,9 +277,12 @@ static int minimap_shows_unit(const GameWorld *world, const Unit *u) {
     return Units_IsVisibleToLocalPlayer(u) || Units_RadarShowsToLocalPlayer(u);
 }
 
-/* The large radar's blips, at the art's own size on the canvas. */
+/* Each unit's blip at the art's own size on the canvas, with the large
+ * radar's shape by kind or the corner radar's one shape: a round dot in
+ * the owner's colour, ringed black, grey for the Black player
+ * (legacy:208480-208505). */
 static void minimap_draw_unit_blips(TAK_Platform *plat, const GameWorld *world,
-                                    const SDL_Rect *map) {
+                                    const SDL_Rect *map, int by_kind) {
     int count = 0;
     const Unit *units = Units_GetActive(&count);
     if (!units || count <= 0) return;
@@ -294,9 +298,10 @@ static void minimap_draw_unit_blips(TAK_Platform *plat, const GameWorld *world,
     SDL_RenderSetClipRect(plat->renderer, map);
     for (int i = 0; i < count; i++) {
         const Unit *u = &units[i];
+        /* A rider gets no blip of its own (legacy:208474). */
         if (u->alive != UNIT_ALIVE_ACTIVE) continue;
         if (!minimap_shows_unit(world, u)) continue;
-        int k = blip_kind(Units_GetDef(u->def_idx));
+        int k = by_kind ? blip_kind(Units_GetDef(u->def_idx)) : 0;
         int c = u->team_color_idx;
         if (c < 0 || c >= MM_BLIP_COLOURS || !mb.tex[k][c]) continue;
         int mx = minimap_px_x(world, map, u->world_x);
@@ -308,34 +313,6 @@ static void minimap_draw_unit_blips(TAK_Platform *plat, const GameWorld *world,
         GPU_DrawToWindow(plat, mb.tex[k][c], NULL, &dst);
     }
     SDL_RenderSetClipRect(plat->renderer, clipped ? &clip_was : NULL);
-}
-
-static void minimap_draw_unit_dots(TAK_Platform *plat, const GameWorld *world,
-                                   const SDL_Rect *map) {
-    int count = 0;
-    const Unit *units = Units_GetActive(&count);
-    if (!units || count <= 0) return;
-
-    SDL_BlendMode prev;
-    SDL_GetRenderDrawBlendMode(plat->renderer, &prev);
-    SDL_SetRenderDrawBlendMode(plat->renderer, SDL_BLENDMODE_NONE);
-    for (int i = 0; i < count; i++) {
-        const Unit *u = &units[i];
-        /* Riders in a transport get no blip of their own
-         * (legacy:208474), and TRANSPORTED is not ACTIVE here. */
-        if (u->alive != UNIT_ALIVE_ACTIVE) continue;
-        if (!minimap_shows_unit(world, u)) continue;
-        SDL_Rect dot;
-        if (!minimap_dot_rect(world, map, u->world_x, Units_DrawnY(world, u), &dot))
-            continue;
-        uint32_t rgba = Units_GetTeamColorRGBA(u->team_color_idx);
-        SDL_SetRenderDrawColor(plat->renderer,
-                               (uint8_t)(rgba & 0xFFu),
-                               (uint8_t)((rgba >> 8) & 0xFFu),
-                               (uint8_t)((rgba >> 16) & 0xFFu), 255);
-        SDL_RenderFillRect(plat->renderer, &dot);
-    }
-    SDL_SetRenderDrawBlendMode(plat->renderer, prev);
 }
 
 /* ── The picture, without a renderer ──────────────────────────────── */
@@ -551,8 +528,7 @@ void Minimap_Draw(TAK_Platform *plat) {
         }
     }
 
-    if (g_mm_large) minimap_draw_unit_blips(plat, world, &dst);
-    else minimap_draw_unit_dots(plat, world, &dst);
+    minimap_draw_unit_blips(plat, world, &dst, g_mm_large);
 
     /* Camera-viewport indicator, scaled over the play area as the
      * picture is (legacy:207415-207423), clipped to the minimap rect so a
