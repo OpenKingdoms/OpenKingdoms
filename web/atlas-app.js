@@ -824,7 +824,8 @@
           if (!S.live.has(e.pkg)) { missThumb(e.id); return; }
           var names = A.namesOf(e, S.book), pal = A.paletteChoice(e, names);
           ask.push({ uid: e.id, pkg: e.pkg, path: e.path, k: e.k, ei: e.ei, fmt: e.fmt, pal: pal ? pal.spec : null,
-                     flat: A.flatPalette(e), own: e.k === '3do' ? ownTextures(e.pkg) : null });
+                     flat: A.flatPalette(e), own: e.k === '3do' ? ownTextures(e.pkg) : null,
+                     unit: e.k === '3do' && names.units.length ? names.units[0].unit : '' });
         });
         var key = ask.map(function (r) { return r.uid; }).join('\n');
         if (ask.length && key !== thumbAsked.last) { thumbAsked.last = key; worker.postMessage({ op: 'thumbs', list: ask }); }
@@ -1227,12 +1228,22 @@
         return G.fromGlb(bytes, { scale: A.takScale(g && g.json), image: decodeImage });
       });
     }
-    return call('model', { pkg: e.pkg, path: e.path, opts: { shade: V.lit, colour: V.colour, vet: V.vet, flatPalette: A.flatPalette(e), own: ownTextures(e.pkg) } })
+    return call('model', { pkg: e.pkg, path: e.path, opts: { shade: V.lit, colour: V.colour, vet: V.vet, vetAsk: true, unit: scriptUnit(e), flatPalette: A.flatPalette(e), own: ownTextures(e.pkg) } })
       .then(function (d) {
         if (!d) throw new Error('This model would not read.');
         V.d3do = d;
+        V.d3doKey = e.pkg + '|' + e.path;
+        var vr = $('vet-row');
+        if (vr) vr.hidden = !d.vetMatters;
         return G.from3do(d, d.textures, d.flat);
       });
+  }
+
+  /* The unit whose script draws this model: the game names a unit's
+     script by its unitname and its model by its objectname. */
+  function scriptUnit(e) {
+    var u = S.book ? A.namesOf(e, S.book).units : [];
+    return u.length ? u[0].unit : '';
   }
 
   function decodeImage(bytes, mime) { return createImageBitmap(new Blob([bytes], { type: mime })); }
@@ -1604,6 +1615,9 @@
       sel.onchange = function () { V.colour = +sel.value; reloadModelColour(e); };
       col.appendChild(sel);
       wrap.appendChild(col);
+      var vetBox = el('div');
+      vetBox.id = 'vet-row';
+      vetBox.hidden = !(V.d3do && V.d3doKey === e.pkg + '|' + e.path && V.d3do.vetMatters);
       var vet = el('div', 'pal-row');
       vet.appendChild(el('span', 'fine', 'Veteran level'));
       var vsel = el('select');
@@ -1612,8 +1626,9 @@
       vsel.value = V.vet;
       vsel.onchange = function () { V.vet = +vsel.value; reloadModelColour(e); };
       vet.appendChild(vsel);
-      wrap.appendChild(vet);
-      wrap.appendChild(el('div', 'why', 'The pieces the unit’s own script shows at that rank, as in a battle. A model with no script shows every piece.'));
+      vetBox.appendChild(vet);
+      vetBox.appendChild(el('div', 'why', 'The pieces the unit’s own script shows at that level, as in a battle.'));
+      wrap.appendChild(vetBox);
       wrap.appendChild(el('div', 'why', 'Flat faces take the map’s kingdom palette in a battle, so ' + A.flatPalette(e).replace('data/palettes/', '') + ' stands in.'));
       return wrap;
     }
@@ -1661,6 +1676,9 @@
       V.pair = null;
       V.pairLoading = 0;
       msg('');
+      /* A veteran level can change the outline, so the sizes follow. */
+      fillSize();
+      if (V.mine) return placeMine();
       showMode();
     }, function (err) { if (token === V.token) msg(err.message); });
   }

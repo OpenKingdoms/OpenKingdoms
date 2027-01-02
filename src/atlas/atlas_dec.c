@@ -692,11 +692,11 @@ KEEP float *atlas_3do_offsets(void) { return g_bake.off; }
 static int32_t g_vet_level;
 static char g_vet_hidden[257];
 
-/* A script's GET: VETERAN_LEVEL is port 32, as units.c answers it, and
-   every other port reads 0. */
+/* A script's GET, as units.c's build preview answers it: HEALTH is a
+   finished unit's, VETERAN_LEVEL (port 32) the chosen level, the rest 0. */
 static int32_t vet_get(void *user, int port, int n_args, const int32_t *args) {
     (void)user; (void)n_args; (void)args;
-    return port == 32 ? g_vet_level : 0;
+    return port == 4 ? 100 : port == 32 ? g_vet_level : 0;
 }
 
 /* Which pieces of the last atlas_3do the unit's script hides at a veteran
