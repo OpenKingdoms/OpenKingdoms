@@ -54,6 +54,7 @@
 #include "tak_click_map.h"
 #include "tak_fog.h"
 #include "tak_pathing.h"
+#include "tak_patrol_leg.h"
 #include "tak_moveinfo.h"
 #include "tak_palette.h"
 #include "tak_ui.h"
@@ -14495,6 +14496,27 @@ static int unit_flow_group(const Unit *u, int32_t gx, int32_t gy) {
 
 static int32_t unit_dist_px(int32_t ax, int32_t ay, int32_t bx, int32_t by);
 
+/* A patrol's leg to its own point, with no enemy taken up on the way. */
+static int unit_on_patrol_leg(const Unit *u) {
+    return u->cmd_kind == UNIT_CMD_PATROL && u->target < 0 &&
+           u->post_set != UNIT_POST_FIGHT;
+}
+
+/* Where a walker's or ship's leg to its patrol's own point (gx, gy) ends,
+ * a built on point reached at a widened reach (tak_patrol_leg.h). 0 when
+ * the leg is no such one. */
+static int unit_patrol_end(const GameWorld *w, const Unit *u, int32_t gx, int32_t gy,
+                           TAK_PatrolLegEnd *e) {
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (!w || !d || d->can_fly || !unit_on_patrol_leg(u) ||
+        gx != u->cmd_x || gy != u->cmd_y)
+        return 0;
+    int fx, fz;
+    unit_occ_fp(u, &fx, &fz);
+    TAK_PatrolLegEnd_At(w, u->player_id, fx, fz, u->patrol_x, u->patrol_y, gx, gy, e);
+    return 1;
+}
+
 /* How much further from the other a rider or its transport may plan
  * than it stands: two path cells, room to step round what is in front. */
 #define UNIT_MEET_SLACK_PX 64
@@ -14530,6 +14552,23 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
     /* A formation's point is its own: a member parked there now is on
      * its way to its own and does not move the goal. */
     if (u->cmd_kind == UNIT_CMD_MOVE && u->move_group) q.goal_is_unit = 1;
+    /* A patrol leg goes straight while its way is clear, as the original's
+     * search does first (legacy:22629-22716, legacy:23281-23286). A refused
+     * step searches. */
+    if (unit_on_patrol_leg(u) &&
+        !(u->route_flags & (UNIT_ROUTE_BLOCKED | UNIT_ROUTE_BLOCKED_HARD)) &&
+        TAK_PathLineClear(w, u->world_x, u->world_y, gx, gy, &q)) {
+        u->path_pending = 0;
+        u->path_wait = 0;
+        u->path_goal_x = gx;
+        u->path_goal_y = gy;
+        u->path_len = 0;
+        u->path_index = 0;
+        u->path_failed = 0;
+        u->route_check_cd = 0;
+        unit_route_reset_segment(u);
+        return;
+    }
     /* A rider and its transport close by the nearest way and stop where
      * it ends, never by a way round that leads off from the other. A
      * transport that cannot move never walks into the long way's retry,
@@ -15615,6 +15654,16 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     if (g_cmb_prof_on) g_walk_calls += 1.0;
     GameWorld *w = World_Get();
     if (def->can_fly) air_rim_clamp(&gx, &gy);
+    /* A built on patrol point: the leg is over inside its widened reach,
+     * and heads for the clear place the reach was met at. */
+    {
+        TAK_PatrolLegEnd pe;
+        if (unit_patrol_end(w, u, gx, gy, &pe) && pe.built) {
+            if (unit_dist_px(u->world_x, u->world_y, gx, gy) <= pe.reach) return 1;
+            gx = pe.x;
+            gy = pe.y;
+        }
+    }
     int self_h = (int)(u - g_units);
     const int32_t final_x = gx;
     const int32_t final_y = gy;
@@ -15924,8 +15973,11 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             /* A hard block searches again at once (legacy:191290,
              * legacy:191387), and the search goes around a parked unit:
              * pinned on one, plan again. Behind a unit on the move, wait. */
-            if (u->path_len > 0 && u->wp_stall >= UNIT_PARK_TICKS &&
-                occ_step_blocker_parked(w, u, self_h, rx, ry)) {
+            /* A patrol leg steered straight has no route to stall on. */
+            int pinned = u->path_len > 0
+                       ? u->wp_stall >= UNIT_PARK_TICKS
+                       : !u->path_failed && !u->path_pending && unit_on_patrol_leg(u);
+            if (pinned && occ_step_blocker_parked(w, u, self_h, rx, ry)) {
                 unit_drop_route(u);
             } else if (u->blocked_ticks >
                        UNIT_UNIT_BLOCK_TICKS + (int)(u->stable_id & 15)) {
@@ -19973,9 +20025,17 @@ static void Units_TickCombat(void) {
                     float corner_next;
                     int corner_on = !air_leg_on &&
                                     flyer_corner(u, u->cmd_x, u->cmd_y, &corner_next) >= 0.0f;
-                    if (!corner_on) {
+                    /* A walker or ship keeps its speed off a patrol point, or
+                     * off where a built on one's reach was met: the original
+                     * never stops it there (legacy:10828-10831). */
+                    TAK_PatrolLegEnd pe;
+                    int way_on = unit_patrol_end(World_Get(), u, u->cmd_x, u->cmd_y, &pe) &&
+                                 !(u->route_flags & UNIT_ROUTE_BLOCKED) &&
+                                 unit_dist_px(u->world_x, u->world_y, u->cmd_x, u->cmd_y) <=
+                                     (pe.built ? pe.reach + 8 : 8);
+                    if (!corner_on && !way_on) {
                         u->velocity = 0; u->cur_speed_ppt = 0.0f;
-                    } else {
+                    } else if (corner_on) {
                         flyer_coast(u);
                         flyer_keep_height(u, def);
                     }

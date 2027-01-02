@@ -1375,9 +1375,16 @@ pull request, not here.
   order at a time, and a mission's `missions\<stem>.cob` runs on the
   unit script machine with a host of its own, as in the original. Where
   ours differs:
-  - A patrol list sends the unit's patrol order to each point in turn,
-    going on within 64 pixels or once it turns for the next. The
-    original queues the patrol orders on the unit.
+  - A run of patrol points goes on the unit as one queued patrol, as in
+    the original (legacy:228608-228617), and the list ends there, so an
+    order after the run is never reached. A run past the 33 points a
+    unit holds keeps what fits. No shipped list has more than 22.
+  - `m A, m B` queues B behind A, as the original queues its whole list
+    (legacy:181670-181686). B is not given again, so a move the player
+    queued behind it stays. Any other order after a move waits for the
+    move to end.
+  - Only a patrol leg steers straight when its way is clear. The
+    original's search does so for every move.
   - `w N D` ends early on an enemy unit its side sees within D, where
     the original also counts the buildings the seat sees.
   - `wa` ends when the watched unit's health drops, where the original

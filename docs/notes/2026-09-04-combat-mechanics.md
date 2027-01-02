@@ -1142,9 +1142,19 @@ driven by the waypoint driver at legacy:11565. It fights on the way
 and then takes up its route again. A patrol a mission gives its units
 is a patrol too, over all its waypoints. A leg to a point the unit
 cannot stand on ends where its route ends, and the patrol takes its
-next leg (legacy:11565). On a waypoint it cannot reach the driver sets
-an unreachable flag. A draw of 1 in 3 then ends the order outright,
-and the flag clears again with a chance of 1 in 15 on each attempt.
+next leg (legacy:11565). The ground patrol's own leg is planned as a
+move to within 4 px of its point (legacy:10664-10674), and a reached
+point goes to the back of the unit's queue with no stop
+(legacy:10828-10831). When the search cannot get there, as on a point
+a building stands on, the reach grows by the unit's footprint width
+times 32 px and the search runs again (legacy:10832-10839). So a
+Flagship, four wide, with a tower on its point turns for the next
+about 130 px from the tower's middle, as grabs of the original show.
+The search walks straight at its goal first and keeps that line when
+it gets there (legacy:22629-22716, legacy:23281-23286). On a waypoint it
+cannot reach the driver sets an unreachable flag. A draw of 1 in 3 then
+ends the order outright, and the flag clears again with a chance of 1
+in 15 on each attempt.
 
 Between its legs a patrol looks with the standby search and takes what
 it finds by the same two missions as an idle unit on maneuver,
