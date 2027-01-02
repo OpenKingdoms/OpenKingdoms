@@ -240,6 +240,13 @@ typedef struct GameWorld {
         /* Ticks left of the whiteout a finished sweep starts. The
          * feature keeps its cells and takes no orders until it ends. */
         uint8_t  swept;
+        /* 1 for a body that went down in the sea. It lies on its cells
+         * as any body does but never rots, and draws sea_lift over the
+         * ground, in 1/131072 px, while it sinks. sea_fade is the lift
+         * its fade began at, 0 when it does not fade. */
+        uint8_t  sea;
+        int32_t  sea_lift;
+        int32_t  sea_fade;
     } *features;
     int        feature_count;
     int        feature_cap;   /* allocated entries; >= feature_count */
@@ -303,6 +310,11 @@ typedef struct GameWorld {
     uint8_t    wind_changed;
     uint32_t   wind_rand;
 } GameWorld;
+
+/* A campaign mission: a map from the missions folder, with its orders. */
+static inline int World_IsMission(const GameWorld *w) {
+    return w && (w->mission.objective_count > 0 || w->mission.placement_count > 0);
+}
 
 /* The original plays every map on all but its last 32 px east and 128 px
  * south. The camera and the radar stop there (legacy:224660-224661). */

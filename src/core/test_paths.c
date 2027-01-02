@@ -4,6 +4,7 @@
  * directory beside the test binary. */
 
 #include "tak_paths.h"
+#include "tak_rules.h"
 #include "tak_settings.h"
 
 #include <stdio.h>
@@ -160,6 +161,18 @@ static int test_settings_hold_text_as_well_as_numbers(void) {
      * as a second key, so it is refused rather than written. */
     Settings_SetStr("PlayerName", "one\ntwo");
     ASSERT_STR("42nd Regiment", Settings_GetStr("PlayerName", ""));
+
+    /* A lobby keeps its Custom enhancements as a spec: every set the
+     * registry can make reads back whole and names the same set. */
+    for (uint32_t m = 0; m < (1u << TAK_ENH_ID_END); m++) {
+        char spec[128];
+        TAK_Rules_Format(m, spec, sizeof spec);
+        Settings_SetStr("Skirmish.Enhancements", spec);
+        uint32_t back = 0;
+        ASSERT_STR(spec, Settings_GetStr("Skirmish.Enhancements", ""));
+        ASSERT(TAK_Rules_Parse(Settings_GetStr("Skirmish.Enhancements", ""), &back, NULL, 0) == 0);
+        ASSERT(back == m);
+    }
 
     Settings_SetDirectory(NULL);
     return 0;

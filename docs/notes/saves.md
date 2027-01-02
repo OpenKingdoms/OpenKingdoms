@@ -286,6 +286,12 @@ writer: within one section version, fields are append only and zero
 must be a safe default for every appended field. A field whose zero is
 not safe forces a version bump.
 
+Build 118 put a body's in-the-sea mark in byte 31 of the `FEAT` record,
+always zero before, and appended its way left to the ground and the
+lift its fade began at, without a version bump. Zero is a body on land.
+A build before 118 reads a body in the sea as one that lies on the
+ground and rots.
+
 ### Compression
 
 Each section is deflated on its own, at level 1, which keeps most of

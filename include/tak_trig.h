@@ -27,6 +27,12 @@ float tak_tanf(float x);
 float tak_atanf(float x);
 float tak_atan2f(float y, float x);
 
+/* The original's fixed-point sine and cosine of a 65536-a-turn angle
+ * times v, from its quarter-turn table of 129 steps of 1/8192
+ * (legacy:254683-254701). Integer only. */
+int32_t tak_fixed_sin_mul(uint16_t a, int32_t v);
+int32_t tak_fixed_cos_mul(uint16_t a, int32_t v);
+
 /* Bit-pattern hash of a fixed workload, for the cross-platform gate. */
 uint32_t tak_trig_probe(void);
 

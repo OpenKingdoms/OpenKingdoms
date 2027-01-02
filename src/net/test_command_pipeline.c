@@ -689,6 +689,30 @@ TEST(a_power_code_is_refused_unless_the_room_allows_it) {
     ASSERT(w->console.share_limit[1] == 0.25f);
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("ShareManaPct 2"));
     ASSERT_EQ_INT(CONSOLE_RAN_NOTHING, ConsoleCmd_Run("Profile"));
+    /* Developer mode, the original's hidden Game Options value, lets a
+     * campaign mission take codes with no room to allow them, never a
+     * match, and the original's passphrase only turns it off. */
+    w->mission.placement_count = 1;
+    for (int i = 1; i < 4; i++) w->cfg.players[i].kind = TAK_SLOT_AI;
+    ASSERT_EQ_INT(CONSOLE_RAN_REFUSED, ConsoleCmd_Run("DoubleShot"));
+    Settings_SetInt(CONSOLE_DEVELOPER_SETTING, 1);
+    ConsoleCmd_LoadDeveloperMode();
+    ASSERT_EQ_INT(CONSOLE_RAN_SENT, ConsoleCmd_Run("DoubleShot"));
+    cp_tick();
+    ASSERT_EQ_INT(1, (int)w->console.double_shot);
+    static TAK_NetClient lone;
+    TAK_Match_Begin(&lone, 0, 3);
+    ASSERT_EQ_INT(CONSOLE_RAN_REFUSED, ConsoleCmd_Run("HalfShot"));
+    TAK_Match_End();
+    ASSERT_EQ_INT(CONSOLE_RAN_LOCAL, ConsoleCmd_Run("Kingdoms fire joy frozen bluefire reloadtime"));
+    ASSERT_EQ_INT(0, ConsoleCmd_DeveloperMode());
+    ASSERT_EQ_INT(CONSOLE_RAN_REFUSED, ConsoleCmd_Run("HalfShot"));
+    /* With a second human seat the executor keeps to the room's option. */
+    for (int i = 1; i < 4; i++) w->cfg.players[i].kind = TAK_SLOT_HUMAN;
+    cp_code(1, TAK_CODE_DOUBLE_SHOT, 0);
+    ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
+    Settings_SetInt(CONSOLE_DEVELOPER_SETTING, 0);
+    w->mission.placement_count = 0;
     cp_end();
 }
 
@@ -884,15 +908,23 @@ TEST(a_units_name_as_a_code_makes_that_unit) {
     w->resigned[3] = 1;
     ASSERT_EQ_INT(0, TAK_CommandExec_Apply(&g_cmd));
     ASSERT_EQ_INT(-1, cp_find_owned(CP_DEF_WALKER, 3));
-    /* A building stands on the cell grid, as its build site would. */
+    /* A building stands on the cell grid, as its build site would, and
+     * turned by the roll its buildangle gives, as in the original. */
+    ((UnitDef *)Units_GetDef(CP_DEF_HALL))->build_angle = 8192;   /* test-only */
+    World_SeedRand(7919u);
     cp_code(1, TAK_CODE_UNIT, 0);
     g_cmd.build_type_id = CP_DEF_HALL;
     g_cmd.target_x = 2405;
     g_cmd.target_y = 2391;
     g_cmd.target_unit_id = 1;
     ASSERT_EQ_INT(1, TAK_CommandExec_Apply(&g_cmd));
+    ((UnitDef *)Units_GetDef(CP_DEF_HALL))->build_angle = 0;
     int hall = cp_find_owned(CP_DEF_HALL, 1);
     ASSERT(hall >= 0);
+    const int hall_roll = cp_unit(hall)->build_roll;
+    ASSERT(hall_roll != 0 && hall_roll >= -4096 && hall_roll <= 4096);
+    ASSERT(cp_unit(hall)->heading ==
+           3.14159265f + (float)hall_roll * (6.2831853f / 65536.0f));
     int32_t hx = 2405, hy = 2391;
     Units_SnapBuildSite(CP_DEF_HALL, &hx, &hy);
     ASSERT_EQ_INT(hx, cp_unit(hall)->world_x);

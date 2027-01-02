@@ -216,6 +216,7 @@ ui = [
   ["the_next_chapter_plays_its_clip_after_a_win", 1],
   ["typing_a_chat_line_issues_no_orders", 1],
   ["the_simulation_stops_while_the_menu_is_open", 1],
+  ["the_sidebar_gauges_show_a_casters_reserve_and_the_pool", 1],
 ]
 
 [[tier1]]

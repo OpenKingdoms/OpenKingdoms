@@ -3071,7 +3071,8 @@ TEST(the_game_options_are_kept_for_the_next_battle) {
     ASSERT_EQ_STR("Enhanced", enh_kept);
     /* The room on Enhanced, remastered on 0x0080 and the others at 16 plus
      * their ids, takes 3D sight off. */
-    ASSERT_EQ_INT((int)(TAK_ROOMOPT_REMASTERED | (1u << 16) | (1u << 18)), (int)enh_room);
+    ASSERT_EQ_INT((int)(TAK_ROOMOPT_REMASTERED | (1u << 16) | (1u << 18) | (1u << 19)),
+                  (int)enh_room);
     ASSERT(ehost >= 0);
     ASSERT_EQ_INT(1, room_rules);
     ASSERT_EQ_INT(0, took_enh);
@@ -7721,7 +7722,8 @@ TEST(hud_idle_frames_selection_and_queue_badges) {
     ASSERT(gate_def >= 0);
     int32_t kx = 0, ky = 0, gx = 0, gy = 0;
     ASSERT(inspect_find_site(keep_def, ax, ay, &kx, &ky));
-    int keep = Units_Spawn(keep_def, 2, 1, kx, ky);
+    /* Unrolled, so the click below lands on it whatever the seed. */
+    int keep = Units_DebugSpawnFacing(keep_def, 2, kx, ky, 0);
     ASSERT(keep >= 0);
     ASSERT(inspect_find_site(gate_def, ax, ay, &gx, &gy));
     int gate = Units_Spawn(gate_def, 2, 1, gx, gy);
@@ -12716,6 +12718,46 @@ TEST(the_sidebar_gauges_show_a_casters_reserve_and_the_pool) {
     ASSERT(want < 0.9f);
     ASSERT(g_pool < want + 0.02f && g_pool > want - 0.02f);
     Units_SelectSingle(-1);
+
+    /* The pointer on a unit describes it. On a wall it gives the name
+     * and nothing more, as in the original: no health, shield or kills. */
+    int wall_def = Units_FindDefByName("VERWALL");
+    ASSERT(wall_def >= 0);
+    int wall = Units_Spawn(wall_def, 1, 0, units[0].world_x + 300, units[0].world_y + 160);
+    ASSERT(wall >= 0);
+    Units_SetHealthPercent(wall, 70);
+    units = Units_GetActive(&unit_count);
+    world->cam_x = units[mage].world_x - 200;
+    world->cam_y = Units_DrawnY(world, &units[mage]) - 100;
+    for (int k = 0; k < 2; k++) {
+        const Unit *pu = &units[k ? wall : mage];
+        InGame_DebugMouse(1, pu->world_x - world->cam_x,
+                          Units_DrawnY(world, pu) - world->cam_y, 0);
+        timer.accumulator = 0.0;
+        ASSERT_EQ_INT(GAMESTATE_IN_GAME, InGame_Tick(&platform, &timer));
+        HUD_GetGaugeFractions(&g_hp, &g_mana, &g_pool);
+        const UnitDef *pd = Units_GetDef(pu->def_idx);
+        ASSERT_NOT_NULL(pd);
+        ASSERT(pd->display_name[0] != 0);
+        /* The name is in the panel's label, the one of two the target leaves. */
+        GUIRuntime *rt = HUD_DebugRuntime();
+        int named = 0;
+        for (int i = 0; i < GUIRuntime_NumWidgets(rt); i++) {
+            const GUIWidget *gw = GUIRuntime_WidgetAt(rt, i);
+            named += tak_stricmp(gw->name, "UnitText") == 0 &&
+                     strcmp(gw->display_text, pd->display_name) == 0;
+        }
+        ASSERT_EQ_INT(1, named);
+        if (k) {
+            ASSERT(g_hp == 0.0f && g_mana == 0.0f);
+            ASSERT_EQ_INT(1, HUD_WidgetHidden("Experience"));
+            ASSERT_EQ_INT(1, HUD_WidgetHidden("KillCount"));
+            ASSERT_EQ_INT(1, HUD_WidgetHidden("UnitImage"));
+        } else {
+            ASSERT(g_hp > 0.5f && g_hp < 0.9f);
+        }
+    }
+    InGame_DebugMouse(0, 0, 0, 0);
 
     /* The battle's draw steps a shake out a frame at a time, and moves
      * only the drawn view: whatever the draw did, the camera is where it was. */
