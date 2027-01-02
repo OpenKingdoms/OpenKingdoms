@@ -270,8 +270,10 @@
  * 118: a mission list's attack on a unit type takes no order from its
  * player, a player's order ends any other list attack, a list's guard is
  * read and held while its charge lives, and a fight a list's unit takes
- * up goes back to the list's target. */
-#define TAK_ENGINE_BUILD_ID           118
+ * up goes back to the list's target.
+ * 119: a paralyzer lets go of a target it took for itself once that is
+ * held. */
+#define TAK_ENGINE_BUILD_ID           119
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
