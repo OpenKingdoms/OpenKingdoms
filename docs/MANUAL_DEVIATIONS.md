@@ -847,32 +847,17 @@ pull request, not here.
 
 ## T-004: A rider and its transport meet by the nearest way
 
-- Change: A rider makes for the point half way between itself and its
-  transport, and for the transport itself once that has ended its
-  approach to it or cannot move. Neither the rider nor a transport that
-  sails or walks plans a way that leads more than 64 px further from the
-  other than it stands. A search that cannot reach its point ends on the
-  ground nearest it among the cells it opened, and the unit waits there.
-  When the transport's approach has run out and the rider has stood 10
-  frames out of reach, or the transport has given its walk up, which it
-  does only while the rider's place stays the same, the two plan with no
-  bound for the rest of that pickup, the rider for the transport. A
-  pickup whose approach ends out of reach is dropped only if that ends
-  the same way. One whose rider is in reach but does not stand within 10
-  frames is dropped then, as before. A rider further down the list stays
-  bound. A rider of a transport that cannot move plans with no bound.
-  The original's rider seeks the transport (legacy:10505-10580). A
-  flying transport is as before.
-- Why: In play the original's two close on each other by a direct way
-  and load at the edge of the radius. Our search took a rider whose only
-  way down to the transport's water led off from it the long way round,
-  and the transport followed it. The half way point and the 64 px are
-  ours, fitted to what was seen.
-- Citation: The manual is silent. Behaviour note
+- Change: a rider makes for the point half way to its transport, then
+  for the transport once its approach has ended, and neither plans a way
+  that leads more than 64 px further from the other than it stands. A
+  pickup stuck out of reach for 10 frames plans the long way round once
+  more before it is dropped. A flying transport is as before.
+- Why: the original's rider seeks the transport (legacy:10505-10580), and
+  in play the two close by a direct way. Our search took a rider whose
+  only way down led off from the transport the long way round. The half
+  way point and the 64 px are ours.
+- Citation: the manual is silent. Behaviour note
   `docs/notes/2026-09-11-transport-load-unload.md`, "Loading".
-  `unit_board_tick` and `unit_replan_path` in `src/render/units.c`, the
-  meeting search in `src/game/pathing.c`, tested in
-  `src/render/test_movement.c`.
 
 ## R-002: One shadow pass, drawn before the units
 
