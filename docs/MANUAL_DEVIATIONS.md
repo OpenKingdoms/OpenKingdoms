@@ -1356,25 +1356,15 @@ pull request, not here.
   unit script machine with a host of its own, as in the original. Where
   ours differs:
   - A run of patrol points goes on the unit as one queued patrol, as in
-    the original, and the list ends there. An order after the run is
-    never reached. What the original does with one is not known, and no
-    shipped list has one after two or more points. A run of more than the
-    33 points a unit holds, one in hand and 32 queued, stays with the
-    list, which moves the rest onto the queue as the unit goes round. No
-    shipped list has more than 22.
-  - `m A, m B` gives B to the unit queued behind A, as a Shift move is,
-    and goes on once the unit has taken it up. A flyer keeps going
-    through A as the original's does. A walker or a ship comes to rest
-    at A and takes B up on the next tick, as it does on a Shift move,
-    where the original's walkers keep going. B is not given again, so a
-    move the player queued behind it stays, and the list's next move
-    goes behind that. Where the unit already stands within 8 pixels of B
-    when it takes B up, B ends on that tick and the list gives it again,
-    which drops a move the player queued behind it. That needs A's move
-    to end within 8 pixels of B, as where A cannot be reached. No shipped
-    list hands the unit back with `s` before two moves closer than 64
-    pixels. Any other order after a move waits for the move to end, at A
-    or, where A cannot be reached, wherever it ends short of A.
+    the original (legacy:228608-228617), and the list ends there, so an
+    order after the run is never reached. A run past the 33 points a
+    unit holds keeps what fits. No shipped list has more than 22.
+  - `m A, m B` queues B behind A, as the original queues its whole list
+    (legacy:181670-181686). B is not given again, so a move the player
+    queued behind it stays. Any other order after a move waits for the
+    move to end.
+  - Only a patrol leg steers straight when its way is clear. The
+    original's search does so for every move.
   - `w N D` ends early on an enemy unit its side sees within D, where
     the original also counts the buildings the seat sees.
   - `wa` ends when the watched unit's health drops, where the original
