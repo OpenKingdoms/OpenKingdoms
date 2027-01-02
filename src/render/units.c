@@ -14269,7 +14269,7 @@ static int unit_patrol_end(const GameWorld *w, const Unit *u, int32_t gx, int32_
         return 0;
     int fx, fz;
     unit_occ_fp(u, &fx, &fz);
-    TAK_PatrolLegEnd_At(w, u->player_id, fx, fz, u->world_x, u->world_y, gx, gy, e);
+    TAK_PatrolLegEnd_At(w, u->player_id, fx, fz, u->patrol_x, u->patrol_y, gx, gy, e);
     return 1;
 }
 
@@ -15379,11 +15379,12 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
     if (g_cmb_prof_on) g_walk_calls += 1.0;
     GameWorld *w = World_Get();
     if (def->can_fly) air_rim_clamp(&gx, &gy);
-    /* A built on patrol point: the leg heads for where its widened reach is
-     * met, and arrives there as at any point. */
+    /* A built on patrol point: the leg is over inside its widened reach,
+     * and heads for the clear place the reach was met at. */
     {
         TAK_PatrolLegEnd pe;
         if (unit_patrol_end(w, u, gx, gy, &pe) && pe.built) {
+            if (unit_dist_px(u->world_x, u->world_y, gx, gy) <= pe.reach) return 1;
             gx = pe.x;
             gy = pe.y;
         }

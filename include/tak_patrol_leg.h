@@ -21,12 +21,13 @@ typedef struct TAK_PatrolLegEnd {
     int     built;    /* 1 when a building under the point widened the reach */
 } TAK_PatrolLegEnd;
 
-/* For a body of fx by fz 16 px tiles of `player`, at (ux, uy), on its leg
- * to (px, py). With nothing built under the body at the point the leg
- * ends at the point. Otherwise the reach grows until the body fits on the
- * straight way back toward the unit, and the leg ends there. */
+/* For a body of fx by fz 16 px tiles of `player` on its leg from (ax, ay)
+ * to (px, py). With nothing built under the body at the point the leg ends
+ * at the point. Otherwise the reach grows until the body fits on the
+ * straight way back toward (ax, ay), and the leg ends there. Fixed for the
+ * leg, so the goal does not drift as the unit moves. */
 void TAK_PatrolLegEnd_At(const struct GameWorld *w, int player, int fx, int fz,
-                         int32_t ux, int32_t uy, int32_t px, int32_t py,
+                         int32_t ax, int32_t ay, int32_t px, int32_t py,
                          TAK_PatrolLegEnd *out);
 
 #endif /* TAK_PATROL_LEG_H */
