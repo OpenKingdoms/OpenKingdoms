@@ -1835,7 +1835,7 @@ TEST(a_fleet_sails_a_narrow_strait) {
 
 /* A ship sent past one that stands across its way, its hull far longer
  * than its cells, sails round the hull rather than into it (M-012). */
-TEST(a_ship_sails_round_a_ship_standing_in_its_way) {
+static void mv_hull_a_ship_sails_round_a_ship_standing_in_its_way(void) {
     ASSERT_NOT_NULL(mv_sea());
     int s = Units_Spawn(MV_DEF_MANOWAR, 1, 0, 1536, 1536);
     int m = Units_Spawn(MV_DEF_IRONCLAD, 1, 0, 936, 1536);
@@ -1865,7 +1865,7 @@ TEST(a_ship_sails_round_a_ship_standing_in_its_way) {
 
 /* A fast ship behind a slow one on the same line goes by it, clear of its
  * hull, rather than trailing it (M-012). */
-TEST(a_fast_ship_goes_by_a_slow_one_ahead) {
+static void mv_hull_a_fast_ship_goes_by_a_slow_one_ahead(void) {
     ASSERT_NOT_NULL(mv_sea());
     int s = Units_Spawn(MV_DEF_TREB, 1, 0, 900, 1536);
     int f = Units_Spawn(MV_DEF_SKIFF, 1, 0, 620, 1536);
@@ -1891,6 +1891,14 @@ TEST(a_fast_ship_goes_by_a_slow_one_ahead) {
     ASSERT(t < 2400);
     ASSERT(worst <= 4.0f);
     mv_end();
+}
+
+/* A ship's search keeps off the hull of a ship at rest and of a slower
+ * one near it, so it sails round rather than pressing on or trailing it
+ * (M-012). */
+TEST(a_ship_plans_round_a_ship_at_rest_or_a_slower_one) {
+    mv_hull_a_ship_sails_round_a_ship_standing_in_its_way();
+    if (!_tf_current_failed) mv_hull_a_fast_ship_goes_by_a_slow_one_ahead();
 }
 
 /* An 11 cell channel from column x0 to x0 + 40, a Galley across it with room
@@ -1927,7 +1935,7 @@ static int mv_channel_galley(int *s, int *m) { return mv_channel_galley_at(s, m,
 
 /* With no way round a ship across a strait, a ship held on its hull goes
  * through by the cells alone, the original's rule, after the engine's 4 s. */
-TEST(a_ship_held_with_no_way_round_goes_through) {
+static void mv_hull_a_ship_held_with_no_way_round_goes_through(void) {
     int s, m;
     ASSERT(mv_channel_galley(&s, &m));
     Units_OrderMove(m, 120 * 16, 1544);
@@ -1943,7 +1951,7 @@ TEST(a_ship_held_with_no_way_round_goes_through) {
 
 /* The same with more sea behind the held ship than a search opens: the
  * search round the hulls stops short, and the cells' way is taken. */
-TEST(a_ship_held_before_a_wide_sea_goes_through) {
+static void mv_hull_a_ship_held_before_a_wide_sea_goes_through(void) {
     int s, m;
     g_mv_tiles = 384;
     ASSERT(mv_channel_galley_at(&s, &m, 100));
@@ -1958,7 +1966,7 @@ TEST(a_ship_held_before_a_wide_sea_goes_through) {
 
 /* The same with no work left for the cells' way when the hull search caps:
  * its part is walked, the rest asked for next tick, and the order goes on. */
-TEST(a_ship_whose_tick_ran_out_of_searches_still_goes_through) {
+static void mv_hull_a_ship_whose_tick_ran_out_of_searches_still_goes_through(void) {
     int s, m;
     g_mv_tiles = 384;
     ASSERT(mv_channel_galley_at(&s, &m, 100));
@@ -1981,9 +1989,17 @@ TEST(a_ship_whose_tick_ran_out_of_searches_still_goes_through) {
     mv_end();
 }
 
+/* A ship held on a hull with no way round, or with the search out of
+ * budget, goes through it by the cells alone after 4 s (M-012). */
+TEST(a_ship_held_on_a_hull_goes_through_by_the_cells) {
+    mv_hull_a_ship_held_with_no_way_round_goes_through();
+    if (!_tf_current_failed) mv_hull_a_ship_held_before_a_wide_sea_goes_through();
+    if (!_tf_current_failed) mv_hull_a_ship_whose_tick_ran_out_of_searches_still_goes_through();
+}
+
 /* A held ship whose order is given again and again, as a mission's
  * orders are, keeps its hold and goes through on it (M-012). */
-TEST(a_held_ship_keeps_its_hold_through_orders_given_again) {
+static void mv_hull_a_held_ship_keeps_its_hold_through_orders_given_again(void) {
     int s, m;
     ASSERT(mv_channel_galley(&s, &m));
     int t = 0, most = 0;
@@ -1999,7 +2015,7 @@ TEST(a_held_ship_keeps_its_hold_through_orders_given_again) {
 }
 
 /* A ship put aboard leaves its hold behind (M-012). */
-TEST(a_ship_put_aboard_lets_go_of_its_hold) {
+static void mv_hull_a_ship_put_aboard_lets_go_of_its_hold(void) {
     int s, m;
     ASSERT(mv_channel_galley(&s, &m));
     Unit *mu = (Unit *)mv_unit(m);
@@ -2012,7 +2028,7 @@ TEST(a_ship_put_aboard_lets_go_of_its_hold) {
 
 /* A ship walking back to its post after a fight of its own has no order,
  * and is held and goes through on its hold all the same (M-012). */
-TEST(a_ship_walking_back_to_its_post_keeps_its_hold) {
+static void mv_hull_a_ship_walking_back_to_its_post_keeps_its_hold(void) {
     int s, m;
     ASSERT(mv_channel_galley(&s, &m));
     Unit *mu = (Unit *)mv_unit(m);
@@ -2032,7 +2048,7 @@ TEST(a_ship_walking_back_to_its_post_keeps_its_hold) {
 
 /* A held ship told to stop is no longer held, so it rests and others
  * may go round or through it (M-012). */
-TEST(a_held_ship_that_stops_lets_go_of_its_hold) {
+static void mv_hull_a_held_ship_that_stops_lets_go_of_its_hold(void) {
     int s, m;
     ASSERT(mv_channel_galley(&s, &m));
     Units_OrderMove(m, 120 * 16, 1544);
@@ -2045,6 +2061,15 @@ TEST(a_held_ship_that_stops_lets_go_of_its_hold) {
            (int)mv_unit(m)->hull_pin);
     ASSERT_EQ_INT(0, (int)mv_unit(m)->hull_pin);
     mv_end();
+}
+
+/* A ship's hull hold lasts through orders given again and a walk back to
+ * its post, and ends when it is put aboard or stops (M-012). */
+TEST(a_ships_hull_hold_lasts_until_it_gains_ground_or_stops) {
+    mv_hull_a_held_ship_keeps_its_hold_through_orders_given_again();
+    if (!_tf_current_failed) mv_hull_a_ship_walking_back_to_its_post_keeps_its_hold();
+    if (!_tf_current_failed) mv_hull_a_ship_put_aboard_lets_go_of_its_hold();
+    if (!_tf_current_failed) mv_hull_a_held_ship_that_stops_lets_go_of_its_hold();
 }
 
 /* ── Flyers ──────────────────────────────────────────────────────────────── */
@@ -4918,15 +4943,6 @@ int main(int argc, char **argv) {
     RUN(a_loaded_world_sees_the_ships_a_running_one_does);
     RUN(two_ships_caught_bow_to_bow_get_past_each_other);
     RUN(a_shipyard_in_a_corner_launches_its_whole_queue);
-    RUN(a_ship_sails_round_a_ship_standing_in_its_way);
-    RUN(a_fast_ship_goes_by_a_slow_one_ahead);
-    RUN(a_ship_held_with_no_way_round_goes_through);
-    RUN(a_ship_held_before_a_wide_sea_goes_through);
-    RUN(a_ship_whose_tick_ran_out_of_searches_still_goes_through);
-    RUN(a_held_ship_keeps_its_hold_through_orders_given_again);
-    RUN(a_ship_put_aboard_lets_go_of_its_hold);
-    RUN(a_ship_walking_back_to_its_post_keeps_its_hold);
-    RUN(a_held_ship_that_stops_lets_go_of_its_hold);
     RUN(a_ship_mending_another_does_not_swing_round);
     RUN(a_skiff_bow_to_bow_with_a_ship_mends_it);
     RUN(a_fleet_sails_a_narrow_strait);
@@ -4968,6 +4984,9 @@ int main(int argc, char **argv) {
     RUN(a_mission_lists_moves_are_queued_on_the_unit);
     RUN(a_mission_lists_patrol_is_one_route_round_its_start);
     RUN(a_built_on_patrol_point_is_reached_at_the_widened_reach);
+    RUN(a_ship_plans_round_a_ship_at_rest_or_a_slower_one);
+    RUN(a_ship_held_on_a_hull_goes_through_by_the_cells);
+    RUN(a_ships_hull_hold_lasts_until_it_gains_ground_or_stops);
     TEST_SUITE("State hash");
     RUN(a_repeated_run_hashes_the_same);
     RUN(a_cold_planner_hashes_the_same);
