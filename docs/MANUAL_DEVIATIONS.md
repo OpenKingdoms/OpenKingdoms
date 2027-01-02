@@ -252,9 +252,8 @@ pull request, not here.
 
 - Change: none. This entry left a corpse that lands below sea level to
   rot on the normal schedule.
-- Why: withdrawn. A body below the sea is now never placed and sinks
-  as the original's does (legacy:227395-227456). See
-  `docs/notes/features.md`.
+- Why: withdrawn. A body below the sea now sinks and never rots, as the
+  original's does (legacy:227441-227447). See `docs/notes/features.md`.
 - Citation: none.
 
 ## M-001: Route following near obstacles

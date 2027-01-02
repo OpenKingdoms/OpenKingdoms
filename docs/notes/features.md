@@ -56,22 +56,18 @@ Placing it clears whatever features stand in its footprint, and an
 indestructible one refuses it (legacy:128173-128185, 128843). A body
 that lands below sea level sinks instead (legacy:227440-227450).
 
-The engine never places such a body in the map. It keeps it in the
-feature list on no cell, so it blocks nothing, stops no shot, takes no
-blast or fire, clears nothing where it falls and casts no shadow. It
-sinks at 0.0875 of a world unit a tick from where the unit was drawn,
-fading in a straight line over 402 ticks, and goes then. In the
-original a galley's wreck sinks and fades the same way and is gone 201
-frames after the hit. One that reaches the ground under it first stops
-there, stops fading, and lies as long as its feature would on land,
-then rots as a body on land does. A wreck a unit leaves over the sea
-blocks nothing and can be swept in the original. The engine sweeps it
-as any wreck, and a raise goes by the feature's own bits, as on land.
-Bodies in the sea can share a cell, so an order holds its own body by
-the unit that left it and ends when that body goes.
-The body is simulation state, so the hash and a save hold it. The
-classic view draws it before the fog, which lies over it, as in the
-original. The 3D view does not draw it.
+A body whose ground is at or below the sea is placed on its cells like
+any other (legacy:227441) and given a sink of 0xFFFFD334 a frame, about
+0.175 px (legacy:227443-227447). Only a body on land gets the rot
+countdown (legacy:227430-227436), so one in the sea never rots and lies
+until it is swept or raised. It sinks from where the unit stood until it
+reaches the ground under it. Over ground at 0 it also fades as it sinks,
+at a rate set so it is gone the moment it reaches the ground
+(legacy:128462-128474, 128494-128497). The engine sinks it from where the
+unit was drawn, at most from the surface, at 0.0875 px a tick, and keeps
+the way left and the fade in the save and the hash. The original's flag
+0x1000000, which spares a body the sink, has no known FBI key and is not
+built. A map whose sea level is 0 sinks nothing in the engine.
 
 ## Rot
 
@@ -138,22 +134,19 @@ fade. From the ground the last goes 37 frames after the hit, and from
 a flyer 150 px up it falls all the way to the ground. The engine
 throws it out at 0.25 to 0.5 px a tick and up at 0.5 to 1, speeds
 fitted to those flight times. At most 256 are in the air, the oldest
-giving way, and a piece with no faces throws nothing. The 3D view
-draws the specks and stains but no thrown piece.
+giving way, and a piece with no faces throws nothing. Like the burst, a
+piece is thrown only for a unit the local player sees. The 3D view draws
+the specks and stains but no thrown piece.
 
-Every unit that throws a piece bleeds in the original, in its
-`bloodcolor1` to `bloodcolor3`, and red when its file names none and
-its script answers `QueryBlood`. Each piece brings 10 to 14 specks at
-random, about 12 on average. Each flies until it reaches the ground or
-the sea and stains it there. A stain has no timer and draws on any ground once seen, under
-the fog too, and never on ground not yet seen. Bodies with stains
-round them show under the fog in the original where two sides fought
-out of sight, with no pieces and no blood in the air. The blood seems
-to come from the unit itself, apart from the throw, so the reading
-above stands for the piece. The engine throws pieces and blood for
-every death and draws a piece or a speck in the air only in sight.
-Stains are seen only and are in no save. The speck speeds were fitted
-to stains on the ground and were not measured.
+A thrown piece bleeds only when the unit's script answers `QueryBlood`
+(legacy:126192-126203), in the unit's `bloodcolor1` to `bloodcolor3`,
+each red (255 0 0) when the file leaves it out (legacy:163110-163126).
+The engine throws 10 to 14 specks a piece. Each flies until it reaches
+the ground or the sea and stains it there. A stain has no timer and draws
+on any ground once seen, under the fog too. The original's blood is an
+emitter of up to 100 specks on the piece, not traced further. The speck
+count and speeds were fitted to grabs. Pieces, specks and stains are
+pictures only, in src/render/gibs.c, and in no save.
 
 ## What a blast reaches
 

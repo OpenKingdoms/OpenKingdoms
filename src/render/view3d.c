@@ -14,6 +14,7 @@
 #include "tak_gl3d.h"
 #include "tak_model_store.h"
 #include "tak_obj3d.h"
+#include "tak_gibs.h"
 #include "tak_camera3d.h"
 #include "tak_world.h"
 #include "tak_terrain.h"
@@ -1097,7 +1098,7 @@ static void draw_features(const GameWorld *world, const float planes[6][4]) {
     for (int i = 0; i < world->feature_count; i++) {
         const struct MapFeature *mf = &world->features[i];
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-        if (!fd || mf->unplaced) continue;   /* a body in the sea is not drawn here */
+        if (!fd) continue;
         if (v3_hidden(mf->tile_x, mf->tile_z)) continue;
         if (fd->object[0]) {
             if (!Features_InstanceShown(world, i)) continue;
@@ -1105,13 +1106,16 @@ static void draw_features(const GameWorld *world, const float planes[6][4]) {
             const GpuModel *m = ModelStore_GetPainted(fd->object, c,
                                                       Units_FeaturePaint(fd));
             if (!m) continue;
-            float h = (float)Terrain_SampleHeight(world, mf->world_x, mf->world_y);
+            /* A body in the sea lies over the ground as it sinks. */
+            float h = (float)Terrain_SampleHeight(world, mf->world_x, mf->world_y) +
+                      Features_InstanceSeaLift(world, i);
             float centre[3] = { (float)mf->world_x, h + m->height_px * 0.5f, (float)mf->world_y };
             if (!Camera3D_SphereInFrustum(planes, centre, m->radius_px)) continue;
             const float to_rad = 6.2831853f / 65536.0f;
             draw_model_at(m, NULL, 0, 1, (float)mf->world_x, h, (float)mf->world_y,
                           (float)mf->heading * to_rad, (float)mf->pitch * to_rad,
-                          (float)mf->roll * to_rad, 1.0f);
+                          (float)mf->roll * to_rad,
+                          (float)Features_InstanceSeaAlpha(world, i) / 255.0f);
             continue;
         }
         int fp_x, fp_z;
@@ -1622,11 +1626,11 @@ static void draw_wakes(const GameWorld *world, const float planes[6][4]) {
     for (int i = 0; i < en; i++)
         if (es[i].alive && es[i].wake_owner_id) n++;
     int sn = 0, snext = 0;
-    const UnitStain *ss = Units_GetStains(&sn, &snext);
+    const GibStain *ss = Gibs_Stains(&sn, &snext);
     for (int i = 0; i < sn; i++)
         if (ss[i].argb) n++;
     int gn = 0;
-    const UnitGibSpeck *gs = Units_GetGibSpecks(&gn);
+    const GibSpeck *gs = Gibs_Specks(&gn);
     for (int i = 0; i < gn; i++)
         if (gs[i].alive) n++;
     if (n > V3_WAKE_MOST) n = V3_WAKE_MOST;
@@ -1645,7 +1649,7 @@ static void draw_wakes(const GameWorld *world, const float planes[6][4]) {
     }
     /* Blood in the air. */
     for (int i = 0; i < gn; i++) {
-        const UnitGibSpeck *g = &gs[i];
+        const GibSpeck *g = &gs[i];
         if (!g->alive) continue;
         float c[3] = { g->x, g->h, g->y };
         if (!Camera3D_SphereInFrustum(planes, c, V3_WAKE_PX) ||
@@ -1655,11 +1659,11 @@ static void draw_wakes(const GameWorld *world, const float planes[6][4]) {
     /* Blood on the ground: the same speck, lying flat. The newest first,
      * so what the draw cannot hold is the oldest. */
     for (int i = 1; i <= sn; i++) {
-        const UnitStain *s = &ss[(snext - i + sn) % sn];
+        const GibStain *s = &ss[(snext - i + sn) % sn];
         if (!s->argb) continue;
         float c[3] = { (float)s->world_x, (float)s->height + 0.5f, (float)s->world_y };
         if (!Camera3D_SphereInFrustum(planes, c, V3_WAKE_PX) ||
-            !Units_StainShows(world, s)) continue;
+            !Gibs_StainShows(world, s)) continue;
         wake_quad(&nv, &ni, c, rx, rz, 1, s->argb, 1.0f);
     }
     if (nv > 0) GL3D_DrawSprites(v.stream_v, nv, v.stream_i, ni, NULL, 1, 0);

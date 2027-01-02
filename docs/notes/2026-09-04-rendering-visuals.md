@@ -779,8 +779,9 @@ severity, see
 
 `Killed` takes a third argument, the death type, and `Dying` takes the
 same one. The killing weapon's `damagetype` picks it: `explosion` 3,
-`fire` 2, and 1 for any other weapon. A death with no weapon, such as
-a frame falling apart unfinished, passes 0 (legacy:227088-227181). A
+`fire` 2, and 1 for any other weapon (legacy:250385-250402, carried by
+each hit, legacy:245342, 233764, passed at legacy:227142). A death with
+no weapon passes 0. A
 Guard Tower (VERAT) killed by arrows or a blow shows the three smoke
 clouds of its type 1 branch and no explosion. VERASY, VERAT and
 VERLIGHT are the only scripts that test 1.
@@ -804,8 +805,7 @@ below sea level sinks instead, at 0xFFFFD334 in 16.16, about -0.175
 world units an original tick, unless its type carries flag bit
 0x1000000, whose FBI key is not established. The engine sinks it, see
 [features.md](features.md), which also has where a corpse is placed,
-and its rot, the sweep and raising. The 0x1000000 exception is not
-built.
+and its rot, the sweep and raising.
 
 A corpse is drawn as a full 3D model through the unit renderer. The
 feature draw (legacy:211200-211226) copies the corpse's record into a

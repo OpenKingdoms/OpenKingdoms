@@ -24,6 +24,7 @@
  */
 
 #include "SDL.h"
+#include "tak_gibs.h"
 #include "tak_rules.h"
 #include "tak_unit.h"
 #include "tak_sides.h"
@@ -1196,71 +1197,6 @@ static int fx_rand(int n) {
     return (int)(r * n / 0x8000);
 }
 
-/* Blood on the ground. The oldest gives way when the store is full,
- * which some 130 swordsmen blown apart do not reach. */
-#define UNIT_STAINS_MAX 32768
-static UnitStain g_stains[UNIT_STAINS_MAX];
-static int       g_stain_next;
-
-/* A piece an EXPLODE throws: its own faces as posed, flung out and up,
- * turning as it falls, gone as it reaches the ground under it, as in
- * the original. Pictures only, drawn on the effects generator, never
- * saved (legacy:306894-306899). */
-#define THROWN_PIECES_MAX  256
-typedef struct ThrownPiece {
-    uint8_t  alive, color_idx;
-    int16_t  def_idx, node;
-    float    rot[9];
-    float    x, y, h;
-    float    vx, vy, vh;
-    float    heading, pitch, roll, spin_pitch, spin_roll;
-} ThrownPiece;
-static ThrownPiece g_thrown[THROWN_PIECES_MAX];
-static int         g_thrown_next;
-
-/* The blood a thrown piece brings with it: 10 to 14 specks from the
- * body, each flying until it reaches the ground and staining it there,
- * as in the original. The oldest in the air gives way. */
-#define THROWN_PIECE_SPECKS_MIN 10
-#define THROWN_PIECE_SPECKS_SPAN 5
-#define UNIT_GIB_SPECKS_MAX 8192
-static UnitGibSpeck g_gib_specks[UNIT_GIB_SPECKS_MAX];
-static int          g_gib_speck_next;
-
-/* The next speck of blood in the air: the oldest gives way. */
-static UnitGibSpeck *gib_speck_slot(void) {
-    UnitGibSpeck *s = &g_gib_specks[g_gib_speck_next];
-    g_gib_speck_next = (g_gib_speck_next + 1) % UNIT_GIB_SPECKS_MAX;
-    return s;
-}
-
-static void stain_add(int32_t x, int32_t y, int32_t height, uint32_t argb) {
-    UnitStain *s = &g_stains[g_stain_next];
-    g_stain_next = (g_stain_next + 1) % UNIT_STAINS_MAX;
-    s->world_x = x;
-    s->world_y = y;
-    s->height = height;
-    s->argb = argb | 0xff000000u;
-}
-
-const UnitStain *Units_GetStains(int *out_count, int *out_next) {
-    if (out_count) *out_count = UNIT_STAINS_MAX;
-    if (out_next) *out_next = g_stain_next;
-    return g_stains;
-}
-
-/* Blood on the ground draws on any ground once seen, under the fog and
- * by the fog row a feature at its height takes, as in the original. */
-int Units_StainShows(const GameWorld *world, const UnitStain *s) {
-    return world && s && s->argb &&
-           Fog_ShowsFeatureAt(world, 0, s->world_x - 8, s->world_y - 8, 1, 1, s->height);
-}
-
-const UnitGibSpeck *Units_GetGibSpecks(int *out_count) {
-    if (out_count) *out_count = UNIT_GIB_SPECKS_MAX;
-    return g_gib_specks;
-}
-
 static int sheet_picture(int sprite, int age);
 static int proj_sprite_pics(int idx);
 
@@ -1893,13 +1829,6 @@ static float unit_base_height(const GameWorld *w, const Unit *v) {
         (float)w->water_height > g)
         g = (float)w->water_height;
     return g + v->flight_alt;
-}
-
-/* The ground or the sea over it at a place: where a thrown piece and
- * blood come down. */
-static int32_t fx_ground(const GameWorld *w, int32_t x, int32_t y) {
-    int32_t g = Terrain_SampleHeight(w, x, y);
-    return w->water_height > g ? w->water_height : g;
 }
 
 /* A unit's altitude, over the sea for a flyer: the height a shot with
@@ -5567,8 +5496,6 @@ static int leg_takeable(const Unit *u, const UnitMoveLeg *leg) {
  * head of the queue behind it. It ends when nothing is left, or when the
  * nearest is the one it went for last and could not clear
  * (legacy:12880-12927, legacy:220463-220540). */
-static int sweep_take_feature(int h, int fi);
-
 static int sweep_area_take(int h, const UnitMoveLeg *leg) {
     Unit *u = &g_units[h];
     const UnitDef *d = Units_GetDef(u->def_idx);
@@ -5580,6 +5507,7 @@ static int sweep_area_take(int h, const UnitMoveLeg *leg) {
     int animate = (d->cap_flags & UNIT_CAP_ANIMATE) && d->animate_type[0];
     int best = -1;
     int64_t best_d2 = 0;
+    int32_t bx = 0, by = 0;
     for (int i = 0; i < w->feature_count; i++) {
         const struct MapFeature *mf = &w->features[i];
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
@@ -5601,17 +5529,16 @@ static int sweep_area_take(int h, const UnitMoveLeg *leg) {
         if (best < 0 || dx * dx + dy * dy < best_d2) {
             best = i;
             best_d2 = dx * dx + dy * dy;
+            bx = cx;
+            by = cy;
         }
     }
     if (best < 0) return 0;
-    /* Bodies in the sea share cells, so one is known by the unit that
-     * left it. */
-    const struct MapFeature *bf = &w->features[best];
     uint32_t last = UNIT_LEG_AREA_LAST |
-                    (bf->unplaced ? UNIT_LEG_AREA_SEA | (bf->sea_from & 0x3fffffffu)
-                                  : ((uint32_t)bf->tile_x << 12) | (uint32_t)bf->tile_z);
+                    ((uint32_t)w->features[best].tile_x << 12) |
+                    (uint32_t)w->features[best].tile_z;
     if (leg->target == last) return 0;
-    if (!sweep_take_feature(h, best)) return 0;
+    if (!Units_OrderReclaimFeature(h, bx, by, -1)) return 0;
     if (u->leg_count < UNIT_MOVE_LEGS_MAX) {
         memmove(&u->legs[1], &u->legs[0], sizeof u->legs[0] * u->leg_count);
         u->legs[0] = *leg;
@@ -6764,30 +6691,6 @@ static int sweep_raise_target(const GameWorld *w, const UnitDef *d,
 }
 
 static void issue_feature_order(Unit *u, const GameWorld *w, int fi,
-                                int cmd, int mode);
-
-/* An area sweep's order on the feature it picked, which may share its
- * spot with another: a raise first, as a click gives, then the sweep. */
-static int sweep_take_feature(int h, int fi) {
-    GameWorld *w = World_Get();
-    Unit *u = order_unit(h);
-    if (!w || !u || fi < 0 || fi >= w->feature_count) return 0;
-    const UnitDef *d = Units_GetDef(u->def_idx);
-    const FeatureDef *fd = Features_GetByIndex(w->features[fi].global_idx);
-    if (!d || !fd || !(d->cap_flags & UNIT_CAP_RECLAIM) || d->max_velocity <= 0.0f)
-        return 0;
-    if ((d->cap_flags & UNIT_CAP_RESURRECT) && fd->resurrectable)
-        issue_feature_order(u, w, fi, UNIT_CMD_RESURRECT, 0);
-    else if ((d->cap_flags & UNIT_CAP_ANIMATE) && d->animate_type[0] && fd->animatable)
-        issue_feature_order(u, w, fi, UNIT_CMD_RESURRECT, 1);
-    else if (fd->reclaimable)
-        issue_feature_order(u, w, fi, UNIT_CMD_RECLAIM, 0);
-    else
-        return 0;
-    return 1;
-}
-
-static void issue_feature_order(Unit *u, const GameWorld *w, int fi,
                                 int cmd, int mode) {
     int32_t cx = u->cmd_x, cy = u->cmd_y;
     Features_InstanceCentre(w, fi, &cx, &cy);
@@ -6799,7 +6702,6 @@ static void issue_feature_order(Unit *u, const GameWorld *w, int fi,
     u->cmd_y = cy;
     u->reclaim_tile_x = (int16_t)w->features[fi].tile_x;
     u->reclaim_tile_y = (int16_t)w->features[fi].tile_z;
-    u->reclaim_sea = w->features[fi].unplaced ? w->features[fi].sea_from : 0u;
     u->reclaim_accum = 0.0f;
     u->raise_mode = (uint8_t)mode;
     u->raise_left = 0;
@@ -6954,21 +6856,17 @@ int Units_CommandResurrectFeatureFor(int player_id, const int *handles, int n,
 
 /* Re-resolve the feature a unit is clearing. Held by tile, not by
  * array index, because removing any feature compacts world->features.
- * Returns -1 when the feature is gone (someone else cleared it). A body
- * in the sea is held by the unit that left it, as others share its cell. */
+ * Returns -1 when the feature is gone (someone else cleared it). */
 static int unit_reclaim_feature_idx(const Unit *u, const GameWorld *w) {
     if (!w || !w->features) return -1;
     if (u->reclaim_tile_x < 0 || u->reclaim_tile_y < 0) return -1;
     for (int i = 0; i < w->feature_count; i++) {
         if ((int)w->features[i].tile_x == (int)u->reclaim_tile_x &&
             (int)w->features[i].tile_z == (int)u->reclaim_tile_y) {
-            if (w->features[i].unplaced ? w->features[i].sea_from != u->reclaim_sea
-                                        : u->reclaim_sea != 0u)
-                continue;
             /* A body that has started to rot takes no more orders
              * (legacy:129476, 129501), nor does a swept one fading. */
-            int spent = Features_InstanceSinkTicks(w, i) > 0 || Features_InstanceSwept(w, i);
-            return spent ? -1 : i;
+            return Features_InstanceSinkTicks(w, i) > 0 ||
+                   Features_InstanceSwept(w, i) ? -1 : i;
         }
     }
     return -1;
@@ -9770,22 +9668,6 @@ static uint8_t yard_has_no_ground(const UnitDef *d) {
     return cells > 0;
 }
 
-int Units_ParseBloodColor(const char *text, uint8_t rgb[3]) {
-    if (!text) return 0;
-    const char *p = text;
-    for (int k = 0; k < 3; k++) {
-        while (*p == ' ' || *p == '\t' || *p == ',') p++;
-        if (*p < '0' || *p > '9') return 0;
-        int v = 0;
-        while (*p >= '0' && *p <= '9') {
-            if (v < 100000) v = v * 10 + (*p - '0');
-            p++;
-        }
-        rgb[k] = (uint8_t)(v > 255 ? 255 : v);
-    }
-    return 1;
-}
-
 static int parse_fbi(const char *vfs_path, UnitDef *out) {
     memset(out, 0, sizeof(*out));
 
@@ -9829,19 +9711,13 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
                  TDF_ReadString(tdf, "soundclass", "unit_default"));
     copy_bounded(out->bodytype, sizeof(out->bodytype),
                  TDF_ReadString(tdf, "bodytype", "default"));
-    /* bloodcolor1..3: the unit's blood, three RGB triples. A file with
-     * none names no blood. */
-    out->has_blood = 0;
+    /* bloodcolor1..3, each red when left out (legacy:163110-163126). */
     for (int k = 0; k < 3; k++) {
         char key[16];
         snprintf(key, sizeof key, "bloodcolor%d", k + 1);
-        uint8_t rgb[3];
-        if (Units_ParseBloodColor(TDF_ReadString(tdf, key, NULL), rgb)) {
-            /* A colour left out takes the last one named. */
-            for (int f = out->has_blood ? k : 0; f < 3; f++)
-                memcpy(out->blood_rgb[f], rgb, 3);
-            out->has_blood = 1;
-        }
+        static const uint8_t red[3] = { 255, 0, 0 };
+        if (!Gibs_ParseColor(TDF_ReadString(tdf, key, NULL), out->blood_rgb[k]))
+            memcpy(out->blood_rgb[k], red, 3);
     }
     out->unitnumber     = TDF_ReadInt(tdf, "unitnumber", 0);
     out->buildtime      = TDF_ReadFloat(tdf, "buildtime", 100.0f);
@@ -11595,12 +11471,7 @@ void Units_ClearInstances(void) {
     g_radar_built = 0;
     g_damage_flames_loaded = 0;
     g_smoke_loaded = 0;
-    memset(g_stains, 0, sizeof(g_stains));
-    g_stain_next = 0;
-    memset(g_thrown, 0, sizeof(g_thrown));
-    g_thrown_next = 0;
-    memset(g_gib_specks, 0, sizeof(g_gib_specks));
-    g_gib_speck_next = 0;
+    Gibs_Clear();
     memset(g_frames_lost, 0, sizeof(g_frames_lost));
     sacred_index_free();
     /* Free per-unit COB engines before zeroing metadata. */
@@ -13470,25 +13341,22 @@ static void unit_place_body(const Unit *u, const UnitDef *d, int fidx) {
         cell_x = Occ_TileOf(u->world_x + dx - cfx * 8);
         cell_z = Occ_TileOf(u->world_y + dz - cfz * 8);
     }
-    int inst;
-    if (w->water_height > 0 &&
-        Terrain_SampleHeight(w, u->world_x, u->world_y) < w->water_height) {
-        /* Below the sea the body is not placed in the map: it sinks from
-         * where the unit was drawn, a ship at its waterline, a wader on
-         * the ground it stands on (legacy:227395-227456). */
-        Unit low = *u;
-        low.flight_alt = 0.0f;   /* whole px, whatever height it flew at */
-        inst = Features_AddUnplaced(w, fidx, cell_x, cell_z, u->world_x, u->world_y,
-                                    heading_to_angle16(u->heading), u->team_color_idx,
-                                    facing, (int32_t)Units_DrawnAlt(w, &low), u->stable_id);
-    } else {
-        if (cell_x < 0 || cell_z < 0) return;
-        inst = Features_AddInstanceFacing(w, fidx, cell_x, cell_z,
+    if (cell_x < 0 || cell_z < 0) return;
+    int inst = Features_AddInstanceFacing(w, fidx, cell_x, cell_z,
                                           u->world_x, u->world_y,
                                           heading_to_angle16(u->heading),
                                           u->team_color_idx, facing);
-    }
     if (inst < 0) return;
+    const int32_t ground = Terrain_SampleHeight(w, u->world_x, u->world_y);
+    if (w->water_height > 0 && ground <= w->water_height) {
+        /* At or below the sea it sinks from where the unit was drawn, a
+         * ship at its waterline, a wader on the ground (legacy:227441). */
+        Unit low = *u;
+        low.flight_alt = 0.0f;
+        int32_t lift = (int32_t)Units_DrawnAlt(w, &low) - ground;
+        if (lift > w->water_height - ground) lift = w->water_height - ground;
+        Features_SinkInSea(w, inst, lift);
+    }
     /* All three of the unit's angles go on the body record
      * (legacy:128220-128224). */
     w->features[inst].pitch = heading_to_angle16(u->pitch);
@@ -13551,143 +13419,25 @@ static void body_bloom(const UnitMesh *m, const NodeXform *xf, float heading,
     out[3] = (int32_t)(0.5f * (hi[1] - lo[1])) + FX_GLOW_MARGIN * FX_GLOW_ASPECT16 / 16;
 }
 
-/* Whether the unit's script answers QueryBlood. */
-static int def_blood_piece(const UnitDef *d) {
-    return d && d->cob_script && Cob_FindScript(d->cob_script, "QueryBlood") >= 0;
-}
-
-/* A unit's three blood colours, NULL for a unit with no blood. One has
- * blood when its file names a colour or its script answers QueryBlood,
- * and is red when the file names none, as in the original. */
+/* A unit's three blood colours, NULL for a unit that does not bleed: a
+ * thrown piece bleeds only when the script answers QueryBlood
+ * (legacy:126192-126203). */
 static const uint8_t (*def_blood(const UnitDef *d))[3] {
-    static const uint8_t red[3][3] = { { 160, 35, 0 }, { 170, 40, 0 }, { 180, 30, 5 } };
-    if (!d) return NULL;
-    if (d->has_blood) return d->blood_rgb;
-    return def_blood_piece(d) ? red : NULL;
+    if (!d || !d->cob_script || Cob_FindScript(d->cob_script, "QueryBlood") < 0) return NULL;
+    return d->blood_rgb;
 }
 
 /* Whether any face of the model belongs to this piece. An empty point
- * throws nothing here. */
+ * throws nothing. */
 static int piece_has_faces(const UnitMesh *m, int node) {
     for (int v = 0; v < m->vert_count; v++)
         if (m->vert_node_idx[v] == node) return 1;
     return 0;
 }
 
-/* A unit's blood thrown from its body at `height`: any way round, out up
- * to 42 and up 12 to 24 sixty-fourths of a px a tick. */
-static void throw_blood(const Unit *u, int32_t height) {
-    const uint8_t (*blood)[3] = def_blood(Units_GetDef(u->def_idx));
-    if (!blood) return;
-    const int specks = THROWN_PIECE_SPECKS_MIN + fx_rand(THROWN_PIECE_SPECKS_SPAN);
-    for (int k = 0; k < specks; k++) {
-        UnitGibSpeck *s = gib_speck_slot();
-        const uint8_t *rgb = blood[fx_rand(3)];
-        s->alive = 1;
-        s->argb = 0xff000000u | ((uint32_t)rgb[0] << 16) | ((uint32_t)rgb[1] << 8) | rgb[2];
-        s->x = (float)u->world_x;
-        s->y = (float)u->world_y;
-        s->h = (float)height;
-        const float ang = (float)fx_rand(65536) * (6.2831853f / 65536.0f);
-        const float out = (float)fx_rand(43) / 64.0f;
-        s->vx = tak_cosf(ang) * out;
-        s->vy = tak_sinf(ang) * out;
-        s->vh = (float)(12 + fx_rand(13)) / 64.0f;
-    }
-}
-
-/* 0 when the piece is hidden or has no faces, and nothing is thrown. */
-static int throw_piece(const Unit *u, const UnitMesh *m, const NodeXform *xf,
-                       int node, const int32_t at[3], int32_t base) {
-    if (xf[node].hidden || !piece_has_faces(m, node)) return 0;
-    ThrownPiece *t = &g_thrown[g_thrown_next];
-    g_thrown_next = (g_thrown_next + 1) % THROWN_PIECES_MAX;
-    memset(t, 0, sizeof *t);
-    t->alive = 1;
-    t->def_idx = (int16_t)u->def_idx;
-    t->color_idx = u->team_color_idx;
-    t->node = (int16_t)node;
-    memcpy(t->rot, xf[node].rot, sizeof t->rot);
-    t->x = (float)(u->world_x + at[0]);
-    t->y = (float)(u->world_y + at[1]);
-    t->h = (float)(base + at[2]);
-    /* Out 16 to 32 and up 32 to 64 sixty-fourths of a px a tick: from the
-     * ground the last is down some 37 frames after the hit, as in the
-     * original. */
-    const float ang = (float)fx_rand(65536) * (6.2831853f / 65536.0f);
-    const float out = (float)(16 + fx_rand(17)) / 64.0f;
-    t->vx = tak_cosf(ang) * out;
-    t->vy = tak_sinf(ang) * out;
-    t->vh = (float)(32 + fx_rand(33)) / 64.0f;
-    t->heading = u->heading;
-    t->spin_pitch = (float)(fx_rand(41) - 20) / 100.0f;
-    t->spin_roll = (float)(fx_rand(41) - 20) / 100.0f;
-    return 1;
-}
-
-/* Where a body in the sea draws: over the ground under it by what is
- * left of its way down, a ship near the shore stopping there, as in the
- * original, then into it as a rotted body goes. */
-static float sea_body_height(const GameWorld *w, const struct MapFeature *mf) {
-    float h = (float)Terrain_SampleHeight(w, mf->world_x, mf->world_y) +
-              (float)mf->sea_lift / 131072.0f;
-    return mf->sink_ticks > 0 ? h - (float)(mf->sink_ticks - 1) * FEATURE_SINK_PER_TICK : h;
-}
-
-/* It fades in a straight line while it goes down and no more on the ground. */
-static int sea_body_alpha(const struct MapFeature *mf) {
-    return 255 - 255 * (int)mf->sea_age / FEATURE_SEA_FADE_TICKS;
-}
-
-int Units_DebugSinkingBodies(int *out_age) {
-    const GameWorld *w = World_Get();
-    int n = 0;
-    for (int i = 0; w && i < w->feature_count; i++) {
-        if (!w->features[i].unplaced) continue;
-        if (out_age && n == 0) *out_age = (int)w->features[i].sea_age;
-        n++;
-    }
-    return n;
-}
-
-/* Thrown pieces and their blood fall as a shot does, to the ground under
- * each, as in the original. A piece goes there and a speck stains it. */
-static void tick_thrown_pieces(void) {
-    const GameWorld *w = World_Get();
-    const float fall = projectile_gravity_ppt2(1.0f);
-    for (int i = 0; i < THROWN_PIECES_MAX; i++) {
-        ThrownPiece *t = &g_thrown[i];
-        if (!t->alive) continue;
-        t->x += t->vx;
-        t->y += t->vy;
-        t->h += t->vh;
-        t->vh -= fall;
-        t->pitch += t->spin_pitch;
-        t->roll += t->spin_roll;
-        if (!w || (t->vh < 0.0f &&
-                   t->h <= (float)fx_ground(w, (int32_t)t->x, (int32_t)t->y)))
-            t->alive = 0;
-    }
-    for (int i = 0; i < UNIT_GIB_SPECKS_MAX; i++) {
-        UnitGibSpeck *s = &g_gib_specks[i];
-        if (!s->alive) continue;
-        s->x += s->vx;
-        s->y += s->vy;
-        s->h += s->vh;
-        s->vh -= fall;
-        if (!w) { s->alive = 0; continue; }
-        const int32_t x = (int32_t)floorf(s->x), y = (int32_t)floorf(s->y);
-        const int32_t ground = fx_ground(w, x, y);
-        if (s->vh < 0.0f && s->h <= (float)ground) {
-            stain_add(x, y, ground, s->argb);
-            s->alive = 0;
-        }
-    }
-}
-
 /* EXPLODE's burst: each class it names, a variant at random, where the
- * piece stands now, for a unit the local player can see, and the piece
- * thrown unless bit 32 keeps it to the picture. Pictures only
+ * piece stands now, and the piece thrown unless bit 32 keeps it to the
+ * picture, for a unit the local player can see. Pictures only
  * (legacy:306894-306899). */
 static void cob_host_explode(void *user, int node, int32_t how) {
     const Unit *u = (const Unit *)user;
@@ -13697,20 +13447,22 @@ static void cob_host_explode(void *user, int node, int32_t how) {
     const int thrown = !(how & 32);
     if (!classes && !thrown) return;
     const GameWorld *w = World_Get();
-    if (!w) return;
-    const int seen = unit_visible_to_local_player(w, u);
-    if (!seen && !thrown) return;
+    if (!w || !unit_visible_to_local_player(w, u)) return;
     NodeXform xf[UNIT_MESH_MAX_NODES];
     const UnitMesh *m = damage_flame_pose(u, xf);
     if (!m || node >= m->node_count) return;
     int32_t at[3];
     piece_offset(&xf[node], u->heading, at);
     const int32_t base = (int32_t)unit_base_height(w, u);
-    /* Every thrown piece brings blood, whatever classes the script bursts,
-     * seen or not, so a death in the fog stains the ground there, as in
-     * the original. Only what is in sight draws. */
-    if (thrown && throw_piece(u, m, xf, node, at, base)) throw_blood(u, base + at[2]);
-    if (!seen) return;
+    if (thrown && !xf[node].hidden && piece_has_faces(m, node)) {
+        Gibs_Throw(u->def_idx, u->team_color_idx, node, xf[node].rot, u->heading,
+                   (float)(u->world_x + at[0]), (float)(u->world_y + at[1]),
+                   (float)(base + at[2]), fx_rand);
+        const uint8_t (*blood)[3] = def_blood(Units_GetDef(u->def_idx));
+        if (blood)
+            Gibs_Bleed((float)u->world_x, (float)u->world_y, (float)(base + at[2]), blood,
+                       fx_rand);
+    }
     load_explosion_classes();
     g_fx_unit_emit = 1;
     int size16 = 0;
@@ -13745,15 +13497,6 @@ void Units_DebugExplode(int handle, int piece, int32_t how) {
     if (handle >= 0 && handle < g_unit_count) cob_host_explode(&g_units[handle], piece, how);
 }
 
-int Units_DebugThrownPieces(int *out_height) {
-    int n = 0;
-    for (int i = 0; i < THROWN_PIECES_MAX; i++) {
-        if (!g_thrown[i].alive) continue;
-        if (out_height && n == 0) *out_height = (int)floorf(g_thrown[i].h);
-        n++;
-    }
-    return n;
-}
 
 static void unit_leave_corpse(const Unit *u) {
     const UnitDef *d = Units_GetDef(u->def_idx);
@@ -20764,7 +20507,7 @@ void Units_TickEngines(void) {
         }
     }
     tick_attached_flames();
-    tick_thrown_pieces();
+    Gibs_Tick(World_Get(), projectile_gravity_ppt2(1.0f));
     /* The original's frames run at half the tick: deaths and burns play
      * on and the wind changes (legacy:242465-242467). */
     if (wind_world) {
@@ -24370,15 +24113,17 @@ static void submit_projectile_models(TAK_Platform *plat,
 /* Thrown pieces, each its own piece of its unit's model alone. */
 static void submit_thrown_pieces(TAK_Platform *plat, const struct GameWorld *world) {
     static NodeXform xf[UNIT_MESH_MAX_NODES];
-    for (int i = 0; i < THROWN_PIECES_MAX; i++) {
-        const ThrownPiece *t = &g_thrown[i];
+    int n = 0;
+    const GibPiece *pieces = Gibs_Pieces(&n);
+    for (int i = 0; i < n; i++) {
+        const GibPiece *t = &pieces[i];
         if (!t->alive) continue;
         /* Where it is drawn, its height taken up the picture. */
         const float sy = t->y - t->h * g_tan_tilt;
         if (t->x < world->cam_x - 64 || t->x > world->cam_x + world->viewport_w + 64 ||
             sy < world->cam_y - 128 || sy > world->cam_y + world->viewport_h + 64)
             continue;
-        /* A piece from a death in the fog flies unseen. */
+        /* A piece that flies into the fog goes unseen. */
         if (!Fog_ShowsPoint(world, (int32_t)floorf(t->x), (int32_t)floorf(t->y),
                             (int32_t)floorf(t->h)))
             continue;
@@ -24457,6 +24202,9 @@ int Units_DebugCorpseMeshCount(void) {
 static float corpse_ground_height(const struct GameWorld *world,
                                   const struct MapFeature *mf) {
     int h = Terrain_SampleHeight(world, mf->world_x, mf->world_y);
+    /* A body that went down in the sea lies in it, over the ground. */
+    if (mf->sea)
+        return (float)h + Features_InstanceSeaLift(world, (int)(mf - world->features));
     if (h < world->water_height) h = world->water_height;
     return (float)h;
 }
@@ -24632,12 +24380,11 @@ static void submit_corpse_models(TAK_Platform *plat,
             float sunk = mf->sink_ticks > 0
                        ? (float)(mf->sink_ticks - 1) * FEATURE_SINK_PER_TICK
                        : 0.0f;
-            si->height  = mf->unplaced ? sea_body_height(world, mf)
-                                       : corpse_ground_height(world, mf) - sunk;
+            si->height  = corpse_ground_height(world, mf) - sunk;
             si->heading = angle16_to_heading(mf->heading);
             si->pitch   = angle16_to_heading(mf->pitch);
             si->roll    = angle16_to_heading(mf->roll);
-            si->alpha   = mf->unplaced ? (uint8_t)sea_body_alpha(mf) : 255;
+            si->alpha   = (uint8_t)Features_InstanceSeaAlpha(world, g_proj_draw[i]);
         }
         if (m && run > 0)
             submit_static_mesh_run(plat, world, m, g_static_inst, run, CORPSE_ALL_PIECES,
@@ -25675,7 +25422,7 @@ static void render_features(const struct GameWorld *world, TAK_Platform *plat) {
             Features_GetByIndex(world->features[i].global_idx);
         /* A feature with `object` is a model, drawn with the corpse
          * pass (legacy:127098). */
-        if ((fd && fd->object[0]) || world->features[i].unplaced) continue;
+        if (fd && fd->object[0]) continue;
         int sx = 0, sy = 0;
         if (!feature_screen_anchor(world, i, &sx, &sy)) continue;
 
@@ -25779,7 +25526,7 @@ static void collect_tall_features(const struct GameWorld *world) {
         if (mf->tile_x * 16 < x0 || mf->tile_x * 16 > x1 ||
             mf->tile_z * 16 < y0 || mf->tile_z * 16 > y1) continue;
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-        if (!fd || fd->object[0] || !feature_tall(fd) || mf->unplaced) continue;
+        if (!fd || fd->object[0] || !feature_tall(fd)) continue;
         if (mf->fx == FEATURE_FX_DYING || mf->fx == FEATURE_FX_BURNING) continue;
         int sx = 0, sy = 0;
         if (!feature_screen_anchor(world, i, &sx, &sy)) continue;
@@ -26655,7 +26402,7 @@ static void render_feature_shadows(const struct GameWorld *world, TAK_Platform *
     for (int i = 0; i < world->feature_count; i++) {
         const struct MapFeature *mf = &world->features[i];
         const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-        if (!Units_FeatureCastsShadow(fd) || mf->unplaced) continue;
+        if (!Units_FeatureCastsShadow(fd)) continue;
         if (mf->world_x < world->cam_x - margin ||
             mf->world_x > world->cam_x + world->viewport_w + margin) continue;
         if (mf->world_y < world->cam_y - margin ||
@@ -26809,114 +26556,6 @@ static void render_ground_shadows(const struct GameWorld *world,
     render_unit_shadows(world, plat, g_draw_order, n, 0);
 }
 
-/* One pixel of blood at a place, where the view reaches. Points draw in
- * the order given, so the last on a pixel shows, and a run of one colour
- * goes out together. */
-#define BLOOD_RUN_MAX 256
-static SDL_Point g_blood_run[BLOOD_RUN_MAX];
-static int       g_blood_run_n;
-static uint32_t  g_blood_run_argb;
-
-static void blood_run_flush(SDL_Renderer *r) {
-    if (!g_blood_run_n) return;
-    SDL_SetRenderDrawColor(r, (Uint8)(g_blood_run_argb >> 16), (Uint8)(g_blood_run_argb >> 8),
-                           (Uint8)g_blood_run_argb, 255);
-    SDL_RenderDrawPoints(r, g_blood_run, g_blood_run_n);
-    g_blood_run_n = 0;
-}
-
-static int blood_on_screen(const struct GameWorld *world, int32_t x, int32_t y,
-                           int32_t height, SDL_Point *out) {
-    out->x = x - world->cam_x;
-    out->y = y - world->cam_y - (int)((float)height * g_tan_tilt);
-    return out->x >= -2 && out->y >= -2 && out->x <= world->viewport_w + 2 &&
-           out->y <= world->viewport_h + 2;
-}
-
-static void blood_point(const struct GameWorld *world, SDL_Renderer *r, int32_t x,
-                        int32_t y, int32_t height, uint32_t argb) {
-    SDL_Point p;
-    if (!blood_on_screen(world, x, y, height, &p)) return;
-    if (argb != g_blood_run_argb || g_blood_run_n == BLOOD_RUN_MAX) blood_run_flush(r);
-    g_blood_run_argb = argb;
-    g_blood_run[g_blood_run_n++] = p;
-}
-
-/* The stains in view, gathered by colour. More colours in view than
- * this at once draw point by point, under the rest. */
-#define STAIN_COLOURS_MAX 64
-static SDL_Point g_stain_seen[UNIT_STAINS_MAX];
-static SDL_Point g_stain_sorted[UNIT_STAINS_MAX];
-static uint8_t   g_stain_colour[UNIT_STAINS_MAX];
-
-/* Blood on the ground, a pixel a speck. Each colour goes out in one
- * call, the colours in the order of their values, so the colour that
- * shows on a shared pixel is the same wherever the view is. */
-static void render_stains(const struct GameWorld *world, TAK_Platform *plat) {
-    if (!plat || !plat->renderer) return;
-    SDL_Renderer *r = plat->renderer;
-    uint32_t argb[STAIN_COLOURS_MAX];
-    int count[STAIN_COLOURS_MAX], start[STAIN_COLOURS_MAX], order[STAIN_COLOURS_MAX];
-    int colours = 0, seen = 0, last = 0;
-    for (int i = 0; i < UNIT_STAINS_MAX; i++) {
-        const UnitStain *s = &g_stains[i];
-        SDL_Point p;
-        if (!s->argb || !blood_on_screen(world, s->world_x, s->world_y, s->height, &p) ||
-            !Units_StainShows(world, s)) continue;
-        int k = last;
-        if (!colours || argb[k] != s->argb)
-            for (k = 0; k < colours && argb[k] != s->argb; k++) {}
-        if (k == colours) {
-            if (colours == STAIN_COLOURS_MAX) {
-                blood_point(world, r, s->world_x, s->world_y, s->height, s->argb);
-                continue;
-            }
-            argb[colours] = s->argb;
-            count[colours++] = 0;
-        }
-        last = k;
-        count[k]++;
-        g_stain_colour[seen] = (uint8_t)k;
-        g_stain_seen[seen++] = p;
-    }
-    blood_run_flush(r);
-    for (int k = 0; k < colours; k++) {
-        int at = k;
-        for (; at > 0 && argb[order[at - 1]] > argb[k]; at--) order[at] = order[at - 1];
-        order[at] = k;
-    }
-    for (int k = 0, sum = 0; k < colours; k++) {
-        start[order[k]] = sum;
-        sum += count[order[k]];
-    }
-    for (int i = 0; i < seen; i++) g_stain_sorted[start[g_stain_colour[i]]++] = g_stain_seen[i];
-    for (int k = 0; k < colours; k++) {
-        const int c = order[k];
-        SDL_SetRenderDrawColor(r, (Uint8)(argb[c] >> 16), (Uint8)(argb[c] >> 8),
-                               (Uint8)argb[c], 255);
-        SDL_RenderDrawPoints(r, g_stain_sorted + start[c] - count[c], count[c]);
-    }
-}
-
-/* Blood in the air, from a thrown piece, a pixel a speck,
- * where the map shows. The effect pictures carry no depth of their own,
- * so a speck thrown toward the viewer, south of the body, goes in the
- * `front` call over them and one thrown away goes under. */
-static void render_gib_specks(const struct GameWorld *world, TAK_Platform *plat,
-                              int front) {
-    if (!plat || !plat->renderer) return;
-    SDL_Renderer *r = plat->renderer;
-    for (int i = 0; i < UNIT_GIB_SPECKS_MAX; i++) {
-        const UnitGibSpeck *s = &g_gib_specks[i];
-        if (s->alive && (s->vy >= 0.0f) == (front != 0) &&
-            Fog_ShowsPoint(world, (int32_t)floorf(s->x), (int32_t)floorf(s->y),
-                           (int32_t)floorf(s->h)))
-            blood_point(world, r, (int32_t)floorf(s->x), (int32_t)floorf(s->y),
-                        (int32_t)floorf(s->h), s->argb);
-    }
-    blood_run_flush(r);
-}
-
 /* Map features (lodestones, rocks, trees) parsed from the TNT feature
  * layer at map load. They are part of the ground: drawn before the fog
  * so the fog covers what lies past the known map, and before units so
@@ -26943,14 +26582,13 @@ static void submit_swept_models(TAK_Platform *plat, const struct GameWorld *worl
             continue;
         if (!feature_drawn(world, i)) continue;
         /* A body in the sea whites out at the strength it had faded to. */
-        const int alpha = mf->unplaced ? swept_alpha(mf) * sea_body_alpha(mf) / 255
-                                       : swept_alpha(mf);
+        const int alpha = swept_alpha(mf) * Features_InstanceSeaAlpha(world, i) / 255;
         const int c = (mf->color_idx >= 0 && mf->color_idx <= 11) ? mf->color_idx : 0;
         const UnitMesh *m = corpse_model_mesh(mf->global_idx, c);
         if (!m || m->vert_count == 0 ||
             ensure_scratch(m->vert_count, m->tri_count * 3) != 0) continue;
         const StaticMeshInstance si = { (float)x, (float)y,
-            mf->unplaced ? sea_body_height(world, mf) : corpse_ground_height(world, mf),
+            corpse_ground_height(world, mf),
             angle16_to_heading(mf->heading),
             angle16_to_heading(mf->pitch), angle16_to_heading(mf->roll), 255 };
         compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !CORPSE_ALL_PIECES);
@@ -26986,7 +26624,7 @@ void Units_Render(const struct GameWorld *world, TAK_Platform *plat) {
      * the ring where they overlap, so only the ground-visible part
      * of the ring shows around the unit's feet. */
     render_selection_rings(world, plat);
-    render_stains(world, plat);
+    Gibs_DrawStains(world, plat->renderer, g_tan_tilt);
     /* Corpses lie on the ground under everything that walks over them,
      * so their models go out before the units, their shadows first. A
      * body in the sea is one, so the fog, drawn last, lies over it. */
@@ -27012,9 +26650,9 @@ void Units_Render(const struct GameWorld *world, TAK_Platform *plat) {
     }
     render_projectile_sprites(world, plat);
     render_projectiles(world, plat);
-    render_gib_specks(world, plat, 0);
+    Gibs_DrawSpecks(world, plat->renderer, g_tan_tilt, 0);
     render_projectile_effects(world, plat, -2);
-    render_gib_specks(world, plat, 1);
+    Gibs_DrawSpecks(world, plat->renderer, g_tan_tilt, 1);
     render_construction_effects(world, plat);
 }
 

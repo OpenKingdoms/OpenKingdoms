@@ -406,11 +406,6 @@ int Features_InstanceInSight(const struct GameWorld *world, int idx) {
     if (idx < 0 || idx >= world->feature_count) return 0;
     const struct MapFeature *mf = &world->features[idx];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-    /* A body in the sea shows on any ground the viewer has explored. */
-    if (mf->unplaced)
-        return Fog_StatePoint(world, Fog_Viewer(), mf->world_x, mf->world_y,
-                              Terrain_SampleHeight(world, mf->world_x, mf->world_y)) !=
-               TAK_FOG_UNEXPLORED;
     int fp_x, fp_z;
     Features_InstanceFootprint(world, idx, &fp_x, &fp_z);
     int32_t x0 = (int32_t)mf->tile_x * 16, z0 = (int32_t)mf->tile_z * 16;
@@ -440,7 +435,6 @@ static void feat_rect(const struct GameWorld *world, int idx,
 int Features_InstanceBlocks(const struct GameWorld *world, int idx) {
     if (!world || !world->features || idx < 0 || idx >= world->feature_count) return 0;
     const FeatureDef *fd = Features_GetByIndex(world->features[idx].global_idx);
-    if (world->features[idx].unplaced) return 0;
     if (fd && fd->blocking) return 1;
     return world->features[idx].rubble && TAK_Rules_On(&world->cfg, TAK_ENH_REMASTERED);
 }
@@ -458,37 +452,10 @@ static void feat_top_stale(struct GameWorld *w);
 static void feat_top_stamp(struct GameWorld *w, int i, int x0, int z0,
                            int x1, int z1);
 
-static int feat_add(struct GameWorld *world, int global_idx, int cell_x, int cell_z,
-                    int32_t world_x, int32_t world_y, uint16_t heading,
-                    int color_idx, int facing, int unplaced, int32_t lift);
-
 int Features_AddInstanceFacing(struct GameWorld *world, int global_idx,
                                int cell_x, int cell_z,
                                int32_t world_x, int32_t world_y,
                                uint16_t heading, int color_idx, int facing) {
-    return feat_add(world, global_idx, cell_x, cell_z, world_x, world_y, heading,
-                    color_idx, facing, 0, 0);
-}
-
-int Features_AddUnplaced(struct GameWorld *world, int global_idx,
-                         int cell_x, int cell_z,
-                         int32_t world_x, int32_t world_y,
-                         uint16_t heading, int color_idx, int facing,
-                         int32_t lift, uint32_t from) {
-    int idx = feat_add(world, global_idx, cell_x, cell_z, world_x, world_y, heading,
-                       color_idx, facing, 1, lift);
-    if (idx >= 0) world->features[idx].sea_from = from;
-    return idx;
-}
-
-int Features_InstanceUnplaced(const struct GameWorld *world, int idx) {
-    if (!world || !world->features || idx < 0 || idx >= world->feature_count) return 0;
-    return world->features[idx].unplaced;
-}
-
-static int feat_add(struct GameWorld *world, int global_idx, int cell_x, int cell_z,
-                    int32_t world_x, int32_t world_y, uint16_t heading,
-                    int color_idx, int facing, int unplaced, int32_t lift) {
     if (!world) return -1;
     const FeatureDef *fd = Features_GetByIndex(global_idx);
     if (!fd) return -1;
@@ -496,18 +463,11 @@ static int feat_add(struct GameWorld *world, int global_idx, int cell_x, int cel
     int fp_z = (fd->footprint_z > 0) ? fd->footprint_z : 1;
     facing &= 3;
     if (facing & 1) { int t = fp_x; fp_x = fp_z; fp_z = t; }
-    int cells_w = world->map_pixels_w / 16;
-    int cells_h = world->map_pixels_h / 16;
-    if (unplaced) {
-        /* On no cell, so its footprint only says where a sweep finds it. */
-        if (cells_w > 0 && cell_x + fp_x > cells_w) cell_x = cells_w - fp_x;
-        if (cells_h > 0 && cell_z + fp_z > cells_h) cell_z = cells_h - fp_z;
-        if (cell_x < 0) cell_x = 0;
-        if (cell_z < 0) cell_z = 0;
-    }
     /* The whole footprint has to fit on the map (legacy:128169-128173). */
     if (cell_x < 0 || cell_z < 0 || cell_x > 0xFFFF || cell_z > 0xFFFF)
         return -1;
+    int cells_w = world->map_pixels_w / 16;
+    int cells_h = world->map_pixels_h / 16;
     if (cells_w > 0 && cell_x + fp_x > cells_w) return -1;
     if (cells_h > 0 && cell_z + fp_z > cells_h) return -1;
 
@@ -516,18 +476,16 @@ static int feat_add(struct GameWorld *world, int global_idx, int cell_x, int cel
      * (legacy:128173-128185, 128843). */
     int32_t x0 = (int32_t)cell_x * 16, y0 = (int32_t)cell_z * 16;
     int32_t x1 = x0 + fp_x * 16, y1 = y0 + fp_z * 16;
-    for (int i = 0; i < world->feature_count && !unplaced; i++) {
+    for (int i = 0; i < world->feature_count; i++) {
         int32_t ox0, oy0, ox1, oy1;
-        if (world->features[i].unplaced) continue;
         feat_rect(world, i, &ox0, &oy0, &ox1, &oy1);
         if (ox1 <= x0 || ox0 >= x1 || oy1 <= y0 || oy0 >= y1) continue;
         const FeatureDef *od =
             Features_GetByIndex(world->features[i].global_idx);
         if (od && od->indestructible) return -1;
     }
-    for (int i = world->feature_count - 1; i >= 0 && !unplaced; i--) {
+    for (int i = world->feature_count - 1; i >= 0; i--) {
         int32_t ox0, oy0, ox1, oy1;
-        if (world->features[i].unplaced) continue;
         feat_rect(world, i, &ox0, &oy0, &ox1, &oy1);
         if (ox1 <= x0 || ox0 >= x1 || oy1 <= y0 || oy0 >= y1) continue;
         Features_RemoveInstance(world, i);
@@ -565,9 +523,6 @@ static int feat_add(struct GameWorld *world, int global_idx, int cell_x, int cel
     mf->decompose_ticks = decompose_ticks_for(fd);
     mf->sink_ticks = 0;
     mf->facing = (uint8_t)facing;
-    mf->unplaced = (uint8_t)(unplaced != 0);
-    if (unplaced && lift > 0)
-        mf->sea_lift = lift > INT32_MAX >> 17 ? INT32_MAX : lift << 17;
     if (fd->sacred_site > 0.0f) Features_NoteListReplaced();
     int idx = world->feature_count++;
     g_spark_cells_ok = 0;
@@ -585,7 +540,7 @@ static int feat_add(struct GameWorld *world, int global_idx, int cell_x, int cel
     /* Route planning caches terrain blocking, so a body that blocks
      * has to tell it (the original's placement tells the pathfinder
      * the same way, legacy:128329). */
-    if (fd->blocking && !unplaced)
+    if (fd->blocking)
         TAK_PathCacheFeatureChanged(world, cell_x, cell_z,
                                     cell_x + fp_x - 1, cell_z + fp_z - 1);
     feat_event(world, FEATURE_EVENT_PLACED, idx, global_idx, -1, 0, 0, 0);
@@ -602,29 +557,51 @@ void Features_RefreshDecompose(struct GameWorld *world, int idx) {
     world->features[idx].decompose_ticks = decompose_ticks_for(fd);
 }
 
+/* A body that lands below the sea sinks from where the unit stood and
+ * never rots: the countdown is set on land only (legacy:227430-227447).
+ * Over ground at 0 it fades as it goes, gone as it reaches it
+ * (legacy:128462-128474, legacy:128494-128497). */
+void Features_SinkInSea(struct GameWorld *world, int idx, int32_t lift_px) {
+    if (!world || !world->features || idx < 0 || idx >= world->feature_count) return;
+    struct MapFeature *mf = &world->features[idx];
+    mf->sea = 1;
+    mf->decompose_ticks = -1;
+    mf->sea_lift = lift_px <= 0 ? 0 : lift_px > (INT32_MAX >> 17) ? INT32_MAX : lift_px << 17;
+    mf->sea_fade = mf->sea_lift > 0 &&
+                   Terrain_SampleHeight(world, mf->world_x, mf->world_y) == 0
+                 ? mf->sea_lift : 0;
+}
+
+float Features_InstanceSeaLift(const struct GameWorld *world, int idx) {
+    if (!world || !world->features || idx < 0 || idx >= world->feature_count) return 0.0f;
+    return (float)world->features[idx].sea_lift / 131072.0f;
+}
+
+int Features_InstanceSeaAlpha(const struct GameWorld *world, int idx) {
+    if (!world || !world->features || idx < 0 || idx >= world->feature_count) return 255;
+    const struct MapFeature *mf = &world->features[idx];
+    return mf->sea_fade > 0 ? (int)((int64_t)255 * mf->sea_lift / mf->sea_fade) : 255;
+}
+
 void Features_TickDecompose(struct GameWorld *world) {
     if (!world || !world->features) return;
     /* Walk backwards: removal compacts the array, so counting down
      * keeps the untouched entries where they are. */
     for (int i = world->feature_count - 1; i >= 0; i--) {
         struct MapFeature *mf = &world->features[i];
-        if (mf->swept) {
-            if (--mf->swept == 0) Features_SweepInstance(world, i);
-            continue;
-        }
-        if (mf->unplaced && mf->sea_lift > 0) {
-            /* Going down through the sea: gone with its fade unless the
-             * ground stops it first. */
+        if (mf->sea_lift > 0) {
             mf->sea_lift = mf->sea_lift > FEATURE_SEA_RATE_Q
                          ? mf->sea_lift - FEATURE_SEA_RATE_Q : 0;
-            if (++mf->sea_age >= FEATURE_SEA_FADE_TICKS) {
+            if (mf->sea_fade > 0 && mf->sea_lift == 0) {
                 Features_RemoveInstance(world, i);
                 continue;
             }
         }
-        /* One still going down counts but starts to rot on the ground. */
-        int held = mf->unplaced && mf->sea_lift > 0 && mf->decompose_ticks == 1;
-        if (mf->decompose_ticks > 0 && !held && --mf->decompose_ticks == 0) {
+        if (mf->swept) {
+            if (--mf->swept == 0) Features_SweepInstance(world, i);
+            continue;
+        }
+        if (mf->decompose_ticks > 0 && --mf->decompose_ticks == 0) {
             /* Rotted: the body starts sinking and takes no more
              * orders (legacy:128403-128405). */
             mf->sink_ticks = 1;
@@ -766,7 +743,7 @@ static void feat_top_stamp(struct GameWorld *w, int i, int x0, int z0,
                            int x1, int z1) {
     const struct MapFeature *mf = &w->features[i];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-    if (!fd || mf->unplaced) return;
+    if (!fd) return;
     int fx, fz;
     inst_fp(fd, mf, &fx, &fz);
     if (fx > w->feat_top_span) w->feat_top_span = fx;
@@ -1160,7 +1137,7 @@ int Features_InstanceHealth(const struct GameWorld *world, int idx,
     if (!world || idx < 0 || idx >= world->feature_count) return 0;
     const struct MapFeature *mf = &world->features[idx];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-    if (!fd || mf->unplaced) return 0;
+    if (!fd) return 0;
     int hp = fd->damage & 0xffff;
     if (fd->indestructible)
         hp = TAK_Rules_On(&world->cfg, TAK_ENH_REMASTERED) ? remaster_breakable_hp(fd) : 0;
@@ -1242,7 +1219,6 @@ static void feat_replace(struct GameWorld *w, int idx, int next, int kind) {
     for (int i = 0; i < w->feature_count; i++) {
         if (i == idx) continue;
         int32_t ax0, ay0, ax1, ay1;
-        if (w->features[i].unplaced) continue;
         feat_rect(w, i, &ax0, &ay0, &ax1, &ay1);
         if (ax1 <= x0 || ax0 >= x1 || ay1 <= y0 || ay0 >= y1) continue;
         const FeatureDef *bd = Features_GetByIndex(w->features[i].global_idx);
@@ -1251,7 +1227,6 @@ static void feat_replace(struct GameWorld *w, int idx, int next, int kind) {
     for (int i = w->feature_count - 1; i >= 0; i--) {
         if (i == idx) continue;
         int32_t ax0, ay0, ax1, ay1;
-        if (w->features[i].unplaced) continue;
         feat_rect(w, i, &ax0, &ay0, &ax1, &ay1);
         if (ax1 <= x0 || ax0 >= x1 || ay1 <= y0 || ay0 >= y1) continue;
         Features_RemoveInstance(w, i);
@@ -1310,8 +1285,7 @@ static void feat_ignite(struct GameWorld *w, int idx) {
     struct MapFeature *mf = &w->features[idx];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
     const FeatFxDef *x = fx_def(mf->global_idx);
-    if (!fx_is_sprite(fd) || !x || mf->fx != FEATURE_FX_NONE || mf->swept || mf->unplaced)
-        return;
+    if (!fx_is_sprite(fd) || !x || mf->fx != FEATURE_FX_NONE) return;
     if (x->seq[FSEQ_BURN] < 0) return;
     mf->fx = FEATURE_FX_BURNING;
     mf->fx_serial = ++w->feat_fx_serial;
@@ -1355,8 +1329,7 @@ static void feat_kill(struct GameWorld *w, int idx) {
 static void feat_hit(struct GameWorld *w, int idx, int damage, int fire) {
     struct MapFeature *mf = &w->features[idx];
     const FeatureDef *fd = Features_GetByIndex(mf->global_idx);
-    /* Swept, it only fades now. A body in the sea is on no cell to hit. */
-    if (!fd || mf->swept || mf->unplaced) return;
+    if (!fd || mf->swept) return;   /* swept: it only fades now */
     uint32_t hp = (uint32_t)fd->damage & 0xffffu;
     if (fd->indestructible) {
         int breakable = TAK_Rules_On(&w->cfg, TAK_ENH_REMASTERED) ? remaster_breakable_hp(fd) : 0;
@@ -1437,7 +1410,7 @@ void Features_Blast(struct GameWorld *w, int32_t x, int32_t y, float height,
     for (int i = 0; i < ww * wh; i++) cell[i] = -1;
     for (int i = 0; i < w->feature_count; i++) {
         const struct MapFeature *mf = &w->features[i];
-        if (mf->swept || mf->unplaced) continue;
+        if (mf->swept) continue;
         int fx, fz;
         inst_fp(Features_GetByIndex(mf->global_idx), mf, &fx, &fz);
         int ax = mf->tile_x > x0 ? mf->tile_x : x0;
@@ -1508,8 +1481,7 @@ void Features_Blast(struct GameWorld *w, int32_t x, int32_t y, float height,
 static int feat_at_origin(const struct GameWorld *w, int x, int z) {
     int found = -1;
     for (int i = 0; i < w->feature_count; i++)
-        if (w->features[i].tile_x == x && w->features[i].tile_z == z &&
-            !w->features[i].unplaced) found = i;
+        if (w->features[i].tile_x == x && w->features[i].tile_z == z) found = i;
     return found;
 }
 
@@ -1592,7 +1564,7 @@ static void spark_cells_build(const struct GameWorld *w) {
         for (int c = 0; c < n; c++) g_spark_cells[c] = -1;
         for (int i = 0; i < w->feature_count; i++) {
             int x = w->features[i].tile_x, z = w->features[i].tile_z;
-            if (x < mw && z < mh && !w->features[i].unplaced) g_spark_cells[z * mw + x] = i;
+            if (x < mw && z < mh) g_spark_cells[z * mw + x] = i;
         }
     }
     g_spark_cells_ok = 1;

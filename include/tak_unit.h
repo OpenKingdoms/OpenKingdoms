@@ -497,34 +497,6 @@ typedef struct ProjectileEffect {
     uint16_t sheet_ticks;
 } ProjectileEffect;
 
-/* Blood on the ground: where a speck came down, in its colour. Seen
- * only, so it is in no save and no hash. */
-typedef struct UnitStain {
-    int32_t  world_x, world_y, height;
-    uint32_t argb;      /* 0 for a slot never used */
-} UnitStain;
-
-/* Every stain there is room for, live or not, how many, and the slot
- * the next one takes, which holds the oldest. out_next may be NULL. */
-const UnitStain *Units_GetStains(int *out_count, int *out_next);
-/* Whether the screen draws a stain: on any ground once seen, in sight
- * or under the fog. */
-int Units_StainShows(const struct GameWorld *world, const UnitStain *s);
-
-/* A speck of blood in the air, from a thrown piece, in world px and px
- * a tick. Seen only, so it is in no save and no hash. */
-typedef struct UnitGibSpeck {
-    uint8_t  alive;
-    uint32_t argb;
-    float    x, y, h;
-    float    vx, vy, vh;
-} UnitGibSpeck;
-
-/* Every such speck there is room for, live or not, and how many. */
-const UnitGibSpeck *Units_GetGibSpecks(int *out_count);
-/* "160 35 0" as an RGB triple. 0 when the text holds no three numbers. */
-int Units_ParseBloodColor(const char *text, uint8_t rgb[3]);
-
 /* The light flash sizes, as a weapon's `lightmap` names them. */
 enum { UNIT_GLOW_NONE = 0, UNIT_GLOW_SMALL, UNIT_GLOW_MEDIUM, UNIT_GLOW_LARGE };
 
@@ -580,9 +552,8 @@ typedef struct UnitDef {
     char     damage_category[32];              /* damagecategory lookup key */
     char     soundclass[32];                   /* voice class, unit_default when absent (legacy:162820) */
     char     bodytype[16];                     /* hit sound material, "default" when absent (legacy:163138) */
-    /* bloodcolor1..3 of the unit file as RGB, and whether it names any.
-     * A unit with none whose script answers QueryBlood bleeds red. */
-    uint8_t  has_blood;
+    /* bloodcolor1..3 of the unit file as RGB. Only a unit whose script
+     * answers QueryBlood bleeds. */
     uint8_t  blood_rgb[3][3];
     float    mogrium_bounty;                   /* mana granted to the killer (def+0x222) */
     int      unitnumber;
@@ -972,16 +943,13 @@ typedef struct UnitWeaponState {
 #define UNIT_ALIVE_DYING       2
 #define UNIT_ALIVE_TRANSPORTED 3
 
-/* The death type Killed and Dying hear: 0 with no weapon, 1 for a weapon
- * of any other damagetype, 2 fire, which leaves a burning body, and 3
- * explosion, which throws every piece, as the original shows
- * (legacy:227088-227181). HitByWeapon hears the same, and 4 for a
- * paralyzer, which never kills. */
+/* The death type Killed and Dying hear: the killing weapon's damagetype,
+ * 1 unless it is fire 2 or explosion 3 (legacy:250385-250402), carried by
+ * each hit (legacy:245342, 233764). 0 is a death with no weapon. */
 #define UNIT_DEATH_CAUSE_NONE      0
 #define UNIT_DEATH_CAUSE_WEAPON    1
 #define UNIT_DEATH_CAUSE_FIRE      2
 #define UNIT_DEATH_CAUSE_EXPLOSION 3
-#define UNIT_DEATH_CAUSE_PARALYZER 4
 
 /* Whiteout death length. The original subtracts 0.03 from a fade that
  * starts at 1.0 once per 30 Hz tick and destroys the unit at zero
@@ -1029,13 +997,10 @@ typedef struct UnitMoveLeg {
 #define UNIT_LEG_SPECIAL      12   /* the special weapon at target, or x, y */
 /* A sweep over a box centred on x, y, heading its half size in cells,
  * across << 8 | down. target is UNIT_LEG_AREA_LAST | the cell of the last
- * thing it went for, x << 12 | y, or 0. For a body in the sea, which can
- * share its cell, it is UNIT_LEG_AREA_SEA | the low 30 bits of the stable
- * id of the unit that left it. */
+ * thing it went for, x << 12 | y, or 0. */
 #define UNIT_LEG_SWEEP_AREA   13
 #define UNIT_LEG_KINDS        14
 #define UNIT_LEG_AREA_LAST    0x80000000u
-#define UNIT_LEG_AREA_SEA     0x40000000u
 /* A pickup, as Units_OrdersOf reports one. Pickups keep a queue of their
  * own, so no leg holds one. */
 #define UNIT_LEG_LOAD         14
@@ -1143,9 +1108,6 @@ typedef struct Unit {
      * feature. */
     int16_t    reclaim_tile_x, reclaim_tile_y;
     float      reclaim_accum;   /* fractional feature HP removed */
-    /* When that feature is a body in the sea, the stable id of the unit
-     * that left it (MapFeature.sea_from), else 0. Also a raise's. */
-    uint32_t   reclaim_sea;
     /* What the death script asked to leave behind, read back from
      * Killed's out-param the moment the unit dies: 0 nothing, 1 the
      * def's corpse, 2 the wreck that corpse decays to (legacy:227142,
@@ -1759,11 +1721,6 @@ int               Units_DebugKillHandle(int handle);
 /* Run a script's EXPLODE of model piece `piece` with type word `how`
  * for the unit. For tests. */
 void              Units_DebugExplode(int handle, int piece, int32_t how);
-/* How many thrown pieces are in the air, and the first one's height. */
-int               Units_DebugThrownPieces(int *out_height);
-/* How many bodies lie unplaced in the sea, and the first one's ticks
- * going down. */
-int               Units_DebugSinkingBodies(int *out_age);
 /* Test hook: the same death by a blow of a weapon of this damagetype. */
 int               Units_DebugKillHandleBy(int handle, const char *damage_type);
 /* Test hook: take a unit out at once, as elimination does, script or
