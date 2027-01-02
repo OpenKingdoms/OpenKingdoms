@@ -7,8 +7,8 @@ deviation needs a recorded reason.
 Some deviations are enhancements: off by default, so the original's rule
 plays, and on when a player or a game built on the engine chooses them.
 [ENHANCEMENTS.md](ENHANCEMENTS.md) lists them with their keys and says how
-to add one. Today they are D-036 for the remastered battlefield, D-061 for
-true 3D sight and D-062 for the whole map.
+to add one. Today they are D-024 for Relaxed Friendly Fire, D-036 for the
+remastered battlefield, D-061 for true 3D sight and D-062 for the whole map.
 
 Format per entry, in a few lines. Measurements and history go in the
 pull request, not here.
@@ -1490,19 +1490,21 @@ pull request, not here.
 - Citation: the original's move order names a single point for the whole
   selection (see D-018 on its per unit order lists).
 
-## D-024: An ally stops a shot and takes nothing from it
+## D-024: Relaxed Friendly Fire, an enhancement
 
-- Change: a shot is stopped by a unit, building or wall of any player
-  but the shooter's, as in the original. An ally that stops a shot from
-  a weapon with no areaofeffect takes no damage, and a splash harms only
-  enemies unless the shot was fired at a point on the ground, so no shot
-  wounds an ally by accident.
-- Why: the original damages what stops a shot, ally or not, and its
-  splash spares only the firing unit. Taking its blocking without its
-  friendly fire keeps archers from wounding an ally's front line.
+- Change: with `battlefield.friends_spared` on, a shot aimed at a unit
+  spares the shooter's own and allied units in its blast, and a friend
+  that stops a shot with no areaofeffect takes nothing however it was
+  aimed. A shot at the ground still hurts friends in its blast. Off in
+  Classic, on in Enhanced.
+- Why: the original's blast spares only the firing unit however the shot
+  was aimed, and what stops a shot takes it, ally or not. On, archers do
+  not wound an ally's front line and a mage's blast at a foe does not
+  burn its own swordsmen.
 - Citation: the cell test's owner check (legacy:245419), the struck
-  unit's hit (legacy:245029-245031), the area pass (legacy:245150).
-  docs/notes/2026-09-04-combat-mechanics.md.
+  unit's hit (legacy:245029-245031), the area pass (legacy:245150), the
+  mind control, stone and ice hits (legacy:247769, legacy:247865-247896,
+  legacy:247964-247996). The manual is silent.
 
 ## D-025: A unit lets go of a target its shots cannot reach
 

@@ -266,6 +266,10 @@ static int minimap_dot_rect(const GameWorld *world, const SDL_Rect *map,
  * Units_IsVisibleToLocalPlayer applies, or while the viewer's radar
  * reaches them (legacy:208642-208655). */
 static int minimap_shows_unit(const GameWorld *world, const Unit *u) {
+    /* A finished wall is a feature in the original, with no blip
+     * (legacy:39435-39437, legacy:236325-236326). */
+    const UnitDef *d = Units_GetDef(u->def_idx);
+    if (d && d->is_feature && !u->under_construction) return 0;
     /* +Radar shows every unit (legacy:208463-208465). */
     int me = Units_LocalPlayer();
     if (world && me >= 1 && me <= TAK_MAX_PLAYERS && world->console.radar[me]) return 1;
