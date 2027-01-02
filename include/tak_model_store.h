@@ -28,6 +28,8 @@ typedef struct GpuModel {
      * the vertex to node map the piece transforms are composed over. */
     UnitMesh   *mesh;
     GL3D_Mesh  *gl;
+    SDL_Texture *sheet;
+    int sheet_pixels;
     GL3D_ModelBatch batches[MODEL_STORE_MAX_BATCHES];
     int         batch_count;
     /* Bounds at rest in model units, for culling, and the sphere that

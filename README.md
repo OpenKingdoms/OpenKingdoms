@@ -312,6 +312,16 @@ or to build for a platform we do not ship. To play, take a
 [release](https://github.com/OpenKingdoms/OpenKingdoms/releases/latest) or
 the [browser](https://openkingdoms.net/).
 
+### Experimental WebGPU build
+
+`-DTAK_WEBGPU_GAME=ON` builds `tak-re` on WebGPU instead of OpenGL: Dawn on
+the desktop (a Dawn CMake package exporting `dawn::webgpu_dawn`), the
+Emdawnwebgpu port under Emscripten. Only macOS (Metal) has been tried.
+`scripts/play_renderer.py --gpu <webgpu tak-re> --gl <opengl tak-re>` starts the
+WebGPU build and falls back to the OpenGL one if WebGPU cannot start. In the
+browser, serve the two builds under `/webgpu/` and `/webgl/` and open
+`/webgpu/tak-re.html?paired=1` to fall back the same way.
+
 ### Windows
 
 Requires [Visual Studio 2022 or later](https://visualstudio.microsoft.com/) (Desktop

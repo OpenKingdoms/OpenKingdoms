@@ -57,6 +57,7 @@ set(TAK_HPI_SOURCES
 # The view seam and the 3D view: the battle screen draws through one
 # active view, so every binary that compiles ui/ingame.c needs these.
 set(TAK_VIEW_SOURCES
+    render/cursor.c
     ui/view_classic.c
     render/fog_mist.c
     ui/order_overlay.c
@@ -77,7 +78,6 @@ set(TAK_RENDER_SOURCES
     render/bink_player.c
     sound/clip_audio.c
     render/font.c
-    render/cursor.c
     render/ui.c
     render/main_menu.c
     render/terrain.c
@@ -219,17 +219,45 @@ if(UNIX AND NOT EMSCRIPTEN)
     link_libraries(m ${CMAKE_DL_LIBS} Threads::Threads)
 endif()
 
+option(TAK_WEBGPU_GAME "Build tak-re with the experimental WebGPU backend" OFF)
+set(TAK_GAME_RENDER ${TAK_RENDER_SOURCES})
+if(TAK_WEBGPU_GAME)
+    list(REMOVE_ITEM TAK_GAME_RENDER render/gl3d.c)
+    list(APPEND TAK_GAME_RENDER render/webgpu/host.c render/webgpu/world.c)
+endif()
+
 add_executable(tak-re
     main.c
     ${TAK_CORE_SOURCES}
     ${TAK_HPI_SOURCES}
     ${TAK_GAME_SOURCES}
     ${TAK_NET_SOURCES}
-    ${TAK_RENDER_SOURCES}
+    ${TAK_GAME_RENDER}
     ${TAK_UI_SOURCES}
     ${TAK_PLATFORM_SOURCES}
     ${TAK_THIRD_PARTY_SOURCES}
 )
+
+if(TAK_WEBGPU_GAME)
+    target_compile_definitions(tak-re PRIVATE TAK_WEBGPU_GAME)
+    target_include_directories(tak-re PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/render/webgpu")
+    if(EMSCRIPTEN)
+        set(TAK_EMDAWN_PORT "emdawnwebgpu" CACHE STRING "Emdawnwebgpu port name or local .port.py")
+        set(_wg_boot "${CMAKE_CURRENT_SOURCE_DIR}/render/webgpu/start.js")
+        target_compile_options(tak-re PRIVATE "--use-port=${TAK_EMDAWN_PORT}")
+        target_link_options(tak-re PRIVATE "-sDEFAULT_TO_CXX" "--use-port=${TAK_EMDAWN_PORT}" "SHELL:--pre-js ${_wg_boot}")
+        set_property(TARGET tak-re APPEND PROPERTY LINK_DEPENDS "${_wg_boot}")
+    elseif(APPLE)
+        find_package(Dawn CONFIG REQUIRED)
+        target_link_libraries(tak-re PRIVATE dawn::webgpu_dawn c++)
+    else()
+        # Dawn is a C++ library even when the application uses the C API.
+        enable_language(CXX)
+        find_package(Dawn CONFIG REQUIRED)
+        target_link_libraries(tak-re PRIVATE dawn::webgpu_dawn)
+        set_property(TARGET tak-re PROPERTY LINKER_LANGUAGE CXX)
+    endif()
+endif()
 
 target_include_directories(tak-re PRIVATE
     ${CMAKE_SOURCE_DIR}/include
@@ -364,6 +392,8 @@ if(EMSCRIPTEN)
         "${CMAKE_SOURCE_DIR}/scripts/wasm_pre.js")
     target_link_options(tak-re PRIVATE
         "SHELL:--shell-file ${CMAKE_SOURCE_DIR}/web/shell.html"
+        "-sMIN_WEBGL_VERSION=1"
+        "-sMAX_WEBGL_VERSION=2"
         "-sFORCE_FILESYSTEM=1"
         "-sEXPORTED_RUNTIME_METHODS=FS,addRunDependency,removeRunDependency"
         "SHELL:--pre-js ${CMAKE_SOURCE_DIR}/scripts/wasm_pre.js"

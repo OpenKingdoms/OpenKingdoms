@@ -43,6 +43,8 @@ static struct {
     SDL_Texture *fog_tex;
     int          fog_w, fog_h;
     uint8_t     *fog_px;
+    uint8_t     *fog_cells;
+    int          fog_valid, fog_los, fog_clear;
 } mm;
 
 /* Tab's full screen radar (legacy:208746-208770), which only Tab
@@ -315,6 +317,12 @@ static void minimap_draw_unit_dots(TAK_Platform *plat, const GameWorld *world,
     SDL_BlendMode prev;
     SDL_GetRenderDrawBlendMode(plat->renderer, &prev);
     SDL_SetRenderDrawBlendMode(plat->renderer, SDL_BLENDMODE_NONE);
+    /* Keep painter order where enemy and friendly dots overlap. Batch
+     * only consecutive equal colours, with bounded stack use. */
+    enum { DOT_BATCH = 128 };
+    SDL_Rect dots[DOT_BATCH];
+    int used = 0;
+    uint32_t colour = 0;
     for (int i = 0; i < count; i++) {
         const Unit *u = &units[i];
         /* Riders in a transport get no blip of their own
@@ -325,12 +333,18 @@ static void minimap_draw_unit_dots(TAK_Platform *plat, const GameWorld *world,
         if (!minimap_dot_rect(world, map, u->world_x, Units_DrawnY(world, u), &dot))
             continue;
         uint32_t rgba = Units_GetTeamColorRGBA(u->team_color_idx);
-        SDL_SetRenderDrawColor(plat->renderer,
-                               (uint8_t)(rgba & 0xFFu),
-                               (uint8_t)((rgba >> 8) & 0xFFu),
-                               (uint8_t)((rgba >> 16) & 0xFFu), 255);
-        SDL_RenderFillRect(plat->renderer, &dot);
+        if (used && (rgba != colour || used == DOT_BATCH)) {
+            SDL_RenderFillRects(plat->renderer, dots, used);
+            used = 0;
+        }
+        if (!used) {
+            colour = rgba;
+            SDL_SetRenderDrawColor(plat->renderer, (uint8_t)rgba,
+                                   (uint8_t)(rgba >> 8), (uint8_t)(rgba >> 16), 255);
+        }
+        dots[used++] = dot;
     }
+    if (used) SDL_RenderFillRects(plat->renderer, dots, used);
     SDL_SetRenderDrawBlendMode(plat->renderer, prev);
 }
 
@@ -467,6 +481,34 @@ int Minimap_DebugDotRect(TAK_Platform *plat, int32_t world_x, int32_t world_y,
     return minimap_dot_rect(world, &map, world_x, drawn, out);
 }
 
+/* Fog can change between ticks (viewer, reveal or LOS toggle). Compare
+ * the actual cells so these changes appear immediately even on pause.
+ * The terrain texture, blips and camera remain independent. */
+static void minimap_update_fog(const uint8_t *layer, int los) {
+    size_t n = (size_t)mm.fog_w * mm.fog_h;
+    if (mm.fog_valid && mm.fog_los == los && !memcmp(mm.fog_cells, layer, n))
+        return;
+
+    mm.fog_clear = 1;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t a = 255;
+        if (layer[i] == TAK_FOG_VISIBLE) a = 0;
+        else if (layer[i] == TAK_FOG_EXPLORED) a = los ? 120 : 0;
+        if (a) mm.fog_clear = 0;
+        uint8_t *p = &mm.fog_px[i * 4];
+        p[0] = p[1] = p[2] = 0;
+        p[3] = a;
+    }
+    mm.fog_valid = 0;
+    if (!mm.fog_clear && SDL_UpdateTexture(mm.fog_tex, NULL, mm.fog_px, mm.fog_w * 4))
+        return;
+    if (mm.fog_cells) {
+        memcpy(mm.fog_cells, layer, n);
+        mm.fog_los = los;
+        mm.fog_valid = 1;
+    }
+}
+
 void Minimap_Draw(TAK_Platform *plat) {
     if (!plat || !mm.tex) return;
     SDL_Rect slot, dst;
@@ -502,9 +544,12 @@ void Minimap_Draw(TAK_Platform *plat) {
         if (!mm.fog_tex || !mm.fog_px || mm.fog_w != world->fog_w || mm.fog_h != world->fog_h) {
             if (mm.fog_tex) SDL_DestroyTexture(mm.fog_tex);
             tak_free(mm.fog_px);
+            tak_free(mm.fog_cells);
+            mm.fog_valid = 0;
             mm.fog_w = world->fog_w;
             mm.fog_h = world->fog_h;
             mm.fog_px = (uint8_t *)tak_malloc((size_t)mm.fog_w * (size_t)mm.fog_h * 4u);
+            mm.fog_cells = tak_malloc((size_t)mm.fog_w * mm.fog_h);
             mm.fog_tex = SDL_CreateTexture(plat->renderer, SDL_PIXELFORMAT_RGBA32,
                                            SDL_TEXTUREACCESS_STREAMING,
                                            mm.fog_w, mm.fog_h);
@@ -515,21 +560,9 @@ void Minimap_Draw(TAK_Platform *plat) {
         }
         if (mm.fog_tex && mm.fog_px) {
             const uint8_t *layer = world->fog_layers[Fog_Viewer()];
-            int n = mm.fog_w * mm.fog_h;
-            for (int i = 0; i < n; i++) {
-                int st = layer[i];
-                uint8_t a = 0;
-                /* Line of Sight off fills the sight map, so explored
-                 * ground reads raw (legacy:167211-167219). Explored
-                 * darkens what is there, a stand-in for the shade LUT,
-                 * and never seen is black. */
-                if (st == TAK_FOG_EXPLORED) a = world->cfg.line_of_sight ? 120 : 0;
-                else if (st != TAK_FOG_VISIBLE) a = 255;
-                uint8_t *p = &mm.fog_px[i * 4];
-                p[0] = p[1] = p[2] = 0;
-                p[3] = a;
-            }
-            SDL_UpdateTexture(mm.fog_tex, NULL, mm.fog_px, mm.fog_w * 4);
+            minimap_update_fog(layer, world->cfg.line_of_sight);
+        }
+        if (mm.fog_tex && mm.fog_px && !mm.fog_clear) {
             /* The cells' edges as the fills had them. */
             SDL_Rect rc = {
                 dst.x, dst.y,
@@ -630,6 +663,9 @@ void Minimap_Shutdown(TAK_Platform *plat) {
     mm.fog_tex = NULL;
     tak_free(mm.fog_px);
     mm.fog_px = NULL;
+    tak_free(mm.fog_cells);
+    mm.fog_cells = NULL;
+    mm.fog_valid = 0;
     mm.fog_w = mm.fog_h = 0;
     if (mm.tex) {
         GPU_FreeTexture(plat, mm.tex);
