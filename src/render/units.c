@@ -4701,11 +4701,14 @@ static int weapon_damage_typed(const UnitWeapon *wp) {
 
 static const UnitWeapon *shot_weapon(int idx);
 
-/* A shot's damagetype, by its weapon. A shot from a save is plain. */
+/* A shot's damagetype, by its weapon. A shot from a save, or one not in
+ * the pool as a death blast's, is plain. */
 static int shot_damage_typed(const Projectile *p) {
-    const int slot = slot_of_projectile(p);
-    return (p->blast_flags & UNIT_BLAST_PARALYZER) ||
-           (slot >= 0 && slot < g_projectile_count && weapon_damage_typed(shot_weapon(slot)));
+    if (p->blast_flags & UNIT_BLAST_PARALYZER) return 1;
+    uintptr_t at = (uintptr_t)p, base = (uintptr_t)g_projectiles;
+    if (at < base || at >= base + sizeof g_projectiles) return 0;
+    const int slot = (int)((at - base) / sizeof *p);
+    return slot < g_projectile_count && weapon_damage_typed(shot_weapon(slot));
 }
 
 /* A unit's mission: the key the original shows it by, from
