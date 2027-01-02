@@ -266,8 +266,12 @@
  * points are queued on the unit at once, a patrol leg with a clear way
  * steers straight and keeps its speed, and a built on patrol point is
  * reached at the original's widened reach, the unit's footprint width
- * times 32 px at a time. */
-#define TAK_ENGINE_BUILD_ID           117
+ * times 32 px at a time.
+ * 118: a mission list's attack on a unit type takes no order from its
+ * player, a player's order ends any other list attack, a list's guard is
+ * read and held while its charge lives, and a fight a list's unit takes
+ * up goes back to the list's target. */
+#define TAK_ENGINE_BUILD_ID           118
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
