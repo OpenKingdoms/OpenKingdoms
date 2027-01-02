@@ -26,7 +26,8 @@ typedef enum MissionCommandType {
     MISSION_CMD_WAIT,
     MISSION_CMD_WAIT_ANIMATION,
     MISSION_CMD_MOVE,
-    /* ma X Z: an attack move to the square, seen in the original. */
+    /* ma X Z: the original's move with its fight-on-the-way mark
+     * (legacy:228563-228582), seen to take on what it meets. */
     MISSION_CMD_ATTACK_MOVE,
     MISSION_CMD_PATROL,
     MISSION_CMD_ATTACK,
