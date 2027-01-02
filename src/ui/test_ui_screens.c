@@ -13653,7 +13653,8 @@ static int minimap_dot_is(SDL_Surface *s, SDL_Rect d, uint32_t rgba) {
 /* The corner radar's blip over a dot rect: a 2x2 centre of one colour
  * ringed black, the corners left as they were under it (or at least not
  * the centre's colour with no shot of what is under), as the original's
- * radblips01 frame (legacy:208480). The centre colour, or MINIMAP_NO_BLIP. */
+ * radblips01 frame (legacy:208480). The Black player's ring is grey and
+ * fails here. The centre colour, or MINIMAP_NO_BLIP. */
 #define MINIMAP_NO_BLIP 0xFFFFFFFFu
 static uint32_t minimap_blip(SDL_Surface *s, SDL_Surface *under, SDL_Rect d) {
     if (d.w != 4 || d.h != 4) return MINIMAP_NO_BLIP;
@@ -13870,11 +13871,12 @@ TEST(los_off_minimap_blacks_only_unexplored_ground) {
     SDL_Surface *base = minimap_shoot(&platform);
     ASSERT(base != NULL);
 
-    /* Three clear spots: the local player's unit, an enemy the player
-     * will get to see, and an enemy that stays in the dark. */
-    SDL_Rect dot[3];
-    int32_t sx[3], sy[3];
-    for (int i = 0; i < 3; i++) {
+    /* Four clear spots: the local player's unit, an enemy the player
+     * will get to see, an enemy that stays in the dark, and the player's
+     * building, which takes the same shape on the corner radar. */
+    SDL_Rect dot[4];
+    int32_t sx[4], sy[4];
+    for (int i = 0; i < 4; i++) {
         ASSERT_EQ_INT(1, minimap_find_spot(&platform, world, base, dot, i,
                                            &sx[i], &sy[i]));
         ASSERT_EQ_INT(1, Minimap_DebugDotRect(&platform, sx[i], sy[i], &dot[i]));
@@ -13886,6 +13888,10 @@ TEST(los_off_minimap_blacks_only_unexplored_ground) {
     spawned[0] = Units_Spawn(sword, 1, 0, sx[0], sy[0]);
     spawned[1] = Units_Spawn(sword, 2, 1, sx[1], sy[1]);
     spawned[2] = Units_Spawn(sword, 2, 1, sx[2], sy[2]);
+    int lode = Units_FindDefByName("ARALODE");
+    ASSERT(lode >= 0);
+    int building = Units_Spawn(lode, 1, 0, sx[3], sy[3]);
+    ASSERT(building >= 0);
     for (int i = 0; i < 3; i++) ASSERT(spawned[i] >= 0);
 
     /* Nothing is revealed yet: the player's own unit draws anyway, a
@@ -13895,6 +13901,7 @@ TEST(los_off_minimap_blacks_only_unexplored_ground) {
     ASSERT(shot != NULL);
     uint32_t own = minimap_blip(shot, base, dot[0]);
     ASSERT(own != MINIMAP_NO_BLIP);
+    ASSERT_EQ_INT((int)own, (int)minimap_blip(shot, base, dot[3]));
     ASSERT_EQ_INT(1, minimap_dot_unchanged(shot, base, dot[1]));
     ASSERT_EQ_INT(1, minimap_dot_unchanged(shot, base, dot[2]));
     SDL_FreeSurface(shot);
@@ -13922,6 +13929,7 @@ TEST(los_off_minimap_blacks_only_unexplored_ground) {
     SDL_FreeSurface(shot);
     SDL_FreeSurface(base);
     for (int i = 0; i < 3; i++) Units_DebugRemove(spawned[i]);
+    Units_DebugRemove(building);
     }
 
     ASSERT(world->fog_w > 0 && world->fog_h > 0 && world->fog_cell_px > 0);
@@ -13970,10 +13978,10 @@ TEST(los_off_minimap_blacks_only_unexplored_ground) {
 
     /* With the option on, explored ground out of sight is dimmed. */
     Minimap_Draw(&platform);
-    SDL_Surface *shot = minimap_shoot(&platform);
-    ASSERT(shot != NULL);
-    ASSERT_EQ_INT(0, minimap_dot_unchanged(shot, lit, dot[0]));
-    SDL_FreeSurface(shot);
+    SDL_Surface *dimmed = minimap_shoot(&platform);
+    ASSERT(dimmed != NULL);
+    ASSERT_EQ_INT(0, minimap_dot_unchanged(dimmed, lit, dot[0]));
+    SDL_Surface *shot = NULL;
 
     /* With it off the same ground reads as the map, and ground never
      * explored is still black. */
@@ -14003,9 +14011,10 @@ TEST(los_off_minimap_blacks_only_unexplored_ground) {
     Minimap_Draw(&platform);
     shot = minimap_shoot(&platform);
     ASSERT(shot != NULL);
-    ASSERT(minimap_blip(shot, lit, dot[0]) == MINIMAP_NO_BLIP);
+    ASSERT_EQ_INT(1, minimap_dot_unchanged(shot, dimmed, dot[0]));
     ASSERT_EQ_INT(1, minimap_dot_is(shot, dot[1], 0));
     SDL_FreeSurface(shot);
+    SDL_FreeSurface(dimmed);
     SDL_FreeSurface(lit);
     SDL_FreeSurface(base);
 

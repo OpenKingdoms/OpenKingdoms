@@ -84,9 +84,12 @@ static void blips_load(TAK_Platform *plat) {
     /* The blips' colours are the fx palette's, where frame c's fill is
      * player colour c. */
     Palette pal;
-    if (Palette_LoadPCX(&pal, "data/palettes/fx.pcx") != 0) return;
     GAFFile *gaf = NULL;
-    if (GAF_Open(&gaf, "data/anims/blips.gaf") != 0 || !gaf) return;
+    if (Palette_LoadPCX(&pal, "data/palettes/fx.pcx") != 0 ||
+        GAF_Open(&gaf, "data/anims/blips.gaf") != 0 || !gaf) {
+        fprintf(stderr, "Minimap: no radar blips, units show no mark\n");
+        return;
+    }
     uint32_t table[256];
     SDL_PixelFormat *fmt = SDL_AllocFormat(SDL_PIXELFORMAT_RGBA32);
     if (!fmt) { GAF_Close(gaf); return; }
@@ -181,8 +184,8 @@ static int minimap_slot_rect(TAK_Platform *plat, SDL_Rect *out) {
     return HUD_GetMinimapRect(plat, out);
 }
 
-/* Where a blip lands, for the debug rect. The corner radar's shape is a
- * 4x4 frame whose hotspot sits one pixel in from its top-left corner. */
+/* Where a blip lands with the HUD at scale 1, for the debug rect. The
+ * corner radar's shape is a 4x4 frame with its hotspot one pixel in. */
 #define MINIMAP_DOT_PX      4
 #define MINIMAP_DOT_ORIGIN  1
 
@@ -276,7 +279,8 @@ static int minimap_shows_unit(const GameWorld *world, const Unit *u) {
 
 /* Each unit's blip at the art's own size on the canvas, with the large
  * radar's shape by kind or the corner radar's one shape: a round dot in
- * the owner's colour ringed dark (legacy:208480-208505). */
+ * the owner's colour, ringed black, grey for the Black player
+ * (legacy:208480-208505). */
 static void minimap_draw_unit_blips(TAK_Platform *plat, const GameWorld *world,
                                     const SDL_Rect *map, int by_kind) {
     int count = 0;
