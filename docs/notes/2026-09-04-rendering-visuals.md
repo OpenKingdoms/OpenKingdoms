@@ -803,7 +803,7 @@ at a time through each feature type's next stage. A corpse placed
 above sea level takes a burn animation from its feature type. One
 below sea level sinks instead, at 0xFFFFD334 in 16.16, about -0.175
 world units an original tick, unless its type carries flag bit
-0x1000000, whose FBI key is not established. The engine sinks it, see
+0x1000000, which is `isfeature` (legacy:163000). The engine sinks it, see
 [features.md](features.md), which also has where a corpse is placed,
 and its rot, the sweep and raising.
 

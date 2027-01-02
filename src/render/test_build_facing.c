@@ -1349,6 +1349,7 @@ TEST(a_wreck_below_the_sea_sinks_and_never_rots) {
     ASSERT(dock2 >= 0);
     int low = Units_DebugLeaveCorpse(dock2);
     ASSERT(low >= 0);
+    ASSERT_EQ_INT(10, (int)Features_InstanceSeaLift(w, low));
     for (int k = 0; k < 600; k++) Units_TickEngines();
     ASSERT_EQ_INT(low + 1, w->feature_count);
     ASSERT_EQ_INT(0, (int)Features_InstanceSeaLift(w, low));
