@@ -246,7 +246,8 @@ static const char *k_model_vs_fmt =
     "}\n";
 
 /* Face the generated 3DO normal toward the visible triangle, including
- * reversed fans. ES 1.00 without derivatives uses the eye direction. */
+ * reversed fans: by screen derivatives on desktop GL and WebGL 1, by the
+ * eye direction where ES 1.00 has none (WebGL 2 runs these as ES 1.00). */
 static const char *k_model_fs =
     GLSL_VERSION
 #ifdef __EMSCRIPTEN__
@@ -689,7 +690,7 @@ static void attach_depth(int w, int h) {
         /* At battle zoom 16-bit depth can merge dry terrain with the
          * water plane. WebGL 2 guarantees a 24-bit depth attachment. */
         const char *version = (const char *)glGetString(GL_VERSION);
-        const int depth24 = version && strstr(version, "OpenGL ES 3") != NULL;
+        const int depth24 = version && strncmp(version, "OpenGL ES 3", 11) == 0;
         glRenderbufferStorage(GL_RENDERBUFFER,
                               depth24 ? GL_DEPTH_COMPONENT24 : GL_DEPTH_COMPONENT16, w, h);
         glBindRenderbuffer(GL_RENDERBUFFER, 0);
