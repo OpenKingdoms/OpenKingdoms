@@ -30,6 +30,7 @@
  * At runtime, Alt+Enter toggles fullscreen regardless of startup mode.
  */
 
+#include "tak_console_cmd.h"
 #include "tak_modset.h"
 #include "tak_mod_fetch.h"
 #include "tak_data_fingerprint.h"
@@ -448,10 +449,7 @@ static void save_screenshot(TAK_Platform *plat, const char *path) {
     SDL_Surface *shot = SDL_CreateRGBSurfaceWithFormat(0, plat->window_w,
         plat->window_h, 32, SDL_PIXELFORMAT_RGBA32);
     if (!shot) return;
-    /* The HUD canvas goes on at present time, so lay it on first. */
-    if (plat->canvas_tex) SDL_RenderCopy(plat->renderer, plat->canvas_tex, NULL, NULL);
-    if (SDL_RenderReadPixels(plat->renderer, NULL, SDL_PIXELFORMAT_RGBA32,
-                             shot->pixels, shot->pitch) == 0) {
+    if (TAK_Platform_ReadFrame(plat, shot) == 0) {
         if (SDL_SaveBMP(shot, path) == 0)
             fprintf(stderr, "Screenshot: %s\n", path);
         else
@@ -940,6 +938,7 @@ int main(int argc, char *argv[]) {
     FILE *had_options = fopen(Settings_FilePath(), "r");
     if (had_options) fclose(had_options);
     Settings_Load();
+    ConsoleCmd_LoadDeveloperMode();
     Keybinds_Init();
     Camera_ResetDefaults();
 
@@ -955,6 +954,7 @@ int main(int argc, char *argv[]) {
     }
     cfg.scale_mode = g_scale_arg ? HUD_ScaleModeFromName(g_scale_arg) : start_scale;
     cfg.pixel_size = Settings_GetInt(TAK_SETTING_PIXEL_SIZE, 0);
+    cfg.antialias = Settings_GetInt(TAK_SETTING_ANTIALIAS, TAK_ANTIALIAS_DEFAULT) != 0;
     if (!g_cli_size && cfg.scale_mode == HUD_SCALE_ORIGINAL) {
         int sw = Settings_GetInt(TAK_SETTING_SCREEN_W, 0);
         int sh = Settings_GetInt(TAK_SETTING_SCREEN_H, 0);
@@ -1066,11 +1066,13 @@ int main(int argc, char *argv[]) {
         g_app.state = GAMESTATE_CREDITS;
     }
 
-    if (TAK_Platform_Init(&g_app.platform, &cfg) != 0) {
+    int platform_status = TAK_Platform_Init(&g_app.platform, &cfg);
+    if (platform_status != 0) {
         fprintf(stderr, "Failed to initialize platform\n");
         VFS_Shutdown();
         tak_mem_shutdown();
-        return 1;
+        /* scripts/play_renderer.py retries the OpenGL build on this code only. */
+        return platform_status == TAK_GPU_UNAVAILABLE ? 78 : 1;
     }
 
     Timer_Init(&g_app.timer);

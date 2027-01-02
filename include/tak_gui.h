@@ -58,7 +58,7 @@ typedef struct GUIFrameRef {
 
 /* ── Widget ─────────────────────────────────────────────────────────── */
 
-#define GUI_MAX_FRAMES 16  /* buttons have 3, checkboxes 5, multistate up to 12 */
+#define GUI_MAX_FRAMES 24  /* buttons have 3, checkboxes 5, the crystal ball 24 */
 
 typedef struct GUIWidget {
     GUIWidgetType type;

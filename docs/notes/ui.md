@@ -138,6 +138,20 @@ and select game, `PlayerList` and `MapInfo` in two other lists, and the
 widget authored later draws over one authored earlier, and a click on
 an arrow belongs to the arrow. An arrow held down repeats.
 
+## The Visual page's boxes
+
+`visualoptions.gui` authors six checkboxes: `ShowBlood`, `ShowDamage`,
+`Shading`, `AntiAliasing`, `Shadows` and `HardwareCursor`. Each takes
+frames 0 to 4 of `CheckBox` in `scrollbars.gaf`: frame 3 is off, 4 is
+on and 0 is the greyed art. `ShowDamage`, `Shadows` and `AntiAliasing`
+are wired. Each is kept by Ok under the original's registry name:
+`DisplayDamageBars`, `DrawShadows` and `AntiAlias`. Each applies at once,
+but for `AntiAlias` in a browser, which waits for the page to be loaded
+again. Under the software renderer, or on a window made without samples
+because the driver refused them, `AntiAlias` is kept but smooths nothing.
+`AntiAlias` is on by default, as in the original (legacy:132105-132112),
+and off by default in a browser (D-065).
+
 ## A click on the ground
 
 The terrain draws lifted by half its height (legacy:197689), and units
@@ -292,7 +306,9 @@ How the original walks more than two patrol points given with Shift is
 not established. The manual's example patrols between two points
 queued with Shift. The engine takes them as one route, walked in the
 order given and back through the point the unit started from, round
-and round.
+and round. A mission list's patrol does so in the original: its points
+are queued on the unit at once and the first patrol order adds the
+place the unit started from at the back (legacy:180858-180887).
 
 A factory takes Move and Patrol as standing orders for its products,
 as the manual describes, and each product carries on with the ones

@@ -111,6 +111,13 @@ impact point at priority 4.
   so the first section of the class plays.
 - Without a class, `soundhit` plays directly.
 
+An earthquake, a Remote Effect of subtype `earthquake`, plays nothing
+where its shot lands. Its impact sound plays with each of its blasts,
+which come every `shakeduration` after that (see "Flames, rings and
+storms" in 2026-09-04-rendering-visuals.md). Heard in the original, the Acolyte's
+plays `Explode6` five times, about a second apart. Each blast is a
+sound of its own, so `Explode6`, 2.6 s long, overlaps the next.
+
 The unit struck is whichever unit holds the cell the shot comes down
 in (legacy:245399-245435). Only another player's unit counts, a
 unit's owner byte read against the one on the shot (legacy:245419),

@@ -29,8 +29,6 @@
 /* Orders that take no time are worked through in one tick, this many
  * at most so a list of nothing else cannot hold the tick. */
 #define MS_STEPS_PER_TICK 16
-/* How near a patrol point counts as reached, in pixels. */
-#define MS_PATROL_REACH  64
 
 #define MS_CREATED_BIT 0x80000000u   /* legacy:178229 */
 
@@ -45,11 +43,13 @@ enum {
     MS_STEP_ATTACK_PLACE,   /* a, b squares */
     MS_STEP_BUILD,          /* ref unit type, a count, b, c squares */
     MS_STEP_BOARD,          /* ref ident */
+    MS_STEP_HUNT = 17,      /* `ma`: a, b squares. 16 is a guard step's */
     MS_STEP_SELF_DESTRUCT = 11, /* saves keep the numbers, 10 was an `o` step */
     MS_STEP_UNLOAD,         /* a, b squares */
     MS_STEP_SKIP,           /* speed, unknown */
     MS_STEP_CLOAK,
-    MS_STEP_RELEASE         /* `s`: the computer may use the unit again */
+    MS_STEP_RELEASE,        /* `s`: the computer may use the unit again */
+    MS_STEP_GUARD           /* ref ident */
 };
 
 typedef struct MsStep {
@@ -209,8 +209,7 @@ static void ms_let_go(int handle) {
     if (handle >= 0 && handle < MS_MAX_UNITS) ms.held_id[handle] = 0;
 }
 
-/* Close the holes finished lists leave in the step pool. A list keeps
- * all its steps, a patrol round goes back over them. */
+/* Close the holes finished lists leave in the step pool. */
 static void ms_steps_compact(void) {
     static MsStep packed[MS_STEPS];
     int used = 0;
@@ -240,6 +239,7 @@ static void ms_step_from(const MissionCommand *c, MsStep *s) {
         s->ref = ms_clamp16(ms_ident_index(c->text, 1));
         break;
     case MISSION_CMD_MOVE:   s->type = MS_STEP_MOVE; break;
+    case MISSION_CMD_ATTACK_MOVE: s->type = MS_STEP_HUNT; break;
     case MISSION_CMD_PATROL: s->type = MS_STEP_PATROL; break;
     case MISSION_CMD_UNLOAD: s->type = MS_STEP_UNLOAD; break;
     case MISSION_CMD_ATTACK:
@@ -266,6 +266,10 @@ static void ms_step_from(const MissionCommand *c, MsStep *s) {
     case MISSION_CMD_SELF_DESTRUCT: s->type = MS_STEP_SELF_DESTRUCT; break;
     case MISSION_CMD_CLOAK:         s->type = MS_STEP_CLOAK; break;
     case MISSION_CMD_SELECTABLE:    s->type = MS_STEP_RELEASE; break;
+    case MISSION_CMD_GUARD:
+        s->type = MS_STEP_GUARD;
+        s->ref = ms_clamp16(ms_ident_index(c->text, 1));
+        break;
     default:                        s->type = MS_STEP_SKIP; break;
     }
 }
@@ -276,9 +280,11 @@ static void ms_step_from(const MissionCommand *c, MsStep *s) {
 static int ms_cmd_holds(MissionCommandType t) {
     switch (t) {
     case MISSION_CMD_WAIT: case MISSION_CMD_WAIT_ANIMATION:
+    case MISSION_CMD_ATTACK_MOVE:
     case MISSION_CMD_MOVE: case MISSION_CMD_PATROL: case MISSION_CMD_ATTACK:
     case MISSION_CMD_BUILD: case MISSION_CMD_SELF_DESTRUCT:
     case MISSION_CMD_SELECTABLE: case MISSION_CMD_UNLOAD:
+    case MISSION_CMD_GUARD:
         return 1;
     default:
         return 0;
@@ -390,10 +396,36 @@ int MissionOrders_Selectable(int handle) {
     return 0;
 }
 
+/* A list on `a TYPE` keeps the unit from its player's orders, a stop among
+ * them, though an `s` lets it be selected (seen in the original). The
+ * original runs that one as a mission of its own (legacy:228380-228395),
+ * and `a NAME` and `a X Z` as plain attacks, which take orders. */
+int MissionOrders_Locked(int handle) {
+    const Unit *u = ms.active ? ms_unit(handle) : NULL;
+    if (!u || handle >= MS_MAX_UNITS) return 0;
+    int slot = ms.program_of[handle];
+    if (!slot) return 0;
+    const MsProgram *p = &ms.program[slot - 1];
+    if (p->stable_id != u->stable_id) return 0;
+    return ms.step[p->first + p->pc].type == MS_STEP_ATTACK_TYPE;
+}
+
 int MissionOrders_DebugDone(void) { return ms.done_orders; }
 
 static int ms_idle(const Unit *u) {
     return u->cmd_kind == UNIT_CMD_NONE;
+}
+
+/* Still on the attack the list gave, on a unit of the type or the one
+ * named, -1 for any. A target the unit took for itself is not the list's. */
+static int ms_on_list_attack(const Unit *u, int def, int who) {
+    int n = 0;
+    const Unit *units = Units_GetActive(&n);
+    if (u->cmd_kind != UNIT_CMD_ATTACK || u->attack_explicit != UNIT_ATTACK_HELD ||
+        u->target < 0 || u->target >= n) return 0;
+    const Unit *t = &units[u->target];
+    return t->alive == UNIT_ALIVE_ACTIVE && (def < 0 || (int)t->def_idx == def) &&
+           (who < 0 || u->target == who);
 }
 
 /* An enemy the unit's side sees, a neutral seat's never, within a
@@ -446,7 +478,57 @@ static void ms_patrol_run(const MsProgram *p, int at, int *from, int *to) {
     *to = b;
 }
 
-/* 1 when the order at pc is finished and the list moves on. */
+/* The move the list gives straight after the move at `at`, or NULL. */
+static const MsStep *ms_move_behind(const MsProgram *p, int at) {
+    const MsStep *s = &ms.step[p->first + at];
+    if (s->type != MS_STEP_MOVE || at + 1 >= p->count) return NULL;
+    return s[1].type == MS_STEP_MOVE ? s + 1 : NULL;
+}
+
+/* A move the list queues carries this in heading, which a move that does
+ * not face has no use for, so a player's move to the same place differs. */
+#define MS_LIST_MOVE 0xffffu
+
+/* Queues the move after the one at `at`, behind anything the unit holds. */
+static void ms_queue_move_behind(const MsProgram *p, int at, int handle) {
+    const MsStep *n = ms_move_behind(p, at);
+    if (!n) return;
+    UnitMoveLeg leg;
+    memset(&leg, 0, sizeof leg);
+    leg.kind = UNIT_LEG_MOVE;
+    leg.x = n->a * MS_CELL;
+    leg.y = n->b * MS_CELL;
+    leg.heading = MS_LIST_MOVE;
+    Units_OrderLeg(handle, &leg, 1);
+}
+
+static int ms_list_move_queued(const Unit *u) {
+    for (int i = 0; i < u->leg_count; i++)
+        if (u->legs[i].kind == UNIT_LEG_MOVE && u->legs[i].heading == MS_LIST_MOVE &&
+            !u->legs[i].face && !u->legs[i].group) return 1;
+    return 0;
+}
+
+/* The unit has the list's queued move in hand: none is queued any more. */
+static int ms_move_taken(const Unit *u, const MsStep *n) {
+    return u->cmd_kind == UNIT_CMD_MOVE && u->cmd_x == n->a * MS_CELL &&
+           u->cmd_y == n->b * MS_CELL && !ms_list_move_queued(u);
+}
+
+/* On its guard of the charge, or on work queued ahead of that guard: a
+ * fight or a repair the guard took for itself, or a front-of-queue order,
+ * another guard among them. */
+static int ms_on_guard(const Unit *u, int charge) {
+    if (u->cmd_kind == UNIT_CMD_GUARD && u->target == charge) return 1;
+    const Unit *c = ms_unit(charge);
+    for (int i = 0; c && i < u->leg_count; i++)
+        if (u->legs[i].kind == UNIT_LEG_GUARD &&
+            u->legs[i].target == c->stable_id) return 1;
+    return 0;
+}
+
+/* 1 when the order at pc is finished and the list moves on, 2 when the next
+ * order is already given. */
 static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     MsStep *s = &ms.step[p->first + p->pc];
     switch (s->type) {
@@ -480,8 +562,12 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     }
 
     case MS_STEP_MOVE:
+    case MS_STEP_HUNT:
     case MS_STEP_UNLOAD:
     case MS_STEP_ATTACK_PLACE:
+        /* A hunt that stops to mend is idle a tick before it walks on. */
+        if (s->type == MS_STEP_HUNT && p->started && u->post_set == UNIT_POST_WORK)
+            return 0;
         if (!p->started) {
             int took;
             if (s->type == MS_STEP_UNLOAD) {
@@ -492,61 +578,63 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
                  * and one that takes it is kept (legacy:228367, legacy:228671). */
                 took = Units_OrderAttackGround(handle, s->a * MS_CELL, s->b * MS_CELL);
                 if (took) ms.held_id[handle] = u->stable_id;
+            } else if (s->type == MS_STEP_HUNT) {
+                /* Fights what it meets on its way, as in the original. Under
+                 * hold fire it fights nothing and still walks to its point. */
+                took = Units_OrderHunt(handle, s->a * MS_CELL, s->b * MS_CELL);
             } else {
                 took = Units_OrderMove(handle, s->a * MS_CELL, s->b * MS_CELL);
             }
             if (!took) return 1;
             p->started = 1;
+            /* A move after a move goes queued, as Shift does, so a flyer
+             * keeps going through the point, as in the original (D-018). */
+            ms_queue_move_behind(p, p->pc, handle);
             return 0;
+        }
+        {
+            /* Done once the unit has taken the queued move up. Its step starts
+             * as given, since giving it again clears what a player queued. */
+            const MsStep *n = ms_move_behind(p, p->pc);
+            if (n && ms_move_taken(u, n)) {
+                ms_queue_move_behind(p, p->pc + 1, handle);
+                return 2;
+            }
+            /* Between two legs the unit is idle a tick with the move queued. */
+            if (n && ms_list_move_queued(u)) return 0;
         }
         return ms_idle(u);
 
     case MS_STEP_PATROL: {
-        int from, to;
-        ms_patrol_run(p, p->pc, &from, &to);
-        if (from == to) {
-            /* One point: the unit's own patrol order does the rest. The
-             * engine gives a frame none, and lets the list's hold on it go. */
-            if (!Units_OrderPatrol(handle, s->a * MS_CELL, s->b * MS_CELL))
-                ms_let_go(handle);
-            ms_program_free(p);
-            return 0;
-        }
-        /* Several: walked here without end. The next point is queued behind
-         * each, and a unit that turns for it short of the point (D-051) goes on. */
-        int32_t px = s->a * MS_CELL, py = s->b * MS_CELL;
-        int next = p->pc >= to ? from : p->pc + 1;
-        const MsStep *n = &ms.step[p->first + next];
-        int32_t nx = n->a * MS_CELL, ny = n->b * MS_CELL;
-        if (!p->started) {
-            /* A frame's refusal ends the list as one point's does, so it
-             * waits on no patrol that was never taken. */
-            if (!Units_OrderPatrol(handle, px, py)) {
-                ms_let_go(handle);
-                ms_program_free(p);
-                return 0;
+        /* The unit takes the run as one queued patrol and goes round it, its
+         * start too, as in the original (legacy:228608-228617,
+         * legacy:180858-180887). A run past the queue keeps what fits. The
+         * engine gives a frame none and lets it go. */
+        if (!Units_OrderPatrol(handle, s->a * MS_CELL, s->b * MS_CELL)) {
+            ms_let_go(handle);
+        } else {
+            /* pc is the run's first point, but for a save an older build left
+             * part way round. */
+            int from, to;
+            ms_patrol_run(p, p->pc, &from, &to);
+            for (int k = p->pc == to ? from : p->pc + 1; k != p->pc;
+                 k = k == to ? from : k + 1) {
+                const MsStep *n = &ms.step[p->first + k];
+                UnitMoveLeg leg;
+                memset(&leg, 0, sizeof leg);
+                leg.kind = UNIT_LEG_PATROL;
+                leg.x = n->a * MS_CELL;
+                leg.y = n->b * MS_CELL;
+                if (!Units_OrderLeg(handle, &leg, 1)) break;
             }
-            p->started = 1;
-            UnitMoveLeg leg;
-            memset(&leg, 0, sizeof leg);
-            leg.kind = UNIT_LEG_PATROL;
-            leg.x = nx;
-            leg.y = ny;
-            Units_OrderLeg(handle, &leg, 1);
-            return 0;
         }
-        if (ms_distance(u->world_x - px, u->world_y - py) <= MS_PATROL_REACH ||
-            (u->cmd_kind == UNIT_CMD_PATROL && (nx != px || ny != py) &&
-             u->cmd_x == nx && u->cmd_y == ny)) {
-            p->pc = (uint16_t)next;
-            p->started = 0;
-        }
+        ms_program_free(p);
         return 0;
     }
 
     case MS_STEP_ATTACK_TYPE:
         /* Every unit of the type in turn until none is left. */
-        if (p->started && !ms_idle(u)) return 0;
+        if (p->started && ms_on_list_attack(u, s->ref, -1)) return 0;
         {
             int t = ms_nearest_of_type(handle, u, s->ref);
             if (t < 0) return 1;
@@ -558,7 +646,15 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
     case MS_STEP_ATTACK_IDENT: {
         int t = ms_ident_unit(s->ref);
         if (t < 0) return 1;
-        if (p->started && !ms_idle(u)) return 0;
+        if (p->started && ms_on_list_attack(u, -1, t)) return 0;
+        /* A plain attack in the original: a player's order replaces the list's
+         * queue, so it ends the list. A fight the unit took up itself does not. */
+        if (p->started && !ms_idle(u) &&
+            !(u->cmd_kind == UNIT_CMD_ATTACK && u->attack_explicit != UNIT_ATTACK_ORDER)) {
+            ms_let_go(handle);
+            ms_program_free(p);
+            return 0;
+        }
         if (!Units_OrderAttackHeld(handle, t)) return 1;
         p->started = 1;
         return 0;
@@ -612,6 +708,21 @@ static int ms_step_run(MsProgram *p, int handle, const Unit *u) {
         ms_let_go(handle);
         return 1;
 
+    case MS_STEP_GUARD: {
+        /* Held while the charge lives, then the list goes on. An order
+         * that replaces the guard ends the list and gives the unit back. */
+        int t = ms_ident_unit(s->ref);
+        if (t < 0) return 1;
+        if (!p->started) {
+            if (Units_OrderGuard(handle, t)) { p->started = 1; return 0; }
+        } else if (ms_on_guard(u, t)) {
+            return 0;
+        }
+        ms_let_go(handle);
+        ms_program_free(p);
+        return 0;
+    }
+
     default:
         return 1;
     }
@@ -633,10 +744,11 @@ static void ms_orders_tick(void) {
                 p->started = 0;
                 break;
             }
-            if (!ms_step_run(p, handle, u) || p->unit < 0) break;
+            int done = ms_step_run(p, handle, u);
+            if (!done || p->unit < 0) break;
             ms.done_orders++;
             p->pc++;
-            p->started = 0;
+            p->started = done == 2;
             if (p->pc >= p->count) { ms_program_free(p); break; }
         }
     }

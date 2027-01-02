@@ -360,6 +360,8 @@ static void loading_advance_step(TAK_Platform *platform) {
         TAK_Maps_FindFile(world->map_name, "ota", ota_path, sizeof(ota_path));
         int is_campaign_ota =
             (tak_strnicmp(ota_path, "missions/", 9) == 0);
+        /* A map whose .ota does not open keeps no earlier battle's roster. */
+        Mission_Free(&world->mission);
         TDFFile *tdf = TDF_Open(ota_path);
         if (!tdf || TDF_Load(tdf) != 0) {
             fprintf(stderr, "LS_PARSE_OTA: could not open/parse %s.ota\n",
@@ -415,7 +417,6 @@ static void loading_advance_step(TAK_Platform *platform) {
         if (!is_campaign_ota && !world->cfg.numbered_starts)
             assign_start_positions(world);
 
-        Mission_Free(&world->mission);
         if (is_campaign_ota && Mission_LoadOTA(ota_path, &world->mission) == 0) {
             /* LS_INIT_WORLD builds the fog from these options. */
             Mission_ApplyVisibility(&world->mission, &world->cfg);
@@ -425,6 +426,16 @@ static void loading_advance_step(TAK_Platform *platform) {
             fprintf(stderr,
                     "LS_PARSE_OTA: campaign mission placements parsed: %d\n",
                     world->mission.placement_count);
+        }
+        /* A map's roster is the <stem>.tdf beside it, read in a match with
+         * Use Map Script on, never in a skirmish (legacy:168848-168857,
+         * legacy:164261-164315). It is the file the map's share carries. */
+        if (!is_campaign_ota && world->cfg.map_script) {
+            char tdf_path[256];
+            if (TAK_Maps_FindFile(world->map_name, "tdf", tdf_path, sizeof(tdf_path)) == 0 &&
+                Mission_LoadMapRoster(tdf_path, &world->mission) == 0)
+                fprintf(stderr, "LS_PARSE_OTA: %s allows %d unit types\n",
+                        tdf_path, world->mission.roster_count);
         }
 
         fprintf(stderr, "LS_PARSE_OTA: %d start positions parsed\n",
@@ -884,6 +895,9 @@ static void loading_advance_step(TAK_Platform *platform) {
                     if (handles) handles[i] = handle;
                     float heading = Mission_AngleToHeading(p->angle);
                     const UnitDef *d = Units_GetDef(def);
+                    /* Its roll stays in the pad Create turned, under a
+                     * body set square at the mission's angle, as in the
+                     * original's grabs. */
                     Units_SetHeading(handle, heading);
                     Units_SetHealthPercent(handle, p->health_percent);
                     /* A placed unit's own mana is its share of the

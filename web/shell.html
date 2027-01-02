@@ -537,6 +537,26 @@
     <div class="stage">
       <h1 class="sr-only">OpenKingdoms</h1>
       <p class="sub sr-only">An open-source engine for Total Annihilation: Kingdoms</p>
+      <div id="graphics-path" hidden></div>
+      <script>
+        (function () {
+          var params = new URLSearchParams(location.search);
+          if (!params.has('paired') || !/\/(webgpu|webgl)\/tak-re\.html$/.test(location.pathname)) return;
+          var gpu = location.pathname.endsWith('/webgpu/tak-re.html');
+          var badge = document.getElementById('graphics-path');
+          badge.hidden = false;
+          badge.textContent = gpu ? 'WebGPU · ' : params.has('gpuFallback') ?
+            'WebGPU unavailable. Using WebGL · ' : 'WebGL · ';
+          var link = document.createElement('a');
+          var dest = new URL(gpu ? '../webgl/tak-re.html' : '../webgpu/tak-re.html', location.href);
+          params.delete('gpuFallback');
+          dest.search = params.toString();
+          dest.hash = location.hash;
+          link.href = dest.href;
+          link.textContent = gpu ? 'Use WebGL' : 'Try WebGPU';
+          badge.appendChild(link);
+        })();
+      </script>
       <div id="pick">
         <p class="lede">To play, pick the folder where <em>Total Annihilation: Kingdoms</em> is installed.</p>
         <div class="drop" id="drop">Drop your game folder here</div>

@@ -113,6 +113,15 @@ A corner's animated colour is built in five steps.
    result c is a grey level, and the corner's colour is opaque grey,
    alpha 0xFF with R, G and B all c.
 
+Grabs of the original show each water corner as a sine at a rate f
+plus one at exactly 3f, the f share 1 to 3 times the 3f one by corner.
+Two sines at one rate cannot make that, so the decoded sum is missing a
+term: a product such as the square of one sine times the other would
+give it. Through the engine's blend the shore measures 60, not the
+original's 64, and nothing wraps. The engine draws the grey from a
+hash of the corner's place, fitted to those grabs, in place of the
+original's two tables.
+
 Neighbouring tiles share their corners' phases, so the shimmer runs
 across tile edges with no seams. The values of the amplitude and phase
 rate scalars are not established.
@@ -252,6 +261,8 @@ underwater remap.
 and definition flag 0x2000000. It applies to the body pass only.
 Coordinates are doubled, the raster is prefilled with palette index 9,
 and the result is decimated 2 to 1 on the way out (legacy:197057).
+The engine keeps the box under the original's key, `AntiAlias`, and
+multisamples the model pass instead (D-065).
 
 Stone and freeze (legacy:197875-197886) force every primitive onto the
 side's `stonegaf` or `frozengaf` texture, read with the side data at
@@ -729,13 +740,55 @@ authored at the mage's feet. The engine starts a flame no lower than
 12 px over the ground, which lifts those two.
 
 A Remote Effect spell with `radiusart0` to `radiusart2` lays rings:
-`ringcount` rings, one every `ringdelay` seconds after `builduptime`,
-each made of `spritecount` copies of that ring's radiusart sprite
-spreading out to `areaofeffect` over `ringduration`. Earthen Wave,
-Earthquake, Ring and Wave of Fire, Tsunami, Water Blast, Wind Wave,
-Shockring, Death Aura and Area Mind Control are all this one mechanism
-with their own art: `ring_fx_red`, `ring_fx_white`, `ring_fx_blue`,
-`ring_fx_green`, `ring_fx_purple` and `TsunamiExplode`.
+`ringcount` rings, one every `ringdelay` seconds from where its shot
+lands, each made of `spritecount` copies of that ring's radiusart
+sprite spreading out to half the `areaofeffect`, the blast's reach,
+over `ringduration`. Earthen Wave, Earthquake, Ring and Wave of Fire,
+Tsunami, Water Blast, Wind Wave, Shockring, Death Aura and Area Mind
+Control are all this one mechanism with their own art: `ring_fx_red`,
+`ring_fx_white`, `ring_fx_blue`, `ring_fx_green`, `ring_fx_purple` and
+`TsunamiExplode`. Seen in the original for the ring spells, the rings
+start as the shot lands and spread to half the `areaofeffect`.
+
+A Remote Effect of subtype `earthquake` is an earthquake
+(legacy:249847-249856): the
+Acolyte's, the Avatar of Anu's and the Gold Dragon's Earthquake, and
+the Ghost of Garacaius's Earthquakes. Its shot's landing lays the rings
+and does nothing else. A hidden copy of the shot stays there and goes
+off every `shakeduration` while `builduptime` and `decaytime` last,
+each counted in whole original frames (legacy:248404-248418,
+legacy:248492-248503).
+Each blast deals the weapon's damage, units then scenery, plays its
+`soundhit` and shakes the view by `shakemagnitude`. The Acolyte's (1 s
+apart, 3 s and 3 s) goes off five times, the god of Aramon's and the
+Ghost of Garacaius's (1 s, 1.5 s and 1.5 s) twice and the Gold Dragon's
+(2 s, 0.5 s and 3 s) once.
+
+- Seen in the original: the Acolyte's, the god of Aramon's and the Gold
+  Dragon's counts, the Acolyte's about a second apart, the rings first
+  and the blasts after, health dropping with each blast's sound on
+  units, buildings and features alike, and only the rings drawn. The
+  quake goes on after its caster dies, seen with Acolytes. The
+  Acolyte's shakes overlap and grow stronger blast by blast, even with
+  one Acolyte casting, because each blast shakes before the last shake
+  has run out and the magnitudes stack. The Ghost of Garacaius's is
+  silent.
+- From the data: no Earthquake names an `explosionclass` or a
+  `lightmap`, so nothing but the rings is drawn. The Ghost of
+  Garacaius's names `crestormhit4`, which no shipped wav has.
+- Each blast shakes for the spacing, and the next piles onto it, since
+  the original clears a shake only on the step after it ran out
+  (legacy:120573-120591). The rule lives in src/game/quake.c.
+
+With the shot pool full there is no copy and no blast. The shot in
+flight and the copy keep their spacing, length and shake in fields the
+save carries, so an earthquake goes on the same after a load. Its rings,
+a shake already running and the Acolyte's shot in flight are drawing and
+are lost across a load.
+
+A ring spell that names a `shotart` draws its shot with it. Only the
+Acolyte's Earthquake names one, `cannbsm`. Seen in the original, it
+skims the ground to its point.
 
 A Remote Effect spell with `subtype = hailstorm` rains its `weaponart`
 at `particlespersecond` for `duration` seconds over `areaofeffect`,
@@ -779,6 +832,19 @@ packet, broadcast and executed locally. Death scripts branch on the
 severity, see
 [2026-09-09-cob-entry-points.md](2026-09-09-cob-entry-points.md).
 
+`Killed` takes a third argument, the death type, and `Dying` takes the
+same one. The killing weapon's `damagetype` picks it: `explosion` 3,
+`fire` 2, and 1 for any other weapon (legacy:250385-250402, carried by
+each hit, legacy:245342, 233764, passed at legacy:227142). A death with
+no weapon passes 0. A
+Guard Tower (VERAT) killed by arrows or a blow shows the three smoke
+clouds of its type 1 branch and no explosion. VERASY, VERAT and
+VERLIGHT are the only scripts that test 1.
+104 of the 190 shipped `Killed` scripts branch on it. An explosion kill
+throws every piece and leaves no body, and a fire kill leaves a burning
+one. The engine reads the type once from each weapon, and a shot
+carries it to where it lands, in a save and in the state hash.
+
 Next (legacy:227185-227263), when the severity is above 0 and the
 script has a `Dying` entry, `Dying` runs. Otherwise the unit is
 destroyed at once (legacy:227267). Destruction first adds a line of
@@ -792,9 +858,9 @@ at a time through each feature type's next stage. A corpse placed
 above sea level takes a burn animation from its feature type. One
 below sea level sinks instead, at 0xFFFFD334 in 16.16, about -0.175
 world units an original tick, unless its type carries flag bit
-0x1000000, whose FBI key is not established. The engine departs here,
-see D-004. Where a corpse is placed, and its rot, the sweep and
-raising, are in [features.md](features.md).
+0x1000000, which is `isfeature` (legacy:163000). The engine sinks it, see
+[features.md](features.md), which also has where a corpse is placed,
+and its rot, the sweep and raising.
 
 A corpse is drawn as a full 3D model through the unit renderer. The
 feature draw (legacy:211200-211226) copies the corpse's record into a

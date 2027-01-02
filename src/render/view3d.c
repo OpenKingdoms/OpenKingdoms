@@ -14,6 +14,7 @@
 #include "tak_gl3d.h"
 #include "tak_model_store.h"
 #include "tak_obj3d.h"
+#include "tak_gibs.h"
 #include "tak_camera3d.h"
 #include "tak_world.h"
 #include "tak_terrain.h"
@@ -1105,13 +1106,16 @@ static void draw_features(const GameWorld *world, const float planes[6][4]) {
             const GpuModel *m = ModelStore_GetPainted(fd->object, c,
                                                       Units_FeaturePaint(fd));
             if (!m) continue;
-            float h = (float)Terrain_SampleHeight(world, mf->world_x, mf->world_y);
+            /* A body in the sea lies over the ground as it sinks. */
+            float h = (float)Terrain_SampleHeight(world, mf->world_x, mf->world_y) +
+                      Features_InstanceSeaLift(world, i);
             float centre[3] = { (float)mf->world_x, h + m->height_px * 0.5f, (float)mf->world_y };
             if (!Camera3D_SphereInFrustum(planes, centre, m->radius_px)) continue;
             const float to_rad = 6.2831853f / 65536.0f;
             draw_model_at(m, NULL, 0, 1, (float)mf->world_x, h, (float)mf->world_y,
                           (float)mf->heading * to_rad, (float)mf->pitch * to_rad,
-                          (float)mf->roll * to_rad, 1.0f);
+                          (float)mf->roll * to_rad,
+                          (float)Features_InstanceSeaAlpha(world, i) / 255.0f);
             continue;
         }
         int fp_x, fp_z;
@@ -1586,11 +1590,50 @@ static void draw_effects(const GameWorld *world, const float planes[6][4]) {
 /* Wake and thrust points: a speck of the point's colour facing the
  * camera, the classic view's one pixel. */
 #define V3_WAKE_PX 1.5f
+/* The most specks one draw holds: four corners each under 16 bit indices. */
+#define V3_WAKE_MOST 16383
+
+/* One speck: upright and facing the camera, or flat on the ground. */
+static void wake_quad(int *nv, int *ni, const float c[3], float rx, float rz,
+                      int flat, uint32_t argb, float a) {
+    if (*nv >= V3_WAKE_MOST * 4) return;
+    float r = (float)((argb >> 16) & 0xff) / 255.0f;
+    float g = (float)((argb >> 8) & 0xff) / 255.0f;
+    float b = (float)(argb & 0xff) / 255.0f;
+    float h = V3_WAKE_PX * 0.5f;
+    float *o = v.stream_v + (size_t)*nv * 9;
+    if (flat) {
+        put_vert(o + 0,  c[0] - h, c[1], c[2] - h, 0.0f, 0.0f, r, g, b, a);
+        put_vert(o + 9,  c[0] + h, c[1], c[2] - h, 1.0f, 0.0f, r, g, b, a);
+        put_vert(o + 18, c[0] + h, c[1], c[2] + h, 1.0f, 1.0f, r, g, b, a);
+        put_vert(o + 27, c[0] - h, c[1], c[2] + h, 0.0f, 1.0f, r, g, b, a);
+    } else {
+        put_vert(o + 0,  c[0] - rx, c[1] + h, c[2] - rz, 0.0f, 0.0f, r, g, b, a);
+        put_vert(o + 9,  c[0] + rx, c[1] + h, c[2] + rz, 1.0f, 0.0f, r, g, b, a);
+        put_vert(o + 18, c[0] + rx, c[1] - h, c[2] + rz, 1.0f, 1.0f, r, g, b, a);
+        put_vert(o + 27, c[0] - rx, c[1] - h, c[2] - rz, 0.0f, 1.0f, r, g, b, a);
+    }
+    uint16_t *q = v.stream_i + *ni;
+    q[0] = (uint16_t)*nv; q[1] = (uint16_t)(*nv + 1); q[2] = (uint16_t)(*nv + 2);
+    q[3] = (uint16_t)*nv; q[4] = (uint16_t)(*nv + 2); q[5] = (uint16_t)(*nv + 3);
+    *nv += 4; *ni += 6;
+}
+
 static void draw_wakes(const GameWorld *world, const float planes[6][4]) {
     int en = 0;
     const ProjectileEffect *es = Units_GetProjectileEffects(&en);
     int n = 0;
-    for (int i = 0; i < en; i++) if (es[i].alive && es[i].wake_owner_id) n++;
+    for (int i = 0; i < en; i++)
+        if (es[i].alive && es[i].wake_owner_id) n++;
+    int sn = 0, snext = 0;
+    const GibStain *ss = Gibs_Stains(&sn, &snext);
+    for (int i = 0; i < sn; i++)
+        if (ss[i].argb) n++;
+    int gn = 0;
+    const GibSpeck *gs = Gibs_Specks(&gn);
+    for (int i = 0; i < gn; i++)
+        if (gs[i].alive) n++;
+    if (n > V3_WAKE_MOST) n = V3_WAKE_MOST;
     if (n <= 0 || ensure_stream(n * 4, n * 6) != 0) return;
     float rx = cosf(v.cam.yaw) * V3_WAKE_PX * 0.5f, rz = -sinf(v.cam.yaw) * V3_WAKE_PX * 0.5f;
     int nv = 0, ni = 0;
@@ -1599,21 +1642,29 @@ static void draw_wakes(const GameWorld *world, const float planes[6][4]) {
         if (!e->alive || !e->wake_owner_id || !Units_EffectShows(world, e)) continue;
         float c[3] = { (float)e->world_x, (float)e->height, (float)e->world_y };
         if (!Camera3D_SphereInFrustum(planes, c, V3_WAKE_PX)) continue;
-        float r = (float)((e->argb >> 16) & 0xff) / 255.0f;
-        float g = (float)((e->argb >> 8) & 0xff) / 255.0f;
-        float b = (float)(e->argb & 0xff) / 255.0f;
         float a = (float)((e->argb >> 24) & 0xff) / 255.0f;
-        float h = V3_WAKE_PX * 0.5f;
-        float *o = v.stream_v + (size_t)nv * 9;
-        put_vert(o + 0,  c[0] - rx, c[1] + h, c[2] - rz, 0.0f, 0.0f, r, g, b, a);
-        put_vert(o + 9,  c[0] + rx, c[1] + h, c[2] + rz, 1.0f, 0.0f, r, g, b, a);
-        put_vert(o + 18, c[0] + rx, c[1] - h, c[2] + rz, 1.0f, 1.0f, r, g, b, a);
-        put_vert(o + 27, c[0] - rx, c[1] - h, c[2] - rz, 0.0f, 1.0f, r, g, b, a);
-        uint16_t *q = v.stream_i + ni;
-        q[0] = (uint16_t)nv; q[1] = (uint16_t)(nv + 1); q[2] = (uint16_t)(nv + 2);
-        q[3] = (uint16_t)nv; q[4] = (uint16_t)(nv + 2); q[5] = (uint16_t)(nv + 3);
-        nv += 4; ni += 6;
-        s_counts.wakes++;
+        const int was = nv;
+        wake_quad(&nv, &ni, c, rx, rz, 0, e->argb, a);
+        if (nv > was) s_counts.wakes++;
+    }
+    /* Blood in the air. */
+    for (int i = 0; i < gn; i++) {
+        const GibSpeck *g = &gs[i];
+        if (!g->alive) continue;
+        float c[3] = { g->x, g->h, g->y };
+        if (!Camera3D_SphereInFrustum(planes, c, V3_WAKE_PX) ||
+            !Fog_ShowsPoint(world, (int32_t)g->x, (int32_t)g->y, (int32_t)g->h)) continue;
+        wake_quad(&nv, &ni, c, rx, rz, 0, g->argb, 1.0f);
+    }
+    /* Blood on the ground: the same speck, lying flat. The newest first,
+     * so what the draw cannot hold is the oldest. */
+    for (int i = 1; i <= sn; i++) {
+        const GibStain *s = &ss[(snext - i + sn) % sn];
+        if (!s->argb) continue;
+        float c[3] = { (float)s->world_x, (float)s->height + 0.5f, (float)s->world_y };
+        if (!Camera3D_SphereInFrustum(planes, c, V3_WAKE_PX) ||
+            !Gibs_StainShows(world, s)) continue;
+        wake_quad(&nv, &ni, c, rx, rz, 1, s->argb, 1.0f);
     }
     if (nv > 0) GL3D_DrawSprites(v.stream_v, nv, v.stream_i, ni, NULL, 1, 0);
 }
@@ -1718,8 +1769,8 @@ static int v3_built_for(const GameWorld *world) {
 
 static void v3_render(const GameWorld *world, TAK_Platform *plat,
                       const SDL_Rect *viewport) {
-    if (!v.ready || !world || !world->loaded || !plat) return;
     memset(&s_counts, 0, sizeof(s_counts));
+    if (!v.ready || !world || !world->loaded || !plat) return;
     double t0 = (double)SDL_GetPerformanceCounter();
     if (!v3_built_for(world)) {
         free_terrain();
@@ -1762,7 +1813,9 @@ static void v3_render(const GameWorld *world, TAK_Platform *plat,
     draw_features(world, planes);
     draw_selection_rings(world);
     draw_cloak_rings(world);
+    GL3D_BeginModelPass();
     draw_units(world, planes, 0);
+    GL3D_EndModelPass();
     draw_build_ghost(world);
     draw_effects(world, planes);
     draw_wakes(world, planes);

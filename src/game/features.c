@@ -27,6 +27,7 @@
 #include "tak_sim_rand.h"
 #include "tak_terrain.h"
 #include "tak_unit.h"
+#include "tak_trig.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -557,12 +558,47 @@ void Features_RefreshDecompose(struct GameWorld *world, int idx) {
     world->features[idx].decompose_ticks = decompose_ticks_for(fd);
 }
 
+/* A body that lands below the sea sinks from where the unit stood and
+ * never rots: the countdown is set on land only (legacy:227430-227447).
+ * Over ground at 0 it fades as it goes, gone as it reaches it
+ * (legacy:128462-128474, legacy:128494-128497). */
+void Features_SinkInSea(struct GameWorld *world, int idx, int32_t lift_px) {
+    if (!world || !world->features || idx < 0 || idx >= world->feature_count) return;
+    struct MapFeature *mf = &world->features[idx];
+    mf->sea = 1;
+    mf->decompose_ticks = -1;
+    mf->sea_lift = lift_px <= 0 ? 0 : lift_px > (INT32_MAX >> 17) ? INT32_MAX : lift_px << 17;
+    mf->sea_fade = mf->sea_lift > 0 &&
+                   Terrain_SampleHeight(world, mf->world_x, mf->world_y) == 0
+                 ? mf->sea_lift : 0;
+}
+
+float Features_InstanceSeaLift(const struct GameWorld *world, int idx) {
+    if (!world || !world->features || idx < 0 || idx >= world->feature_count) return 0.0f;
+    return (float)world->features[idx].sea_lift / 131072.0f;
+}
+
+int Features_InstanceSeaAlpha(const struct GameWorld *world, int idx) {
+    if (!world || !world->features || idx < 0 || idx >= world->feature_count) return 255;
+    const struct MapFeature *mf = &world->features[idx];
+    return mf->sea_fade > 0
+         ? (int)(((int64_t)255 * mf->sea_lift + mf->sea_fade - 1) / mf->sea_fade) : 255;
+}
+
 void Features_TickDecompose(struct GameWorld *world) {
     if (!world || !world->features) return;
     /* Walk backwards: removal compacts the array, so counting down
      * keeps the untouched entries where they are. */
     for (int i = world->feature_count - 1; i >= 0; i--) {
         struct MapFeature *mf = &world->features[i];
+        if (mf->sea_lift > 0) {
+            mf->sea_lift = mf->sea_lift > FEATURE_SEA_RATE_Q
+                         ? mf->sea_lift - FEATURE_SEA_RATE_Q : 0;
+            if (mf->sea_fade > 0 && mf->sea_lift == 0) {
+                Features_RemoveInstance(world, i);
+                continue;
+            }
+        }
         if (mf->swept) {
             if (--mf->swept == 0) Features_SweepInstance(world, i);
             continue;
@@ -1610,39 +1646,6 @@ static int feat_spark_remastered(struct GameWorld *w, int sx, int sz, int turn) 
 
 /* ── The wind ─────────────────────────────────────────────────────── */
 
-/* The original's sine, a quarter of a turn in 129 steps of 1/8192
- * (legacy:254683-254701). */
-static const int16_t k_sin_quarter[129] = {
-       0,  101,  201,  302,  402,  502,  603,  703,  803,  903, 1003, 1102,
-    1202, 1301, 1401, 1499, 1598, 1697, 1795, 1893, 1990, 2088, 2185, 2282,
-    2378, 2474, 2570, 2665, 2760, 2854, 2948, 3042, 3135, 3228, 3320, 3411,
-    3503, 3593, 3683, 3773, 3862, 3950, 4038, 4125, 4212, 4297, 4383, 4467,
-    4551, 4634, 4717, 4799, 4880, 4960, 5040, 5119, 5197, 5274, 5351, 5427,
-    5501, 5575, 5649, 5721, 5793, 5863, 5933, 6002, 6070, 6137, 6203, 6268,
-    6333, 6396, 6458, 6519, 6580, 6639, 6698, 6755, 6811, 6867, 6921, 6974,
-    7027, 7078, 7128, 7177, 7225, 7272, 7317, 7362, 7405, 7448, 7489, 7529,
-    7568, 7606, 7643, 7679, 7713, 7746, 7779, 7809, 7839, 7868, 7895, 7921,
-    7946, 7970, 7993, 8014, 8035, 8054, 8071, 8088, 8103, 8117, 8130, 8142,
-    8153, 8162, 8170, 8177, 8182, 8186, 8190, 8191, 8192 };
-
-static int32_t sin_tab(int i) {
-    i &= 511;
-    if (i < 128) return k_sin_quarter[i];
-    if (i < 256) return k_sin_quarter[256 - i];
-    if (i < 384) return -k_sin_quarter[i - 256];
-    return -k_sin_quarter[512 - i];
-}
-
-static int32_t fx_sin_mul(uint16_t a, int32_t v) {
-    int64_t p = (int64_t)sin_tab(((uint32_t)a + 0x20u) >> 7) * v + 0x1000;
-    return (int32_t)(p >> 13);
-}
-
-static int32_t fx_cos_mul(uint16_t a, int32_t v) {
-    int64_t p = (int64_t)sin_tab(((uint32_t)a + 0x4020u) >> 7) * v + 0x1000;
-    return (int32_t)(p >> 13);
-}
-
 /* The C library's generator the original times the wind with, its own
  * stream here, started where the original starts it (legacy:242447). */
 static uint32_t wind_rand(struct GameWorld *w, uint32_t n) {
@@ -1665,8 +1668,8 @@ static void wind_step(struct GameWorld *w) {
     w->wind_speed = w->wind_min + (int32_t)World_Rand((uint32_t)(w->wind_max - w->wind_min));
     if (w->wind_speed != 0)
         w->wind_heading = (uint16_t)(w->wind_heading + World_Rand(0x4000) - 0x2000);
-    w->wind_x = fx_sin_mul(w->wind_heading, w->wind_speed);
-    w->wind_z = fx_cos_mul(w->wind_heading, w->wind_speed);
+    w->wind_x = tak_fixed_sin_mul(w->wind_heading, w->wind_speed);
+    w->wind_z = tak_fixed_cos_mul(w->wind_heading, w->wind_speed);
     wind_set_next(w);
 }
 
@@ -1686,8 +1689,8 @@ void Features_DebugSetWind(struct GameWorld *w, int speed, uint16_t heading) {
     if (!w) return;
     w->wind_speed = speed;
     w->wind_heading = heading;
-    w->wind_x = fx_sin_mul(heading, speed);
-    w->wind_z = fx_cos_mul(heading, speed);
+    w->wind_x = tak_fixed_sin_mul(heading, speed);
+    w->wind_z = tak_fixed_cos_mul(heading, speed);
     wind_set_next(w);
 }
 

@@ -26,6 +26,9 @@ typedef enum MissionCommandType {
     MISSION_CMD_WAIT,
     MISSION_CMD_WAIT_ANIMATION,
     MISSION_CMD_MOVE,
+    /* ma X Z: the original's move with its fight-on-the-way mark
+     * (legacy:228563-228582), seen to take on what it meets. */
+    MISSION_CMD_ATTACK_MOVE,
     MISSION_CMD_PATROL,
     MISSION_CMD_ATTACK,
     MISSION_CMD_BUILD,
@@ -41,7 +44,9 @@ typedef enum MissionCommandType {
     /* s: the player may select the unit again (legacy:228658). */
     MISSION_CMD_SELECTABLE,
     MISSION_CMD_SPEED,
-    MISSION_CMD_UNLOAD
+    MISSION_CMD_UNLOAD,
+    /* g NAME: guard the unit that carries that Ident. */
+    MISSION_CMD_GUARD
 } MissionCommandType;
 
 typedef struct MissionCommand {
@@ -181,6 +186,9 @@ void Mission_ParseSeat(const char *line, int first, MissionSeat *out);
 void Mission_NoteUnitGone(MissionData *mission, const char *unitname, int owner);
 /* 1 when the roster names the type, or when there is no roster. */
 int  Mission_RosterAllows(const MissionData *mission, const char *unitname);
+/* Replaces the roster with a map's useonlyunits file. 0 when read, -1
+ * when there is none. */
+int  Mission_LoadMapRoster(const char *tdf_path, MissionData *out);
 /* A placed unit's Angle as a heading in radians. The file counts
  * degrees (legacy:169614-169623) from north turning west, as the
  * original draws them. The heading turns east. */

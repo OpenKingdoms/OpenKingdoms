@@ -9,6 +9,7 @@
 #include "tak_ingame.h"
 #include "tak_savegame.h"
 #include "tak_settings.h"
+#include "tak_gl3d.h"
 #include "tak_gameloop.h"
 #include "tak_game_speed.h"
 #include "tak_ingame_debug.h"
@@ -892,6 +893,8 @@ static void InGame_SimulationStep(GameWorld *world) {
         InGame_ReadCalledMission(world, world->skirmish_elapsed_ticks);
         InGame_OpenStatsAfterBanner(world, world->skirmish_elapsed_ticks);
     }
+    /* A shake runs on the battle's clock, not the display's. */
+    ViewShake_Step(NULL, NULL);
     /* What an end screen tells beyond the tallies. It reads the tick
      * as it ends and changes nothing. */
     BattleRecord_Tick(world);
@@ -944,6 +947,8 @@ int InGame_Init(TAK_Platform *platform) {
     Units_SetHealthBarsOn(Settings_GetInt("DisplayDamageBars", 0));
     /* Visual Options: Shadows (legacy:197182), on unless turned off. */
     Units_SetShadowsOn(Settings_GetInt("DrawShadows", 1));
+    /* Visual Options: Anti Aliasing (D-065). */
+    GL3D_SetAntialias(Settings_GetInt(TAK_SETTING_ANTIALIAS, TAK_ANTIALIAS_DEFAULT));
     View_ClassicSetMist(Settings_GetInt(TAK_SETTING_FOG_MIST, 1));
     ConsoleCmd_ApplySettings();
 
@@ -990,6 +995,7 @@ int InGame_Init(TAK_Platform *platform) {
      * a frame later leaves the previous game's sidebar standing, so a
      * Creon player reads Aramon's. */
     HUD_Init(platform, world);
+    HUD_ResetReadouts();
 
     /* Non-fatal: if minimap fails to init (no overview image on this
      * map, or GPU upload fails), the screen still runs. */
@@ -2460,7 +2466,7 @@ int InGame_Tick(TAK_Platform *platform, Timer *timer) {
         OrderOverlay_SetHover(hover);
     }
     int32_t shake_x = 0, shake_y = 0;
-    ViewShake_Step(&shake_x, &shake_y);
+    ViewShake_Offset(&shake_x, &shake_y);
     world->cam_x += shake_x;
     world->cam_y += shake_y;
     /* Model textures play by the game clock, in the original's 30 Hz

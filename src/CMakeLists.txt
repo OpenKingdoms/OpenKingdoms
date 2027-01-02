@@ -85,6 +85,8 @@ set(TAK_RENDER_SOURCES
     render/jpg_decode.c
     render/minimap.c
     render/units.c
+    render/gibs.c
+    render/gibs_draw.c
     render/view_shake.c
     render/obj3d.c
     render/tex_atlas.c
@@ -120,8 +122,12 @@ set(TAK_GAME_SOURCES
     game/pathing.c
     game/occupancy.c
     game/shot_path.c
+    game/patrol_leg.c
     game/fog.c
     game/features.c
+    game/hit_lean.c
+    game/wander.c
+    game/quake.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c
@@ -219,17 +225,45 @@ if(UNIX AND NOT EMSCRIPTEN)
     link_libraries(m ${CMAKE_DL_LIBS} Threads::Threads)
 endif()
 
+option(TAK_WEBGPU_GAME "Build tak-re with the experimental WebGPU backend" OFF)
+set(TAK_GAME_RENDER ${TAK_RENDER_SOURCES})
+if(TAK_WEBGPU_GAME)
+    list(REMOVE_ITEM TAK_GAME_RENDER render/gl3d.c)
+    list(APPEND TAK_GAME_RENDER render/webgpu/host.c render/webgpu/world.c)
+endif()
+
 add_executable(tak-re
     main.c
     ${TAK_CORE_SOURCES}
     ${TAK_HPI_SOURCES}
     ${TAK_GAME_SOURCES}
     ${TAK_NET_SOURCES}
-    ${TAK_RENDER_SOURCES}
+    ${TAK_GAME_RENDER}
     ${TAK_UI_SOURCES}
     ${TAK_PLATFORM_SOURCES}
     ${TAK_THIRD_PARTY_SOURCES}
 )
+
+if(TAK_WEBGPU_GAME)
+    target_compile_definitions(tak-re PRIVATE TAK_WEBGPU_GAME)
+    target_include_directories(tak-re PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/render/webgpu")
+    if(EMSCRIPTEN)
+        set(TAK_EMDAWN_PORT "emdawnwebgpu" CACHE STRING "Emdawnwebgpu port name or local .port.py")
+        set(_wg_boot "${CMAKE_CURRENT_SOURCE_DIR}/render/webgpu/start.js")
+        target_compile_options(tak-re PRIVATE "--use-port=${TAK_EMDAWN_PORT}")
+        target_link_options(tak-re PRIVATE "-sDEFAULT_TO_CXX" "--use-port=${TAK_EMDAWN_PORT}" "SHELL:--pre-js ${_wg_boot}")
+        set_property(TARGET tak-re APPEND PROPERTY LINK_DEPENDS "${_wg_boot}")
+    elseif(APPLE)
+        find_package(Dawn CONFIG REQUIRED)
+        target_link_libraries(tak-re PRIVATE dawn::webgpu_dawn c++)
+    else()
+        # Dawn is a C++ library even when the application uses the C API.
+        enable_language(CXX)
+        find_package(Dawn CONFIG REQUIRED)
+        target_link_libraries(tak-re PRIVATE dawn::webgpu_dawn)
+        set_property(TARGET tak-re PROPERTY LINKER_LANGUAGE CXX)
+    endif()
+endif()
 
 target_include_directories(tak-re PRIVATE
     ${CMAKE_SOURCE_DIR}/include
@@ -364,6 +398,8 @@ if(EMSCRIPTEN)
         "${CMAKE_SOURCE_DIR}/scripts/wasm_pre.js")
     target_link_options(tak-re PRIVATE
         "SHELL:--shell-file ${CMAKE_SOURCE_DIR}/web/shell.html"
+        "-sMIN_WEBGL_VERSION=1"
+        "-sMAX_WEBGL_VERSION=2"
         "-sFORCE_FILESYSTEM=1"
         "-sEXPORTED_RUNTIME_METHODS=FS,addRunDependency,removeRunDependency"
         "SHELL:--pre-js ${CMAKE_SOURCE_DIR}/scripts/wasm_pre.js"
@@ -538,8 +574,12 @@ set(TAK_SCREEN_TEST_SOURCES
     game/pathing.c
     game/occupancy.c
     game/shot_path.c
+    game/patrol_leg.c
     game/fog.c
     game/features.c
+    game/hit_lean.c
+    game/wander.c
+    game/quake.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c
@@ -558,6 +598,8 @@ set(TAK_SCREEN_TEST_SOURCES
     render/jpg_decode.c
     render/minimap.c
     render/units.c
+    render/gibs.c
+    render/gibs_draw.c
     render/view_shake.c
     render/obj3d.c
     render/tex_atlas.c
@@ -655,6 +697,7 @@ target_include_directories(test_click_map PRIVATE
 add_executable(test_hud_layout
     ui/test_hud_layout.c
     ui/hud_layout.c
+    ui/hud_info.c
 )
 
 target_include_directories(test_hud_layout PRIVATE
@@ -849,8 +892,12 @@ add_executable(test_unit_stall
     game/pathing.c
     game/occupancy.c
     game/shot_path.c
+    game/patrol_leg.c
     game/fog.c
     game/features.c
+    game/hit_lean.c
+    game/wander.c
+    game/quake.c
     game/mission.c
     game/mission_script.c
     game/map_scenario.c
@@ -868,6 +915,8 @@ add_executable(test_unit_stall
     render/jpg_decode.c
     render/minimap.c
     render/units.c
+    render/gibs.c
+    render/gibs_draw.c
     render/view_shake.c
     render/obj3d.c
     render/tex_atlas.c
@@ -1063,6 +1112,7 @@ target_compile_definitions(test_orders PRIVATE
 set(TAK_INTEGER_ONLY_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/game/occupancy.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/shot_path.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/game/patrol_leg.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/pathing.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/moveinfo.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/ai_influence.c
@@ -1085,6 +1135,7 @@ string(JOIN "|" TAK_INTEGER_ONLY_ARG ${TAK_INTEGER_ONLY_SOURCES})
 # TAK_INTEGER_ONLY_SOURCES above instead. See cmake/libm_guard.cmake.
 set(TAK_OWN_TRIG_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/render/units.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/render/gibs.c
     ${CMAKE_CURRENT_SOURCE_DIR}/render/cob.c
     ${CMAKE_CURRENT_SOURCE_DIR}/render/cob_vm.c
     ${CMAKE_CURRENT_SOURCE_DIR}/render/obj3d.c
@@ -1092,6 +1143,8 @@ set(TAK_OWN_TRIG_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/game/world.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/economy.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/features.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/game/hit_lean.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/game/wander.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/fog.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/ai.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/mission.c

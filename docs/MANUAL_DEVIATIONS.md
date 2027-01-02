@@ -248,15 +248,13 @@ pull request, not here.
 - Citation: The manual is silent. Behaviour note
   `docs/notes/features.md`.
 
-## D-004: No underwater corpse sink
+## D-004: Withdrawn
 
-- Change: A corpse that lands below sea level is placed like any other
-  and rots on the normal schedule, where the original sinks it straight
-  away (legacy:227440-227450).
-- Why: There is no water rendering or water gameplay yet, and bodies in
-  water are rare on land maps. The sink can land with water.
-- Citation: The manual is silent. Behaviour note
-  `docs/notes/features.md`.
+- Change: none. This entry left a corpse that lands below sea level to
+  rot on the normal schedule.
+- Why: withdrawn. A body below the sea now sinks and never rots, as the
+  original's does (legacy:227441-227447). See `docs/notes/features.md`.
+- Citation: none.
 
 ## M-001: Route following near obstacles
 
@@ -845,6 +843,20 @@ pull request, not here.
 - Citation: The manual is silent. Behaviour note
   `docs/notes/2026-09-11-transport-load-unload.md`, "Unloading".
 
+## T-004: A rider and its transport meet by the nearest way
+
+- Change: a rider makes for the point half way to its transport, then
+  for the transport once its approach has ended, and neither plans a way
+  that leads more than 64 px further from the other than it stands. A
+  pickup stuck out of reach for 10 frames plans the long way round once
+  more before it is dropped. A flying transport is as before.
+- Why: the original's rider seeks the transport (legacy:10505-10580), and
+  in play the two close by a direct way. Our search took a rider whose
+  only way down led off from the transport the long way round. The half
+  way point and the 64 px are ours.
+- Citation: the manual is silent. Behaviour note
+  `docs/notes/2026-09-11-transport-load-unload.md`, "Loading".
+
 ## R-002: One shadow pass, drawn before the units
 
 - Change: Every unit shadow of a frame, and every shot's, is drawn into
@@ -912,16 +924,17 @@ pull request, not here.
   off again, where the original leaves it on, and the steps come from
   the shake's own generator rather than the C library's. A shot's shake
   is kept beside the projectile, out of the hash and the save, so a shot
-  in the air across a load lands without it.
+  in the air across a load lands without it, except an earthquake's.
 - Why: Our camera is in a save and is read between frames by the
   pointer, the minimap and the scroll, none of which should feel a
   shake, and its own generator keeps a shake from moving the
   simulation's numbers.
 - Citation: The manual does not describe the effect. The keys, the on
-  screen rule, the pile up and the shrinking box are the original's
+  screen rule, the pile up of two shakes adding, also onto one that ran
+  out on the step before, and the shrinking box are the original's
   (legacy:250066, legacy:244990-244999, legacy:120454-120470,
-  legacy:120568-120594). The Acolyte, the Dragon and the god of Aramon
-  author one.
+  legacy:120568-120594). The Acolyte, the Gold
+  Dragon and the gods of Aramon and the Creon author one.
 
 ## R-009: Build sparkles drawn added, fading at the end
 
@@ -1062,12 +1075,23 @@ pull request, not here.
 - Change: a ship, a unit whose move class needs a minimum water depth,
   keeps its hull off other ships' hulls. The hull is a line from bow to
   stern with half the beam round it, read from the ship's 3DO. Its
-  cells, its water and the route planner are unchanged.
+  cells and its water are unchanged.
   - A step that brings two hulls within 2 px is refused unless it takes
     the ship no closer, a turn that swings a hull 3 px into another is
     held, and ships give way by their hulls. Two ships that close no
     ground for 8 s, one pressing on the other, go by the cells alone, as
-    in the original.
+    in the original. A ship held 4 s on the hull of a ship at rest,
+    still on its parked cells and not walking, does the same. The 4 s
+    is the engine's own choice.
+  - A ship's route search keeps it off the hulls of ships at rest, and
+    of ships within 256 px moving slower than it can sail, so a fast
+    ship sails round a slow one rather than trailing it. Held on such a
+    hull, it searches again at once and then every second. When that
+    search finds no way round the hulls, it takes the way the cells
+    leave. A group move's first route does not look at hulls, and a
+    search cut short or one to meet a unit can still end on one. The
+    4 s pass covers those. The hold carries over to a new order given
+    where the ship is held, and ends when the ship stops walking.
   - A ship stopped short of its point by another settles within two of
     its own lengths, or behind one of its own that ended a move there.
   - A yard begins a ship once the last hull is off the pad and sends
@@ -1211,6 +1235,13 @@ pull request, not here.
     `+Gods`, `+BurnOne`, `+BurnAll` and `+LotsaBlood` need only the
     room's power codes, like the rest, and `+ShootAll`, beside
     `+GiveMana` in the open table, needs none.
+  - Developer mode is the original's Game Options value
+    `corpseallowedfrozenbluefirereloadtime`, read at startup
+    (legacy:131520-131546). It opens power codes in a campaign mission
+    with one human seat and never in a match. A skirmish takes them from
+    its lobby option alone, where the original's developer mode opens
+    them everywhere. The original's `+Kingdoms` passphrase never turns it
+    on (legacy:36653), only off.
   - `+UNITNAME PLAYER`, `+AI PLAYER` and `+Control PLAYER` are power
     codes too, where the original takes them only in its developer mode.
     The player is a number from 0 as the original reads it, player 0
@@ -1226,7 +1257,7 @@ pull request, not here.
     `+Control` changes the typing machine alone.
   - Backslash runs the last console line that took once more, where the
     pointer is now, as Keys.TDF's `DebugRepeatLast` does in the
-    original's developer mode. It needs the room's power codes, shows in
+    original's developer mode. It needs power codes allowed, shows in
     the chat as a typed line does, and a new battle forgets it. The
     original keeps every typed line, here only one that took.
   - A refused power code leaves the typist a note, as do `+ShootAll`,
@@ -1235,11 +1266,12 @@ pull request, not here.
     yet.
 - Why: in lockstep no machine may change the battle alone, so a power
   code is a command like a move order, and the room option that allows
-  it is checked where it runs. The engine has no developer mode, and
-  `+UNITNAME`, `+AI` and `+Control` together stage a battle scene from
-  typed lines. A match stamps each order with its sender's own seat, so
-  `+Control` cannot move one there, and it takes a human seat the
-  computer plays as a player who dropped out.
+  it is checked where it runs. A campaign has no room, so developer
+  mode stands in for it there. `+UNITNAME`, `+AI` and `+Control`
+  together stage a battle scene from typed lines. A match stamps each
+  order with its sender's own seat, so `+Control` cannot move one
+  there, and it takes a human seat the computer plays as a player who
+  dropped out.
 - Citation: the command table, legacy:38938-38946. Manual §I Game
   Options is silent on console commands. The developer gate,
   legacy:38953-38984, `+AI` legacy:36198-36220, `+Control`
@@ -1355,9 +1387,16 @@ pull request, not here.
   order at a time, and a mission's `missions\<stem>.cob` runs on the
   unit script machine with a host of its own, as in the original. Where
   ours differs:
-  - A patrol list sends the unit's patrol order to each point in turn,
-    going on within 64 pixels or once it turns for the next. The
-    original queues the patrol orders on the unit.
+  - A run of patrol points goes on the unit as one queued patrol, as in
+    the original (legacy:228608-228617), and the list ends there, so an
+    order after the run is never reached. A run past the 33 points a
+    unit holds keeps what fits. No shipped list has more than 22.
+  - `m A, m B` queues B behind A, as the original queues its whole list
+    (legacy:181670-181686). B is not given again, so a move the player
+    queued behind it stays. Any other order after a move waits for the
+    move to end.
+  - Only a patrol leg steers straight when its way is clear. The
+    original's search does so for every move.
   - `w N D` ends early on an enemy unit its side sees within D, where
     the original also counts the buildings the seat sees.
   - `wa` ends when the watched unit's health drops, where the original
@@ -1372,9 +1411,22 @@ pull request, not here.
   - `v` is read and dropped, as the speed it sets has no field. `s`
     gives the unit back to the computer player only once its list has
     ended. The original hands it over at the `s`.
-  - The player may select and order a unit its list holds, where the
-    original's player cannot. The loss leaves such a unit out until its
-    first `s` or its list's end, as the original's does.
+  - The player may select a unit its list holds before its first `s`,
+    where the original's player cannot, and order it on any step but
+    `a TYPE`. On that the unit takes no order, a stop among them, as the
+    original does. `a NAME` and `a X Z` are plain attacks in the original
+    (legacy:228346-228404) and take orders. The loss leaves
+    such a unit out until its first `s` or its list's end, as the
+    original's does.
+  - `g NAME` guards the named unit. A player's order that would end any
+    guard ends it and the list. A Shift-queued one waits behind it, and a
+    front-of-queue one, a guard of another unit among them, goes ahead of
+    it. The computer player leaves the guard in place, as in the original.
+    Once the guarded unit is gone the list goes on to its next step, and
+    the unit goes back to its house's full control when the list ends, as
+    every list that ends does in the cases seen so far. A patrol later in
+    the list with no `s` before it still keeps the unit after the list
+    ends, as the original's patrol does.
   - The computer plays the second seat when its line calls it strategic,
     as every shipped chapter does. The original plays every seat a line
     names, a passive one on a fifth of the brain's share. A strategic
@@ -1450,12 +1502,14 @@ pull request, not here.
   and yardmap turn with it, and with them the site test, the blocked and
   water cells and a builder's approach. The order, the save, the state
   hash and the client's hello carry the facing. A new placement starts
-  unturned, a lodestone never turns, and the 2D view places unturned but
-  draws turned buildings, so a match can mix clients. A turned
-  building's scripts read its unturned orientation, and a factory never
-  swings its base toward its own pad.
+  unturned, a lodestone never takes a quarter turn, and the 2D view
+  places unturned but draws turned buildings, so a match can mix
+  clients. A turned building's scripts read its unturned orientation
+  and its placement roll, and a factory never swings its base toward
+  its own pad.
 - Why: a choice for the 3D view and the remaster. The original places
-  every building facing south.
+  every building facing south, turned only by the roll its `buildangle`
+  gives (docs/notes/economy.md, "Placing a building").
 - Citation: keys.tdf binds nothing to R, [ or ]. The original reads a
   footprint's centre back from its top left cell (legacy:184168,
   legacy:184216), which a turned footprint does with its sides swapped.
@@ -2144,4 +2198,17 @@ pull request, not here.
   the folder, tested in `src/core/test_paths.c`, and the page's profile
   functions are tested in `scripts/test_shell_replays.js`.
 
-*(More entries added as deviations land.)*
+## D-065: Anti Aliasing multisamples the model pass
+
+- Change: the Visual page's Anti Aliasing box, kept under the original's
+  `AntiAlias` and on by default as there (legacy:132105-132112),
+  multisamples every model. The original supersamples a body 2x only for
+  a unit whose definition carries flag 0x2000000 (legacy:197621,
+  legacy:197182), and which key sets that flag is not established. The
+  desktop switches at once. A browser fixes it with the page, so there a
+  change waits for the next load, and the box starts off because its
+  shaders cannot keep a sample inside the face's atlas cell.
+- Why: multisampling is what the hardware gives, and the flagged units
+  are not known.
+- Citation: `GL3D_SetAntialias` in `src/render/gl3d.c`, covered by
+  options_music_level_is_kept_by_ok_and_undone_by_cancel.

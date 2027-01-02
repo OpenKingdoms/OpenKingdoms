@@ -36,6 +36,10 @@ typedef struct TAK_DisplayConfig {
     /* In a browser, Original holds window_w x window_h rather than the
      * page's size. The desktop window is that size anyway. */
     int hold_size;
+    /* In a browser, asks WebGL for a multisampled canvas, which only a
+     * new page can change. The desktop "opengl" window asks for samples
+     * whatever this says, and the draw switches them per frame. */
+    int antialias;
 } TAK_DisplayConfig;
 
 /* Sensible defaults — modern resolution, bilinear when not integer-fit. */
@@ -105,6 +109,9 @@ typedef struct TAK_Platform {
     /* On Windows the scale the process started under, which fixed its
      * DPI awareness for the run. -1 elsewhere. */
     int            started_scale;
+    /* In a browser, the antialias the canvas was made with, which holds
+     * for the page. -1 on the desktop, which switches at once. */
+    int            started_antialias;
 } TAK_Platform;
 
 /* A size the battle can run at under Original. pixel_size is the screen
@@ -116,7 +123,9 @@ typedef struct TAK_Resolution {
 } TAK_Resolution;
 
 /* Initialise the platform from a display config. Creates the window +
- * renderer + canvas texture. Returns 0 on success, -1 on failure. */
+ * renderer + canvas texture. Returns 0 on success, negative on failure,
+ * TAK_GPU_UNAVAILABLE when an opt-in GPU backend could not start. */
+#define TAK_GPU_UNAVAILABLE (-2)
 int  TAK_Platform_Init(TAK_Platform *plat, const TAK_DisplayConfig *cfg);
 
 /* The next renderer generation, never zero. Whoever calls
@@ -145,6 +154,10 @@ void TAK_Platform_UpdateCanvas(TAK_Platform *plat, SDL_Surface *canvas);
 /* Clear the window, draw the canvas texture letterboxed to the current
  * transform, and present. Called once at the end of each frame by main. */
 void TAK_Platform_Present(TAK_Platform *plat);
+
+/* The frame drawn so far with the canvas laid on, read back into a
+ * window sized RGBA32 surface, for captures. 0 on success. */
+int TAK_Platform_ReadFrame(TAK_Platform *plat, SDL_Surface *rgba);
 
 /* Map a window-space mouse coord (e.g. from SDL_GetMouseState) back to
  * canvas coords. If the point lies in the letterbox bars, returns 0 and
