@@ -73,6 +73,16 @@ static int exec_flag(const TAK_GameCommand *cmd) {
  * every machine applies. What each changes is the original's handler,
  * found through its command table (legacy:38938-38946). */
 
+/* A campaign mission with at most one human seat, so no peer to forge a
+ * code: every machine and a replay read the same seats. */
+static int exec_lone_mission(const GameWorld *w) {
+    if (!World_IsMission(w)) return 0;
+    int humans = 0;
+    for (int i = 0; i < TAK_MAX_PLAYERS; i++)
+        humans += w->cfg.players[i].kind == TAK_SLOT_HUMAN;
+    return humans <= 1;
+}
+
 /* A share setting's 16.16, from 0 to 1 as the original insists. */
 static int exec_unit_fraction(int32_t v, float *out) {
     if (v < 0 || v > 0x10000) return 0;
@@ -86,8 +96,10 @@ static int exec_console_code(const TAK_GameCommand *cmd, GameWorld *w) {
     unsigned param = cmd->arg >> 8;
     WorldConsole *c = &w->console;
     /* Refused unless the room turned them on, so a client that sends
-     * one anyway changes nothing anywhere. */
-    if (TAK_ConsoleCodeNeedsRoom(code) && !w->cfg.power_codes) return 0;
+     * one anyway changes nothing anywhere. A campaign mission has no room
+     * and one typist, whose console let it through in developer mode. */
+    if (TAK_ConsoleCodeNeedsRoom(code) && !w->cfg.power_codes && !exec_lone_mission(w))
+        return 0;
     switch (code) {
         case TAK_CODE_ATM: {
             /* The pool to its cap, the difference counted as earned. */
