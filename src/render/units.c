@@ -24,6 +24,7 @@
  */
 
 #include "SDL.h"
+#include "tak_gibs.h"
 #include "tak_rules.h"
 #include "tak_unit.h"
 #include "tak_sides.h"
@@ -412,6 +413,7 @@ static int ugrid_random_enemy(const Unit *u, int self_idx, int64_t radius,
 /* Forward — `apply_killed` is defined further down with the combat
  * state-machine code; the projectile tick needs to call it on hits. */
 static void apply_killed(Unit *t, int t_idx);
+static void apply_killed_by(Unit *t, int t_idx, int cause);
 static void apply_turned(Unit *t, int t_idx, int frozen);
 
 /* Kill credit — XP to the killer unit plus the victim's mogriumbounty
@@ -2048,6 +2050,7 @@ static int spawn_projectile(int32_t x, int32_t y,
     if (source_weapon && source_weapon->units_only) p->blast_flags |= UNIT_BLAST_UNITS_ONLY;
     if (source_weapon && source_weapon->fire_starter) p->blast_flags |= UNIT_BLAST_FIRE_STARTER;
     if (source_weapon && source_weapon->paralyzer) p->blast_flags |= UNIT_BLAST_PARALYZER;
+    p->death_cause = source_weapon ? source_weapon->death_cause : UNIT_DEATH_CAUSE_NONE;
     int meets = (p->path_flags & UNIT_PROJ_PATH_TESTED) != 0;
     /* Only a Guided weapon's file gives one (parse_fbi). */
     if (source_weapon) p->turn_rate = source_weapon->turn_rate;
@@ -2981,7 +2984,7 @@ static void apply_projectile_area_damage(const Projectile *p) {
         unit_alarm_on_damage(victim, p->shooter, shot_damage_typed(p));
         if (victim->health <= 0) {
             credit_kill(p->shooter, (int)p->player_id, victim);
-            apply_killed(victim, ui);
+            apply_killed_by(victim, ui, p->death_cause);
         } else {
             unit_on_damaged(victim, p->shooter);
         }
@@ -3199,7 +3202,7 @@ static void projectile_detonate_at(Projectile *p, int idx) {
         unit_alarm_on_damage(v, p->shooter, shot_damage_typed(p));
         if (v->health <= 0) {
             credit_kill(p->shooter, (int)p->player_id, v);
-            apply_killed(v, struck);
+            apply_killed_by(v, struck, p->death_cause);
         } else {
             unit_on_damaged(v, p->shooter);
         }
@@ -3256,6 +3259,7 @@ static void unit_death_blast(Unit *u, int handle) {
     if (wp->units_only) b.blast_flags |= UNIT_BLAST_UNITS_ONLY;
     if (wp->fire_starter) b.blast_flags |= UNIT_BLAST_FIRE_STARTER;
     if (wp->paralyzer) b.blast_flags |= UNIT_BLAST_PARALYZER;
+    b.death_cause = wp->death_cause;
     note_blast(&b, NULL, u->def_idx, UNITS_BLAST_SLOT_DEATH, handle);
     play_projectile_hit_sound(&b, NULL);
     blast_shake_at(b.world_x, b.world_y, wp->shake_magnitude, wp->shake_duration);
@@ -3535,7 +3539,7 @@ static void shot_strike_unit(Projectile *p, int idx, int vi) {
     unit_alarm_on_damage(v, p->shooter, shot_damage_typed(p));
     if (v->health <= 0) {
         credit_kill(p->shooter, (int)p->player_id, v);
-        apply_killed(v, vi);
+        apply_killed_by(v, vi, p->death_cause);
     } else {
         unit_on_damaged(v, p->shooter);
     }
@@ -4605,7 +4609,7 @@ static void tick_projectiles(void) {
                     unit_alarm_on_damage(t, p->shooter, shot_damage_typed(p));
                     if (t->health <= 0) {
                         credit_kill(p->shooter, (int)p->player_id, t);
-                        apply_killed(t, p->target);
+                        apply_killed_by(t, p->target, p->death_cause);
                     } else {
                         unit_on_damaged(t, p->shooter);
                     }
@@ -9766,6 +9770,14 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
                  TDF_ReadString(tdf, "soundclass", "unit_default"));
     copy_bounded(out->bodytype, sizeof(out->bodytype),
                  TDF_ReadString(tdf, "bodytype", "default"));
+    /* bloodcolor1..3, each red when left out (legacy:163110-163126). */
+    for (int k = 0; k < 3; k++) {
+        char key[16];
+        snprintf(key, sizeof key, "bloodcolor%d", k + 1);
+        static const uint8_t red[3] = { 255, 0, 0 };
+        if (!Gibs_ParseColor(TDF_ReadString(tdf, key, NULL), out->blood_rgb[k]))
+            memcpy(out->blood_rgb[k], red, 3);
+    }
     out->unitnumber     = TDF_ReadInt(tdf, "unitnumber", 0);
     out->buildtime      = TDF_ReadFloat(tdf, "buildtime", 100.0f);
     if (out->buildtime <= 0.0f) out->buildtime = 100.0f;
@@ -10000,6 +10012,7 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         copy_bounded(w->damage_type, sizeof(w->damage_type),
                      TDF_ReadString(tdf, "damagetype", ""));
         w->paralyzer = stricmp_bounded(w->damage_type, "paralyzer") == 0;
+        w->death_cause = (uint8_t)Units_DeathCauseOf(w->damage_type);
         copy_bounded(w->explosion_class, sizeof(w->explosion_class),
                      TDF_ReadString(tdf, "explosionclass", ""));
         copy_bounded(w->water_explosion_class, sizeof(w->water_explosion_class),
@@ -11517,6 +11530,7 @@ void Units_ClearInstances(void) {
     g_radar_built = 0;
     g_damage_flames_loaded = 0;
     g_smoke_loaded = 0;
+    Gibs_Clear();
     memset(g_frames_lost, 0, sizeof(g_frames_lost));
     sacred_index_free();
     /* Free per-unit COB engines before zeroing metadata. */
@@ -12892,6 +12906,15 @@ void Units_DebugSetAggro(int handle, int aggro_mode) {
     }
 }
 
+int Units_DebugKillHandleBy(int handle, const char *damage_type) {
+    if (handle < 0 || handle >= g_unit_count) return -1;
+    Unit *u = &g_units[handle];
+    if (u->alive != UNIT_ALIVE_ACTIVE || !u->cob) return -1;
+    u->health = 0;
+    apply_killed_by(u, handle, Units_DeathCauseOf(damage_type));
+    return handle;
+}
+
 int Units_DebugKillHandle(int handle) {
     if (handle < 0 || handle >= g_unit_count) return -1;
     Unit *u = &g_units[handle];
@@ -13064,8 +13087,9 @@ static void build_stance_args(const Unit *u, const UnitDef *def,
     out[0] = (site_ang - hdg_ang) & 0xffff;
 }
 
-/* Why a unit dies: 0 for a blow, 5 for a self destruct, 14 and 15 for
- * stone and ice. Only a blow runs Killed and Dying (legacy:227124-227127). */
+/* Why a unit dies: UNIT_DEATH_CAUSE_* for a blow, 5 for a self destruct,
+ * 14 and 15 for stone and ice. Only a blow runs Killed and Dying
+ * (legacy:227124-227127). */
 #define UNIT_DEATH_SELF_DESTRUCT 5
 #define UNIT_DEATH_STONE        14
 #define UNIT_DEATH_FROZEN       15
@@ -13131,16 +13155,16 @@ static void enter_state(Unit *u, UnitAnimState new_state) {
             if (g_death_kind == UNIT_DEATH_STONE ||
                 g_death_kind == UNIT_DEATH_FROZEN ||
                 g_death_kind == UNIT_DEATH_SELF_DESTRUCT) break;
-            /* Killed(severity, corpse type, flags). Legacy derives
+            /* Killed(severity, corpse type, death type). Legacy derives
              * severity from overkill against maximum hitpoints and
-             * clamps it to 1..100 (legacy:227142, legacy:227241).
-             * Death scripts branch on it. */
-            int32_t args[3] = { unit_death_severity(u), 0, 0 };
+             * clamps it to 1..100 (legacy:227142, legacy:227241). The
+             * scripts branch on the death type (legacy:227088-227181). */
+            int32_t args[3] = { unit_death_severity(u), 0, g_death_kind };
             u->killed_thread_slot = (int8_t)unit_start_script(
                 u, "Killed", args, 3);
             /* Dying(kind) follows when the script exists: the fall
-             * animation and the death cry live there. Only a blow gets
-             * here, so kind is 0 (legacy:227250-227256). */
+             * animation and the death cry live there, the same death
+             * type Killed heard (legacy:227250-227256). */
             int32_t dying_args[1] = { g_death_kind };
             (void)unit_start_script(u, "Dying", dying_args, 1);
             break;
@@ -13341,6 +13365,17 @@ static void unit_place_body(const Unit *u, const UnitDef *d, int fidx) {
                                           heading_to_angle16(u->heading),
                                           u->team_color_idx, facing);
     if (inst < 0) return;
+    const int32_t ground = Terrain_SampleHeight(w, u->world_x, u->world_y);
+    if (ground <= w->water_height) {
+        /* At or below the sea it sinks from where the unit was drawn, a
+         * ship at its waterline, a wader on the ground, but a wall's body
+         * stays where it is (legacy:227426-227447). */
+        Unit low = *u;
+        low.flight_alt = 0.0f;
+        int32_t lift = (int32_t)Units_DrawnAlt(w, &low);
+        if (lift > w->water_height - ground) lift = w->water_height - ground;
+        Features_SinkInSea(w, inst, d->is_feature ? 0 : lift);
+    }
     /* All three of the unit's angles go on the body record
      * (legacy:128220-128224). */
     w->features[inst].pitch = heading_to_angle16(u->pitch);
@@ -13403,14 +13438,33 @@ static void body_bloom(const UnitMesh *m, const NodeXform *xf, float heading,
     out[3] = (int32_t)(0.5f * (hi[1] - lo[1])) + FX_GLOW_MARGIN * FX_GLOW_ASPECT16 / 16;
 }
 
-/* EXPLODE's burst: a picture of each class it names at the piece, for a
- * seen unit (legacy:306894-306899). Thrown pieces are not drawn yet. */
+/* A unit's three blood colours, NULL for a unit that does not bleed: a
+ * thrown piece bleeds only when the script answers QueryBlood
+ * (legacy:126192-126203). */
+static const uint8_t (*def_blood(const UnitDef *d))[3] {
+    if (!d || !d->cob_script || Cob_FindScript(d->cob_script, "QueryBlood") < 0) return NULL;
+    return d->blood_rgb;
+}
+
+/* Whether any face of the model belongs to this piece. An empty point
+ * throws nothing. */
+static int piece_has_faces(const UnitMesh *m, int node) {
+    for (int v = 0; v < m->vert_count; v++)
+        if (m->vert_node_idx[v] == node) return 1;
+    return 0;
+}
+
+/* EXPLODE's burst: each class it names, a variant at random, where the
+ * piece stands now, and the piece thrown unless bit 32 keeps it to the
+ * picture, for a unit the local player can see. Pictures only
+ * (legacy:306894-306899). */
 static void cob_host_explode(void *user, int node, int32_t how) {
     const Unit *u = (const Unit *)user;
     if (u < g_units || u >= g_units + TAK_MAX_UNITS || node < 0 ||
         node >= UNIT_MESH_MAX_NODES) return;
     const unsigned classes = explode_classes(how);
-    if (!classes) return;
+    const int thrown = !(how & 32);
+    if (!classes && !thrown) return;
     const GameWorld *w = World_Get();
     if (!w || !unit_visible_to_local_player(w, u)) return;
     NodeXform xf[UNIT_MESH_MAX_NODES];
@@ -13419,6 +13473,15 @@ static void cob_host_explode(void *user, int node, int32_t how) {
     int32_t at[3];
     piece_offset(&xf[node], u->heading, at);
     const int32_t base = (int32_t)unit_base_height(w, u);
+    if (thrown && !xf[node].hidden && piece_has_faces(m, node)) {
+        Gibs_Throw(u->def_idx, u->team_color_idx, node, xf[node].rot, u->heading,
+                   (float)(u->world_x + at[0]), (float)(u->world_y + at[1]),
+                   (float)(base + at[2]), fx_rand);
+        const uint8_t (*blood)[3] = def_blood(Units_GetDef(u->def_idx));
+        if (blood)
+            Gibs_Bleed((float)u->world_x, (float)u->world_y, (float)(base + at[2]), blood,
+                       fx_rand);
+    }
     load_explosion_classes();
     g_fx_unit_emit = 1;
     int size16 = 0;
@@ -13448,6 +13511,11 @@ static void cob_host_explode(void *user, int node, int32_t how) {
     }
     g_fx_unit_emit = 0;
 }
+
+void Units_DebugExplode(int handle, int piece, int32_t how) {
+    if (handle >= 0 && handle < g_unit_count) cob_host_explode(&g_units[handle], piece, how);
+}
+
 
 static void unit_leave_corpse(const Unit *u) {
     const UnitDef *d = Units_GetDef(u->def_idx);
@@ -13696,6 +13764,20 @@ static void apply_killed_as(Unit *t, int t_idx, int bursts) {
 }
 
 static void apply_killed(Unit *t, int t_idx) { apply_killed_as(t, t_idx, 1); }
+
+/* A blow by a weapon whose damagetype gives the scripts this death type. */
+static void apply_killed_by(Unit *t, int t_idx, int cause) {
+    g_death_kind = cause;
+    apply_killed_as(t, t_idx, 1);
+    g_death_kind = 0;
+}
+
+int Units_DeathCauseOf(const char *damage_type) {
+    if (!damage_type) return UNIT_DEATH_CAUSE_NONE;
+    if (tak_stricmp(damage_type, "explosion") == 0) return UNIT_DEATH_CAUSE_EXPLOSION;
+    if (tak_stricmp(damage_type, "fire") == 0) return UNIT_DEATH_CAUSE_FIRE;
+    return UNIT_DEATH_CAUSE_WEAPON;
+}
 
 /* Turned to stone or ice the unit is gone at once: no Killed, no Dying,
  * no death weapon and no corpse, and its statue stands in its place
@@ -16198,7 +16280,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
         unit_alarm_on_damage(t, shooter_idx, weapon_damage_typed(wp));
         if (t->health <= 0) {
             credit_kill(shooter_idx, (int)g_units[shooter_idx].player_id, t);
-            apply_killed(t, target_handle);
+            apply_killed_by(t, target_handle, wp->death_cause);
             if (u->target == target_handle) {
                 u->target = -1;
                 /* Don't clear a standing PATROL — only a manual attack. */
@@ -16267,7 +16349,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             unit_alarm_on_damage(v, shooter_idx, weapon_damage_typed(wp));
             if (v->health <= 0) {
                 credit_kill(shooter_idx, (int)g_units[shooter_idx].player_id, v);
-                apply_killed(v, vi);
+                apply_killed_by(v, vi, wp->death_cause);
                 if (u->target == vi) {
                     u->target = -1;
                     if (u->cmd_kind == UNIT_CMD_ATTACK)
@@ -16345,7 +16427,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             unit_alarm_on_damage(t, shooter_idx, weapon_damage_typed(wp));
             if (t->health <= 0) {
                 credit_kill(shooter_idx, (int)g_units[shooter_idx].player_id, t);
-                apply_killed(t, target_handle);
+                apply_killed_by(t, target_handle, b->death_cause);
                 if (u->target == target_handle) {
                     u->target = -1;
                     /* Don't cancel a standing PATROL on a kill. */
@@ -20573,6 +20655,7 @@ void Units_TickEngines(void) {
         }
     }
     tick_attached_flames();
+    Gibs_Tick(World_Get(), projectile_gravity_ppt2(1.0f));
     /* The original's frames run at half the tick: deaths and burns play
      * on and the wind changes (legacy:242465-242467). */
     if (wind_world) {
@@ -23978,12 +24061,75 @@ typedef struct StaticMeshInstance {
     float world_x, world_y;   /* map pixels */
     float height;             /* world height at that point */
     float heading, pitch, roll;
+    uint8_t alpha;            /* 255 opaque */
 } StaticMeshInstance;
 
-/* One instance's verts into the scratch buffers from `v_off`, through
- * the node transforms in g_scratch_node_xform. */
+/* One merged run: every instance here shares a mesh, so the whole
+ * group goes out in one height ordered pass, the same rule the
+ * unit path draws by (emit_height_ordered). */
+/* A corpse draws every piece of its model (compose_node_xforms_ex). */
+#define CORPSE_ALL_PIECES 1
+
+static void submit_static_mesh_run_xf(TAK_Platform *plat,
+                                      const struct GameWorld *world,
+                                      const UnitMesh *m,
+                                      const StaticMeshInstance *inst, int n,
+                                      const NodeXform *xf, FaceLight fl);
 static void static_mesh_project(const struct GameWorld *world, const UnitMesh *m,
-                                const StaticMeshInstance *p, FaceLight fl, int v_off)
+                                const StaticMeshInstance *p, const NodeXform *xf,
+                                FaceLight fl, int v_off);
+
+static void submit_static_mesh_run(TAK_Platform *plat,
+                                   const struct GameWorld *world,
+                                   const UnitMesh *m,
+                                   const StaticMeshInstance *inst, int n,
+                                   int all_pieces, FaceLight fl)
+{
+    if (!m || m->vert_count == 0 || n <= 0) return;
+    /* No script state, so the node transforms are the mesh's static
+     * offsets and are the same for every instance. ensure_scratch
+     * first: on a frame with no units drawn nothing else has allocated
+     * the node buffer yet. */
+    if (ensure_scratch(m->vert_count, m->tri_count * 3) != 0) return;
+    compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !all_pieces);
+    submit_static_mesh_run_xf(plat, world, m, inst, n, g_scratch_node_xform, fl);
+}
+
+/* The same with the node transforms given, the same for every instance. */
+static void submit_static_mesh_run_xf(TAK_Platform *plat,
+                                      const struct GameWorld *world,
+                                      const UnitMesh *m,
+                                      const StaticMeshInstance *inst, int n,
+                                      const NodeXform *xf, FaceLight fl)
+{
+    if (!m || m->vert_count == 0 || n <= 0) return;
+    const int V = m->vert_count;
+    int per_chunk = 65000 / V;
+    if (per_chunk < 1) per_chunk = 1;
+
+    for (int start = 0; start < n; start += per_chunk) {
+        int cn = n - start;
+        if (cn > per_chunk) cn = per_chunk;
+        const int total_verts = cn * V;
+        if (ensure_scratch(total_verts, cn * m->tri_count * 3) != 0) continue;
+
+        int translucent = 0;
+        for (int ci = 0; ci < cn; ci++) {
+            static_mesh_project(world, m, &inst[start + ci], xf, fl, ci * V);
+            if (inst[start + ci].alpha != 255) translucent = 1;
+        }
+
+        if (emit_depth(plat, m, cn, total_verts, translucent) != 0)
+            emit_height_ordered(plat, m, cn, total_verts);
+    }
+    /* Whatever SDL draws next must not land inside the session. */
+    depth_close();
+}
+
+/* One instance's verts into the scratch buffers from `v_off`. */
+static void static_mesh_project(const struct GameWorld *world, const UnitMesh *m,
+                                const StaticMeshInstance *p, const NodeXform *xf,
+                                FaceLight fl, int v_off)
 {
     const int V = m->vert_count;
     const float cam_x = (float)world->cam_x;
@@ -23996,10 +24142,11 @@ static void static_mesh_project(const struct GameWorld *world, const UnitMesh *m
     const float ch = tak_cosf(p->heading), sh = tak_sinf(p->heading);
     const float cp = tak_cosf(p->pitch),   sp = tak_sinf(p->pitch);
     const float cr = tak_cosf(p->roll),    sr = tak_sinf(p->roll);
-    light_mesh_faces(m, g_scratch_node_xform, NULL, 0, p->heading, p->pitch, p->roll, fl);
+    const uint32_t alpha = p->alpha;
+    light_mesh_faces(m, xf, NULL, 0, p->heading, p->pitch, p->roll, fl);
     for (int v = 0; v < V; v++) {
         const uint16_t node = m->vert_node_idx[v];
-        const NodeXform *x  = &g_scratch_node_xform[node];
+        const NodeXform *x  = &xf[node];
         const int i = v_off + v;
         if (x->hidden) {
             g_scratch_xy[2*i+0] = 0.0f;
@@ -24035,51 +24182,13 @@ static void static_mesh_project(const struct GameWorld *world, const UnitMesh *m
         g_scratch_wy[i]     = wy;
         g_scratch_wet[i]    = 0;
         g_scratch_hkey[i]   = model_height_key(by);
-        g_scratch_color[i]  = g_lit_color[v];
+        g_scratch_color[i]  = alpha >= 255u ? g_lit_color[v]
+            : (((g_lit_color[v] >> 24) * alpha / 255u) << 24) |
+              (g_lit_color[v] & 0x00FFFFFFu);
         g_scratch_uv[2*i+0] = m->uvs[2*v+0] + g_lit_du[v];
         g_scratch_uv[2*i+1] = m->uvs[2*v+1] + g_lit_dv[v];
         g_scratch_row[i]    = g_lit_row[v];
     }
-}
-
-/* One merged run: every instance here shares a mesh, so the whole
- * group goes out in one height ordered pass, the same rule the
- * unit path draws by (emit_height_ordered). */
-/* A corpse draws every piece of its model (compose_node_xforms_ex). */
-#define CORPSE_ALL_PIECES 1
-
-static void submit_static_mesh_run(TAK_Platform *plat,
-                                   const struct GameWorld *world,
-                                   const UnitMesh *m,
-                                   const StaticMeshInstance *inst, int n,
-                                   int all_pieces, FaceLight fl)
-{
-    if (!m || m->vert_count == 0 || n <= 0) return;
-    const int V = m->vert_count;
-    int per_chunk = 65000 / V;
-    if (per_chunk < 1) per_chunk = 1;
-
-    /* No script state, so the node transforms are the mesh's static
-     * offsets and are the same for every instance. ensure_scratch
-     * first: on a frame with no units drawn nothing else has allocated
-     * the node buffer yet. */
-    if (ensure_scratch(V, m->tri_count * 3) != 0) return;
-    compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !all_pieces);
-
-    for (int start = 0; start < n; start += per_chunk) {
-        int cn = n - start;
-        if (cn > per_chunk) cn = per_chunk;
-        const int total_verts = cn * V;
-        if (ensure_scratch(total_verts, cn * m->tri_count * 3) != 0) continue;
-
-        for (int ci = 0; ci < cn; ci++)
-            static_mesh_project(world, m, &inst[start + ci], fl, ci * V);
-
-        if (emit_depth(plat, m, cn, total_verts, 0) != 0)
-            emit_height_ordered(plat, m, cn, total_verts);
-    }
-    /* Whatever SDL draws next must not land inside the session. */
-    depth_close();
 }
 
 /* Gathered placements for one run. Shared by the projectile and corpse
@@ -24102,6 +24211,7 @@ static void submit_projectile_run(TAK_Platform *plat,
         g_static_inst[i].heading = p->heading;
         g_static_inst[i].pitch   = p->pitch;
         g_static_inst[i].roll    = p->roll;
+        g_static_inst[i].alpha   = 255;
     }
     submit_static_mesh_run(plat, world, m, g_static_inst, n, 0, model_def_light(NULL));
 }
@@ -24147,6 +24257,39 @@ static void submit_projectile_models(TAK_Platform *plat,
     }
 }
 
+
+/* Thrown pieces, each its own piece of its unit's model alone. */
+static void submit_thrown_pieces(TAK_Platform *plat, const struct GameWorld *world) {
+    static NodeXform xf[UNIT_MESH_MAX_NODES];
+    int n = 0;
+    const GibPiece *pieces = Gibs_Pieces(&n);
+    for (int i = 0; i < n; i++) {
+        const GibPiece *t = &pieces[i];
+        if (!t->alive) continue;
+        /* Where it is drawn, its height taken up the picture. */
+        const float sy = t->y - t->h * g_tan_tilt;
+        if (t->x < world->cam_x - 64 || t->x > world->cam_x + world->viewport_w + 64 ||
+            sy < world->cam_y - 128 || sy > world->cam_y + world->viewport_h + 64)
+            continue;
+        /* A piece that flies into the fog goes unseen. */
+        if (!Fog_ShowsPoint(world, (int32_t)floorf(t->x), (int32_t)floorf(t->y),
+                            (int32_t)floorf(t->h)))
+            continue;
+        const UnitDef *d = Units_GetDef(t->def_idx);
+        const UnitMesh *m = d ? d->mesh_per_color[t->color_idx < 12 ? t->color_idx : 0] : NULL;
+        for (int c = 0; d && !m && c < 12; c++) m = d->mesh_per_color[c];
+        if (!m || t->node >= m->node_count || m->node_count > UNIT_MESH_MAX_NODES) continue;
+        if (ensure_scratch(m->vert_count, m->tri_count * 3) != 0) return;
+        for (int k = 0; k < m->node_count; k++) {
+            memset(&xf[k], 0, sizeof xf[k]);
+            xf[k].hidden = 1;
+        }
+        memcpy(xf[t->node].rot, t->rot, sizeof t->rot);
+        xf[t->node].hidden = 0;
+        StaticMeshInstance in = { t->x, t->y, t->h, t->heading, t->pitch, t->roll, 255 };
+        submit_static_mesh_run_xf(plat, world, m, &in, 1, xf, model_def_light(d));
+    }
+}
 
 /* ── Corpse models ─────────────────────────────────────────────────────
  *
@@ -24207,6 +24350,9 @@ int Units_DebugCorpseMeshCount(void) {
 static float corpse_ground_height(const struct GameWorld *world,
                                   const struct MapFeature *mf) {
     int h = Terrain_SampleHeight(world, mf->world_x, mf->world_y);
+    /* A body that went down in the sea lies in it, over the ground. */
+    if (mf->sea)
+        return (float)h + Features_InstanceSeaLift(world, (int)(mf - world->features));
     if (h < world->water_height) h = world->water_height;
     return (float)h;
 }
@@ -24386,6 +24532,7 @@ static void submit_corpse_models(TAK_Platform *plat,
             si->heading = angle16_to_heading(mf->heading);
             si->pitch   = angle16_to_heading(mf->pitch);
             si->roll    = angle16_to_heading(mf->roll);
+            si->alpha   = (uint8_t)Features_InstanceSeaAlpha(world, g_proj_draw[i]);
         }
         if (m && run > 0)
             submit_static_mesh_run(plat, world, m, g_static_inst, run, CORPSE_ALL_PIECES,
@@ -26582,16 +26729,18 @@ static void submit_swept_models(TAK_Platform *plat, const struct GameWorld *worl
             y < world->cam_y - 256 || y > world->cam_y + world->viewport_h + 256)
             continue;
         if (!feature_drawn(world, i)) continue;
-        const int alpha = swept_alpha(mf);
+        /* A body in the sea whites out at the strength it had faded to. */
+        const int alpha = swept_alpha(mf) * Features_InstanceSeaAlpha(world, i) / 255;
         const int c = (mf->color_idx >= 0 && mf->color_idx <= 11) ? mf->color_idx : 0;
         const UnitMesh *m = corpse_model_mesh(mf->global_idx, c);
         if (!m || m->vert_count == 0 ||
             ensure_scratch(m->vert_count, m->tri_count * 3) != 0) continue;
         const StaticMeshInstance si = { (float)x, (float)y,
-            corpse_ground_height(world, mf), angle16_to_heading(mf->heading),
-            angle16_to_heading(mf->pitch), angle16_to_heading(mf->roll) };
+            corpse_ground_height(world, mf),
+            angle16_to_heading(mf->heading),
+            angle16_to_heading(mf->pitch), angle16_to_heading(mf->roll), 255 };
         compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !CORPSE_ALL_PIECES);
-        static_mesh_project(world, m, &si, feature_light(fd), 0);
+        static_mesh_project(world, m, &si, g_scratch_node_xform, feature_light(fd), 0);
         SDL_Rect box;
         if (silhouette_prepare(m, m->vert_count, &box) != 0) continue;
         if (silhouette_open(plat) != 0) {
@@ -26623,8 +26772,10 @@ void Units_Render(const struct GameWorld *world, TAK_Platform *plat) {
      * the ring where they overlap, so only the ground-visible part
      * of the ring shows around the unit's feet. */
     render_selection_rings(world, plat);
+    Gibs_DrawStains(world, plat->renderer, g_tan_tilt);
     /* Corpses lie on the ground under everything that walks over them,
-     * so their models go out before the units, their shadows first. */
+     * so their models go out before the units, their shadows first. A
+     * body in the sea is one, so the fog, drawn last, lies over it. */
     render_feature_shadows(world, plat);
     submit_corpse_models(plat, world);
     submit_swept_models(plat, world);
@@ -26641,12 +26792,15 @@ void Units_Render(const struct GameWorld *world, TAK_Platform *plat) {
     /* Projectile models ride the same batched geometry path as units
      * (legacy draws them through the model renderer, legacy:246780). */
     submit_projectile_models(plat, world);
+    submit_thrown_pieces(plat, world);
     if (g_health_bars_on) {
         render_health_bars(world, plat);
     }
     render_projectile_sprites(world, plat);
     render_projectiles(world, plat);
+    Gibs_DrawSpecks(world, plat->renderer, g_tan_tilt, 0);
     render_projectile_effects(world, plat, -2);
+    Gibs_DrawSpecks(world, plat->renderer, g_tan_tilt, 1);
     render_construction_effects(world, plat);
 }
 

@@ -518,6 +518,10 @@ static int setup(const char *map_name) {
         g_world->features[i].sink_ticks = (int16_t)(i * 7);
         g_world->features[i].facing = (uint8_t)(i & 3);  /* a turned wreck */
     }
+    /* The last went down in the sea and is part way to the ground. */
+    g_world->features[FIX_FEAT - 1].sea = 1;
+    g_world->features[FIX_FEAT - 1].sea_lift = 123456;
+    g_world->features[FIX_FEAT - 1].sea_fade = 234567;
 
     /* Fog is history: two seats, each with its own explored ground. */
     g_world->fog_cell_px = 32;
@@ -871,6 +875,7 @@ static int setup(const char *map_name) {
         p->visual_kind = UNIT_PROJECTILE_VIS_ARROW;
         p->friendly_fire = (uint8_t)(i & 1);
         p->mind_control = (uint8_t)((i + 1) & 1);
+        p->death_cause = (uint8_t)(i == 0 ? UNIT_DEATH_CAUSE_EXPLOSION : UNIT_DEATH_CAUSE_FIRE);
         p->path_flags = (uint8_t)(UNIT_PROJ_PATH_TESTED | (i & 7));
         p->dest_x = 3400;
         p->dest_y = 3500;
@@ -1673,6 +1678,9 @@ TEST(handles_still_point_at_the_same_units) {
     ASSERT_EQ_INT(0, (int)g_projectiles[1].alive);
     ASSERT_EQ_INT(2, g_projectiles[0].shooter);
     ASSERT_EQ_STR("ARMOURED", g_projectiles[0].damage_scales[0].category);
+    /* And whether a kill by it leaves a body. */
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_EXPLOSION, (int)g_projectiles[0].death_cause);
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_FIRE, (int)g_projectiles[2].death_cause);
 }
 
 /* A wandering shot comes back part way through its run, its art by

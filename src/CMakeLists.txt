@@ -85,6 +85,8 @@ set(TAK_RENDER_SOURCES
     render/jpg_decode.c
     render/minimap.c
     render/units.c
+    render/gibs.c
+    render/gibs_draw.c
     render/view_shake.c
     render/obj3d.c
     render/tex_atlas.c
@@ -558,6 +560,8 @@ set(TAK_SCREEN_TEST_SOURCES
     render/jpg_decode.c
     render/minimap.c
     render/units.c
+    render/gibs.c
+    render/gibs_draw.c
     render/view_shake.c
     render/obj3d.c
     render/tex_atlas.c
@@ -868,6 +872,8 @@ add_executable(test_unit_stall
     render/jpg_decode.c
     render/minimap.c
     render/units.c
+    render/gibs.c
+    render/gibs_draw.c
     render/view_shake.c
     render/obj3d.c
     render/tex_atlas.c
@@ -1085,6 +1091,7 @@ string(JOIN "|" TAK_INTEGER_ONLY_ARG ${TAK_INTEGER_ONLY_SOURCES})
 # TAK_INTEGER_ONLY_SOURCES above instead. See cmake/libm_guard.cmake.
 set(TAK_OWN_TRIG_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/render/units.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/render/gibs.c
     ${CMAKE_CURRENT_SOURCE_DIR}/render/cob.c
     ${CMAKE_CURRENT_SOURCE_DIR}/render/cob_vm.c
     ${CMAKE_CURRENT_SOURCE_DIR}/render/obj3d.c

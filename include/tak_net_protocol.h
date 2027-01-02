@@ -255,8 +255,10 @@
  * stops a shot takes it, unless battlefield.friends_spared is on.
  * 112: a rider makes for the point half way to its transport, neither
  * plans a way that leads off from the other, and a pair left out of reach
- * that way plans without the bound. */
-#define TAK_ENGINE_BUILD_ID           112
+ * that way plans without the bound.
+ * 113: a kill passes its weapon's death type to Killed and Dying, and a
+ * body that falls in the sea keeps its cells, sinks and never rots. */
+#define TAK_ENGINE_BUILD_ID           113
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u

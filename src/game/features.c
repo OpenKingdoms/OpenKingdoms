@@ -557,12 +557,47 @@ void Features_RefreshDecompose(struct GameWorld *world, int idx) {
     world->features[idx].decompose_ticks = decompose_ticks_for(fd);
 }
 
+/* A body that lands below the sea sinks from where the unit stood and
+ * never rots: the countdown is set on land only (legacy:227430-227447).
+ * Over ground at 0 it fades as it goes, gone as it reaches it
+ * (legacy:128462-128474, legacy:128494-128497). */
+void Features_SinkInSea(struct GameWorld *world, int idx, int32_t lift_px) {
+    if (!world || !world->features || idx < 0 || idx >= world->feature_count) return;
+    struct MapFeature *mf = &world->features[idx];
+    mf->sea = 1;
+    mf->decompose_ticks = -1;
+    mf->sea_lift = lift_px <= 0 ? 0 : lift_px > (INT32_MAX >> 17) ? INT32_MAX : lift_px << 17;
+    mf->sea_fade = mf->sea_lift > 0 &&
+                   Terrain_SampleHeight(world, mf->world_x, mf->world_y) == 0
+                 ? mf->sea_lift : 0;
+}
+
+float Features_InstanceSeaLift(const struct GameWorld *world, int idx) {
+    if (!world || !world->features || idx < 0 || idx >= world->feature_count) return 0.0f;
+    return (float)world->features[idx].sea_lift / 131072.0f;
+}
+
+int Features_InstanceSeaAlpha(const struct GameWorld *world, int idx) {
+    if (!world || !world->features || idx < 0 || idx >= world->feature_count) return 255;
+    const struct MapFeature *mf = &world->features[idx];
+    return mf->sea_fade > 0
+         ? (int)(((int64_t)255 * mf->sea_lift + mf->sea_fade - 1) / mf->sea_fade) : 255;
+}
+
 void Features_TickDecompose(struct GameWorld *world) {
     if (!world || !world->features) return;
     /* Walk backwards: removal compacts the array, so counting down
      * keeps the untouched entries where they are. */
     for (int i = world->feature_count - 1; i >= 0; i--) {
         struct MapFeature *mf = &world->features[i];
+        if (mf->sea_lift > 0) {
+            mf->sea_lift = mf->sea_lift > FEATURE_SEA_RATE_Q
+                         ? mf->sea_lift - FEATURE_SEA_RATE_Q : 0;
+            if (mf->sea_fade > 0 && mf->sea_lift == 0) {
+                Features_RemoveInstance(world, i);
+                continue;
+            }
+        }
         if (mf->swept) {
             if (--mf->swept == 0) Features_SweepInstance(world, i);
             continue;

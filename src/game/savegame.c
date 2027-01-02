@@ -456,6 +456,9 @@ static size_t unit_leg_off(int i) {
  * count is a high water mark the hash covers, so every slot up to that
  * mark gets a record and a dead one carries only its flag. */
 #define P_ALIVE           0u
+/* The death type a kill by the shot passes on, in a byte the alive word
+ * never used. An older record reads back 0, a death with no weapon's. */
+#define P_DEATH_CAUSE     1u
 #define P_WORLD_X         4u
 #define P_WORLD_Y         8u
 #define P_SUB_X          12u
@@ -539,6 +542,7 @@ _Static_assert(P_END == TAK_PROJ_RECORD_BYTES, "PROJ layout and width disagree")
 #define F_DECOMPOSE  24u
 #define F_SINK       28u
 #define F_FACING     30u   /* version 2 on, 0 in a version 1 record */
+#define F_SEA        31u   /* 0 in an older record */
 /* Version 3 on: blast damage, death and fire, all 0 in an older record. */
 #define F_DAMAGE     32u
 #define F_FX         34u
@@ -554,7 +558,11 @@ _Static_assert(P_END == TAK_PROJ_RECORD_BYTES, "PROJ layout and width disagree")
 #define F_FX_SERIAL  50u
 #define F_RUBBLE     54u
 #define F_SPARKS     55u   /* 0 in an older record */
-#define F_END        56u
+/* Version 4 on: a body in the sea's way left to the ground and the lift
+ * its fade began at, 0 in an older record. */
+#define F_SEA_LIFT   56u
+#define F_SEA_FADE   60u
+#define F_END        64u
 _Static_assert(F_END == TAK_FEAT_RECORD_BYTES, "FEAT layout and width disagree");
 
 /* FOGV. Fog is history and cannot be recomputed from the present, so
@@ -677,7 +685,7 @@ _Static_assert(CT_END == TAK_COB_THREAD_BYTES,
 #define VER_UPTH 1
 #define VER_UCOB 1
 #define VER_PROJ 5
-#define VER_FEAT 3
+#define VER_FEAT 4
 #define VER_FOGV 1
 #define VER_ECON 1
 #define VER_AIST 1
@@ -2088,6 +2096,7 @@ static int encode_projectiles(uint8_t *recs, const Projectile *pool, int count,
         tak_put_u8(r + P_MIND_CONTROL, p->mind_control);
         tak_put_u8(r + P_PATH_FLAGS, p->path_flags);
         tak_put_u8(r + P_BLAST_FLAGS, p->blast_flags);
+        tak_put_u8(r + P_DEATH_CAUSE, p->death_cause);
         tak_put_u8(r + P_WANDER, p->wander);
         tak_put_u8(r + P_WANDER_STEPS, p->wander_steps);
         tak_put_u16(r + P_WANDER_HOLD, p->wander_hold);
@@ -2171,6 +2180,7 @@ static void decode_projectile(Projectile *p, const uint8_t *r,
     p->mind_control = tak_get_u8(r + P_MIND_CONTROL);
     p->path_flags = tak_get_u8(r + P_PATH_FLAGS);
     p->blast_flags = tak_get_u8(r + P_BLAST_FLAGS);
+    p->death_cause = tak_get_u8(r + P_DEATH_CAUSE);
     p->wander = tak_get_u8(r + P_WANDER);
     p->wander_steps = tak_get_u8(r + P_WANDER_STEPS);
     p->wander_hold = tak_get_u16(r + P_WANDER_HOLD);
@@ -2257,6 +2267,9 @@ static void encode_feature(uint8_t *r, const struct MapFeature *f,
     tak_put_u8(r + F_RUBBLE, f->rubble);
     tak_put_u8(r + F_SPARKS, f->sparks);
     tak_put_u8(r + F_SWEPT, f->swept);
+    tak_put_u8(r + F_SEA, f->sea);
+    tak_put_i32(r + F_SEA_LIFT, f->sea_lift);
+    tak_put_i32(r + F_SEA_FADE, f->sea_fade);
 }
 
 static void decode_feature(struct MapFeature *f, const uint8_t *r,
@@ -2293,6 +2306,9 @@ static void decode_feature(struct MapFeature *f, const uint8_t *r,
     f->rubble = tak_get_u8(r + F_RUBBLE) & 1u;
     f->sparks = tak_get_u8(r + F_SPARKS);
     f->swept = tak_get_u8(r + F_SWEPT);
+    f->sea = tak_get_u8(r + F_SEA) & 1u;
+    f->sea_lift = tak_get_i32(r + F_SEA_LIFT);
+    f->sea_fade = tak_get_i32(r + F_SEA_FADE);
 }
 
 /* ── fog ──────────────────────────────────────────────────────────── */
