@@ -113,9 +113,14 @@ A corner's animated colour is built in five steps.
    result c is a grey level, and the corner's colour is opaque grey,
    alpha 0xFF with R, G and B all c.
 
-Grabs of the original measure the shore corner at 60, not 64, and no
-wrap past 255. They show each water corner as a sine at a rate f plus
-one at exactly 3f, not two sines at one rate (see #610).
+Grabs of the original show each water corner as a sine at a rate f
+plus one at exactly 3f, the f share 1 to 3 times the 3f one by corner.
+Two sines at one rate cannot make that, so the decoded sum is missing a
+term: a product such as the square of one sine times the other would
+give it. Through the engine's blend the shore measures 60, not the
+original's 64, and nothing wraps. The engine draws the grey from a
+hash of the corner's place, fitted to those grabs, in place of the
+original's two tables.
 
 Neighbouring tiles share their corners' phases, so the shimmer runs
 across tile edges with no seams. The values of the amplitude and phase

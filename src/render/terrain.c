@@ -562,8 +562,8 @@ void Terrain_WalkableTilesRect(const struct GameWorld *world, int max_slope,
 }
 
 /* A tile with a corner under the sea draws at 0.75, then again tinted by a
- * grey per corner and added (legacy:225818). The grey runs on render time,
- * never the sim's, so lockstep is untouched. */
+ * grey per corner and added (legacy:225818-225931). The grey is fitted to
+ * grabs and runs on render time, never the sim's. */
 #define WATER_BASE_GREY   0xC0
 #define WATER_SHORE_GREY  60.0
 #define WATER_AMPLITUDE   11.5
