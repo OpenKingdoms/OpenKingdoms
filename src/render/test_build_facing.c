@@ -928,7 +928,7 @@ static int32_t bf_pad_turn(int h) {
 
 /* A builder's frame turns by a roll within half of its buildangle, drawn
  * before Create, whose counter-turn keeps the pad where a straight
- * building's sits. A capture keeps both, and the state hash counts it. */
+ * building's sits. A capture draws again, and the state hash counts it. */
 TEST(a_placed_building_rolls_within_half_its_buildangle) {
     const float unit = 6.2831853f / 65536.0f;
     int seen_low = 0, seen_high = 0;
@@ -964,10 +964,15 @@ TEST(a_placed_building_rolls_within_half_its_buildangle) {
             ASSERT(TAK_SimHash() != rolled);
             u->build_roll = (int16_t)roll;
         }
+        /* A capture draws a roll of its own for its Create and keeps the
+         * body where it stood. */
+        const float stood = bf_unit(k)->heading;
         int taken = Units_Capture(k, 2);
         ASSERT(taken >= 0);
-        ASSERT_EQ_INT(roll, (int)bf_unit(taken)->build_roll);
-        ASSERT_EQ_INT(roll & 0xffff, bf_pad_turn(taken));
+        const int again = bf_unit(taken)->build_roll;
+        ASSERT(again >= -4096 && again < 4096);
+        ASSERT_EQ_INT(again & 0xffff, bf_pad_turn(taken));
+        ASSERT(bf_unit(taken)->heading == stood);
         bf_end();
     }
     ASSERT(seen_low && seen_high);

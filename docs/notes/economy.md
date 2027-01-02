@@ -132,9 +132,9 @@ VERASY, VERCASTL and VERKEEP turn their pad piece by 32768 minus
 ORIENTATION, which undoes the roll, so a rolled building's pad lies
 where a straight one's would. A mission then sets its building square
 at the mission's angle, so its body stands straight and its pad lies
-turned by the roll, as grabs of the original show. The engine keeps a
-building's roll for ORIENTATION, so a capture, which runs `Create`
-again, leaves the pad as it lay.
+turned by the roll, as grabs of the original show. A capture makes
+the unit again, so its `Create` sees a fresh roll under the heading the
+building kept (legacy:228975-229005).
 
 The site search (legacy:219074) judges each cell of the footprint. A
 cell fails when its lowest point lies more than `maxwaterdepth` under
