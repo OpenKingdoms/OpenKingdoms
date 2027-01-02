@@ -24,6 +24,8 @@
  */
 
 #include "SDL.h"
+#include "tak_gibs.h"
+#include "tak_hit_lean.h"
 #include "tak_rules.h"
 #include "tak_unit.h"
 #include "tak_sides.h"
@@ -126,6 +128,11 @@ static int        g_projectile_count = 0;
  * Not a wall clock and not local view state: it advances once per
  * simulation tick and identically on every client. */
 static uint32_t g_sim_tick;
+/* Where each shot stood when it met its target this tick, its place at
+ * the hit in the original (legacy:245401-245410), before the engine moves
+ * it onto the body. Set and read within the tick: neither saved nor hashed. */
+static int32_t  g_proj_met[TAK_MAX_PROJECTILES][2];
+static uint32_t g_proj_met_tick[TAK_MAX_PROJECTILES];
 
 static const float TAK_PIXELS_PER_UNIT = 16.0f;
 
@@ -138,7 +145,9 @@ static const float TAK_PIXELS_PER_UNIT = 16.0f;
 static int16_t g_ugrid_head[UGRID_W * UGRID_W];
 static int16_t g_ugrid_next[TAK_MAX_UNITS];
 static int32_t unit_scaled_damage(int shooter, const Unit *victim, int32_t damage);
-static void unit_take_hit(Unit *victim, int shooter, int shooter_player, int32_t damage);
+static void unit_take_hit(Unit *victim, int shooter, int shooter_player, int32_t damage,
+                          int cls, int32_t from_x, int32_t from_y);
+static void shot_take_hit(Unit *victim, const Projectile *p, int32_t damage);
 static void unit_paralyze(Unit *victim, int shooter, int shooter_player, int32_t damage);
 
 /* Units that came to stand on the map since the grid was built, a
@@ -413,6 +422,7 @@ static int ugrid_random_enemy(const Unit *u, int self_idx, int64_t radius,
 /* Forward — `apply_killed` is defined further down with the combat
  * state-machine code; the projectile tick needs to call it on hits. */
 static void apply_killed(Unit *t, int t_idx);
+static void apply_killed_by(Unit *t, int t_idx, int cause);
 static void apply_turned(Unit *t, int t_idx, int frozen);
 
 /* Kill credit — XP to the killer unit plus the victim's mogriumbounty
@@ -433,6 +443,11 @@ static int  unit_spawn_facing(int def_idx, int player_id, int color_idx,
                               int32_t x, int32_t y, int facing);
 /* Set around one call that makes a build frame, so its Create sees one. */
 static int  g_spawn_frame;
+/* Set around one test's Units_Spawn: the new unit takes the roll given
+ * and draws none. */
+static int  g_spawn_keep;
+static int  g_spawn_roll;
+static int  unit_place_roll(const UnitDef *d);
 static void unit_half_extent(const Unit *u, const UnitDef *d, int dflt,
                              int *hx, int *hz);
 
@@ -498,6 +513,23 @@ static int unit_seat_is_human(int player_id) {
     const GameWorld *w = World_Get();
     if (!w || player_id < 1 || player_id > TAK_MAX_PLAYERS) return 0;
     return w->cfg.players[player_id - 1].kind == TAK_SLOT_HUMAN;
+}
+
+/* An idle wanderer's walk to a point it drew itself, which is no order. */
+static int unit_on_wander(const Unit *u) {
+    return u->wander.phase != WANDER_OFF && u->cmd_kind == UNIT_CMD_MOVE &&
+           u->leg_count == 0 && u->cmd_x == u->wander.point_x && u->cmd_y == u->wander.point_y;
+}
+
+/* An order from outside ends the wander, and the next begins where the
+ * unit next stands idle, as a new mission does. */
+static void unit_wander_end(Unit *u) { memset(&u->wander, 0, sizeof u->wander); }
+
+/* The wander's stance: holding position it draws no point, and one that
+ * roams has no leash (legacy:13703-13712, legacy:13761-13782). */
+static int unit_wander_mode(const Unit *u, const UnitDef *d) {
+    if (u->aggro_mode != UNIT_AGGRO_OFFENSIVE) return WANDER_HOLD;
+    return d->roams ? WANDER_ROAM : WANDER_MANEUVER;
 }
 
 /* A mission seat its PlayerN line makes, or NULL (seats 9 and 10 lie
@@ -901,6 +933,10 @@ int Units_BoardAtOnce(int rider, int carrier) {
     unit_put_aboard(c, carrier, r, rider);
     return 1;
 }
+
+/* Set in a transport's xfer_wait once its head pickup stood stuck out of
+ * reach: the two then plan with no bound, for as long as that pickup lasts. */
+#define XFER_LONG_WAY 0x80
 
 static int load_queue_find(const Unit *u, int h) {
     for (int i = 0; i < u->load_queue_len; i++)
@@ -1948,12 +1984,21 @@ static uint8_t weapon_path_flags(const UnitWeapon *w) {
 
 /* Which of its def's weapons a shot left, for the blast hook. */
 static void proj_note_source(int slot, const Unit *shooter, const UnitWeapon *wp) {
+    g_proj_met_tick[slot] = 0;
     const UnitDef *d = shooter ? Units_GetDef(shooter->def_idx) : NULL;
     g_proj_def[slot] = (int16_t)(d ? shooter->def_idx : -1);
     g_proj_wslot[slot] = -1;
     g_proj_sid[slot] = shooter ? shooter->stable_id : 0;
     for (int k = 0; d && wp && k < 3; k++)
         if (wp == &d->weapons[k]) g_proj_wslot[slot] = (int8_t)k;
+}
+
+/* A free slot in the shot pool, -1 when it is full. */
+static int proj_free_slot(void) {
+    for (int i = 0; i < g_projectile_count; i++)
+        if (!g_projectiles[i].alive) return i;
+    if (g_projectile_count >= TAK_MAX_PROJECTILES) return -1;
+    return g_projectile_count++;
 }
 
 /* Spawn a new projectile aimed at `target_handle`. Returns -1 if the
@@ -1971,14 +2016,8 @@ static int spawn_projectile(int32_t x, int32_t y,
                              uint8_t player_id,
                              uint8_t color_idx)
 {
-    int slot = -1;
-    for (int i = 0; i < g_projectile_count; i++) {
-        if (!g_projectiles[i].alive) { slot = i; break; }
-    }
-    if (slot < 0) {
-        if (g_projectile_count >= TAK_MAX_PROJECTILES) return -1;
-        slot = g_projectile_count++;
-    }
+    int slot = proj_free_slot();
+    if (slot < 0) return -1;
     Projectile *p = &g_projectiles[slot];
     int drop_frames = 0;
     float line_ticks = -1.0f;   /* a shot sent along its 3D line: its time there */
@@ -2043,6 +2082,7 @@ static int spawn_projectile(int32_t x, int32_t y,
     if (source_weapon && source_weapon->units_only) p->blast_flags |= UNIT_BLAST_UNITS_ONLY;
     if (source_weapon && source_weapon->fire_starter) p->blast_flags |= UNIT_BLAST_FIRE_STARTER;
     if (source_weapon && source_weapon->paralyzer) p->blast_flags |= UNIT_BLAST_PARALYZER;
+    p->death_cause = source_weapon ? source_weapon->death_cause : UNIT_DEATH_CAUSE_NONE;
     int meets = (p->path_flags & UNIT_PROJ_PATH_TESTED) != 0;
     /* Only a Guided weapon's file gives one (parse_fbi). */
     if (source_weapon) p->turn_rate = source_weapon->turn_rate;
@@ -2626,7 +2666,9 @@ static void unit_on_damaged(Unit *victim, int shooter_handle) {
         unit_mission_seat_plans(victim->player_id)) return;
     unit_slots_answer(victim, shooter);
     if (shooter->flying && !victim->flying) unit_allies_answer_flyer(victim, shooter_handle);
-    if (victim->cmd_kind == UNIT_CMD_MOVE) {
+    /* A wanderer's own walk gives way to the fight, as in the original. */
+    int wander = unit_on_wander(victim);
+    if (victim->cmd_kind == UNIT_CMD_MOVE && !wander) {
         unit_pass_answer(victim, shooter);
         return;
     }
@@ -2635,7 +2677,7 @@ static void unit_on_damaged(Unit *victim, int shooter_handle) {
         return;
     }
     if (victim->cmd_kind != UNIT_CMD_NONE &&
-        victim->cmd_kind != UNIT_CMD_PATROL) return;
+        victim->cmd_kind != UNIT_CMD_PATROL && !wander) return;
     if (!unit_would_answer(victim, shooter)) return;
     const UnitDef *vd = Units_GetDef(victim->def_idx);
     if (!unit_post_may_take(victim, vd, shooter)) return;
@@ -2697,8 +2739,8 @@ static void play_projectile_hit_sound(const Projectile *p, const Unit *victim) {
 }
 
 /* Alarm cues for the local player (legacy:15223-15234). A commander
- * of the viewer hit by another player raises AlarmMon, at most once in
- * fifteen seconds, on screen or off (legacy:221328-221340). Any other
+ * of the viewer hit by a unit raises AlarmMon, at most once in fifteen
+ * seconds, on screen or off (legacy:221328-221340). Any other
  * unit raises the underattack_sound of its own side's sidedata while it
  * is off screen, at most once in that side's underattack_delay seconds
  * (legacy:221298-221325). Both timers run on the clock, as the
@@ -2707,12 +2749,19 @@ static uint64_t g_alarm_next_ms;
 static uint64_t g_alarm_mon_next_ms;
 
 static int unit_on_screen(const GameWorld *w, const Unit *u);
-static void unit_alarm_on_damage(const Unit *victim, int shooter_handle);
+static void unit_alarm_on_damage(const Unit *victim, int shooter_handle, int typed);
 
-static void unit_alarm_on_damage_impl(const Unit *victim, int shooter_handle) {
+/* A damagetype of fire, explosion or paralyzer, which the original files
+ * apart from a plain hit (legacy:250385-250404). */
+static int weapon_damage_typed(const UnitWeapon *wp);
+static int shot_damage_typed(const Projectile *p);
+
+static void unit_alarm_on_damage_impl(const Unit *victim, int shooter_handle, int typed) {
     if (!victim || (int)victim->player_id != Units_LocalPlayer()) return;
     if (shooter_handle < 0 || shooter_handle >= g_unit_count) return;
-    if (g_units[shooter_handle].player_id == victim->player_id) return;
+    /* The unit's own side's hit sounds nothing unless it is a plain one
+     * (legacy:15223-15226). */
+    if (typed && g_units[shooter_handle].player_id == victim->player_id) return;
     const UnitDef *d = Units_GetDef(victim->def_idx);
     const uint64_t now = SDL_GetTicks64();
     if (d && d->commander) {
@@ -2752,6 +2801,9 @@ int Units_Capture(int handle, int player_id) {
      * unit limit takes nothing (legacy:228975). The cells change hands
      * first or the new footprint would land on the old one. */
     occ_lift(handle);
+    /* The new unit draws a roll of its own for its Create, as the
+     * original's capture makes one (legacy:228975 into legacy:226638), and
+     * keeps the old heading. */
     int made = unit_spawn_facing(def_idx, player_id,
                                  Units_PlayerColorIndex(player_id), x, y, facing);
     if (made < 0) {
@@ -2878,6 +2930,28 @@ static void spell_strike(const Projectile *p, int victim_idx, int scale_pct) {
  * whole hit and the blast goes no further (legacy:245029). */
 #define BLAST_DIRECT_BELOW 17
 
+/* Relaxed Friendly Fire (D-024), the one reader of the enhancement. Off,
+ * as in the original, a blast spares only the unit that fired
+ * (legacy:245150) and what stops a shot takes it (legacy:245029-245031). */
+static int friends_spared_on(void) {
+    const GameWorld *w = World_Get();
+    return w && TAK_Rules_On(&w->cfg, TAK_ENH_FRIENDS_SPARED);
+}
+
+/* With it on, the blast of a shot aimed at a unit harms only enemies.
+ * One fired at the ground spares nobody under either rule. */
+static int shot_spares_friends(const Projectile *p) {
+    return !p->friendly_fire && friends_spared_on();
+}
+
+/* With it on, a unit that is no enemy takes nothing from the whole hit of
+ * a shot it stopped with no areaofeffect, however aimed. With any
+ * areaofeffect the blast's rule decides, whatever BLAST_DIRECT_BELOW says. */
+static int direct_hit_spares(const Projectile *p, const Unit *v) {
+    return friends_spared_on() && !unit_players_are_enemies(v->player_id, p->player_id) &&
+           (p->area_of_effect <= 0 || !p->friendly_fire);
+}
+
 static uint32_t unit_isqrt64(uint64_t v);
 static void unit_body_span(const Unit *v, int *base, int *bottom, int *top);
 
@@ -2919,12 +2993,13 @@ static void apply_projectile_area_damage(const Projectile *p) {
     if ((aoe >> 1) <= 0) return;
     /* A capture adds a unit. The splash reaches only those here now. */
     int standing = g_unit_count;
+    int spares = shot_spares_friends(p);
     for (int ui = 0; ui < standing; ui++) {
         Unit *victim = &g_units[ui];
         if (victim->alive != 1) continue;
         /* The firing unit is never in its own splash (legacy:245150). */
         if (ui == p->shooter) continue;
-        if (!p->friendly_fire &&
+        if (spares &&
             !unit_players_are_enemies(victim->player_id, p->player_id)) continue;
         int d = blast_unit_distance(victim, p->world_x, p->world_y, p->height);
         if (d >= (aoe >> 1)) continue;
@@ -2942,11 +3017,11 @@ static void apply_projectile_area_damage(const Projectile *p) {
             unit_paralyze(victim, p->shooter, (int)p->player_id, damage);
             continue;
         }
-        unit_take_hit(victim, p->shooter, (int)p->player_id, damage);
-        unit_alarm_on_damage(victim, p->shooter);
+        shot_take_hit(victim, p, damage);
+        unit_alarm_on_damage(victim, p->shooter, shot_damage_typed(p));
         if (victim->health <= 0) {
             credit_kill(p->shooter, (int)p->player_id, victim);
-            apply_killed(victim, ui);
+            apply_killed_by(victim, ui, p->death_cause);
         } else {
             unit_on_damaged(victim, p->shooter);
         }
@@ -3134,9 +3209,11 @@ static void projectile_detonate_at(Projectile *p, int idx) {
     if (p->area_of_effect > 0) {
         struck = projectile_struck_unit(p);
     } else {
+        /* No areaofeffect: a landing passes the shooter's own units by,
+         * as in the original. */
         for (int ui = 0; ui < g_unit_count; ui++) {
             Unit *v = &g_units[ui];
-            if (v->alive != 1 || ui == p->shooter) continue;
+            if (v->alive != 1 || ui == p->shooter || v->player_id == p->player_id) continue;
             int64_t vx = v->world_x - p->world_x;
             int64_t vy = v->world_y - p->world_y;
             if (vx * vx + vy * vy > (int64_t)24 * 24) continue;
@@ -3147,6 +3224,8 @@ static void projectile_detonate_at(Projectile *p, int idx) {
     projectile_impact_fx(p, struck >= 0 ? &g_units[struck] : NULL);
     if (p->area_of_effect >= BLAST_DIRECT_BELOW || struck < 0) {
         apply_projectile_area_damage(p);
+    } else if (direct_hit_spares(p, &g_units[struck])) {
+        /* A friend there takes nothing from no areaofeffect (D-024). */
     } else if (p->mind_control) {
         spell_strike(p, struck, 100);
     } else if (p->blast_flags & UNIT_BLAST_PARALYZER) {
@@ -3155,12 +3234,11 @@ static void projectile_detonate_at(Projectile *p, int idx) {
                       projectile_base_damage_for_unit(p, v));
     } else {
         Unit *v = &g_units[struck];
-        unit_take_hit(v, p->shooter, (int)p->player_id,
-                      projectile_base_damage_for_unit(p, v));
-        unit_alarm_on_damage(v, p->shooter);
+        shot_take_hit(v, p, projectile_base_damage_for_unit(p, v));
+        unit_alarm_on_damage(v, p->shooter, shot_damage_typed(p));
         if (v->health <= 0) {
             credit_kill(p->shooter, (int)p->player_id, v);
-            apply_killed(v, struck);
+            apply_killed_by(v, struck, p->death_cause);
         } else {
             unit_on_damaged(v, p->shooter);
         }
@@ -3217,6 +3295,7 @@ static void unit_death_blast(Unit *u, int handle) {
     if (wp->units_only) b.blast_flags |= UNIT_BLAST_UNITS_ONLY;
     if (wp->fire_starter) b.blast_flags |= UNIT_BLAST_FIRE_STARTER;
     if (wp->paralyzer) b.blast_flags |= UNIT_BLAST_PARALYZER;
+    b.death_cause = wp->death_cause;
     note_blast(&b, NULL, u->def_idx, UNITS_BLAST_SLOT_DEATH, handle);
     play_projectile_hit_sound(&b, NULL);
     blast_shake_at(b.world_x, b.world_y, wp->shake_magnitude, wp->shake_duration);
@@ -3466,11 +3545,10 @@ static int shot_body_air(void *user, int32_t x, int32_t y, int h, int owner) {
     return -1;
 }
 
-/* A shot comes down on unit vi, its target or one in its way. A blast
- * when the weapon's areaofeffect is 17 or more, else that unit takes
- * the hit whether or not it was aimed at (legacy:245029-245031). A unit
- * of another player that is no enemy stops the shot and takes nothing
- * (D-024). Leaves the shot alive: the caller ends it. */
+/* A shot comes down on unit vi: a blast from an areaofeffect of 17, else
+ * vi takes the hit, aimed at or not (legacy:245029-245031). Relaxed
+ * Friendly Fire (D-024) may spare a friend, see direct_hit_spares. The
+ * caller ends the shot. */
 static void shot_strike_unit(Projectile *p, int idx, int vi) {
     Unit *v = &g_units[vi];
     projectile_impact_fx(p, v);
@@ -3479,12 +3557,12 @@ static void shot_strike_unit(Projectile *p, int idx, int vi) {
         blast_scenery(p, vi);
         return;
     }
-    int enemy = unit_players_are_enemies(v->player_id, p->player_id);
-    if (!p->friendly_fire && !enemy) return;
+    if (direct_hit_spares(p, v)) return;
     if (p->mind_control) {
-        /* A direct hit rolls at full strength and replaces the damage
-         * (legacy:245361). */
-        if (enemy) spell_strike(p, vi, 100);
+        /* A direct hit rolls in place of the damage (legacy:245361), on
+         * another player's unit (legacy:247769, 247865-247896,
+         * 247964-247996). */
+        spell_strike(p, vi, 100);
         return;
     }
     if (p->blast_flags & UNIT_BLAST_PARALYZER) {
@@ -3492,12 +3570,11 @@ static void shot_strike_unit(Projectile *p, int idx, int vi) {
                       projectile_base_damage_for_unit(p, v));
         return;
     }
-    unit_take_hit(v, p->shooter, (int)p->player_id,
-                  projectile_base_damage_for_unit(p, v));
-    unit_alarm_on_damage(v, p->shooter);
+    shot_take_hit(v, p, projectile_base_damage_for_unit(p, v));
+    unit_alarm_on_damage(v, p->shooter, shot_damage_typed(p));
     if (v->health <= 0) {
         credit_kill(p->shooter, (int)p->player_id, v);
-        apply_killed(v, vi);
+        apply_killed_by(v, vi, p->death_cause);
     } else {
         unit_on_damaged(v, p->shooter);
     }
@@ -3616,6 +3693,12 @@ static int shot_walk(const Projectile *p, int32_t x0, int32_t y0, float h0,
             float dh = ph < (float)t_lo ? (float)t_lo - ph
                      : ph > (float)t_hi ? ph - (float)t_hi : 0.0f;
             if (d2 <= (int64_t)24 * 24 && (float)d2 + dh * dh <= 24.0f * 24.0f) {
+                const int ms = slot_of_projectile(p);
+                if (ms >= 0 && ms < TAK_MAX_PROJECTILES) {
+                    g_proj_met[ms][0] = sx;
+                    g_proj_met[ms][1] = sy;
+                    g_proj_met_tick[ms] = g_sim_tick + 1u;
+                }
                 int32_t px = ax + (int32_t)floorf(ex * f + 0.5f);
                 int32_t py = ay + (int32_t)floorf(ey * f + 0.5f);
                 /* The cells on the way there, at most 8 px apart. */
@@ -4529,6 +4612,8 @@ static void tick_projectiles(void) {
             if (d2 <= (int64_t)24 * 24) {
                 p->world_x = p->dest_x;
                 p->world_y = p->dest_y;
+                /* It bursts at the ground of the point it snaps to. */
+                if (gw) p->height = (float)Terrain_SampleHeight(gw, p->world_x, p->world_y);
                 projectile_detonate(p, i);
             }
             continue;
@@ -4560,12 +4645,11 @@ static void tick_projectiles(void) {
                         p->alive = 0;
                         continue;
                     }
-                    unit_take_hit(t, p->shooter, (int)p->player_id,
-                                  projectile_base_damage_for_unit(p, t));
-                    unit_alarm_on_damage(t, p->shooter);
+                    shot_take_hit(t, p, projectile_base_damage_for_unit(p, t));
+                    unit_alarm_on_damage(t, p->shooter, shot_damage_typed(p));
                     if (t->health <= 0) {
                         credit_kill(p->shooter, (int)p->player_id, t);
-                        apply_killed(t, p->target);
+                        apply_killed_by(t, p->target, p->death_cause);
                     } else {
                         unit_on_damaged(t, p->shooter);
                     }
@@ -4655,8 +4739,28 @@ int   Units_GetShadowsOn(void)           { return g_shadows_on; }
 static int g_selection[UNITS_SELECTION_MAX];
 static int g_selection_count = 0;
 
-static void unit_alarm_on_damage(const Unit *victim, int shooter_handle) {
-    unit_alarm_on_damage_impl(victim, shooter_handle);
+static void unit_alarm_on_damage(const Unit *victim, int shooter_handle, int typed) {
+    unit_alarm_on_damage_impl(victim, shooter_handle, typed);
+}
+
+static int stricmp_bounded(const char *a, const char *b);
+
+static int weapon_damage_typed(const UnitWeapon *wp) {
+    return wp && (stricmp_bounded(wp->damage_type, "fire") == 0 ||
+                  stricmp_bounded(wp->damage_type, "explosion") == 0 ||
+                  stricmp_bounded(wp->damage_type, "paralyzer") == 0);
+}
+
+static const UnitWeapon *shot_weapon(int idx);
+
+/* A shot's damagetype, by its weapon. A shot from a save, or one not in
+ * the pool as a death blast's, is plain. */
+static int shot_damage_typed(const Projectile *p) {
+    if (p->blast_flags & UNIT_BLAST_PARALYZER) return 1;
+    uintptr_t at = (uintptr_t)p, base = (uintptr_t)g_projectiles;
+    if (at < base || at >= base + sizeof g_projectiles) return 0;
+    const int slot = (int)((at - base) / sizeof *p);
+    return slot < g_projectile_count && weapon_damage_typed(shot_weapon(slot));
 }
 
 /* A unit's mission: the key the original shows it by, from
@@ -5131,10 +5235,14 @@ int Units_SelectForInspect(int handle) {
     return 1;
 }
 
-/* The original never selects a unit still being built. */
+/* The original drops from the selection every tick a unit still being
+ * built or carrying the wall's flag (legacy:236248-236253, legacy:237769). */
 static int selectable(int handle) {
-    return handle >= 0 && handle < g_unit_count && g_units[handle].alive == 1 &&
-           !g_units[handle].under_construction;
+    if (handle < 0 || handle >= g_unit_count || g_units[handle].alive != 1 ||
+        g_units[handle].under_construction)
+        return 0;
+    const UnitDef *d = Units_GetDef(g_units[handle].def_idx);
+    return !(d && d->is_feature);
 }
 
 int Units_IsSelectable(int handle) { return selectable(handle); }
@@ -5392,6 +5500,8 @@ static void order_air_fresh(Unit *u) {
  * formation and the heading it was to take or hold all go. */
 static void order_fresh(Unit *u) {
     if (!g_leg_taking) u->leg_count = 0;
+    unit_wander_end(u);
+    u->xfer_wait = 0;   /* a pickup's count and mark end with its order */
     /* A new mission starts its level over (legacy:11091-11093). */
     u->blocked_shots &= 7u;
     u->post_set = UNIT_POST_NONE;
@@ -5649,6 +5759,7 @@ static int hand_as_leg(const Unit *u, UnitMoveLeg *leg) {
     uint32_t tid = t >= 0 && t < g_unit_count ? g_units[t].stable_id : 0u;
     switch (u->cmd_kind) {
         case UNIT_CMD_MOVE:
+            if (unit_on_wander(u)) return 0;
             leg->kind = UNIT_LEG_MOVE;
             leg->group = u->move_group;
             leg->paced = u->move_paced ? 1 : 0;
@@ -5704,8 +5815,9 @@ int Units_OrderLeg(int handle, const UnitMoveLeg *leg, int queued) {
         return factory_standing_order(u, leg->kind, leg->x, leg->y,
                                       queued == UNIT_ORDER_FRONT ? 1 : queued);
     }
-    /* A fight the unit picked for itself is no order to wait behind. */
-    int busy = u->cmd_kind != UNIT_CMD_NONE &&
+    /* A fight or a wander walk the unit picked for itself is no order to
+     * wait behind. */
+    int busy = u->cmd_kind != UNIT_CMD_NONE && !unit_on_wander(u) &&
                !(u->cmd_kind == UNIT_CMD_ATTACK && !u->attack_explicit);
     /* Nothing queued with Shift goes behind a summons without end, which
      * would never come to it: a building (legacy:39208-39219) or any other
@@ -6327,6 +6439,11 @@ static void unit_post_take(Unit *u, const UnitDef *d) {
     u->post_set = UNIT_POST_FIGHT;
     u->post_x = u->world_x;
     u->post_y = u->world_y;
+    /* A wanderer's fight carries where its wander began (legacy:13748). */
+    if (u->wander.phase != WANDER_OFF) {
+        u->post_x = u->wander.anchor_x;
+        u->post_y = u->wander.anchor_y;
+    }
     u->post_leash = (uint16_t)d->leash_length;
 }
 
@@ -6430,10 +6547,7 @@ void Units_CommandMoveSelected(int32_t world_x, int32_t world_y) {
     }
 }
 
-void Units_CommandMoveUnit(int handle, int32_t world_x, int32_t world_y) {
-    if (handle < 0 || handle >= g_unit_count) return;
-    Unit *u = &g_units[handle];
-    if (u->alive != 1) return;
+static void unit_command_move(Unit *u, int32_t world_x, int32_t world_y) {
     /* The computer sends the same move again and again: that is one. Sent
      * idle to the point it was last sent to, a flyer has had its try there. */
     const UnitDef *d = Units_GetDef(u->def_idx);
@@ -6452,6 +6566,14 @@ void Units_CommandMoveUnit(int handle, int32_t world_x, int32_t world_y) {
     unit_kick_walk(u);
 }
 
+void Units_CommandMoveUnit(int handle, int32_t world_x, int32_t world_y) {
+    if (handle < 0 || handle >= g_unit_count) return;
+    Unit *u = &g_units[handle];
+    if (u->alive != 1) return;
+    unit_wander_end(u);
+    unit_command_move(u, world_x, world_y);
+}
+
 /* Standing patrol order for one unit (mission-scripted patrols).
  * Anchor = current position, so the unit bounces anchor↔target. */
 void Units_CommandPatrolUnit(int handle, int32_t world_x, int32_t world_y) {
@@ -6459,6 +6581,7 @@ void Units_CommandPatrolUnit(int handle, int32_t world_x, int32_t world_y) {
     Unit *u = &g_units[handle];
     if (u->alive != 1) return;
     order_air_fresh(u);
+    unit_wander_end(u);
     u->cmd_kind = UNIT_CMD_PATROL;
     u->cmd_x = world_x;
     u->cmd_y = world_y;
@@ -6503,6 +6626,7 @@ static void command_attack_unit_ex(int handle, int target_handle, int respect_fo
     if (!unit_players_are_enemies(u->player_id, t->player_id)) return;
     if (respect_fog && !unit_can_see_target(u, t)) return;
     order_air_fresh(u);
+    unit_wander_end(u);
     u->cmd_kind = UNIT_CMD_ATTACK;
     u->attack_explicit = UNIT_ATTACK_ORDER;
     u->target = (int16_t)target_handle;
@@ -8199,7 +8323,8 @@ int Units_BeginBuildingForUnitFacing(int builder_handle,
                                             facing)) {
         return -1;
     }
-    /* A product leaves the yard as a unit and never stands turned. */
+    /* A product leaves the yard as a unit and never stands turned. It
+     * still takes its placement roll, as a frame does. */
     facing = factory_production ? 0 : Units_DefFacing(building_def_idx, facing);
 
     g_spawn_frame = 1;
@@ -8211,8 +8336,6 @@ int Units_BeginBuildingForUnitFacing(int builder_handle,
     if (new_handle < 0) return -1;
 
     Unit *bu = &g_units[new_handle];
-    bu->heading = factory_production ? build_heading_for_def(bd)
-                                     : Units_BuildHeadingFacing(building_def_idx, facing);
     bu->health = (bd->max_health > 0) ? 1 : 1;
     bu->under_construction = 1;
     bu->build_hp_accum = 0.0f;
@@ -9590,12 +9713,8 @@ static int ascii_contains_ci(const char *s, const char *needle) {
 }
 
 static float build_heading_for_def(const UnitDef *d) {
-    /* All structures place facing SOUTH (toward the viewer), like the
-     * original. Under the corrected facing convention heading 0 =
-     * north, so south = π. The old lodestone-only π special case was
-     * compensating for the pre-mirror backwards convention.
-     * TODO(parity): honor the FBI `buildangle` field for defs that
-     * author a non-default placement orientation. */
+    /* Structures place facing south, heading pi, as in the original. A
+     * placement roll comes on top of it (unit_place_roll). */
     (void)d;
     return 3.14159265358979323846f;
 }
@@ -9701,6 +9820,14 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
                  TDF_ReadString(tdf, "soundclass", "unit_default"));
     copy_bounded(out->bodytype, sizeof(out->bodytype),
                  TDF_ReadString(tdf, "bodytype", "default"));
+    /* bloodcolor1..3, each red when left out (legacy:163110-163126). */
+    for (int k = 0; k < 3; k++) {
+        char key[16];
+        snprintf(key, sizeof key, "bloodcolor%d", k + 1);
+        static const uint8_t red[3] = { 255, 0, 0 };
+        if (!Gibs_ParseColor(TDF_ReadString(tdf, key, NULL), out->blood_rgb[k]))
+            memcpy(out->blood_rgb[k], red, 3);
+    }
     out->unitnumber     = TDF_ReadInt(tdf, "unitnumber", 0);
     out->buildtime      = TDF_ReadFloat(tdf, "buildtime", 100.0f);
     if (out->buildtime <= 0.0f) out->buildtime = 100.0f;
@@ -9749,6 +9876,8 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
             out->roams = TDF_ReadInt(tdf, "standingmoveorder", 2) == 2;
         }
     }
+    out->idle_wander = (uint8_t)(tak_stricmp(TDF_ReadString(tdf, "defaultmissiontype", ""),
+                                             "standby_wander") == 0);
     out->no_shadow      = TDF_ReadInt(tdf, "noshadow", 0);
     copy_bounded(out->shadow_gaf, sizeof(out->shadow_gaf),
                  TDF_ReadString(tdf, "shadowgaf", ""));
@@ -9853,6 +9982,7 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
      * footprintx/z are in 16-pixel TA tiles. */
     out->footprint_x = TDF_ReadInt(tdf, "footprintx", 0);
     out->footprint_z = TDF_ReadInt(tdf, "footprintz", 0);
+    out->build_angle = TDF_ReadInt(tdf, "buildangle", 0);
     out->max_slope   = TDF_ReadInt(tdf, "maxslope",   255);
     if (out->bad_slope <= 0) out->bad_slope = out->max_slope >> 1;
 
@@ -9935,6 +10065,7 @@ static int parse_fbi(const char *vfs_path, UnitDef *out) {
         copy_bounded(w->damage_type, sizeof(w->damage_type),
                      TDF_ReadString(tdf, "damagetype", ""));
         w->paralyzer = stricmp_bounded(w->damage_type, "paralyzer") == 0;
+        w->death_cause = (uint8_t)Units_DeathCauseOf(w->damage_type);
         copy_bounded(w->explosion_class, sizeof(w->explosion_class),
                      TDF_ReadString(tdf, "explosionclass", ""));
         copy_bounded(w->water_explosion_class, sizeof(w->water_explosion_class),
@@ -11452,6 +11583,7 @@ void Units_ClearInstances(void) {
     g_radar_built = 0;
     g_damage_flames_loaded = 0;
     g_smoke_loaded = 0;
+    Gibs_Clear();
     memset(g_frames_lost, 0, sizeof(g_frames_lost));
     sacred_index_free();
     /* Free per-unit COB engines before zeroing metadata. */
@@ -11770,6 +11902,14 @@ int Units_SpawnUncapped(int def_idx, int player_id, int team_color_idx,
     return h;
 }
 
+/* Every unit made turns by a draw under its buildangle less half of it,
+ * the buildangle held in 16 bits (legacy:162951-162952,
+ * legacy:226638-226643). Under 2 draws nothing. */
+static int unit_place_roll(const UnitDef *d) {
+    const uint32_t ba = d ? (uint16_t)d->build_angle : 0u;
+    return (int32_t)World_Rand(ba) - (int32_t)(ba >> 1);
+}
+
 int Units_Spawn(int def_idx, int player_id, int team_color_idx,
                 int32_t world_x, int32_t world_y) {
     if (def_idx < 0 || def_idx >= g_def_count) return -1;
@@ -11918,6 +12058,15 @@ int Units_Spawn(int def_idx, int player_id, int team_color_idx,
     if (g_spawn_facing) {
         u->facing = (uint8_t)g_spawn_facing;
         u->heading = Units_BuildHeadingFacing(def_idx, g_spawn_facing);
+    }
+    /* The roll is in place before Create, which reads it through
+     * ORIENTATION. A mover only starts turned by it and keeps none. */
+    {
+        const int roll = g_spawn_keep ? g_spawn_roll : unit_place_roll(def);
+        if (roll) {
+            if (!(def->max_velocity > 0.0f)) u->build_roll = (int16_t)roll;
+            u->heading += (float)roll * (6.2831853f / 65536.0f);
+        }
     }
 
     /* Stamp the footprint before the script runs: the legacy building
@@ -12374,9 +12523,21 @@ static int32_t unit_scaled_damage(int shooter, const Unit *victim, int32_t damag
     return hit;
 }
 
-/* A hit lands on `victim`. The battle record notes what it had left to
- * lose, which is all a hit can take off. */
-static void unit_take_hit(Unit *victim, int shooter, int shooter_player, int32_t damage) {
+/* HitByWeapon for a hit that leaves the unit standing (tak_hit_lean.h). */
+static void unit_hit_by_weapon(Unit *v, int cls, int32_t from_x, int32_t from_y,
+                               int32_t amount) {
+    if (!v->cob || v->alive != UNIT_ALIVE_ACTIVE || v->health <= 0 || !HitLean_Runs(cls))
+        return;
+    int32_t args[4] = { cls, 0, 0, amount };
+    HitLean_Turns(v->world_x, v->world_y, v->heading, from_x, from_y, &args[1]);
+    (void)unit_start_script(v, "HitByWeapon", args, 4);
+}
+
+/* A hit of class `cls` (UNIT_DEATH_CAUSE_*) from (from_x, from_y) lands
+ * on `victim`, or of no weapon when `cls` is below 0. The battle record
+ * notes what it had left to lose, which is all a hit can take off. */
+static void unit_take_hit(Unit *victim, int shooter, int shooter_player, int32_t damage,
+                          int cls, int32_t from_x, int32_t from_y) {
     int32_t hit = unit_scaled_damage(shooter, victim, damage);
     if (hit > 0)
         shot_tally_harm(shooter, victim->player_id == shooter_player, hit);
@@ -12384,6 +12545,22 @@ static void unit_take_hit(Unit *victim, int shooter, int shooter_player, int32_t
         BattleRecord_Hit(shooter_player, victim->player_id,
                          hit < victim->health ? hit : victim->health);
     victim->health -= hit;
+    if (cls >= 0) unit_hit_by_weapon(victim, cls, from_x, from_y, hit);
+}
+
+/* Where a shot's blow comes from: the shot's place as it hit, for the one
+ * it strikes and each its blast reaches (legacy:245338-245341). */
+static void shot_blow_from(const Projectile *p, int32_t *x, int32_t *y) {
+    const int s = slot_of_projectile(p);
+    const int met = s >= 0 && s < TAK_MAX_PROJECTILES && g_proj_met_tick[s] == g_sim_tick + 1u;
+    *x = met ? g_proj_met[s][0] : p->world_x;
+    *y = met ? g_proj_met[s][1] : p->world_y;
+}
+
+static void shot_take_hit(Unit *victim, const Projectile *p, int32_t damage) {
+    int32_t fx, fy;
+    shot_blow_from(p, &fx, &fy);
+    unit_take_hit(victim, p->shooter, (int)p->player_id, damage, p->death_cause, fx, fy);
 }
 
 /* The longest a paralyzer holds a unit, 1800 of the original's frames
@@ -12426,7 +12603,7 @@ static void unit_paralyze(Unit *victim, int shooter, int shooter_player,
     int32_t frames = unit_scaled_damage(shooter, victim, damage);
     if (frames > 0)
         shot_tally_harm(shooter, victim->player_id == shooter_player, frames);
-    unit_alarm_on_damage(victim, shooter);
+    unit_alarm_on_damage(victim, shooter, 1);
     unit_on_damaged(victim, shooter);
     const UnitDef *vd = Units_GetDef(victim->def_idx);
     if (frames <= 0 || (vd && vd->immune_to_paralyzer)) return;
@@ -12619,13 +12796,12 @@ static int32_t cob_host_call_function(void *user, int fn_id,
         case 26: /* FINISHED_DYING */
             return (u->anim_state == UNIT_ANIM_DEAD) ? 1 : 0;
         case 27: /* ORIENTATION — heading in TA angle units */
-            /* A turned building reports the heading it would have
-             * unturned. Scripts counter-turn pieces by it (ARAKEEP's
-             * Create turns piece 18 by 32768 minus it), written for the
-             * one heading the original places at, and the whole model
-             * already turns with the facing. */
-            if (u->facing)
-                return (int32_t)(Units_BuildHeading(u->def_idx) * 65536.0f / 6.2831853f);
+            /* A turned or rolled building reports its unturned heading and
+             * its roll. A script's turn runs against Unit.heading, so the
+             * roll enters negated and ARAKEEP's pad stays below its body. */
+            if (u->facing || u->build_roll)
+                return (int32_t)(Units_BuildHeading(u->def_idx) * 65536.0f / 6.2831853f) -
+                       u->build_roll;
             return (int32_t)(u->heading * 65536.0f / 6.2831853f);
         case 28: { /* IN_WATER: a mover below the sea (legacy:185197-185206) */
             if (!def || !(def->max_velocity > 0.0f)) return 0;
@@ -12827,6 +13003,15 @@ void Units_DebugSetAggro(int handle, int aggro_mode) {
     }
 }
 
+int Units_DebugKillHandleBy(int handle, const char *damage_type) {
+    if (handle < 0 || handle >= g_unit_count) return -1;
+    Unit *u = &g_units[handle];
+    if (u->alive != UNIT_ALIVE_ACTIVE || !u->cob) return -1;
+    u->health = 0;
+    apply_killed_by(u, handle, Units_DeathCauseOf(damage_type));
+    return handle;
+}
+
 int Units_DebugKillHandle(int handle) {
     if (handle < 0 || handle >= g_unit_count) return -1;
     Unit *u = &g_units[handle];
@@ -12999,8 +13184,9 @@ static void build_stance_args(const Unit *u, const UnitDef *def,
     out[0] = (site_ang - hdg_ang) & 0xffff;
 }
 
-/* Why a unit dies: 0 for a blow, 5 for a self destruct, 14 and 15 for
- * stone and ice. Only a blow runs Killed and Dying (legacy:227124-227127). */
+/* Why a unit dies: UNIT_DEATH_CAUSE_* for a blow, 5 for a self destruct,
+ * 14 and 15 for stone and ice. Only a blow runs Killed and Dying
+ * (legacy:227124-227127). */
 #define UNIT_DEATH_SELF_DESTRUCT 5
 #define UNIT_DEATH_STONE        14
 #define UNIT_DEATH_FROZEN       15
@@ -13066,16 +13252,16 @@ static void enter_state(Unit *u, UnitAnimState new_state) {
             if (g_death_kind == UNIT_DEATH_STONE ||
                 g_death_kind == UNIT_DEATH_FROZEN ||
                 g_death_kind == UNIT_DEATH_SELF_DESTRUCT) break;
-            /* Killed(severity, corpse type, flags). Legacy derives
+            /* Killed(severity, corpse type, death type). Legacy derives
              * severity from overkill against maximum hitpoints and
-             * clamps it to 1..100 (legacy:227142, legacy:227241).
-             * Death scripts branch on it. */
-            int32_t args[3] = { unit_death_severity(u), 0, 0 };
+             * clamps it to 1..100 (legacy:227142, legacy:227241). The
+             * scripts branch on the death type (legacy:227088-227181). */
+            int32_t args[3] = { unit_death_severity(u), 0, g_death_kind };
             u->killed_thread_slot = (int8_t)unit_start_script(
                 u, "Killed", args, 3);
             /* Dying(kind) follows when the script exists: the fall
-             * animation and the death cry live there. Only a blow gets
-             * here, so kind is 0 (legacy:227250-227256). */
+             * animation and the death cry live there, the same death
+             * type Killed heard (legacy:227250-227256). */
             int32_t dying_args[1] = { g_death_kind };
             (void)unit_start_script(u, "Dying", dying_args, 1);
             break;
@@ -13276,6 +13462,17 @@ static void unit_place_body(const Unit *u, const UnitDef *d, int fidx) {
                                           heading_to_angle16(u->heading),
                                           u->team_color_idx, facing);
     if (inst < 0) return;
+    const int32_t ground = Terrain_SampleHeight(w, u->world_x, u->world_y);
+    if (ground <= w->water_height) {
+        /* At or below the sea it sinks from where the unit was drawn, a
+         * ship at its waterline, a wader on the ground, but a wall's body
+         * stays where it is (legacy:227426-227447). */
+        Unit low = *u;
+        low.flight_alt = 0.0f;
+        int32_t lift = (int32_t)Units_DrawnAlt(w, &low);
+        if (lift > w->water_height - ground) lift = w->water_height - ground;
+        Features_SinkInSea(w, inst, d->is_feature ? 0 : lift);
+    }
     /* All three of the unit's angles go on the body record
      * (legacy:128220-128224). */
     w->features[inst].pitch = heading_to_angle16(u->pitch);
@@ -13338,14 +13535,33 @@ static void body_bloom(const UnitMesh *m, const NodeXform *xf, float heading,
     out[3] = (int32_t)(0.5f * (hi[1] - lo[1])) + FX_GLOW_MARGIN * FX_GLOW_ASPECT16 / 16;
 }
 
-/* EXPLODE's burst: a picture of each class it names at the piece, for a
- * seen unit (legacy:306894-306899). Thrown pieces are not drawn yet. */
+/* A unit's three blood colours, NULL for a unit that does not bleed: a
+ * thrown piece bleeds only when the script answers QueryBlood
+ * (legacy:126192-126203). */
+static const uint8_t (*def_blood(const UnitDef *d))[3] {
+    if (!d || !d->cob_script || Cob_FindScript(d->cob_script, "QueryBlood") < 0) return NULL;
+    return d->blood_rgb;
+}
+
+/* Whether any face of the model belongs to this piece. An empty point
+ * throws nothing. */
+static int piece_has_faces(const UnitMesh *m, int node) {
+    for (int v = 0; v < m->vert_count; v++)
+        if (m->vert_node_idx[v] == node) return 1;
+    return 0;
+}
+
+/* EXPLODE's burst: each class it names, a variant at random, where the
+ * piece stands now, and the piece thrown unless bit 32 keeps it to the
+ * picture, for a unit the local player can see. Pictures only
+ * (legacy:306894-306899). */
 static void cob_host_explode(void *user, int node, int32_t how) {
     const Unit *u = (const Unit *)user;
     if (u < g_units || u >= g_units + TAK_MAX_UNITS || node < 0 ||
         node >= UNIT_MESH_MAX_NODES) return;
     const unsigned classes = explode_classes(how);
-    if (!classes) return;
+    const int thrown = !(how & 32);
+    if (!classes && !thrown) return;
     const GameWorld *w = World_Get();
     if (!w || !unit_visible_to_local_player(w, u)) return;
     NodeXform xf[UNIT_MESH_MAX_NODES];
@@ -13354,6 +13570,15 @@ static void cob_host_explode(void *user, int node, int32_t how) {
     int32_t at[3];
     piece_offset(&xf[node], u->heading, at);
     const int32_t base = (int32_t)unit_base_height(w, u);
+    if (thrown && !xf[node].hidden && piece_has_faces(m, node)) {
+        Gibs_Throw(u->def_idx, u->team_color_idx, node, xf[node].rot, u->heading,
+                   (float)(u->world_x + at[0]), (float)(u->world_y + at[1]),
+                   (float)(base + at[2]), fx_rand);
+        const uint8_t (*blood)[3] = def_blood(Units_GetDef(u->def_idx));
+        if (blood)
+            Gibs_Bleed((float)u->world_x, (float)u->world_y, (float)(base + at[2]), blood,
+                       fx_rand);
+    }
     load_explosion_classes();
     g_fx_unit_emit = 1;
     int size16 = 0;
@@ -13383,6 +13608,11 @@ static void cob_host_explode(void *user, int node, int32_t how) {
     }
     g_fx_unit_emit = 0;
 }
+
+void Units_DebugExplode(int handle, int piece, int32_t how) {
+    if (handle >= 0 && handle < g_unit_count) cob_host_explode(&g_units[handle], piece, how);
+}
+
 
 static void unit_leave_corpse(const Unit *u) {
     const UnitDef *d = Units_GetDef(u->def_idx);
@@ -13631,6 +13861,20 @@ static void apply_killed_as(Unit *t, int t_idx, int bursts) {
 }
 
 static void apply_killed(Unit *t, int t_idx) { apply_killed_as(t, t_idx, 1); }
+
+/* A blow by a weapon whose damagetype gives the scripts this death type. */
+static void apply_killed_by(Unit *t, int t_idx, int cause) {
+    g_death_kind = cause;
+    apply_killed_as(t, t_idx, 1);
+    g_death_kind = 0;
+}
+
+int Units_DeathCauseOf(const char *damage_type) {
+    if (!damage_type) return UNIT_DEATH_CAUSE_NONE;
+    if (tak_stricmp(damage_type, "explosion") == 0) return UNIT_DEATH_CAUSE_EXPLOSION;
+    if (tak_stricmp(damage_type, "fire") == 0) return UNIT_DEATH_CAUSE_FIRE;
+    return UNIT_DEATH_CAUSE_WEAPON;
+}
 
 /* Turned to stone or ice the unit is gone at once: no Killed, no Dying,
  * no death weapon and no corpse, and its statue stands in its place
@@ -14273,6 +14517,18 @@ static int unit_patrol_end(const GameWorld *w, const Unit *u, int32_t gx, int32_
     return 1;
 }
 
+/* How much further from the other a rider or its transport may plan
+ * than it stands: two path cells, room to step round what is in front. */
+#define UNIT_MEET_SLACK_PX 64
+
+/* Whether the bound is off: for a transport on its head pickup, and for
+ * the rider that pickup is, never for a rider further down the list. */
+static int load_long_way(const Unit *u) {
+    const Unit *c = u->cmd_kind == UNIT_CMD_BOARD ? &g_units[u->target] : u;
+    return (c->xfer_wait & XFER_LONG_WAY) &&
+           (c == u || c->target == (int)(u - g_units));
+}
+
 static void unit_replan_path(Unit *u, const UnitDef *def,
                              const GameWorld *w,
                              int32_t gx, int32_t gy) {
@@ -14312,6 +14568,24 @@ static void unit_replan_path(Unit *u, const UnitDef *def,
         u->route_check_cd = 0;
         unit_route_reset_segment(u);
         return;
+    }
+    /* A rider and its transport close by the nearest way and stop where
+     * it ends, never by a way round that leads off from the other. A
+     * transport that cannot move never walks into the long way's retry,
+     * so its riders plan with no bound. */
+    int meet = 0;
+    if (u->target >= 0 && !load_long_way(u)) {
+        if (u->cmd_kind == UNIT_CMD_BOARD)
+            meet = Units_GetDef(g_units[u->target].def_idx)->max_velocity > 0.0f;
+        else if (u->cmd_kind == UNIT_CMD_LOAD)
+            meet = (def->cap_flags & UNIT_CAP_TRANSPORT) != 0;
+    }
+    if (meet) {
+        const Unit *o = &g_units[u->target];
+        q.meet_x = o->world_x;
+        q.meet_y = o->world_y;
+        q.meet_px = unit_dist_px(u->world_x, u->world_y, o->world_x,
+                                 o->world_y) + UNIT_MEET_SLACK_PX;
     }
     double plan_t0 = eng_now_ms();
     /* A group move reads its route off the group's shared field and
@@ -15037,7 +15311,8 @@ static void unit_avoid_offset(const GameWorld *w, const Unit *u,
 }
 
 /* Walk one tick toward (gx, gy); returns 1 when arrived (within 8 px),
- * else 0. This is the legacy ground mover: the heading turns at
+ * 2 when it gave the walk up, else 0.
+ * This is the legacy ground mover: the heading turns at
  * turnrate toward a point ahead on the route, the unit moves along
  * its heading, and the speed steps up by acceleration or down by
  * brakerate depending on whether the turn and the stop fit in the
@@ -15431,7 +15706,7 @@ static int walk_tick(Unit *u, const UnitDef *def, int32_t gx, int32_t gy) {
             unit_clear_path(u);
             drop_untouched_frame(frame);
         }
-        return 1;
+        return 2;
     }
     int32_t ex, ey;
     unit_effective_goal(u, gx, gy, &ex, &ey);
@@ -16149,11 +16424,14 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
                           damage);
             return;
         }
-        unit_take_hit(t, shooter_idx, (int)g_units[shooter_idx].player_id, damage);
-        unit_alarm_on_damage(t, shooter_idx);
+        /* A blow lands at once here, so the striker stands in for the
+         * shot the original flies (ours). */
+        unit_take_hit(t, shooter_idx, (int)g_units[shooter_idx].player_id, damage,
+                      wp->death_cause, u->world_x, u->world_y);
+        unit_alarm_on_damage(t, shooter_idx, weapon_damage_typed(wp));
         if (t->health <= 0) {
             credit_kill(shooter_idx, (int)g_units[shooter_idx].player_id, t);
-            apply_killed(t, target_handle);
+            apply_killed_by(t, target_handle, wp->death_cause);
             if (u->target == target_handle) {
                 u->target = -1;
                 /* Don't clear a standing PATROL — only a manual attack. */
@@ -16188,8 +16466,8 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
                                      target_handle, shooter_idx,
                                      u->player_id, u->team_color_idx);
         /* A beam that found no free slot draws nothing, but its ray
-         * still stops on the first thing in its way, and an enemy there
-         * takes the hit (D-024). */
+         * still stops on the first thing in its way, which takes the
+         * hit, an ally too unless Relaxed Friendly Fire is on (D-024). */
         if (bslot < 0) {
             int vi = target_handle;
             int32_t rx0, ry0, rx1, ry1;
@@ -16208,7 +16486,7 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
                           t->world_x, t->world_y, rx1, ry1);
             if (kind != TAK_SHOT_UNIT || vi < 0 || vi >= g_unit_count) return;
             Unit *v = &g_units[vi];
-            if (vi != target_handle &&
+            if (vi != target_handle && friends_spared_on() &&
                 !unit_players_are_enemies(u->player_id, v->player_id)) return;
             const UnitDef *td = Units_GetDef(v->def_idx);
             int dmg = weapon_damage_for_category(
@@ -16218,11 +16496,12 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
                               (int)g_units[shooter_idx].player_id, dmg);
                 return;
             }
-            unit_take_hit(v, shooter_idx, (int)g_units[shooter_idx].player_id, dmg);
-            unit_alarm_on_damage(v, shooter_idx);
+            unit_take_hit(v, shooter_idx, (int)g_units[shooter_idx].player_id, dmg,
+                          wp->death_cause, u->world_x, u->world_y);
+            unit_alarm_on_damage(v, shooter_idx, weapon_damage_typed(wp));
             if (v->health <= 0) {
                 credit_kill(shooter_idx, (int)g_units[shooter_idx].player_id, v);
-                apply_killed(v, vi);
+                apply_killed_by(v, vi, wp->death_cause);
                 if (u->target == vi) {
                     u->target = -1;
                     if (u->cmd_kind == UNIT_CMD_ATTACK)
@@ -16295,12 +16574,14 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
             unit_paralyze(t, shooter_idx, (int)g_units[shooter_idx].player_id,
                           projectile_base_damage_for_unit(b, t));
         } else {
+            int32_t fx, fy;
+            shot_blow_from(b, &fx, &fy);
             unit_take_hit(t, shooter_idx, (int)g_units[shooter_idx].player_id,
-                          projectile_base_damage_for_unit(b, t));
-            unit_alarm_on_damage(t, shooter_idx);
+                          projectile_base_damage_for_unit(b, t), wp->death_cause, fx, fy);
+            unit_alarm_on_damage(t, shooter_idx, weapon_damage_typed(wp));
             if (t->health <= 0) {
                 credit_kill(shooter_idx, (int)g_units[shooter_idx].player_id, t);
-                apply_killed(t, target_handle);
+                apply_killed_by(t, target_handle, b->death_cause);
                 if (u->target == target_handle) {
                     u->target = -1;
                     /* Don't cancel a standing PATROL on a kill. */
@@ -16356,8 +16637,6 @@ static void fire_weapon_shot_now(Unit *u, int shooter_idx, int slot,
     wander_launch(shot, wp, u, tx, ty);
 }
 
-/* Ground shot: projectile flies to (cmd_x, cmd_y) with no unit target
- * — splash there damages everything (friendly fire, legacy). */
 /* A storm's drop falls this far, drifting from the east and south by these
  * px in 1000 of it, as a capture of the original's Fire Storm shows. */
 #define FX_RAIN_FALL_PX  1000
@@ -16389,20 +16668,79 @@ static void rain_drop_point(const UnitWeapon *wp, int32_t x, int32_t y, uint32_t
     }
 }
 
-/* A storm rains particlespersecond drops a second for its duration,
- * each falling FX_RAIN_FALL_PX at weaponvelocity. */
-static int rain_drop_count(const UnitWeapon *wp) {
-    int n = wp->rain_per_second * wp->rain_ticks / 60;
-    return n > 0 ? n : 1;
+/* A storm's shot sits at its aim point and runs two counters at the
+ * original's 30 Hz (legacy:248570-248578, legacy:248618-248651): a drop
+ * every 30/particlespersecond whole ticks through its duration, and a
+ * blast at the aim point 20 ticks after each, until 20 past the end. So
+ * 16 blasts for Fire Storm's 5 a second over 3 s, 21 for Wrath's 8 over
+ * 2 s. Here in 60 Hz ticks. */
+#define STORM_BLAST_TICKS 40
+
+static int storm_period(const UnitWeapon *wp) {
+    int p = wp->rain_per_second > 0 ? 30 / wp->rain_per_second : 0;
+    return 2 * (p > 0 ? p : 1);
 }
 
+static int rain_drop_count(const UnitWeapon *wp) {
+    if (wp->rain_per_second <= 0) return 1;
+    return (wp->rain_ticks / 2) / (storm_period(wp) / 2) + 1;
+}
+
+/* Each drop falls FX_RAIN_FALL_PX at weaponvelocity, drawing only. */
 static int rain_fall_ticks(const UnitWeapon *wp) {
     int32_t t = wp->velocity_pps > 0 ? FX_RAIN_FALL_PX * 60 / wp->velocity_pps : 36;
     return t > 0 ? t : 1;
 }
 
 static int rain_drop_delay(const UnitWeapon *wp, int j) {
-    return wp->buildup_ticks + j * wp->rain_ticks / rain_drop_count(wp);
+    return j * storm_period(wp);
+}
+
+/* A copy of shot `from` in a free slot, its source and shake the same.
+ * -1 when the pool is full. */
+static int proj_clone(int from) {
+    int slot = proj_free_slot();
+    if (slot < 0) return -1;
+    g_projectiles[slot] = g_projectiles[from];
+    g_proj_def[slot] = g_proj_def[from];
+    g_proj_wslot[slot] = g_proj_wslot[from];
+    g_proj_sid[slot] = g_proj_sid[from];
+    g_proj_piece[slot] = g_proj_piece[from];
+    g_proj_shake_mag[slot] = g_proj_shake_mag[from];
+    g_proj_shake_sec[slot] = g_proj_shake_sec[from];
+    return slot;
+}
+
+/* One hidden shot per blast, all aimed at the storm's point: the cast's
+ * shot is the first and the rest copies. Each runs the ground at 1 px a
+ * tick from as far east as its tick, so the distance is its fuse and the
+ * save and the state hash carry it. Each goes off on the tick a drop's
+ * burst is drawn for Fire Storm. */
+static void storm_blast_shots(const UnitWeapon *wp, int shot, int32_t x, int32_t y) {
+    if (shot < 0 || shot >= g_projectile_count || !g_projectiles[shot].alive) return;
+    const GameWorld *w = World_Get();
+    const int n = rain_drop_count(wp);
+    for (int j = 0; j < n; j++) {
+        int s = j == 0 ? shot : proj_clone(shot);
+        if (s < 0) return;
+        Projectile *p = &g_projectiles[s];
+        /* A shot goes off within 24 px of its point: at step t. */
+        const int t = STORM_BLAST_TICKS + 1 + rain_drop_delay(wp, j);
+        p->world_x = x + 24 + t;
+        p->world_y = y;
+        p->sub_x = 0.0f;
+        p->sub_y = 0.0f;
+        p->src_x = p->world_x;
+        p->src_y = p->world_y;
+        p->dest_x = x;
+        p->dest_y = y;
+        p->dir_x = -1.0f;
+        p->dir_y = 0.0f;
+        p->speed_ppt = 1.0f;
+        p->target = -1;
+        p->ttl_ticks = (int16_t)(t + 30 < 32767 ? t + 30 : 32767);
+        p->height = w ? (float)Terrain_SampleHeight(w, p->world_x, p->world_y) : 0.0f;
+    }
 }
 
 /* One puff where the drop is on each of its first frames of fall, playing
@@ -16460,6 +16798,7 @@ static void spell_effects_at(const UnitWeapon *wp, int shot, int32_t x, int32_t 
         }
         return;
     }
+    storm_blast_shots(wp, shot, x, y);
     if (wp->rain_sprite < 0) return;
     const int n = rain_drop_count(wp);
     const int32_t fall_px = FX_RAIN_FALL_PX;
@@ -16622,6 +16961,8 @@ static void flame_particle(const Projectile *p, int idx) {
     e->flame_beam = (int16_t)(idx + 1);
 }
 
+/* A shot at the ground flies to (cmd_x, cmd_y) with no unit target. Its
+ * blast spares only the unit that fired, whatever the rules (D-024). */
 static void fire_ground_shot_now(Unit *u, int shooter_idx, int slot,
                                  const UnitWeapon *wp, int run_fire_script) {
     if (!u || !wp) return;
@@ -18731,7 +19072,6 @@ static UnitAnimState unit_pickup_tick(Unit *u, int idx, const UnitDef *def,
     if (u->xfer_cargo != u->target) {
         u->xfer_cargo = -1;
         u->xfer_ticks = 0;
-        u->xfer_wait = 0;
     }
     int td = transport_reach(def);
     int64_t dx = (int64_t)t->world_x - u->world_x;
@@ -18740,6 +19080,7 @@ static UnitAnimState unit_pickup_tick(Unit *u, int idx, const UnitDef *def,
     if (dx * dx + dy * dy > (int64_t)td * td) {
         u->xfer_cargo = -1;
         u->xfer_ticks = 0;
+        if (rider_moving) u->xfer_wait &= XFER_LONG_WAY;
         if (def->max_velocity > 0.0f) {
             *goal_x = t->world_x;
             *goal_y = t->world_y;
@@ -18751,11 +19092,12 @@ static UnitAnimState unit_pickup_tick(Unit *u, int idx, const UnitDef *def,
         if (!rider_moving) load_queue_pop(u);
         return UNIT_ANIM_IDLE;
     }
+    if (u->xfer_cargo != u->target) u->xfer_wait &= XFER_LONG_WAY;
     u->xfer_cargo = u->target;              /* the rider stops (legacy:14410) */
     if (rider_moving) {
         /* Wait for it to stand, 10 frames at most (legacy:14449-14453). */
         u->xfer_ticks = 0;
-        if (++u->xfer_wait >= 20) load_queue_pop(u);
+        if ((++u->xfer_wait & 0x7f) >= 20) load_queue_pop(u);
         return UNIT_ANIM_IDLE;
     }
     if (u->xfer_ticks >= TRANSPORT_HOLD_TICKS) {
@@ -18768,17 +19110,37 @@ static UnitAnimState unit_pickup_tick(Unit *u, int idx, const UnitDef *def,
     return UNIT_ANIM_IDLE;
 }
 
-/* The approach to a rider ran out short of reach. With the rider not
- * coming either the pickup is dropped (legacy:14434-14446). */
-static void unit_pickup_arrived(Unit *u, const UnitDef *def) {
+/* The approach ran out short of reach and the rider is not coming: the
+ * pickup is dropped (legacy:14434-14446). Ours: the long way first, after 10
+ * frames standing or on a walk given up, which any move of the rider resets. */
+static void unit_pickup_arrived(Unit *u, const UnitDef *def, int gave_up) {
     if (u->target < 0 || u->target >= g_unit_count) return;
     const Unit *t = &g_units[u->target];
     int td = transport_reach(def);
     int64_t dx = (int64_t)t->world_x - u->world_x;
     int64_t dy = (int64_t)t->world_y - u->world_y;
     if (dx * dx + dy * dy <= (int64_t)td * td) return;
-    if (t->velocity != 0 || t->cur_speed_ppt > 0.0f) return;
+    if (!gave_up) {
+        if (t->velocity != 0 || t->cur_speed_ppt > 0.0f) return;
+        if ((++u->xfer_wait & 0x7f) < 20) return;
+    }
+    if (!(u->xfer_wait & XFER_LONG_WAY)) {
+        u->xfer_wait = XFER_LONG_WAY;
+        unit_clear_path(u);
+        unit_clear_path(&g_units[u->target]);
+        return;
+    }
     load_queue_pop(u);
+}
+
+/* Whether the walk to (gx, gy) is over: the unit stands where the route
+ * planned for it ends, and the point is within the mover's 48 px of it. */
+static int unit_walk_over(const Unit *u, int32_t gx, int32_t gy) {
+    if (u->path_len == 0 || unit_path_goal_changed(u, gx, gy)) return 0;
+    int32_t ex, ey;
+    unit_effective_goal(u, gx, gy, &ex, &ey);
+    int64_t dx = (int64_t)ex - u->world_x, dy = (int64_t)ey - u->world_y;
+    return dx * dx + dy * dy < 64;
 }
 
 /* The rider walks to within transportdistance less 16 and waits, until
@@ -18800,10 +19162,28 @@ static UnitAnimState unit_board_tick(Unit *u, int idx, const UnitDef *def,
     if (dx * dx + dy * dy <= (int64_t)reach * reach ||
         def->max_velocity <= 0.0f)
         return UNIT_ANIM_IDLE;
-    *goal_x = t->world_x;
-    *goal_y = t->world_y;
-    u->cmd_x = t->world_x;
-    u->cmd_y = t->world_y;
+    int32_t gx = t->world_x, gy = t->world_y;
+    if (!load_long_way(u)) {
+        /* The two close on each other, as in the original. Ours: a rider
+         * makes for the point half way, or for a transport that cannot move
+         * or has ended its approach to it, and waits where its way ends. */
+        const UnitDef *td = Units_GetDef(t->def_idx);
+        int coming = td->max_velocity > 0.0f &&
+            !(t->target == idx && unit_walk_over(t, t->cmd_x, t->cmd_y));
+        if (coming) {
+            gx = u->world_x + (int32_t)(dx / 2);
+            gy = u->world_y + (int32_t)(dy / 2);
+        }
+        if (unit_walk_over(u, gx, gy)) {
+            int64_t ox = (int64_t)u->path_goal_x - gx, oy = (int64_t)u->path_goal_y - gy;
+            if (coming || ox * ox + oy * oy <= 16 * 16) return UNIT_ANIM_IDLE;
+            unit_clear_path(u);
+        }
+    }
+    *goal_x = gx;
+    *goal_y = gy;
+    u->cmd_x = gx;
+    u->cmd_y = gy;
     return UNIT_ANIM_MOVING;
 }
 
@@ -18839,6 +19219,34 @@ static int64_t guard_reach_px(const Unit *g, const Unit *c) {
     }
     unit_occ_fp(g, &gfx, &gfz);
     return (int64_t)((cfx > cfz ? cfx : cfz) + 5 + gfx) * 16;
+}
+
+/* A Standby_wander unit with no order of its own. A fight it takes up
+ * keeps the wander under it (legacy:13732-13748), any other order ends it. */
+static void unit_wander_tick(Unit *u, int self, const UnitDef *d) {
+    if (d->max_velocity <= 0.0f || MissionOrders_Holds(self)) {
+        unit_wander_end(u);
+        return;
+    }
+    if (u->target >= 0 || u->post_set != UNIT_POST_NONE) {
+        u->wander.walking = 0;
+        return;
+    }
+    const int own = unit_on_wander(u);
+    if (!own && (u->cmd_kind != UNIT_CMD_NONE || u->leg_count > 0)) {
+        unit_wander_end(u);
+        return;
+    }
+    if (u->wander.phase == WANDER_OFF) Wander_Begin(&u->wander, u->world_x, u->world_y);
+    const int ended = u->wander.walking && !own;
+    u->wander.walking = (uint8_t)own;
+    int32_t px, py;
+    if (Wander_Tick(&u->wander, unit_wander_mode(u, d), d->leash_length, u->world_x,
+                    u->world_y, ended, &px, &py)) {
+        unit_command_move(u, px, py);
+        u->face_mode = UNIT_FACE_NONE;
+        u->wander.walking = 1;
+    }
 }
 
 /* A builder on patrol with nothing to fight mends a damaged ally or
@@ -19152,10 +19560,11 @@ static void Units_TickCombat(void) {
          *               (will chase out of weapon range to engage)
          * Builders/lodestones with no weapons skip auto-target entirely. */
         /* Patrollers fight en route: they may acquire, but keep their
-         * standing PATROL order so the route resumes after the kill. */
+         * standing PATROL order so the route resumes after the kill. A
+         * wanderer's own walk counts as idle, as in the original. */
         if (u->target < 0 &&
             (u->cmd_kind == UNIT_CMD_NONE ||
-             u->cmd_kind == UNIT_CMD_PATROL) &&
+             u->cmd_kind == UNIT_CMD_PATROL || unit_on_wander(u)) &&
             def->num_weapons > 0 &&
             u->aggro_mode != UNIT_AGGRO_PASSIVE &&
             def->sight_distance > 0)
@@ -19167,6 +19576,15 @@ static void Units_TickCombat(void) {
                     : ugrid_nearest_enemy(u, i, scan_radius, &def->weapons[0]);
                 if (best_i >= 0 && !unit_post_may_take(u, def, &g_units[best_i]))
                     best_i = -1;
+                /* A maneuver wanderer leaves a target past its leash from
+                 * where the wander began, and draws a new point (legacy:13713). */
+                if (best_i >= 0 && u->wander.phase != WANDER_OFF &&
+                    unit_wander_mode(u, def) == WANDER_MANEUVER &&
+                    unit_dist_px(g_units[best_i].world_x, g_units[best_i].world_y,
+                                 u->wander.anchor_x, u->wander.anchor_y) >= def->leash_length) {
+                    Wander_DropPoint(&u->wander);
+                    best_i = -1;
+                }
                 if (best_i >= 0) {
                     unit_post_take(u, def);
                     u->target = (int16_t)best_i;
@@ -19184,7 +19602,7 @@ static void Units_TickCombat(void) {
              * army is that human's to order, so this never moves one,
              * whichever seat this machine plays, nor one a mission's list holds. */
             if (u->target < 0 && u->cmd_kind == UNIT_CMD_NONE &&
-                u->post_set == UNIT_POST_NONE &&
+                u->post_set == UNIT_POST_NONE && !def->idle_wander &&
                 !unit_seat_is_human(u->player_id) &&
                 def->max_velocity > 0.0f && !MissionOrders_Holds(i))
             {
@@ -19209,6 +19627,7 @@ static void Units_TickCombat(void) {
         if (u->cmd_kind == UNIT_CMD_PATROL && u->target < 0 &&
             u->post_set == UNIT_POST_NONE && !def->can_fly)
             patrol_take_work(u, i, def);
+        if (def->idle_wander) unit_wander_tick(u, i, def);
 
         CMB_MARK(1);
         /* Determine desired state. Order of precedence:
@@ -19653,7 +20072,7 @@ static void Units_TickCombat(void) {
                         unit_unload_arrived(u, def);
                     } else if (u->cmd_kind == UNIT_CMD_LOAD &&
                                (def->cap_flags & UNIT_CAP_TRANSPORT)) {
-                        unit_pickup_arrived(u, def);
+                        unit_pickup_arrived(u, def, arrived == 2);
                     } else if (u->post_set == UNIT_POST_FIGHT &&
                                u->target < 0 &&
                                (u->cmd_kind == UNIT_CMD_NONE ||
@@ -20437,6 +20856,7 @@ void Units_TickEngines(void) {
         }
     }
     tick_attached_flames();
+    Gibs_Tick(World_Get(), projectile_gravity_ppt2(1.0f));
     /* The original's frames run at half the tick: deaths and burns play
      * on and the wind changes (legacy:242465-242467). */
     if (wind_world) {
@@ -20569,8 +20989,13 @@ static void unit_leave_corpse(const Unit *u);
 
 int Units_DebugSpawnFacing(int def_idx, int player_id,
                            int32_t world_x, int32_t world_y, int facing) {
-    return unit_spawn_facing(def_idx, player_id, Units_PlayerColorIndex(player_id),
-                             world_x, world_y, facing);
+    /* Set down exactly as asked, with no roll, for a test to measure from. */
+    g_spawn_keep = 1;
+    g_spawn_roll = 0;
+    int h = unit_spawn_facing(def_idx, player_id, Units_PlayerColorIndex(player_id),
+                              world_x, world_y, facing);
+    g_spawn_keep = 0;
+    return h;
 }
 
 int Units_DebugLeaveCorpse(int handle) {
@@ -23842,12 +24267,75 @@ typedef struct StaticMeshInstance {
     float world_x, world_y;   /* map pixels */
     float height;             /* world height at that point */
     float heading, pitch, roll;
+    uint8_t alpha;            /* 255 opaque */
 } StaticMeshInstance;
 
-/* One instance's verts into the scratch buffers from `v_off`, through
- * the node transforms in g_scratch_node_xform. */
+/* One merged run: every instance here shares a mesh, so the whole
+ * group goes out in one height ordered pass, the same rule the
+ * unit path draws by (emit_height_ordered). */
+/* A corpse draws every piece of its model (compose_node_xforms_ex). */
+#define CORPSE_ALL_PIECES 1
+
+static void submit_static_mesh_run_xf(TAK_Platform *plat,
+                                      const struct GameWorld *world,
+                                      const UnitMesh *m,
+                                      const StaticMeshInstance *inst, int n,
+                                      const NodeXform *xf, FaceLight fl);
 static void static_mesh_project(const struct GameWorld *world, const UnitMesh *m,
-                                const StaticMeshInstance *p, FaceLight fl, int v_off)
+                                const StaticMeshInstance *p, const NodeXform *xf,
+                                FaceLight fl, int v_off);
+
+static void submit_static_mesh_run(TAK_Platform *plat,
+                                   const struct GameWorld *world,
+                                   const UnitMesh *m,
+                                   const StaticMeshInstance *inst, int n,
+                                   int all_pieces, FaceLight fl)
+{
+    if (!m || m->vert_count == 0 || n <= 0) return;
+    /* No script state, so the node transforms are the mesh's static
+     * offsets and are the same for every instance. ensure_scratch
+     * first: on a frame with no units drawn nothing else has allocated
+     * the node buffer yet. */
+    if (ensure_scratch(m->vert_count, m->tri_count * 3) != 0) return;
+    compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !all_pieces);
+    submit_static_mesh_run_xf(plat, world, m, inst, n, g_scratch_node_xform, fl);
+}
+
+/* The same with the node transforms given, the same for every instance. */
+static void submit_static_mesh_run_xf(TAK_Platform *plat,
+                                      const struct GameWorld *world,
+                                      const UnitMesh *m,
+                                      const StaticMeshInstance *inst, int n,
+                                      const NodeXform *xf, FaceLight fl)
+{
+    if (!m || m->vert_count == 0 || n <= 0) return;
+    const int V = m->vert_count;
+    int per_chunk = 65000 / V;
+    if (per_chunk < 1) per_chunk = 1;
+
+    for (int start = 0; start < n; start += per_chunk) {
+        int cn = n - start;
+        if (cn > per_chunk) cn = per_chunk;
+        const int total_verts = cn * V;
+        if (ensure_scratch(total_verts, cn * m->tri_count * 3) != 0) continue;
+
+        int translucent = 0;
+        for (int ci = 0; ci < cn; ci++) {
+            static_mesh_project(world, m, &inst[start + ci], xf, fl, ci * V);
+            if (inst[start + ci].alpha != 255) translucent = 1;
+        }
+
+        if (emit_depth(plat, m, cn, total_verts, translucent) != 0)
+            emit_height_ordered(plat, m, cn, total_verts);
+    }
+    /* Whatever SDL draws next must not land inside the session. */
+    depth_close();
+}
+
+/* One instance's verts into the scratch buffers from `v_off`. */
+static void static_mesh_project(const struct GameWorld *world, const UnitMesh *m,
+                                const StaticMeshInstance *p, const NodeXform *xf,
+                                FaceLight fl, int v_off)
 {
     const int V = m->vert_count;
     const float cam_x = (float)world->cam_x;
@@ -23860,10 +24348,11 @@ static void static_mesh_project(const struct GameWorld *world, const UnitMesh *m
     const float ch = tak_cosf(p->heading), sh = tak_sinf(p->heading);
     const float cp = tak_cosf(p->pitch),   sp = tak_sinf(p->pitch);
     const float cr = tak_cosf(p->roll),    sr = tak_sinf(p->roll);
-    light_mesh_faces(m, g_scratch_node_xform, NULL, 0, p->heading, p->pitch, p->roll, fl);
+    const uint32_t alpha = p->alpha;
+    light_mesh_faces(m, xf, NULL, 0, p->heading, p->pitch, p->roll, fl);
     for (int v = 0; v < V; v++) {
         const uint16_t node = m->vert_node_idx[v];
-        const NodeXform *x  = &g_scratch_node_xform[node];
+        const NodeXform *x  = &xf[node];
         const int i = v_off + v;
         if (x->hidden) {
             g_scratch_xy[2*i+0] = 0.0f;
@@ -23899,51 +24388,13 @@ static void static_mesh_project(const struct GameWorld *world, const UnitMesh *m
         g_scratch_wy[i]     = wy;
         g_scratch_wet[i]    = 0;
         g_scratch_hkey[i]   = model_height_key(by);
-        g_scratch_color[i]  = g_lit_color[v];
+        g_scratch_color[i]  = alpha >= 255u ? g_lit_color[v]
+            : (((g_lit_color[v] >> 24) * alpha / 255u) << 24) |
+              (g_lit_color[v] & 0x00FFFFFFu);
         g_scratch_uv[2*i+0] = m->uvs[2*v+0] + g_lit_du[v];
         g_scratch_uv[2*i+1] = m->uvs[2*v+1] + g_lit_dv[v];
         g_scratch_row[i]    = g_lit_row[v];
     }
-}
-
-/* One merged run: every instance here shares a mesh, so the whole
- * group goes out in one height ordered pass, the same rule the
- * unit path draws by (emit_height_ordered). */
-/* A corpse draws every piece of its model (compose_node_xforms_ex). */
-#define CORPSE_ALL_PIECES 1
-
-static void submit_static_mesh_run(TAK_Platform *plat,
-                                   const struct GameWorld *world,
-                                   const UnitMesh *m,
-                                   const StaticMeshInstance *inst, int n,
-                                   int all_pieces, FaceLight fl)
-{
-    if (!m || m->vert_count == 0 || n <= 0) return;
-    const int V = m->vert_count;
-    int per_chunk = 65000 / V;
-    if (per_chunk < 1) per_chunk = 1;
-
-    /* No script state, so the node transforms are the mesh's static
-     * offsets and are the same for every instance. ensure_scratch
-     * first: on a frame with no units drawn nothing else has allocated
-     * the node buffer yet. */
-    if (ensure_scratch(V, m->tri_count * 3) != 0) return;
-    compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !all_pieces);
-
-    for (int start = 0; start < n; start += per_chunk) {
-        int cn = n - start;
-        if (cn > per_chunk) cn = per_chunk;
-        const int total_verts = cn * V;
-        if (ensure_scratch(total_verts, cn * m->tri_count * 3) != 0) continue;
-
-        for (int ci = 0; ci < cn; ci++)
-            static_mesh_project(world, m, &inst[start + ci], fl, ci * V);
-
-        if (emit_depth(plat, m, cn, total_verts, 0) != 0)
-            emit_height_ordered(plat, m, cn, total_verts);
-    }
-    /* Whatever SDL draws next must not land inside the session. */
-    depth_close();
 }
 
 /* Gathered placements for one run. Shared by the projectile and corpse
@@ -23966,6 +24417,7 @@ static void submit_projectile_run(TAK_Platform *plat,
         g_static_inst[i].heading = p->heading;
         g_static_inst[i].pitch   = p->pitch;
         g_static_inst[i].roll    = p->roll;
+        g_static_inst[i].alpha   = 255;
     }
     submit_static_mesh_run(plat, world, m, g_static_inst, n, 0, model_def_light(NULL));
 }
@@ -24011,6 +24463,39 @@ static void submit_projectile_models(TAK_Platform *plat,
     }
 }
 
+
+/* Thrown pieces, each its own piece of its unit's model alone. */
+static void submit_thrown_pieces(TAK_Platform *plat, const struct GameWorld *world) {
+    static NodeXform xf[UNIT_MESH_MAX_NODES];
+    int n = 0;
+    const GibPiece *pieces = Gibs_Pieces(&n);
+    for (int i = 0; i < n; i++) {
+        const GibPiece *t = &pieces[i];
+        if (!t->alive) continue;
+        /* Where it is drawn, its height taken up the picture. */
+        const float sy = t->y - t->h * g_tan_tilt;
+        if (t->x < world->cam_x - 64 || t->x > world->cam_x + world->viewport_w + 64 ||
+            sy < world->cam_y - 128 || sy > world->cam_y + world->viewport_h + 64)
+            continue;
+        /* A piece that flies into the fog goes unseen. */
+        if (!Fog_ShowsPoint(world, (int32_t)floorf(t->x), (int32_t)floorf(t->y),
+                            (int32_t)floorf(t->h)))
+            continue;
+        const UnitDef *d = Units_GetDef(t->def_idx);
+        const UnitMesh *m = d ? d->mesh_per_color[t->color_idx < 12 ? t->color_idx : 0] : NULL;
+        for (int c = 0; d && !m && c < 12; c++) m = d->mesh_per_color[c];
+        if (!m || t->node >= m->node_count || m->node_count > UNIT_MESH_MAX_NODES) continue;
+        if (ensure_scratch(m->vert_count, m->tri_count * 3) != 0) return;
+        for (int k = 0; k < m->node_count; k++) {
+            memset(&xf[k], 0, sizeof xf[k]);
+            xf[k].hidden = 1;
+        }
+        memcpy(xf[t->node].rot, t->rot, sizeof t->rot);
+        xf[t->node].hidden = 0;
+        StaticMeshInstance in = { t->x, t->y, t->h, t->heading, t->pitch, t->roll, 255 };
+        submit_static_mesh_run_xf(plat, world, m, &in, 1, xf, model_def_light(d));
+    }
+}
 
 /* ── Corpse models ─────────────────────────────────────────────────────
  *
@@ -24071,6 +24556,9 @@ int Units_DebugCorpseMeshCount(void) {
 static float corpse_ground_height(const struct GameWorld *world,
                                   const struct MapFeature *mf) {
     int h = Terrain_SampleHeight(world, mf->world_x, mf->world_y);
+    /* A body that went down in the sea lies in it, over the ground. */
+    if (mf->sea)
+        return (float)h + Features_InstanceSeaLift(world, (int)(mf - world->features));
     if (h < world->water_height) h = world->water_height;
     return (float)h;
 }
@@ -24250,6 +24738,7 @@ static void submit_corpse_models(TAK_Platform *plat,
             si->heading = angle16_to_heading(mf->heading);
             si->pitch   = angle16_to_heading(mf->pitch);
             si->roll    = angle16_to_heading(mf->roll);
+            si->alpha   = (uint8_t)Features_InstanceSeaAlpha(world, g_proj_draw[i]);
         }
         if (m && run > 0)
             submit_static_mesh_run(plat, world, m, g_static_inst, run, CORPSE_ALL_PIECES,
@@ -26446,16 +26935,18 @@ static void submit_swept_models(TAK_Platform *plat, const struct GameWorld *worl
             y < world->cam_y - 256 || y > world->cam_y + world->viewport_h + 256)
             continue;
         if (!feature_drawn(world, i)) continue;
-        const int alpha = swept_alpha(mf);
+        /* A body in the sea whites out at the strength it had faded to. */
+        const int alpha = swept_alpha(mf) * Features_InstanceSeaAlpha(world, i) / 255;
         const int c = (mf->color_idx >= 0 && mf->color_idx <= 11) ? mf->color_idx : 0;
         const UnitMesh *m = corpse_model_mesh(mf->global_idx, c);
         if (!m || m->vert_count == 0 ||
             ensure_scratch(m->vert_count, m->tri_count * 3) != 0) continue;
         const StaticMeshInstance si = { (float)x, (float)y,
-            corpse_ground_height(world, mf), angle16_to_heading(mf->heading),
-            angle16_to_heading(mf->pitch), angle16_to_heading(mf->roll) };
+            corpse_ground_height(world, mf),
+            angle16_to_heading(mf->heading),
+            angle16_to_heading(mf->pitch), angle16_to_heading(mf->roll), 255 };
         compose_node_xforms_ex(m, NULL, g_scratch_node_xform, !CORPSE_ALL_PIECES);
-        static_mesh_project(world, m, &si, feature_light(fd), 0);
+        static_mesh_project(world, m, &si, g_scratch_node_xform, feature_light(fd), 0);
         SDL_Rect box;
         if (silhouette_prepare(m, m->vert_count, &box) != 0) continue;
         if (silhouette_open(plat) != 0) {
@@ -26487,8 +26978,10 @@ void Units_Render(const struct GameWorld *world, TAK_Platform *plat) {
      * the ring where they overlap, so only the ground-visible part
      * of the ring shows around the unit's feet. */
     render_selection_rings(world, plat);
+    Gibs_DrawStains(world, plat->renderer, g_tan_tilt);
     /* Corpses lie on the ground under everything that walks over them,
-     * so their models go out before the units, their shadows first. */
+     * so their models go out before the units, their shadows first. A
+     * body in the sea is one, so the fog, drawn last, lies over it. */
     render_feature_shadows(world, plat);
     submit_corpse_models(plat, world);
     submit_swept_models(plat, world);
@@ -26505,12 +26998,15 @@ void Units_Render(const struct GameWorld *world, TAK_Platform *plat) {
     /* Projectile models ride the same batched geometry path as units
      * (legacy draws them through the model renderer, legacy:246780). */
     submit_projectile_models(plat, world);
+    submit_thrown_pieces(plat, world);
     if (g_health_bars_on) {
         render_health_bars(world, plat);
     }
     render_projectile_sprites(world, plat);
     render_projectiles(world, plat);
+    Gibs_DrawSpecks(world, plat->renderer, g_tan_tilt, 0);
     render_projectile_effects(world, plat, -2);
+    Gibs_DrawSpecks(world, plat->renderer, g_tan_tilt, 1);
     render_construction_effects(world, plat);
 }
 
@@ -26682,7 +27178,7 @@ void Units_ScorchAt(int32_t x, int32_t y, int reach, int damage) {
         Unit *v = &g_units[ui];
         if (v->alive != UNIT_ALIVE_ACTIVE || v->carried_by >= 0) continue;
         if (blast_unit_distance(v, x, y, h) >= reach) continue;
-        unit_take_hit(v, -1, 0, damage);
+        unit_take_hit(v, -1, 0, damage, -1, 0, 0);
         if (v->health <= 0) apply_killed(v, ui);
     }
 }

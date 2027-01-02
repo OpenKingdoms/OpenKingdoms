@@ -518,6 +518,10 @@ static int setup(const char *map_name) {
         g_world->features[i].sink_ticks = (int16_t)(i * 7);
         g_world->features[i].facing = (uint8_t)(i & 3);  /* a turned wreck */
     }
+    /* The last went down in the sea and is part way to the ground. */
+    g_world->features[FIX_FEAT - 1].sea = 1;
+    g_world->features[FIX_FEAT - 1].sea_lift = 123456;
+    g_world->features[FIX_FEAT - 1].sea_fade = 234567;
 
     /* Fog is history: two seats, each with its own explored ground. */
     g_world->fog_cell_px = 32;
@@ -771,6 +775,7 @@ static int setup(const char *map_name) {
     g_units[4].build_hp_accum = 0.75f;
     g_units[4].nano_idle_ticks = 44;
     g_units[4].facing = 3;          /* the frame stands turned */
+    g_units[4].build_roll = -3000;  /* and rolled on top */
     g_units[0].build_near_best = 176;
     /* It summons TARNECRO without end, part way through its looks. */
     g_units[0].build_endless = 1;
@@ -791,6 +796,16 @@ static int setup(const char *map_name) {
     g_units[1].air_hold = 9;
     g_units[1].air_floor = 33;
     g_units[1].course = 0x4321;
+    /* And wanders, its next call 45 ticks off. */
+    g_units[1].wander.anchor_x = 2048;
+    g_units[1].wander.anchor_y = 1600;
+    g_units[1].wander.point_x = 1234;
+    g_units[1].wander.point_y = -56;
+    g_units[1].wander.next = 45;
+    g_units[1].wander.phase = WANDER_WAKE;
+    g_units[1].wander.out = 1;
+    g_units[1].wander.wait = 17;
+    g_units[1].wander.walking = 1;
     /* And holds a hover attack's point off its target. */
     g_units[1].hover_state = UNIT_HOVER_WAIT;
     g_units[1].hover_wait = 21;
@@ -871,6 +886,7 @@ static int setup(const char *map_name) {
         p->visual_kind = UNIT_PROJECTILE_VIS_ARROW;
         p->friendly_fire = (uint8_t)(i & 1);
         p->mind_control = (uint8_t)((i + 1) & 1);
+        p->death_cause = (uint8_t)(i == 0 ? UNIT_DEATH_CAUSE_EXPLOSION : UNIT_DEATH_CAUSE_FIRE);
         p->path_flags = (uint8_t)(UNIT_PROJ_PATH_TESTED | (i & 7));
         p->dest_x = 3400;
         p->dest_y = 3500;
@@ -1560,11 +1576,12 @@ TEST(a_magic_death_survives_a_save) {
 }
 
 /* A file can say anything: a walking unit that the file says stands
- * turned loads unturned, and the building beside it keeps its turn. */
+ * turned or rolled loads straight, and the building beside it keeps both. */
 TEST(a_walking_unit_never_loads_turned) {
     char err[TAK_SAVE_ERR_MAX] = { 0 };
     ASSERT_EQ_INT(0, setup(NULL));
     g_units[1].facing = 2;          /* the bowman walks */
+    g_units[1].build_roll = 500;
     ASSERT_EQ_INT(0, write_scratch(err, sizeof(err)));
     empty_the_battle();
     TAK_SaveGame *sg = Save_Read(SCRATCH, err, sizeof(err));
@@ -1572,7 +1589,9 @@ TEST(a_walking_unit_never_loads_turned) {
     ASSERT_EQ_INT(0, Save_Apply(sg, err, sizeof(err)));
     Save_ReadClose(sg);
     ASSERT_EQ_INT(0, g_units[1].facing);
+    ASSERT_EQ_INT(0, (int)g_units[1].build_roll);
     ASSERT_EQ_INT(3, g_units[4].facing);
+    ASSERT_EQ_INT(-3000, (int)g_units[4].build_roll);
 }
 
 /* A save is normally taken with orders still waiting for their tick,
@@ -1657,6 +1676,7 @@ TEST(handles_still_point_at_the_same_units) {
     ASSERT_EQ_INT(4, g_units[0].build_target);
     ASSERT_EQ_INT(1, g_units[4].under_construction);
     ASSERT_EQ_INT(3, g_units[4].facing);
+    ASSERT_EQ_INT(-3000, (int)g_units[4].build_roll);
     /* The transport and its passenger still agree about each other. */
     ASSERT_EQ_INT(1, g_units[3].carried_by);
     ASSERT_EQ_INT(UNIT_ALIVE_TRANSPORTED, g_units[3].alive);
@@ -1673,6 +1693,9 @@ TEST(handles_still_point_at_the_same_units) {
     ASSERT_EQ_INT(0, (int)g_projectiles[1].alive);
     ASSERT_EQ_INT(2, g_projectiles[0].shooter);
     ASSERT_EQ_STR("ARMOURED", g_projectiles[0].damage_scales[0].category);
+    /* And whether a kill by it leaves a body. */
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_EXPLOSION, (int)g_projectiles[0].death_cause);
+    ASSERT_EQ_INT(UNIT_DEATH_CAUSE_FIRE, (int)g_projectiles[2].death_cause);
 }
 
 /* A wandering shot comes back part way through its run, its art by
@@ -1856,9 +1879,12 @@ static uint32_t rec_u32(const uint8_t *r, int at) {
  * than off its target, in the same bytes, version 20 what a moving
  * unit's weapon took at 1065, version 21 what each weapon of a unit
  * that fires them all took at 1069, version 22 the legs past sixteen
- * at 1081 with their bits without end at 1465, and version 23 the
- * heading each weapon's aim was asked for at 1467, and version 24 a
- * flyer's course and floor at 1473. */
+ * at 1081 with their bits without end at 1465, version 23 the heading
+ * each weapon's aim was asked for at 1467, version 24 a flyer's course
+ * and floor at 1473, version 25 a wanderer's 22 bytes at TS_WANDER_AT,
+ * the record's end before them, and version 26 a building's placement
+ * roll after them. */
+#define TS_WANDER_AT 1477
 TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     char err[TAK_SAVE_ERR_MAX] = { 0 };
     ASSERT_EQ_INT(0, setup(NULL));
@@ -1870,10 +1896,11 @@ TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     const uint8_t *recs = (const uint8_t *)Save_Records(r, TAK_SECT_UNIT,
                                                         &version, &n, &stored);
     ASSERT_NOT_NULL(recs);
-    ASSERT_EQ_INT(24, (int)version);
+    ASSERT_EQ_INT(26, (int)version);
     ASSERT_EQ_INT(496 + 24 * 16 + 29 + 65 + 9 + 8 + 1 + 1 + 7 + 24 + 12 + 11 + 2 + 8 + 3 + 2 + 3 + 4 + 12 +
                   24 * 16 + 2 + 6 + 4,
-                  (int)stored);
+                  TS_WANDER_AT);
+    ASSERT_EQ_INT(TS_WANDER_AT + 22 + 2, (int)stored);
     const uint8_t *r1 = recs + (size_t)1 * stored;
     /* The bowman's formation group at 487 and its second leg at 520. */
     ASSERT_EQ_INT((int)((2u << 24) | 7u), (int)rec_u32(r1, 487));
@@ -1942,6 +1969,16 @@ TEST(a_unit_record_puts_the_skip_after_the_formation_legs) {
     ASSERT_EQ_INT(500, r1[1037] | (r1[1038] << 8));
     ASSERT_EQ_INT(1234, (int)rec_u32(r1, 1039));
     ASSERT_EQ_INT(-77, (int)rec_u32(r1, 1043));
+    const uint8_t *wr = r1 + TS_WANDER_AT;
+    ASSERT_EQ_INT(2048, (int)rec_u32(wr, 0));
+    ASSERT_EQ_INT(1600, (int)rec_u32(wr, 4));
+    ASSERT_EQ_INT(1234, (int)rec_u32(wr, 8));
+    ASSERT_EQ_INT(-56, (int)rec_u32(wr, 12));
+    ASSERT_EQ_INT(45, wr[16] | wr[17] << 8);
+    ASSERT_EQ_INT(WANDER_WAKE, wr[18]);
+    ASSERT_EQ_INT(1, wr[19]);
+    ASSERT_EQ_INT(17, wr[20]);
+    ASSERT_EQ_INT(1, wr[21]);
     /* The self destruct count at 1047. */
     ASSERT_EQ_INT(131, r1[1047] | r1[1048] << 8);
     /* What hit it last at 1049 and when at 1053. */
