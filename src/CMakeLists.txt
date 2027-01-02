@@ -120,6 +120,7 @@ set(TAK_GAME_SOURCES
     game/pathing.c
     game/occupancy.c
     game/shot_path.c
+    game/patrol_leg.c
     game/fog.c
     game/features.c
     game/mission.c
@@ -538,6 +539,7 @@ set(TAK_SCREEN_TEST_SOURCES
     game/pathing.c
     game/occupancy.c
     game/shot_path.c
+    game/patrol_leg.c
     game/fog.c
     game/features.c
     game/mission.c
@@ -849,6 +851,7 @@ add_executable(test_unit_stall
     game/pathing.c
     game/occupancy.c
     game/shot_path.c
+    game/patrol_leg.c
     game/fog.c
     game/features.c
     game/mission.c
@@ -1063,6 +1066,7 @@ target_compile_definitions(test_orders PRIVATE
 set(TAK_INTEGER_ONLY_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/game/occupancy.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/shot_path.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/game/patrol_leg.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/pathing.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/moveinfo.c
     ${CMAKE_CURRENT_SOURCE_DIR}/game/ai_influence.c
