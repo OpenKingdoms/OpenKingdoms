@@ -558,8 +558,8 @@ _Static_assert(P_END == TAK_PROJ_RECORD_BYTES, "PROJ layout and width disagree")
 #define F_FX_SERIAL  50u
 #define F_RUBBLE     54u
 #define F_SPARKS     55u   /* 0 in an older record */
-/* A body in the sea's way left to the ground and the lift its fade
- * began at, 0 in an older record. */
+/* Version 4 on: a body in the sea's way left to the ground and the lift
+ * its fade began at, 0 in an older record. */
 #define F_SEA_LIFT   56u
 #define F_SEA_FADE   60u
 #define F_END        64u
@@ -685,7 +685,7 @@ _Static_assert(CT_END == TAK_COB_THREAD_BYTES,
 #define VER_UPTH 1
 #define VER_UCOB 1
 #define VER_PROJ 5
-#define VER_FEAT 3
+#define VER_FEAT 4
 #define VER_FOGV 1
 #define VER_ECON 1
 #define VER_AIST 1
