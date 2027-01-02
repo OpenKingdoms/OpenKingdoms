@@ -7,8 +7,9 @@
 (function () {
   'use strict';
   var A = window.OKAtlas, G = window.OKAtlas3D;
-  /* 2: a 3DO is drawn in the game's frame and shows its front. */
-  var THUMB_V = 2;
+  /* 2: a 3DO is drawn in the game's frame and shows its front.
+     3: a unit shows only the pieces its script shows at veteran level 0. */
+  var THUMB_V = 3;
   var STORE = 'game';
   var CONTRIB_SOD = 'https://github.com/' + A.SOD_REPO + '/blob/main/docs/CONTRIBUTING-MODELS.md';
   var CUSTOM_MODELS = 'https://github.com/' + A.ENGINE_REPO + '/blob/main/docs/CUSTOM_MODELS.md';
@@ -823,7 +824,8 @@
           if (!S.live.has(e.pkg)) { missThumb(e.id); return; }
           var names = A.namesOf(e, S.book), pal = A.paletteChoice(e, names);
           ask.push({ uid: e.id, pkg: e.pkg, path: e.path, k: e.k, ei: e.ei, fmt: e.fmt, pal: pal ? pal.spec : null,
-                     flat: A.flatPalette(e), own: e.k === '3do' ? ownTextures(e.pkg) : null });
+                     flat: A.flatPalette(e), own: e.k === '3do' ? ownTextures(e.pkg) : null,
+                     unit: e.k === '3do' && names.units.length ? names.units[0].unit : '' });
         });
         var key = ask.map(function (r) { return r.uid; }).join('\n');
         if (ask.length && key !== thumbAsked.last) { thumbAsked.last = key; worker.postMessage({ op: 'thumbs', list: ask }); }
@@ -942,7 +944,7 @@
   /* ── the preview ──────────────────────────────────────────────────── */
 
   var V = { e: null, token: 0, mode: '', frames: [], frame: 0, playing: false, timer: 0, zoom: 1, fit: true, px: 0, py: 0,
-            img: null, pal: null, shade: false, colour: 0, tiles: 1, spin: prefs.get('spin', true), model: null, pair: null,
+            img: null, pal: null, shade: false, colour: 0, vet: 0, tiles: 1, spin: prefs.get('spin', true), model: null, pair: null,
             r: null, raf: 0, bg: prefs.get('bg', 'check'), lit: true };
 
   function msg(text) {
@@ -977,6 +979,7 @@
     V.pal = null;
     V.pairLoading = 0;
     V.colour = 0;
+    V.vet = 0;
     V.fit = true;
     V.px = V.py = 0;
     if (V.r) { V.r.release(V.model); V.r.release(V.pair && V.pair[1]); V.r.release(V.mineModel); }
@@ -1225,12 +1228,22 @@
         return G.fromGlb(bytes, { scale: A.takScale(g && g.json), image: decodeImage });
       });
     }
-    return call('model', { pkg: e.pkg, path: e.path, opts: { shade: V.lit, colour: V.colour, flatPalette: A.flatPalette(e), own: ownTextures(e.pkg) } })
+    return call('model', { pkg: e.pkg, path: e.path, opts: { shade: V.lit, colour: V.colour, vet: V.vet, vetAsk: true, unit: scriptUnit(e), flatPalette: A.flatPalette(e), own: ownTextures(e.pkg) } })
       .then(function (d) {
         if (!d) throw new Error('This model would not read.');
         V.d3do = d;
+        V.d3doKey = e.pkg + '|' + e.path;
+        var vr = $('vet-row');
+        if (vr) vr.hidden = !d.vetMatters;
         return G.from3do(d, d.textures, d.flat);
       });
+  }
+
+  /* The unit whose script draws this model: the game names a unit's
+     script by its unitname and its model by its objectname. */
+  function scriptUnit(e) {
+    var u = S.book ? A.namesOf(e, S.book).units : [];
+    return u.length ? u[0].unit : '';
   }
 
   function decodeImage(bytes, mime) { return createImageBitmap(new Blob([bytes], { type: mime })); }
@@ -1602,6 +1615,20 @@
       sel.onchange = function () { V.colour = +sel.value; reloadModelColour(e); };
       col.appendChild(sel);
       wrap.appendChild(col);
+      var vetBox = el('div');
+      vetBox.id = 'vet-row';
+      vetBox.hidden = !(V.d3do && V.d3doKey === e.pkg + '|' + e.path && V.d3do.vetMatters);
+      var vet = el('div', 'pal-row');
+      vet.appendChild(el('span', 'fine', 'Veteran level'));
+      var vsel = el('select');
+      vsel.setAttribute('aria-label', 'Veteran level');
+      for (var v = 0; v <= 10; v++) { var vo = el('option', '', String(v)); vo.value = v; vsel.appendChild(vo); }
+      vsel.value = V.vet;
+      vsel.onchange = function () { V.vet = +vsel.value; reloadModelColour(e); };
+      vet.appendChild(vsel);
+      vetBox.appendChild(vet);
+      vetBox.appendChild(el('div', 'why', 'The pieces the unit’s own script shows at that level, as in a battle.'));
+      wrap.appendChild(vetBox);
       wrap.appendChild(el('div', 'why', 'Flat faces take the map’s kingdom palette in a battle, so ' + A.flatPalette(e).replace('data/palettes/', '') + ' stands in.'));
       return wrap;
     }
@@ -1649,6 +1676,9 @@
       V.pair = null;
       V.pairLoading = 0;
       msg('');
+      /* A veteran level can change the outline, so the sizes follow. */
+      fillSize();
+      if (V.mine) return placeMine();
       showMode();
     }, function (err) { if (token === V.token) msg(err.message); });
   }

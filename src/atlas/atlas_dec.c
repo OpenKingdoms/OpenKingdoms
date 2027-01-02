@@ -3,6 +3,8 @@
  * a stand-in VFS, so the atlas decodes a file as the game does.
  */
 
+#include "tak_cob.h"
+#include "tak_cob_vm.h"
 #include "tak_gaf.h"
 #include "tak_hpi.h"
 #include "tak_jpg.h"
@@ -684,3 +686,53 @@ KEEP int atlas_3do_piece_count(void) { return g_bake.pieces; }
 KEEP int16_t *atlas_3do_piece_of(void) { return g_bake.piece; }
 KEEP int16_t *atlas_3do_parents(void) { return g_bake.parent; }
 KEEP float *atlas_3do_offsets(void) { return g_bake.off; }
+
+/* ── the pieces a unit shows at a veteran level ─────────────────────── */
+
+static int32_t g_vet_level;
+static char g_vet_hidden[257];
+
+/* A script's GET, as units.c's build preview answers it: HEALTH is a
+   finished unit's, VETERAN_LEVEL (port 32) the chosen level, the rest 0. */
+static int32_t vet_get(void *user, int port, int n_args, const int32_t *args) {
+    (void)user; (void)n_args; (void)args;
+    return port == 4 ? 100 : port == 32 ? g_vet_level : 0;
+}
+
+/* Which pieces of the last atlas_3do the unit's script hides at a veteran
+   level, a '1' or '0' a piece. The game starts Create as a unit is made,
+   and a StatusControl it starts swaps the veteran pieces as the rank
+   passes a mark, so Create runs here with the rank answered and its
+   threads run five seconds of ticks. NULL with no script. */
+KEEP const char *atlas_3do_hidden(const char *cob_path, int level) {
+    CobScript *script = NULL;
+    if (!cob_path || Cob_Load(&script, cob_path) != 0 || !script) return NULL;
+    static char names_buf[sizeof g_bake.piece_names];
+    const char *names[256];
+    int np = g_bake.pieces < 256 ? g_bake.pieces : 256;
+    memcpy(names_buf, g_bake.piece_names, sizeof names_buf);
+    char *at = names_buf;
+    for (int i = 0; i < np; i++) {
+        names[i] = at;
+        char *nl = strchr(at, '\n');
+        if (nl) { *nl = '\0'; at = nl + 1; } else at += strlen(at);
+    }
+    CobEngine e;
+    if (Cob_EngineInit(&e, script, np, names) != 0) {
+        Cob_Free(script);
+        return NULL;
+    }
+    g_vet_level = level;
+    Cob_EngineSetHost(&e, NULL, NULL, vet_get);
+    Cob_StartThreadByName(&e, "Create", NULL, 0);
+    for (uint32_t tick = 1; tick <= 300; tick++) {
+        Cob_SetTick(tick);
+        Cob_AnimatePieces(&e);
+        Cob_RunAllThreads(&e);
+    }
+    for (int i = 0; i < np; i++) g_vet_hidden[i] = e.pieces[i].hidden ? '1' : '0';
+    g_vet_hidden[np] = '\0';
+    Cob_EngineFree(&e);
+    Cob_Free(script);
+    return g_vet_hidden;
+}

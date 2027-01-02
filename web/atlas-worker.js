@@ -287,6 +287,40 @@ function frameCount(key, path, ei) {
   return off + 2 <= h.n ? b[h.ptr + off] | (b[h.ptr + off + 1] << 8) : 0;
 }
 
+/* Only the pieces the unit's script shows at a veteran level: the script is
+   scripts/<unitname>.cob, as the game names it, or the model's own name when
+   no unit is known, read first from the model's own package. A model with
+   no script keeps every piece. With ask set, vetMatters says whether the
+   levels differ at all. */
+function vetPieces(d, key, unit, level, ask) {
+  var rec = pkgs.get(key);
+  M._atlas_prefer(rec ? rec.id : -1);
+  var hidden = function (lv) {
+    var p = withStr('scripts/' + unit.toLowerCase() + '.cob', function (s) { return M._atlas_3do_hidden(s, lv); });
+    return p ? M.UTF8ToString(p) : null;
+  };
+  var hid = hidden(level | 0);
+  d.vetMatters = !!(ask && hid !== null && (hidden(0) !== hidden(10) || hidden(5) !== hidden(0)));
+  M._atlas_prefer(-1);
+  if (hid === null) return;
+  var keep = [];
+  for (var t = 0; t < d.tris; t++) if (hid.charAt(d.piece[t]) !== '1') keep.push(t);
+  /* A script that hides every piece, a null model's, leaves it whole here
+     rather than an empty box. That is ours. */
+  if (keep.length === d.tris || keep.length === 0) return;
+  function pick(a, n) {
+    var out = new a.constructor(keep.length * n);
+    keep.forEach(function (t, i) { out.set(a.subarray(t * n, t * n + n), i * n); });
+    return out;
+  }
+  d.pos = pick(d.pos, 9);
+  d.uv = pick(d.uv, 6);
+  d.tex = pick(d.tex, 1);
+  d.col = pick(d.col, 1);
+  d.piece = pick(d.piece, 1);
+  d.tris = keep.length;
+}
+
 /* A 3DO as triangles with its textures and flat colours resolved. */
 function model3do(key, path, opts) {
   var h = load(key, path);
@@ -306,6 +340,7 @@ function model3do(key, path, opts) {
   var np = Math.min(256, M._atlas_3do_piece_count());
   d.pieces = M.UTF8ToString(M._atlas_3do_pieces()).split('\n').slice(0, np);
   d.piece = new Int16Array(M.HEAP32.buffer.slice(M._atlas_3do_piece_of(), M._atlas_3do_piece_of() + tris * 2));
+  if (opts.vet != null) vetPieces(d, key, opts.unit || path.replace(/^.*\//, '').replace(/\.3do$/i, ''), opts.vet, opts.vetAsk);
   d.parents = new Int16Array(M.HEAP32.buffer.slice(M._atlas_3do_parents(), M._atlas_3do_parents() + np * 2));
   d.offsets = new Float32Array(M.HEAPF32.buffer.slice(M._atlas_3do_offsets(), M._atlas_3do_offsets() + np * 12));
   var textures = {}, missing = [];
@@ -370,7 +405,7 @@ function thumb(r) {
   if (r.k === 'gaf' || r.k === 'taf') img = gafFrame(r.pkg, r.path, r.ei, r.frame || 0, r.pal || { rule: 0 });
   else if (r.k === 'img') img = picture(r.pkg, r.path, r.fmt);
   else if (r.k === '3do') {
-    var d = model3do(r.pkg, r.path, { shade: true, flatPalette: r.flat, own: r.own });
+    var d = model3do(r.pkg, r.path, { shade: true, vet: 0, unit: r.unit, flatPalette: r.flat, own: r.own });
     if (!d) return Promise.resolve(null);
     return Promise.resolve(render3d(G.from3do(d, d.textures, d.flat), 192));
   } else if (r.k === 'glb') {
