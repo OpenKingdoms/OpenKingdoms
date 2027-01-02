@@ -1063,6 +1063,8 @@ TEST(an_idle_wanderer_walks_about_on_its_own) {
     for (int t = 0; t < 9000; t++) {
         mv_run(1);
         const Unit *u = mv_unit(m);
+        /* The wander keeps where it began through every point. */
+        ASSERT(u->wander.anchor_x == 2000 && u->wander.anchor_y == 1500);
         if (mv_dist2(u, 2000, 1500) > m_far) m_far = mv_dist2(u, 2000, 1500);
         if (mv_dist2(mv_unit(r), 2500, 2500) > r_far) r_far = mv_dist2(mv_unit(r), 2500, 2500);
         if (u->cmd_kind != UNIT_CMD_MOVE || (u->cmd_x == px && u->cmd_y == py)) continue;

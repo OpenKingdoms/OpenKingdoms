@@ -6,7 +6,6 @@
 #include "tak_sim_rand.h"
 #include "tak_trig.h"
 
-#include <math.h>
 #include <string.h>
 
 void Wander_Begin(UnitWander *w, int32_t x, int32_t y) {
@@ -22,13 +21,14 @@ void Wander_DropPoint(UnitWander *w) {
     w->wait = 0;
 }
 
-/* A point r px from (cx, cy) the way a, as the original lays it,
- * toward minus sine and minus cosine. */
+/* A point r px from (cx, cy) the way a, as the original lays it: minus
+ * its fixed sine and cosine, in 16.16, floored to a whole px. */
 static void wander_point(int32_t cx, int32_t cy, int32_t r, uint32_t a,
                          int32_t *x, int32_t *y) {
-    const float ang = (float)a * (6.2831853f / 65536.0f);
-    *x = cx - (int32_t)floorf(tak_sinf(ang) * (float)r + 0.5f);
-    *y = cy - (int32_t)floorf(tak_cosf(ang) * (float)r + 0.5f);
+    const int64_t fx = ((int64_t)cx << 16) - tak_fixed_sin_mul((uint16_t)a, r << 16);
+    const int64_t fy = ((int64_t)cy << 16) - tak_fixed_cos_mul((uint16_t)a, r << 16);
+    *x = (int32_t)(fx >> 16);
+    *y = (int32_t)(fy >> 16);
 }
 
 int Wander_Tick(UnitWander *w, int mode, int32_t leash, int32_t x, int32_t y,

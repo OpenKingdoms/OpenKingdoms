@@ -911,6 +911,7 @@ static uint64_t hash_unit_def(const UnitDef *d) {
     h = h64_i32(h, d->standing_order);
     h = h64_i32(h, d->roams);
     h = h64_i32(h, d->script_launches);
+    if (d->idle_wander) h = h64_i32(h, 0x57414e44);   /* wanders when idle */
     /* The yardmap decides which cells a building blocks. */
     int cells = d->footprint_x * d->footprint_z;
     if (cells < 0) cells = 0;

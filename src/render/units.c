@@ -501,7 +501,7 @@ static int unit_seat_is_human(int player_id) {
 
 /* An idle wanderer's walk to a point it drew itself, which is no order. */
 static int unit_on_wander(const Unit *u) {
-    return u->wander.phase != WANDER_OFF && u->wander.out && u->cmd_kind == UNIT_CMD_MOVE &&
+    return u->wander.phase != WANDER_OFF && u->cmd_kind == UNIT_CMD_MOVE &&
            u->leg_count == 0 && u->cmd_x == u->wander.point_x && u->cmd_y == u->wander.point_y;
 }
 
@@ -18846,6 +18846,7 @@ static void unit_wander_tick(Unit *u, int self, const UnitDef *d) {
     if (Wander_Tick(&u->wander, unit_wander_mode(u, d), d->leash_length, u->world_x,
                     u->world_y, ended, &px, &py)) {
         unit_command_move(u, px, py);
+        u->face_mode = UNIT_FACE_NONE;
         u->wander.walking = 1;
     }
 }
