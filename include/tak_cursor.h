@@ -49,6 +49,8 @@ void Cursor_Shutdown(void);
 
 /* Switch to a different cursor type. Takes effect immediately. */
 void Cursor_SetType(CursorType type);
+/* Zero lets the HUD fall back to a software frame. */
+int Cursor_TrySetType(CursorType type);
 
 /* Get the current cursor type. */
 CursorType Cursor_GetType(void);

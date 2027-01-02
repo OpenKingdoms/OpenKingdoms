@@ -807,7 +807,25 @@ static void app_frame(AppState *app) {
     static const char *shown;
     if (name != shown) {
         char title[128];
-        snprintf(title, sizeof(title), "OpenKingdoms | %s", name);
+#ifdef TAK_WEBGPU_GAME
+        const char *backend = "WebGPU";
+#elif defined(__EMSCRIPTEN__)
+        const char *backend = EM_ASM_INT({
+            return !!Module['canvas'].getContext('webgl2');
+        }) ? "WebGL 2" : "WebGL";
+#else
+        SDL_RendererInfo info;
+        const char *backend = "SDL";
+        if (SDL_GetRendererInfo(app->platform.renderer, &info) == 0 && info.name)
+            backend = !strcmp(info.name, "opengl") ? "OpenGL" : info.name;
+#endif
+        const char *fallback = "";
+#if defined(__EMSCRIPTEN__) && !defined(TAK_WEBGPU_GAME)
+        if (EM_ASM_INT({ return new URLSearchParams(location.search).has('gpuFallback'); }))
+            fallback = " fallback";
+#endif
+        snprintf(title, sizeof(title), "OpenKingdoms | %s%s | %s", backend, fallback, name);
+        if (!shown) fprintf(stderr, "Active renderer: %s%s\n", backend, fallback);
         SDL_SetWindowTitle(app->platform.window, title);
         shown = name;
 #ifdef __EMSCRIPTEN__
@@ -821,7 +839,13 @@ static void app_frame(AppState *app) {
     }
 
     if (PerfProbe_Active()) PerfProbe_EndFrame(perf_now_ms() - frame_t0);
-    if (PerfProbe_Finished()) app->quit_requested = 1;
+    if (PerfProbe_Finished()) {
+        if (g_perf_scenario && g_start_view3d && !PerfProbe_Only3D()) {
+            fprintf(stderr, "perf-probe: requested 3D, missing or mixed 3D frames\n");
+            g_exit_code = 3;
+        }
+        app->quit_requested = 1;
+    }
 }
 
 #ifdef __EMSCRIPTEN__

@@ -82,6 +82,8 @@ int  GL3D_MaxNodesPerDraw(void);
 /* Flush the SDL renderer, remember its GL state, and open the depth
  * buffer over the viewport (window pixels, y down). The sky colour
  * clears the viewport. EndFrame puts SDL's state back. */
+/* Set before BeginFrame so attachment sizes and sampling agree. */
+void GL3D_SetVisualOptions(int shading, int antialias, int volume);
 void GL3D_BeginFrame(SDL_Renderer *renderer, int win_w, int win_h,
                      const SDL_Rect *viewport, const float sky[3]);
 void GL3D_EndFrame(void);
@@ -90,6 +92,8 @@ void GL3D_SetCamera(const float viewproj[16], const float eye[3],
                     const float light_dir[3]);
 /* The fog lookup: one byte per cell over the whole map, 0 unexplored,
  * 128 explored, 255 in sight. NULL draws everything lit. */
+struct FogMistFrame;
+void GL3D_SetMist(GL3D_Texture *tile, const struct FogMistFrame *frame);
 void GL3D_SetFog(GL3D_Texture *fog, float map_w, float map_h);
 
 /* The clock the shaders breathe by, in seconds. Set once a frame. */
@@ -124,8 +128,8 @@ void GL3D_SetDepthWrite(int on);
  * same model blends only its front surface. */
 void GL3D_SetColorWrite(int on);
 
-/* Brackets the 3D view's opaque unit pass, in which a backend may group
- * draws of the same model. Draw order and the picture stay the same. */
+/* Bracket a pass of preloaded model draws only. No uploads, other
+ * primitives or external GL work inside. Draw order stays unchanged. */
 void GL3D_BeginModelPass(void);
 void GL3D_EndModelPass(void);
 

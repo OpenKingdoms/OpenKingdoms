@@ -81,6 +81,7 @@ static struct {
     PpKind   kind;
     char     name[16];
     int      ticks_total;
+    int      views, views_3d, peak_units_3d;
     int      tick;
     int      window;
     int      finished;
@@ -618,13 +619,15 @@ static void pp_print_done(void) {
     printf("perf-probe %s done tick=%d windows=%d frames=%d "
            "p50=%.1f p95=%.1f p99=%.1f capped=%d worst=%.2f "
            "path_worst=%.2f ai_worst=%.2f stall_max=%d "
-           "frame_max=%.1f over33=%d over85=%d end=%s\n",
+           "frame_max=%.1f over33=%d over85=%d "
+           "views=%d views3d=%d peak3d=%d end=%s\n",
            pp.name, pp.tick, pp.window, run.frames,
            pp_percentile(run.bins, run.frames, 0.50),
            pp_percentile(run.bins, run.frames, 0.95),
            pp_percentile(run.bins, run.frames, 0.99),
            run.capped, run.worst_tick, run.worst_path, run.worst_ai,
            run.stall_max, run.frame_max, run.over33, run.over85,
+           pp.views, pp.views_3d, pp.peak_units_3d,
            pp.end ? pp.end : "complete");
     fflush(stdout);
 }
@@ -914,6 +917,16 @@ void PerfProbe_FrameTicks(int ticks, int cap) {
     if (pp.kind == PP_OFF || pp.finished) return;
     if (cap > 0 && ticks >= cap) win.capped++;
 }
+
+void PerfProbe_RecordView(int rendered_3d, int units) {
+    if (!PerfProbe_Active() || pp.tick <= 0) return;
+    pp.views++;
+    if (!rendered_3d) return;
+    pp.views_3d++;
+    if (units > pp.peak_units_3d) pp.peak_units_3d = units;
+}
+
+int PerfProbe_Only3D(void) { return pp.views && pp.views == pp.views_3d; }
 
 void PerfProbe_EndFrame(double frame_ms) {
     if (pp.kind == PP_OFF || pp.finished || pp.tick <= 0) return;

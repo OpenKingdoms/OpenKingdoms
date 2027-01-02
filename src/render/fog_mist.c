@@ -9,7 +9,7 @@
 #include <SDL.h>
 #include <string.h>
 
-#define MIST_TEX    512
+#define MIST_TEX    FOG_MIST_SIZE
 #define MIST_CHUNK  16383     /* quads a draw, under 16-bit indices */
 #define MIST_PAD    1         /* the blur's reach in cells */
 /* A side without a set of its own: ground goes MIST_DENSITY of the way to
@@ -116,6 +116,11 @@ static void mist_fill(uint32_t *px, float shade, float billow) {
     Uint8 plain = (Uint8)(shade * 255.0f + 0.5f);
     SDL_Color c0 = { plain, plain, plain, 255 };
     memcpy(&px[0], &c0, 4);
+}
+
+void FogMist_FillTile(uint32_t *rgba, const char *side) {
+    const MistSet *set = mist_set_of(side);
+    mist_fill(rgba, set->shade, set->billow);
 }
 
 /* One texture a renderer, straight alpha, the strength in the vertex colour. */
@@ -261,6 +266,25 @@ static float mist_cloud_share(uint32_t clock_ms) {
     return MIST_SWELL_LOW + (MIST_SWELL_HIGH - MIST_SWELL_LOW) * s;
 }
 
+void FogMist_Frame(FogMistFrame *out, uint32_t ms, const char *side, const uint8_t rgb[3]) {
+    const MistSet *set = mist_set_of(side);
+    float clear = 1.0f - set->density;
+    float share = mist_cloud_share(ms);
+    out->shade = set->shade;
+    out->density = set->density;
+    for (int i = 0; i < 3; i++) out->veil[i] = rgb ? rgb[i] / 255.f : 1.f;
+    out->veil[3] = 1.f - SDL_powf(clear, 1.f - share);
+    for (int i = 0; i < 2; i++) {
+        const int tc = i ? MIST2_TEXEL_C : MIST_TEXEL_C;
+        float *cloud = out->layer[i];
+        cloud[0] = (mist_drift(k_drift[i][0], tc, ms) + (i ? MIST2_OFFSET_U : 0)) / MIST_TEX;
+        cloud[1] = (mist_drift(k_drift[i][1], tc, ms) + (i ? MIST2_OFFSET_V : 0)) / MIST_TEX;
+        cloud[2] = 100.f / (tc * MIST_TEX);
+        cloud[3] = 1.f - SDL_powf(clear, share * (i ? MIST2_SHARE : 1.f - MIST2_SHARE));
+    }
+}
+
+
 void FogMist_Render(const GameWorld *world, TAK_Platform *plat, uint32_t clock_ms,
                     const char *side, const uint8_t rgb[3]) {
     if (!world || !plat || !plat->renderer || !rgb) return;
@@ -283,8 +307,7 @@ void FogMist_Render(const GameWorld *world, TAK_Platform *plat, uint32_t clock_m
     /* Corners run c0..c1+1, and the blur reads MIST_PAD more each way. */
     const int gw = c1x - c0x + 2, gh = c1y - c0y + 2;
     const int fw = gw + 2 * MIST_PAD, fh = gh + 2 * MIST_PAD;
-    GPU_Texture *tex = mist_texture(plat);
-    if (!tex || !mist_grid(fw * fh) || !mist_buffers()) {
+    if (!mist_grid(fw * fh)) {
         Fog_RenderOverlay(world, plat);   /* never leave fogged ground clear */
         return;
     }
@@ -316,24 +339,26 @@ void FogMist_Render(const GameWorld *world, TAK_Platform *plat, uint32_t clock_m
         }
     }
 
+    FogMistFrame frame;
+    FogMist_Frame(&frame, clock_ms, side, rgb);
+    GPU_Texture *tex = mist_texture(plat);
+    if (!tex || !mist_buffers()) {
+        Fog_RenderOverlay(world, plat);
+        return;
+    }
     MistDraw d = { plat, tex, 0 };
     SDL_Color tint = { rgb[0], rgb[1], rgb[2], 0 };
     /* Veil and clouds let 1 - density through between them, so the mean
      * holds while the clouds' share swells. */
-    const float clear = 1.0f - mist_set_of(g_side)->density;
-    const float share = mist_cloud_share(clock_ms), second = MIST2_SHARE;
-    const float alpha[3] = { (1.0f - SDL_powf(clear, 1.0f - share)) * 255.0f / 256.0f,
-                             (1.0f - SDL_powf(clear, share * (1.0f - second))) * 255.0f / 256.0f,
-                             (1.0f - SDL_powf(clear, share * second)) * 255.0f / 256.0f };
+    const float alpha[3] = { frame.veil[3] * 255.f / 256.f,
+                             frame.layer[0][3] * 255.f / 256.f,
+                             frame.layer[1][3] * 255.f / 256.f };
     for (int L = 0; L < 3; L++) {
         /* The veil reads texel 0 alone: no step across, set on its centre. */
         const int tc = L == 2 ? MIST2_TEXEL_C : MIST_TEXEL_C;
-        const int *dr = k_drift[L == 2];
-        const float ou = L == 2 ? (float)MIST2_OFFSET_U : 0.0f;
-        const float ov = L == 2 ? (float)MIST2_OFFSET_V : 0.0f;
         const float texel = L ? (float)tc / 100.0f : 1e9f, P = (float)MIST_TEX;
-        const float du = L ? mist_drift(dr[0], tc, clock_ms) + ou : 0.5f;
-        const float dv = L ? mist_drift(dr[1], tc, clock_ms) + ov : 0.5f;
+        const float du = L ? frame.layer[L - 1][0] * P : 0.5f;
+        const float dv = L ? frame.layer[L - 1][1] * P : 0.5f;
         const int run_max = L ? MIST_TEX * tc / (100 * cell) : gw;   /* a tile wide */
         const float k = alpha[L];
         for (int y = 0; y + 1 < gh; y++) {

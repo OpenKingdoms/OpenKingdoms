@@ -44,6 +44,8 @@ void PerfProbe_AfterTick(struct GameWorld *world, double tick_ms);
 /* Ticks consumed by one frame, and the catch-up cap they ran against. */
 void PerfProbe_FrameTicks(int ticks, int cap);
 void PerfProbe_EndFrame(double frame_ms);
+void PerfProbe_RecordView(int rendered_3d, int units);
+int  PerfProbe_Only3D(void);
 
 /* Read back for tests. */
 int  PerfProbe_Windows(void);

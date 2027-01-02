@@ -122,6 +122,13 @@ struct GL3D_Texture;
 int TexAtlas_GpuShade(const GPU_Texture *atlas, const struct GL3D_Texture **index,
                       const struct GL3D_Texture **ramp);
 
+struct UnitMesh;
+/* Optional sheet for adjacent static 3DO batches. The caller supplies
+ * two floats per vertex and a zeroed flag per batch. On success the
+ * returned texture belongs to the caller and packed batches use uv. */
+SDL_Texture *TexAtlas_PackModel(const struct UnitMesh *mesh, int color, int limit,
+                                float *uv, uint8_t *packed, int *pixels);
+
 /* The band path keeps only the copies an atlas's meshes reach: note the
  * brightest level each texture can take, then plan once, before any atlas
  * goes to the GPU. 1 while a plan is still wanted. */

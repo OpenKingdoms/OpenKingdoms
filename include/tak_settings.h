@@ -17,6 +17,13 @@
 #define TAK_SETTING_SCREEN_W   "InGameScreenWidth"
 #define TAK_SETTING_SCREEN_H   "InGameScreenHeight"
 
+/* Visual options. Fog changes presentation only, never sight. */
+#define TAK_SETTING_SHADING   "DoShading"
+#define TAK_SETTING_AA        "AntiAliasing"
+#define TAK_SETTING_VOLUME    "VolumetricFog"
+#define TAK_SETTING_CURSOR    "HardwareCursor"
+#define TAK_SETTING_BLOOD     "ShowBlood"
+
 /* The classic view's fog on a hardware renderer: 1 the mist (D-053),
  * 0 the original's dark overlay. */
 #define TAK_SETTING_FOG_MIST   "FogMist"

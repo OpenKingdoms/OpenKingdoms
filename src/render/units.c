@@ -26,6 +26,7 @@
 #include "SDL.h"
 #include "tak_rules.h"
 #include "tak_unit.h"
+#include "tak_settings.h"
 #include "tak_sides.h"
 #include "tak_sim_rand.h"
 #include "tak_sim_hash.h"
@@ -702,12 +703,14 @@ int Units_RadarShowsToLocalPlayer(const Unit *u) {
 }
 
 static int effect_is_sparkle(const ProjectileEffect *e);
+static int effect_is_blood(const ProjectileEffect *e);
 
 /* The original draws a unit's flames, puffs and wakes with the unit
  * itself (legacy:197494-197500, legacy:210545-210596), so they go when it
  * does, a cloaked one too. */
 int Units_EffectShows(const GameWorld *world, const ProjectileEffect *e) {
     if (!e) return 0;
+    if (effect_is_blood(e) && !Settings_GetInt(TAK_SETTING_BLOOD, 1)) return 0;
     /* A sparkle shows exactly when the unit it plays for does, under the
      * fog or not, as in the original. */
     if (effect_is_sparkle(e) && e->owner >= 0 && e->owner < g_unit_count &&
@@ -1090,6 +1093,7 @@ static ProjModelArt g_proj_models[TAK_PROJ_MODEL_MAX];
 static int          g_proj_model_count = 0;
 
 typedef struct ProjSpriteArt {
+    uint8_t       blood;
     char          file[40];     /* anims basename, no _4444 suffix */
     char          seq[40];      /* sequence name inside the file   */
     int           num_frames;
@@ -1127,6 +1131,11 @@ static uint32_t g_proj_art_epoch = 1;
 static uint32_t g_live_renderer_gen;
 static ProjSpriteArt g_proj_sprites[TAK_PROJ_SPRITE_MAX];
 static int           g_proj_sprite_count = 0;
+
+static int effect_is_blood(const ProjectileEffect *e) {
+    return e->sprite_idx >= 0 && e->sprite_idx < g_proj_sprite_count &&
+           g_proj_sprites[e->sprite_idx].blood;
+}
 
 /* A build or raise sparkle, told by its art. */
 static int effect_is_sparkle(const ProjectileEffect *e) {
@@ -1327,6 +1336,9 @@ static void load_explosion_classes(void) {
             }
             TDF_PopSection(tdf);
         }
+        if (tak_stricmp(ec->name, "blood explosion") == 0)
+            for (int k = 0; k < ec->variant_count; ++k)
+                g_proj_sprites[ec->sprite[k]].blood = 1;
         ec->light = explosion_class_light(ec->name);
         if (ni < TAK_EXPL_NUMBERED && ec->variant_count > 0)
             g_expl_numbered[ni] = (int16_t)g_expl_class_count;
