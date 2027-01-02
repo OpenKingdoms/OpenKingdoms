@@ -3703,8 +3703,9 @@ static const uint32_t g_mv_killed[] = {
 };
 
 /* A ship that is killed leaves the wreck its FBI names, on the water
- * where it went down, and the wreck is drawn at the sea surface, not on
- * the sea bed. Issue #223: it was vanishing with nothing left. */
+ * where it went down. The wreck starts where the ship was drawn, at the
+ * sea surface, and sinks from there (legacy:227441-227447). Issue #223:
+ * it was vanishing with nothing left. */
 TEST(a_ship_that_dies_leaves_its_wreck) {
     GameWorld *w = mv_sea();
     ASSERT_NOT_NULL(w);
@@ -3723,6 +3724,7 @@ TEST(a_ship_that_dies_leaves_its_wreck) {
     ASSERT_EQ_INT(1, Features_DebugSetDefs(&fd, 1));
     UnitDef *gd = (UnitDef *)Units_GetDef(MV_DEF_GALLEY);   /* test-only */
     strncpy(gd->corpse, "TESTWRECK", sizeof gd->corpse - 1);
+    gd->floater = 1;   /* as every ship's file says */
     static const char *const names[] = { "Killed" };
     static const uint32_t offsets[] = { 0 };
     ASSERT_EQ_INT(0, Units_DebugSetDefScript(MV_DEF_GALLEY, g_mv_killed, 5,
