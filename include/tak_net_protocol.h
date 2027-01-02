@@ -248,13 +248,12 @@
  * 108: the map.whole_area enhancement opens the map's border. 109: a
  * mission is won when the second seat's count reaches nought, and lost
  * when the player has no finished unit left to select, walls not counted.
- * 113: a mission list's move after a move goes queued on the unit, and a
- * list's patrol points go on it as one queued patrol. A walker's or a
- * ship's patrol leg with a clear straight way steers straight at its point
- * and keeps its speed on it. A patrol point that is built on is given up
- * short of the building: by a walker up against it, by a ship 72 px off
- * and at three tenths of its top speed at most. */
-#define TAK_ENGINE_BUILD_ID           113
+ * 117: a mission list's move after a move goes queued, a list's patrol
+ * points are queued on the unit at once, a patrol leg with a clear way
+ * steers straight and keeps its speed, and a built on patrol point is
+ * reached at the original's widened reach, the unit's footprint width
+ * times 32 px at a time. */
+#define TAK_ENGINE_BUILD_ID           117
 
 #define TAK_NET_FRAME_HEADER          3u
 #define TAK_NET_FRAME_MAX             65536u
